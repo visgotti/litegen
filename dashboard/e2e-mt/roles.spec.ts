@@ -96,6 +96,28 @@ test("a hosted Owner is not offered the deployment's own settings: its org's ser
   expect(asked, 'the page asks nothing of the gateway admin API').toEqual([]);
 });
 
+test('whoever gives a role reads what it may do, in the invitation and beside a member', async ({ page, browser }) => {
+  await signUpOwner(page, 'Who May Co');
+  const viewer = await invited(page, browser, 'viewer');
+  try {
+    await page.goto('/members');
+    await page.getByTestId('members-invite-btn').click();
+    const may = page.getByTestId('invite-role-may');
+    await expect(may, 'a Member, unless somebody says otherwise').toContainText('Generate, and see their own requests and results');
+    for (const [role, says] of [['viewer', 'Not generate'], ['admin', 'Everything but'], ['member', 'API keys of their own']] as const) {
+      await page.getByTestId('invite-role').selectOption(role);
+      await expect(may, role).toContainText(says);
+    }
+    await page.keyboard.press('Escape');
+    await page.getByTestId(`member-edit-${viewer.email}`).click();
+    await expect(page.getByTestId(`member-edit-may-${viewer.email}`)).toContainText('Not generate');
+    await page.getByTestId(`member-edit-role-${viewer.email}`).selectOption('member');
+    await expect(page.getByTestId(`member-edit-may-${viewer.email}`)).toContainText('API keys of their own');
+  } finally {
+    await viewer.page.context().close();
+  }
+});
+
 test('an account in no organization can make one, or join one by an invitation', async ({ page, browser }) => {
   await signUpOwner(page, 'Leavers Co');
   const maker = await invited(page, browser, 'member');
@@ -116,7 +138,7 @@ test('an account in no organization can make one, or join one by an invitation',
       await p.goto('http://127.0.0.1:5274/');
       await expect(p.getByTestId('no-org')).toBeVisible({ timeout: 15_000 });
       await expect(p.getByTestId('no-org-create')).toBeVisible();
-      await expect(p.locator('.alert-error')).toHaveCount(0);
+      await expect(p.locator('.notice-bad')).toHaveCount(0);
       // Its account role (Member) grants nothing without an org, so no role is shown.
       await expect(p.getByTestId('user-menu-role')).toHaveCount(0);
       expect(refused, 'the page asks nothing it would be refused').toEqual([]);
@@ -172,7 +194,7 @@ test('a person removed from the org it acts in carries on in its other org', asy
     await person.reload();
     await expect(actsIn(person)).toHaveText('Own Co', { timeout: 15_000 });
     await expect(person.getByTestId('user-menu-role')).toContainText(/owner/i);
-    await expect(person.locator('.alert-error')).toHaveCount(0);
+    await expect(person.locator('.notice-bad')).toHaveCount(0);
     expect(refused, 'no request names the org it left').toEqual([]);
   } finally {
     await person.context().close();
@@ -184,10 +206,10 @@ test("a tenant's Health page keeps the probes and names provider health as the o
   const health = page.waitForResponse(r => new URL(r.url()).pathname === '/health');
   await page.goto('/status');
   expect((await health).status(), 'provider health is the operator\'s (registry P1)').toBe(403);
-  await expect(page.getByTestId('health-provider-note')).toContainText("operator's");
+  await expect(page.getByTestId('health-provider-note')).toContainText('for whoever runs it');
   await expect(page.getByTestId('health-liveness-badge')).toContainText('alive');
   await expect(page.getByTestId('health-readiness-badge')).toContainText('ready');
-  await expect(page.locator('.alert-error')).toHaveCount(0);
+  await expect(page.locator('.notice-bad')).toHaveCount(0);
 });
 
 test("a Member is not offered an app's settings, limits, storage, access or vendor keys", async ({ page, browser }) => {
@@ -231,7 +253,7 @@ test('a Viewer reads, with no generation or quote UI', async ({ page, browser })
     await expect(viewer.getByTestId('pg-mode-compare')).toHaveCount(0);
     // Reading stays: the Generations page.
     await viewer.goto('http://127.0.0.1:5274/generations');
-    await expect(viewer.locator('.alert-error')).toHaveCount(0);
+    await expect(viewer.locator('.notice-bad')).toHaveCount(0);
   } finally {
     await viewer.context().close();
   }
@@ -267,7 +289,7 @@ test("the key form says, in place, why a Viewer's key cannot hold generate", asy
   const patched = page.waitForResponse(r => r.request().method() === 'PATCH' && new URL(r.url()).pathname.startsWith('/v1/keys/'));
   await page.getByTestId('save-edit-btn').click();
   expect((await patched).status()).toBe(403);
-  await expect(page.getByTestId('edit-key-error')).toContainText("can't hold scope 'generate'");
+  await expect(page.getByTestId('edit-error')).toContainText("can't hold scope 'generate'");
   await expect(page.getByTestId(`edit-row-${keyId}`), 'the form stays open to change').toBeVisible();
   await expect(page.getByTestId(`key-scopes-${keyId}`)).toContainText('read');
   await expect(page.getByTestId(`key-scopes-${keyId}`)).not.toContainText('generate');

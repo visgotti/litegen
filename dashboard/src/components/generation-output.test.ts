@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Generation, RequestArtifact } from '@litegen/sdk';
+import { whenText } from '../dates';
 import { artifactNote, deleteTarget, filesDeleted, isRunning, promptOf, resolvesViaGeneration, videoResultIsImage } from './generation-output';
 
 describe('isRunning', () => {
@@ -31,7 +32,7 @@ describe('filesDeleted', () => {
 
   it('says when they went, and that the application keeps files only so long', () => {
     const at = '2026-12-01T10:00:00Z';
-    expect(filesDeleted(row({ files_deleted_at: at, files_deleted_reason: 'deleted' }))).toBe(`Its files were deleted on ${new Date(at).toLocaleString()}.`);
+    expect(filesDeleted(row({ files_deleted_at: at, files_deleted_reason: 'deleted' }))).toBe(`Its files were deleted on ${whenText(at)}.`);
     expect(filesDeleted(row({ files_deleted_at: at, files_deleted_reason: 'retention' }))).toContain('kept them as long as it does');
     expect(filesDeleted(row({ files_deleted_at: at, files_deleted_reason: 'local_store' })), 'nobody chose that').toContain('nobody had set how long');
   });
@@ -103,7 +104,7 @@ describe('artifactNote', () => {
   it('says an output whose files were deleted is gone, and what stays', () => {
     expect(artifactNote(artifact({ media_type: 'image', output_kind: 'deleted', output_value: null }))).toEqual({
       testId: 'trace-visual-deleted',
-      text: 'Deleted: the files of this output were deleted, so litegen keeps no copy of it. The prompt and params stay.',
+      text: 'Deleted: the files of this output were deleted, so LiteGen keeps no copy of it. The prompt and params stay.',
     });
   });
 
@@ -121,7 +122,7 @@ describe('deleteTarget', () => {
   });
 
   it('deletes the generation of any other request, itself', () => {
-    const expected = { generationId: 'litegen-img-1', confirm: "This generation's files and its prompt are deleted for good. Its billing record stays." };
+    const expected = { generationId: 'litegen-img-1', confirm: "This generation’s files and its prompt are deleted for good. Its billing record stays." };
     expect(deleteTarget('litegen-img-1', artifact({ request_id: 'litegen-img-1', media_type: 'image', output_kind: 'b64', output_value: 'AAAA' }))).toEqual(expected);
     expect(deleteTarget('litegen-img-1', null)).toEqual(expected);
   });

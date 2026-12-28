@@ -32,6 +32,14 @@ class VideoGenerationResponse:
         provider (str): The provider.
         status (GenerationStatus):
         error (Union[None, Unset, str]): Error message if failed.
+        files_deleted_at (Union[None, Unset, datetime.datetime]): When litegen deleted the files, so that no link to one
+            opens any more
+            (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+            while they are kept.
+        files_kept_until (Union[None, Unset, datetime.datetime]): Until when litegen keeps the files: it deletes them
+            after that. Absent
+            where they stay until somebody deletes them, where it kept none, and once
+            they are gone.
         media (Union['VideoMedia', None, Unset]): What came back, read from the finished video.
         metadata (Union['VideoGenerationResponseMetadataType0', None, Unset]): The request's `metadata`, as sent.
         segments (Union[List['VideoSegment'], None, Unset]): An operation's clip, stretch by stretch: from the source or
@@ -51,6 +59,8 @@ class VideoGenerationResponse:
     provider: str
     status: GenerationStatus
     error: Union[None, Unset, str] = UNSET
+    files_deleted_at: Union[None, Unset, datetime.datetime] = UNSET
+    files_kept_until: Union[None, Unset, datetime.datetime] = UNSET
     media: Union["VideoMedia", None, Unset] = UNSET
     metadata: Union["VideoGenerationResponseMetadataType0", None, Unset] = UNSET
     segments: Union[List["VideoSegment"], None, Unset] = UNSET
@@ -83,6 +93,22 @@ class VideoGenerationResponse:
             error = UNSET
         else:
             error = self.error
+
+        files_deleted_at: Union[None, Unset, str]
+        if isinstance(self.files_deleted_at, Unset):
+            files_deleted_at = UNSET
+        elif isinstance(self.files_deleted_at, datetime.datetime):
+            files_deleted_at = self.files_deleted_at.isoformat()
+        else:
+            files_deleted_at = self.files_deleted_at
+
+        files_kept_until: Union[None, Unset, str]
+        if isinstance(self.files_kept_until, Unset):
+            files_kept_until = UNSET
+        elif isinstance(self.files_kept_until, datetime.datetime):
+            files_kept_until = self.files_kept_until.isoformat()
+        else:
+            files_kept_until = self.files_kept_until
 
         media: Union[Dict[str, Any], None, Unset]
         if isinstance(self.media, Unset):
@@ -148,6 +174,10 @@ class VideoGenerationResponse:
         )
         if error is not UNSET:
             field_dict["error"] = error
+        if files_deleted_at is not UNSET:
+            field_dict["files_deleted_at"] = files_deleted_at
+        if files_kept_until is not UNSET:
+            field_dict["files_kept_until"] = files_kept_until
         if media is not UNSET:
             field_dict["media"] = media
         if metadata is not UNSET:
@@ -193,6 +223,44 @@ class VideoGenerationResponse:
             return cast(Union[None, Unset, str], data)
 
         error = _parse_error(d.pop("error", UNSET))
+
+        def _parse_files_deleted_at(
+            data: object,
+        ) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                files_deleted_at_type_0 = isoparse(data)
+
+                return files_deleted_at_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        files_deleted_at = _parse_files_deleted_at(d.pop("files_deleted_at", UNSET))
+
+        def _parse_files_kept_until(
+            data: object,
+        ) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                files_kept_until_type_0 = isoparse(data)
+
+                return files_kept_until_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        files_kept_until = _parse_files_kept_until(d.pop("files_kept_until", UNSET))
 
         def _parse_media(data: object) -> Union["VideoMedia", None, Unset]:
             if data is None:
@@ -311,6 +379,8 @@ class VideoGenerationResponse:
             provider=provider,
             status=status,
             error=error,
+            files_deleted_at=files_deleted_at,
+            files_kept_until=files_kept_until,
             media=media,
             metadata=metadata,
             segments=segments,

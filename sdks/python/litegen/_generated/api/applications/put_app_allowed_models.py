@@ -97,7 +97,7 @@ def _build_response(
 def sync_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: SetAppModelAccessRequest,
 ) -> Response[Union[AppModelAccess, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/allowed-models — Set this app's model access (app write).
@@ -129,7 +129,7 @@ def sync_detailed(
 def sync(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: SetAppModelAccessRequest,
 ) -> Optional[Union[AppModelAccess, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/allowed-models — Set this app's model access (app write).
@@ -156,7 +156,7 @@ def sync(
 async def asyncio_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: SetAppModelAccessRequest,
 ) -> Response[Union[AppModelAccess, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/allowed-models — Set this app's model access (app write).
@@ -186,7 +186,7 @@ async def asyncio_detailed(
 async def asyncio(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: SetAppModelAccessRequest,
 ) -> Optional[Union[AppModelAccess, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/allowed-models — Set this app's model access (app write).

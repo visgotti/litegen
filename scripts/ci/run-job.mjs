@@ -82,6 +82,9 @@ function casesOf(job, wanted) {
   return cases;
 }
 
+/** What a step is called: its name, or the first line of what it does. */
+const titleOf = (step) => step.name ?? (step.run ?? step.uses).split('\n')[0];
+
 /** Why a step isn't for this machine, if it isn't. */
 function onlyThere(step) {
   if (/\bsudo\b/.test(step.run)) return "it is root's work on GitHub's machine";
@@ -140,7 +143,7 @@ function runCase(workflow, name, job, values, opt) {
   const say = (how, step, more = '') => console.log(`  ${how.padEnd(9)} ${step}${more && `  (${more})`}`);
   const under = (path) => (isAbsolute(path) ? path : join(checkout, path));
   for (const [i, step] of job.steps.entries()) {
-    const title = step.name ?? (step.run ?? step.uses).split('\n')[0];
+    const title = titleOf(step);
     if (opt.until && title.startsWith(opt.until)) break;
     if (opt.steps.length && !opt.steps.some((wanted) => title.startsWith(wanted))) continue;
     if (!holds(step.if)) continue;
@@ -215,6 +218,11 @@ let wanted = [[opt.job, workflow.jobs[opt.job]]];
 if (workflow.jobs[opt.job].uses) { // a workflow of its own
   workflow = readWorkflow(join(ROOT, workflow.jobs[opt.job].uses));
   wanted = Object.entries(workflow.jobs);
+}
+// With a name that no step has, nothing would run, and the job would have passed.
+const titles = wanted.flatMap(([, job]) => job.steps.map(titleOf));
+for (const asked of [...opt.steps, opt.until].filter(Boolean)) {
+  if (!titles.some((title) => title.startsWith(asked))) quit(`${opt.job} has no step that begins with "${asked}": ${titles.join(', ')}`);
 }
 let red = false;
 for (const [name, job] of wanted) {

@@ -3,6 +3,7 @@
 # litegen-core/target (tens of GB) and every node_modules included.
 # A new COPY in the Dockerfile needs its path allowed here too.
 *
+!.cargo/config.toml
 !litegen-core/Cargo.toml
 !litegen-core/Cargo.lock
 !litegen-core/build.rs

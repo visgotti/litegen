@@ -15,7 +15,7 @@ export default function CopyButton({ text, what, label = 'Copy', testid, small }
     else showToast(`Could not copy ${what}: select it and copy it yourself`, 'error');
   };
   return (
-    <button type="button" className={small ? 'btn btn-secondary btn-small' : 'btn btn-secondary'} data-testid={testid} title={`Copy ${what}`}
+    <button type="button" className={small ? 'btn btn-small' : 'btn'} data-testid={testid} title={`Copy ${what}`}
       onClick={e => void copy(e.currentTarget)}>
       {label}
     </button>

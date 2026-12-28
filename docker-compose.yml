@@ -1,5 +1,5 @@
 # litegen with its dashboard, and Postgres beside it. Settings come from `.env`
-# beside this file: cp .env.example .env, fill it in, then `docker compose up -d`.
+# beside this file: cp -n .env.example .env, fill it in, then `docker compose up -d`.
 # After a `git pull`, `docker compose up -d --build` starts the new version.
 
 # Docker keeps every line a container has written unless it is told otherwise.
@@ -12,6 +12,8 @@ services:
     build:
       context: .
       secrets: [ca]
+      # What `litegen --version` and the log say beside the version (docs/upgrading.md).
+      args: { LITEGEN_COMMIT: "${LITEGEN_COMMIT:-}" }
     image: ${LITEGEN_IMAGE:-litegen:latest}
     ports:
       - "${LITEGEN_PORT:-4000}:4000"
@@ -25,14 +27,22 @@ services:
     # same setting in a mounted config file (docs/configuration.md): to take a
     # setting from the file, leave it out.
     environment:
+      # Inside the container, which the port above and the health check below go
+      # by. Another port outside: LITEGEN_PORT.
+      LITEGEN__SERVER__HOST: "0.0.0.0"
+      LITEGEN__SERVER__PORT: "4000"
       # Origin clients reach this container on; 3D asset URLs are minted
       # absolute from it and are unreachable if it is left at the container's
       # own bind address. Required behind a proxy or on a remote host.
       LITEGEN__SERVER__PUBLIC_BASE_URL: "${LITEGEN__SERVER__PUBLIC_BASE_URL:-${LITEGEN_PUBLIC_BASE_URL:-http://127.0.0.1:${LITEGEN_PORT:-4000}}}"
-      LITEGEN__DATABASE_URL: "postgres://litegen:litegen@db:5432/litegen"
-      LITEGEN__MASTER_KEY: "${LITEGEN__MASTER_KEY:-${LITEGEN_MASTER_KEY:?put LITEGEN__MASTER_KEY in .env (cp .env.example .env)}}"
+      # The Postgres below, unless `.env` names another.
+      LITEGEN__DATABASE_URL: "${LITEGEN__DATABASE_URL:-postgres://litegen:litegen@db:5432/litegen}"
+      # Its older name counts too. Without either LiteGen doesn't start, and its log says so; `openssl rand -hex 32` makes one. Asked to
+      # refuse that here (`:?` inside a default), every Compose 2 does so though the first is set.
+      LITEGEN__MASTER_KEY: "${LITEGEN__MASTER_KEY:-${LITEGEN_MASTER_KEY:-}}"
       LITEGEN_CORS_ORIGINS: "${LITEGEN_CORS_ORIGINS:-}"
-      RUST_LOG: "${RUST_LOG:-info}"
+      # Blank: LITEGEN__OBSERVABILITY__LOG_LEVEL has its say, `info` unless set.
+      RUST_LOG: "${RUST_LOG:-}"
     depends_on:
       db:
         condition: service_healthy
@@ -60,6 +70,9 @@ services:
   db:
     image: postgres:16-alpine
     logging: *logging
+    # Docker gives 64 MB. A report over a large log takes 13 of them, so the
+    # fifth at once failed (docs/deploying.md).
+    shm_size: 256mb
     environment:
       POSTGRES_USER: litegen
       POSTGRES_PASSWORD: litegen

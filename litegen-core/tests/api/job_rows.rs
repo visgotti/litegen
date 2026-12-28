@@ -394,3 +394,29 @@ async fn a_deleted_orgs_untracked_job_is_stopped_on_the_orgs_own_key() {
     assert!(!asked.is_empty(), "the vendor was never asked to stop a deleted org's job");
     assert_eq!(asked, ["Bearer ORG_RUNWAY_KEY"], "asked on another key than the one that submitted it");
 }
+
+/// The row notes how its job goes on, whose key it runs on and what it is charged to, for litegen alone. An answer has of it
+/// what was asked for and what was made, whatever was made.
+#[tokio::test]
+async fn an_answer_has_of_a_row_what_was_asked_and_what_was_made() {
+    const TOLD: [&str; 6] = ["assets", "end_user", "keep_outputs", "request", "segments", "source"];
+    let (app, db) = harness::app_with_mock_3d().await;
+    let named = |metadata: &Value| metadata.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    for (route, body, prefer) in [
+        ("/v1/videos/generations", json!({ "model": "mock/video-gen", "prompt": "a wave" }), None),
+        ("/v1/models3d/generations", json!({ "model": "mock/all-params-3d", "prompt": "a fox", "output_formats": ["glb", "obj"] }), None),
+        ("/v1/images/generations", json!({ "model": "mock/visual-image-gen", "prompt": "a cube job_ms=60000" }), Some("respond-async")),
+        ("/v1/images/generations", json!({ "model": "mock/visual-image-gen", "prompt": "a cube" }), None),
+    ] {
+        let mut headers = vec![("x-litegen-end-user", "ann")];
+        headers.extend(prefer.map(|prefer| ("prefer", prefer)));
+        let (status, _, made) = send(&app, "POST", route, Some(body), &headers).await;
+        assert!(status.is_success(), "{route}: {made}");
+        let id = made["id"].as_str().unwrap();
+        let noted = named(&db.get_generation(id).await.unwrap().unwrap().metadata.unwrap());
+        let (_, _, answer) = send(&app, "GET", &format!("/v1/generations/{id}"), None, &[]).await;
+        let told = named(&answer["metadata"]);
+        assert!(told.contains(&"request".to_string()) && told.contains(&"end_user".to_string()), "{route}: {told:?}");
+        assert!(told.iter().all(|name| TOLD.contains(&name.as_str())), "{route}: {told:?}, of {noted:?}");
+    }
+}

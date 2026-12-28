@@ -5,7 +5,9 @@ import { useFilled } from '../hooks/useFilled';
 import { useLoad, type Loaded } from '../hooks/useLoad';
 import { client } from '../sdk-client';
 import AccessFields from './AccessFields';
+import Card from './Card';
 import ErrorBanner from './ErrorBanner';
+import When from './When';
 import { accessBody, accessFormOf, describeAccess } from './access';
 import { useConfirm } from './confirm';
 import { useCan } from './useCan';
@@ -16,17 +18,15 @@ export default function AppAccessCard({ appId, name }: { appId: string; name: st
   const access = useLoad('access', signal => client.apps.access.get(appId, signal));
   const a = access.data;
   return (
-    <section className="card" data-testid="access-card">
-      <h3 className="card-title">Access to stored files</h3>
-      <p className="mg-hint">
-        How the URLs of {name}&apos;s images, videos and 3D files work, and who may open them. A field left on default follows
-        the gateway&apos;s setting.
-      </p>
-      {access.loading && <div className="mg-muted">Loading…</div>}
+    <Card title="Access to stored files" testid="access-card" about={<>
+      How the links to {name}’s images, videos and 3D files work, and who may open them. A field left on default follows
+      the gateway’s setting.
+    </>}>
+      {access.loading && <div className="muted">Loading…</div>}
       {!a && <ErrorBanner error={access.error} testid="access-error" onRetry={access.reload} />}
-      {a && <p data-testid="access-effective" className="mg-muted">Files follow: <strong>{describeAccess(a.effective)}</strong></p>}
+      {a && <p data-testid="access-effective" className="hint">In force: {describeAccess(a.effective)}</p>}
       {a && canEdit && <AccessForm appId={appId} name={name} access={access} stored={a} />}
-    </section>
+    </Card>
   );
 }
 
@@ -52,7 +52,7 @@ function AccessForm({ appId, name, access, stored }: { appId: string; name: stri
   const revoke = async () => {
     const yes = await confirm({
       title: `Revoke every link to ${name}’s files?`,
-      body: 'Every link litegen signed for them until now stops working, wherever it was sent. A bucket’s own links work until they expire. The files stay, and new links work.',
+      body: 'Every link LiteGen signed for them until now stops working, wherever it was sent. A bucket’s own links work until they expire. The files stay, and new links work.',
       action: 'Revoke links',
     });
     if (yes) void change.run(async () => {
@@ -63,7 +63,7 @@ function AccessForm({ appId, name, access, stored }: { appId: string; name: stri
 
   return (
     <form className="form-stack form-narrow" onSubmit={save}>
-      <AccessFields tid="access" form={form} onChange={setForm} fallback="Gateway default" whose="this app" />
+      <AccessFields tid="access" form={form} onChange={setForm} fallback="Gateway default" whose="this application" />
       {stored.effective.mode !== 'public' && (
         <p data-testid="access-bucket-note" className="note-warn">
           Signed and private links protect nothing while the bucket itself is public: keep the bucket private (S3 Block Public Access).
@@ -74,8 +74,8 @@ function AccessForm({ appId, name, access, stored }: { appId: string; name: stri
         <button type="submit" className="btn btn-primary" data-testid="access-save" disabled={change.busy}>Save access</button>
         <button type="button" className="btn btn-danger" data-testid="access-revoke" disabled={change.busy} onClick={() => void revoke()}>Revoke links</button>
         {stored.links_revoked_at && (
-          <span data-testid="access-revoked-at" className="mg-muted mg-small">
-            Links issued before {new Date(stored.links_revoked_at).toLocaleString()} are refused. A bucket&apos;s own links work until they expire.
+          <span data-testid="access-revoked-at" className="muted small">
+            Links issued before <When at={stored.links_revoked_at} /> are refused. A bucket’s own links work until they expire.
           </span>
         )}
       </div>

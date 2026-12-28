@@ -12,7 +12,7 @@ fn without_request(text: &str) -> Option<String> {
 }
 
 macro_rules! file_store {
-    ($store:ty, now: $now:literal, files: $files:ident, before: $before:literal) => {
+    ($store:ty, now: $now:literal, files: $files:ident, before: $before:literal, ended: $ended:literal) => {
         #[async_trait]
         impl FileStore for $store {
             // ─── A deleted org's or app's files (migration 031) ──────────────────
@@ -65,16 +65,14 @@ macro_rules! file_store {
 
             async fn forget_request_rows(&self, generation_id: Option<&str>, request_id: &str) -> Result<(), sqlx::Error> {
                 let mut tx = self.pool().begin().await?;
-                for stmt in [
-                    "DELETE FROM request_artifacts WHERE request_id = $1",
-                    "DELETE FROM request_log_tags WHERE request_id = $1",
-                    "DELETE FROM request_logs WHERE id = $1",
-                ] {
-                    sqlx::query(stmt).bind(request_id).execute(&mut *tx).await?;
-                }
+                sqlx::query("DELETE FROM request_artifacts WHERE request_id = $1").bind(request_id).execute(&mut *tx).await?;
+                let mut jobs = Vec::new();
                 if let Some(generation_id) = generation_id {
+                    jobs = Self::cancel_jobs(&mut tx, "id = $1", &[generation_id]).await?;
                     sqlx::query("DELETE FROM generations WHERE id = $1").bind(generation_id).execute(&mut *tx).await?;
                 }
+                Self::delete_log(&mut tx, request_id).await?;
+                Self::give_back_jobs(&mut tx, &jobs).await?;
                 tx.commit().await
             }
 
@@ -200,10 +198,11 @@ macro_rules! file_store {
             }
 
             async fn generations_without_a_retention(&self, after: &str, cutoff: chrono::DateTime<chrono::Utc>, limit: i64) -> Result<Vec<crate::db::FilesDue>, sqlx::Error> {
-                // Read by a partial index of the rows whose files are kept (migration 063), which the first line is for.
+                // Read by a partial index of the rows whose files are kept (migration 063), which the first line is for. Many never
+                // leave it: what failed, what kept nothing, what an application keeps in a bucket of its own.
                 let sql = format!(
                     concat!("SELECT id, app_id, result_url, {files} AS metadata FROM generations WHERE files_deleted_at IS NULL AND id > $1 \
-                     AND status IN ('completed', 'failed', 'cancelled') AND ", $before, " \
+                     AND ", $ended, " AND ", $before, " \
                      AND (app_id IS NULL OR app_id NOT IN (SELECT app_id FROM app_file_access WHERE retention_days IS NOT NULL)) \
                      ORDER BY id LIMIT $3"),
                     files = $files
@@ -313,5 +312,7 @@ macro_rules! file_store {
     };
 }
 
-file_store!(SqliteDatabase, now: "datetime('now')", files: SQLITE_FILES, before: "julianday(created_at) < julianday($2)");
-file_store!(PostgresDatabase, now: "NOW()", files: PG_FILES, before: "created_at < $2");
+// Before a column with a `+` SQLite takes no index of it. It would take the one on the status, and read every generation there is
+// for each batch.
+file_store!(SqliteDatabase, now: "datetime('now')", files: SQLITE_FILES, before: "julianday(created_at) < julianday($2)", ended: "+status IN ('completed', 'failed', 'cancelled')");
+file_store!(PostgresDatabase, now: "NOW()", files: PG_FILES, before: "created_at < $2", ended: "status IN ('completed', 'failed', 'cancelled')");

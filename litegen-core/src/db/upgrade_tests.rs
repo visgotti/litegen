@@ -183,7 +183,7 @@ async fn what_webhooks_sent_of_deleted_generations_is_empty_after_the_upgrade() 
 }
 
 /// An empty database on the test server: the server, its name and its URL.
-async fn empty_database(url: &str) -> (sqlx::PgPool, String, String) {
+pub(crate) async fn empty_database(url: &str) -> (sqlx::PgPool, String, String) {
     let server = sqlx::PgPool::connect(url).await.expect("connect to the test Postgres");
     let name = format!("litegen_upgrade_{}", uuid::Uuid::new_v4().simple());
     sqlx::query(&format!("CREATE DATABASE {name}")).execute(&server).await.expect("create a scratch database");
@@ -192,7 +192,7 @@ async fn empty_database(url: &str) -> (sqlx::PgPool, String, String) {
     (server, name, own.to_string())
 }
 
-async fn drop_database(server: &sqlx::PgPool, name: &str) {
+pub(crate) async fn drop_database(server: &sqlx::PgPool, name: &str) {
     sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)")).execute(server).await.expect("drop the scratch database");
 }
 
@@ -356,4 +356,193 @@ async fn a_budget_from_before_058_follows_no_default() {
     let kept = budgets_after_058!(one.connect(&own).await.unwrap(), "./migrations/postgres");
     drop_database(&server, &name).await;
     assert_eq!(kept, (5.0, 2.0, false), "postgres");
+}
+
+/// Budgets when 069 comes: `(whose, their window, when it was made, when it ends, the day it goes by from then on)`.
+const BUDGETS_BEFORE_069: [(&str, &str, &str, &str, Option<i32>); 6] = [
+    ("moved to the 28th", "1mo", "2026-01-31T09:00:00.250+00:00", "2026-03-28T09:00:00.250+00:00", Some(31)),
+    ("still on its day", "3mo", "2026-01-30T09:00:00.250+00:00", "2026-04-30T09:00:00.250+00:00", Some(30)),
+    ("begun anew on the 28th", "1mo", "2026-01-31T09:00:00.250+00:00", "2026-03-28T10:30:00.500+00:00", None),
+    ("of a day every month has", "1mo", "2026-01-15T09:00:00.250+00:00", "2026-03-15T09:00:00.250+00:00", None),
+    ("of days", "30d", "2026-01-31T09:00:00.250+00:00", "2026-04-01T09:00:00.250+00:00", None),
+    ("for good", "", "2026-01-31T09:00:00.250+00:00", "", None),
+];
+
+/// Runs the migrations before 068, puts [`BUDGETS_BEFORE_069`] in and runs the rest: the day of each.
+macro_rules! days_after_069 {
+    ($pool:expr, $migrations:literal) => {{
+        let pool = $pool;
+        until!($migrations, 68).run(&pool).await.expect("the migrations before 068");
+        let or_null = |text: &str| if text.is_empty() { "NULL".to_string() } else { format!("'{text}'") };
+        for (id, window, made, ends, _) in BUDGETS_BEFORE_069 {
+            let row = format!("INSERT INTO entity_limits (entity_type, entity_id, budget_duration, budget_reset_at, created_at) VALUES ('end_user', '{id}', {}, {}, '{made}')", or_null(window), or_null(ends));
+            sqlx::query(&row).execute(&pool).await.unwrap_or_else(|e| panic!("{row}: {e}"));
+        }
+        sqlx::migrate!($migrations).run(&pool).await.expect("068 and those after it");
+        let mut days = Vec::new();
+        for (id, ..) in BUDGETS_BEFORE_069 {
+            days.push((id, sqlx::query_scalar::<_, Option<i32>>("SELECT budget_day FROM entity_limits WHERE entity_id = $1").bind(id).fetch_one(&pool).await.unwrap()));
+        }
+        pool.close().await;
+        days
+    }};
+}
+
+/// A budget of months that a short one has moved goes back to its day after the upgrade, where the row still tells which that was.
+#[tokio::test]
+async fn a_moved_budget_finds_its_day_again_after_the_upgrade() {
+    let want = BUDGETS_BEFORE_069.map(|(id, .., day)| (id, day));
+    let one = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1);
+    assert_eq!(days_after_069!(one.connect("sqlite::memory:").await.unwrap(), "./migrations/sqlite"), want, "sqlite");
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping the Postgres half: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let (server, name, own) = empty_database(&url).await;
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let days = days_after_069!(one.connect(&own).await.unwrap(), "./migrations/postgres");
+    drop_database(&server, &name).await;
+    assert_eq!(days, want, "postgres");
+}
+
+/// Keys, and what the audit log has of them, when 064 comes. Mia is the person of all but the last.
+const KEYS_BEFORE_064: &[&str] = &[
+    "INSERT INTO users (id, email, role) VALUES ('u-mia', 'mia@example.com', 'member'), ('u-olga', 'olga@example.com', 'owner')",
+    "INSERT INTO api_keys (id, name, key_hash, key_prefix, owner_user_id, token_quota, rpm_limit) VALUES ('theirs', 'k', 'h1', 'p', 'u-mia', 5, 60)",
+    "INSERT INTO api_keys (id, name, key_hash, key_prefix, owner_user_id, token_quota) VALUES ('hers', 'k', 'h2', 'p', 'u-mia', 50), ('renamed', 'k', 'h3', 'p', 'u-mia', 7), ('new', 'k', 'h4', 'p', 'u-mia', 9), ('moved', 'k', 'h5', 'p', 'u-mia', 8)",
+    "INSERT INTO api_keys (id, name, key_hash, key_prefix, owner_user_id) VALUES ('limited', 'k', 'h6', 'p', 'u-mia'), ('own limits', 'k', 'h7', 'p', 'u-mia'), ('cleared', 'k', 'h8', 'p', 'u-mia'), ('olgas', 'k', 'h9', 'p', 'u-olga')",
+    "INSERT INTO api_keys (id, name, key_hash, key_prefix, token_quota) VALUES ('nobodys', 'k', 'h10', 'p', 3)",
+    "INSERT INTO entity_limits (entity_type, entity_id, max_budget_usd, budget_duration, allowed_models) VALUES ('key', 'limited', 5, '1mo', '[\"mock/image-gen\"]'), ('key', 'own limits', 6, NULL, NULL), ('app', 'limited', 1, NULL, NULL)",
+    // The Owner sets a quota and a rate, by her address; before that Mia had made the key, and after it she renames it.
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('a01', 'mia@example.com', 'key.create', 'api_key', 'theirs', '{\"name\":\"k\",\"token_quota\":null,\"rpm_limit\":null}', '2026-12-01 00:00:01')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('a02', 'Olga@example.com', 'key.update', 'api_key', 'theirs', '{\"name\":\"k\",\"token_quota\":5.0,\"rpm_limit\":60}', '2026-12-01 00:00:02')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('a03', 'mia@example.com', 'key.update', 'api_key', 'theirs', '{\"name\":\"l\",\"token_quota\":5.0,\"rpm_limit\":60}', '2026-12-01 00:00:03')",
+    // The last word on this one is Mia's.
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, before_json, after_json, created_at) VALUES ('b01', 'olga@example.com', 'key.update', 'api_key', 'hers', '{\"token_quota\":null}', '{\"token_quota\":5.0}', '2026-12-01 00:00:01')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, before_json, after_json, created_at) VALUES ('b02', 'mia@example.com', 'key.update', 'api_key', 'hers', '{\"token_quota\":5.0}', '{\"token_quota\":50.0}', '2026-12-01 00:00:02')",
+    // The Owner changed the name alone, of one that Mia had made with its quota; of the other nobody knows what was there before.
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('c01', 'mia@example.com', 'key.create', 'api_key', 'renamed', '{\"token_quota\":7.0}', '2026-12-01 00:00:01')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('c02', 'olga@example.com', 'key.update', 'api_key', 'renamed', '{\"token_quota\":7.0}', '2026-12-01 00:00:02')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('d01', 'olga@example.com', 'key.update', 'api_key', 'new', '{\"token_quota\":9.0}', '2026-12-01 00:00:01')",
+    // Mia, under the address she had then, and with a key of the Owner's later.
+    "INSERT INTO audit_log (id, actor_user_id, actor_label, action, target_type, target_id, before_json, after_json, created_at) VALUES ('e01', 'u-mia', 'mia@old.example', 'key.update', 'api_key', 'moved', '{\"token_quota\":1.0,\"rpm_limit\":1}', '{\"token_quota\":8.0,\"rpm_limit\":null}', '2026-12-01 00:00:01')",
+    "INSERT INTO audit_log (id, actor_key_id, actor_label, action, target_type, target_id, before_json, after_json, created_at) VALUES ('e02', 'olgas', 'olgas', 'key.update', 'api_key', 'moved', '{\"token_quota\":8.0,\"rpm_limit\":null}', '{\"token_quota\":8.0,\"rpm_limit\":null,\"name\":\"m\"}', '2026-12-01 00:00:02')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('f01', 'mia@example.com', 'limits.update', 'key_limits', 'limited', '{\"max_budget_usd\":500}', '2026-12-01 00:00:01')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('f02', 'master-key', 'limits.update', 'key_limits', 'limited', '{\"max_budget_usd\":5}', '2026-12-01 00:00:02')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('g01', 'olga@example.com', 'limits.update', 'key_limits', 'own limits', '{\"max_budget_usd\":5}', '2026-12-01 00:00:01')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('g02', 'mia@example.com', 'limits.update', 'key_limits', 'own limits', '{\"max_budget_usd\":6}', '2026-12-01 00:00:02')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, before_json, after_json, created_at) VALUES ('h01', 'olga@example.com', 'key.update', 'api_key', 'cleared', '{\"token_quota\":5.0}', '{\"token_quota\":null}', '2026-12-01 00:00:01')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, before_json, after_json, created_at) VALUES ('i01', 'olga@example.com', 'key.update', 'api_key', 'nobodys', '{\"token_quota\":null}', '{\"token_quota\":3.0}', '2026-12-01 00:00:01')",
+    // Text that is no JSON, and a name that no database can hold.
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('j01', 'olga@example.com', 'key.update', 'api_key', 'renamed', 'not JSON', '2026-12-01 00:00:03')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json, created_at) VALUES ('j02', 'olga@example.com', 'key.update', 'api_key', 'renamed', '{\"name\":\"a\\u0000b\",\"token_quota\":7.0}', '2026-12-01 00:00:04')",
+    "INSERT INTO audit_log (id, actor_label, action, target_type, target_id, created_at) VALUES ('j03', 'olga@example.com', 'key.rotate', 'api_key', 'theirs', '2026-12-01 00:00:05')",
+];
+
+/// Runs the migrations before 064, puts [`KEYS_BEFORE_064`] in and runs the rest: what others set of each key.
+macro_rules! set_by_others_after_064 {
+    ($pool:expr, $migrations:literal) => {{
+        let pool = $pool;
+        until!($migrations, 64).run(&pool).await.expect("the migrations before 064");
+        for row in KEYS_BEFORE_064 {
+            sqlx::query(row).execute(&pool).await.unwrap_or_else(|e| panic!("{row}: {e}"));
+        }
+        sqlx::migrate!($migrations).run(&pool).await.expect("064 and those after it");
+        let held: Vec<(String, Option<String>)> = sqlx::query_as("SELECT id, set_by_others FROM api_keys WHERE set_by_others IS NOT NULL ORDER BY id").fetch_all(&pool).await.unwrap();
+        pool.close().await;
+        held.into_iter().map(|(id, set)| (id, crate::management::set_by_others::SetByOthers::read(set.as_deref()))).collect::<Vec<_>>()
+    }};
+}
+
+/// Who had set a key's limits, its quota or its rate last holds from the upgrade on, where the log says that it wasn't the key's own
+/// person. In doubt nobody is held.
+#[tokio::test]
+async fn what_others_had_set_of_a_key_holds_after_the_upgrade() {
+    let set = |id: &str, json: &str| (id.to_string(), crate::management::set_by_others::SetByOthers::read(Some(json)));
+    let want = vec![
+        set("limited", r#"{"limits":{"max_budget_usd":5,"budget_duration":"1mo","allowed_models":["mock/image-gen"]}}"#),
+        set("theirs", r#"{"token_quota":5,"rpm_limit":60}"#),
+    ];
+    assert!(want.iter().all(|(_, set)| set.stored().is_some()), "{want:?}");
+    let one = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1);
+    assert_eq!(set_by_others_after_064!(one.connect("sqlite::memory:").await.unwrap(), "./migrations/sqlite"), want, "sqlite");
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping the Postgres half: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let (server, name, own) = empty_database(&url).await;
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let held = set_by_others_after_064!(one.connect(&own).await.unwrap(), "./migrations/postgres");
+    drop_database(&server, &name).await;
+    assert_eq!(held, want, "postgres");
+}
+
+/// Addresses in entries of the audit log when 066 comes, and what is left of each.
+const HOOKS_BEFORE_066: [(&str, &str); 12] = [
+    (r#""https://hooks.slack.com/services/T0/B0/SECRET""#, r#""hooks.slack.com""#),
+    (r#""https://hooks.example.com?sig=SECRET""#, r#""hooks.example.com""#),
+    (r#""https://hooks.example.com#SECRET""#, r#""hooks.example.com""#),
+    (r#""http://ann:SECRET@hooks.example.com:8443/SECRET?a=b@c""#, r#""hooks.example.com""#),
+    (r#""http://ann:SE@CRET@hooks.example.com""#, r#""hooks.example.com""#),
+    (r#""http://[::1]:9000/SECRET""#, r#""[::1]""#),
+    (r#""https://hooks.example.com/a\"SECRET\\b""#, r#""hooks.example.com""#),
+    (r#""hooks.example.com/SECRET""#, r#""[redacted]""#),
+    (r#""https:///SECRET""#, r#""[redacted]""#),
+    (r#""hooks.example.com""#, r#""hooks.example.com""#),
+    (r#""hooks.example.com (another address there)""#, r#""hooks.example.com (another address there)""#),
+    ("null", "null"),
+];
+
+/// Runs the migrations before 066, puts [`HOOKS_BEFORE_066`] in, before and after a change, and runs the rest: what is left of them.
+macro_rules! hooks_after_066 {
+    ($pool:expr, $migrations:literal) => {{
+        let pool = $pool;
+        until!($migrations, 66).run(&pool).await.expect("the migrations before 066");
+        let entry = |id: String, action: &str, before: &str, after: &str| {
+            let of = |url: &str| format!(r#"{{"name":"a \"webhook_url\":\"https://x.example/kept\"","token_quota":5.0,"webhook_url":{url}}}"#);
+            sqlx::query("INSERT INTO audit_log (id, actor_label, action, target_type, target_id, before_json, after_json) VALUES ($1, 'ann', $2, 'api_key', 'k', $3, $4)")
+                .bind(id).bind(action.to_string()).bind(of(before)).bind(of(after))
+        };
+        for (n, (url, _)) in HOOKS_BEFORE_066.iter().enumerate() {
+            entry(format!("{n:02}"), "key.update", url, "null").execute(&pool).await.unwrap();
+            entry(format!("{n:02}-after"), "key.update", "null", url).execute(&pool).await.unwrap();
+        }
+        entry("other".into(), "settings.update", r#""https://hooks.example.com/of-something-else""#, "null").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO audit_log (id, actor_label, action, target_type, target_id, after_json) VALUES ('text', 'ann', 'key.update', 'api_key', 'k', 'not JSON')").execute(&pool).await.unwrap();
+        sqlx::migrate!($migrations).run(&pool).await.expect("066 and those after it");
+        let left: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as("SELECT id, before_json, after_json FROM audit_log ORDER BY id").fetch_all(&pool).await.unwrap();
+        pool.close().await;
+        left
+    }};
+}
+
+#[tokio::test]
+async fn a_webhooks_address_is_out_of_the_audit_log_after_the_upgrade() {
+    let check = |left: Vec<(String, Option<String>, Option<String>)>, on: &str| {
+        let read = |id: &str, after: bool| {
+            let (_, before_json, after_json) = left.iter().find(|(entry, ..)| entry == id).unwrap_or_else(|| panic!("{on}: no {id}"));
+            let entry = if after { after_json } else { before_json };
+            serde_json::from_str::<serde_json::Value>(entry.as_deref().unwrap()).unwrap_or_else(|e| panic!("{on}: {id}: {e}: {entry:?}"))
+        };
+        for (n, (url, want)) in HOOKS_BEFORE_066.iter().enumerate() {
+            for (id, after) in [(format!("{n:02}"), false), (format!("{n:02}-after"), true)] {
+                let entry = read(&id, after);
+                assert_eq!(entry["webhook_url"].to_string(), *want, "{on}: {url}");
+                assert_eq!((entry["name"].as_str(), entry["token_quota"].as_f64()), (Some(r#"a "webhook_url":"https://x.example/kept""#), Some(5.0)), "{on}: {url}: the rest stays");
+            }
+        }
+        assert_eq!(read("other", false)["webhook_url"], "https://hooks.example.com/of-something-else", "{on}");
+        assert!(left.iter().any(|(id, _, after)| id == "text" && after.as_deref() == Some("not JSON")), "{on}");
+    };
+    let one = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1);
+    check(hooks_after_066!(one.connect("sqlite::memory:").await.unwrap(), "./migrations/sqlite"), "sqlite");
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping the Postgres half: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let (server, name, own) = empty_database(&url).await;
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let left = hooks_after_066!(one.connect(&own).await.unwrap(), "./migrations/postgres");
+    drop_database(&server, &name).await;
+    check(left, "postgres");
 }

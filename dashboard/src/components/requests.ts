@@ -1,5 +1,6 @@
 // What the lists of requests say of one, kept free of React so it is unit-tested.
-import type { ListedKey, RequestRow } from '../reads';
+import type { ApiKeyInfo } from '@litegen/sdk';
+import type { RequestRow } from '../reads';
 
 /** The beginning of an id, enough to tell it from the others on a page. */
 export const shortId = (id: string) => `${id.slice(0, 8)}…`;
@@ -18,9 +19,9 @@ export const STATUSES = ['completed', 'failed', 'pending', 'cancelled'];
 export const MEDIA = ['image', 'video', 'model3d'].map(value => ({ value, label: mediaName(value) }));
 
 /** The keys to choose one from: by name, with the id beside it where two have the same, and the revoked ones last. */
-export function keyChoices(keys: readonly ListedKey[]): { value: string; label: string }[] {
-  const gone = (k: ListedKey) => Number(k.status === 'revoked');
-  const alike = (k: ListedKey) => keys.filter(other => other.name === k.name).length > 1;
+export function keyChoices(keys: readonly ApiKeyInfo[]): { value: string; label: string }[] {
+  const gone = (k: ApiKeyInfo) => Number(k.status === 'revoked');
+  const alike = (k: ApiKeyInfo) => keys.filter(other => other.name === k.name).length > 1;
   return [...keys].sort((a, b) => gone(a) - gone(b) || a.name.localeCompare(b.name))
     .map(k => ({ value: k.id, label: [k.name, alike(k) && `(${k.public_id ?? k.prefix})`, gone(k) && '(revoked)'].filter(Boolean).join(' ') }));
 }

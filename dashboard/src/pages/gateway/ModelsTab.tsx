@@ -1,12 +1,15 @@
 import { useState, type FormEvent } from 'react';
 import type { AdminModelView, ModelSchema } from '@litegen/sdk';
+import Card from '../../components/Card';
 import ErrorBanner from '../../components/ErrorBanner';
+import MediaBadge from '../../components/MediaBadge';
+import Table from '../../components/Table';
 import { useConfirm } from '../../components/confirm';
 import { same } from '../../components/over-newest';
 import { errorText } from '../../errors';
 import { useAction } from '../../hooks/useAction';
 import { useLoad } from '../../hooks/useLoad';
-import { formatPrice } from '../../money';
+import { charged, formatCost, formatPrice } from '../../money';
 import { client } from '../../sdk-client';
 
 const laidOut = (schema: object) => JSON.stringify(schema, null, 2);
@@ -24,7 +27,11 @@ const TEMPLATE = laidOut({
 
 /** The catalog's models switched off and on, and models added at runtime. */
 export default function ModelsTab() {
-  const models = useLoad('models', signal => client.admin.models.list(signal));
+  // The rows have the providers' prices, and what the gateway adds to them is one of its settings.
+  const models = useLoad('models', async signal => {
+    const [rows, settings] = await Promise.all([client.admin.models.list(signal), client.admin.settings.get(signal)]);
+    return { rows, markup: settings.effective_cost_markup_percent };
+  });
   const change = useAction();
   const save = useAction();
   const confirm = useConfirm();
@@ -33,7 +40,8 @@ export default function ModelsTab() {
   // The runtime model whose schema is being changed, as it was read; null to add one.
   const [editing, setEditing] = useState<AdminModelView | null>(null);
 
-  const all = models.data ?? [];
+  const all = models.data?.rows ?? [];
+  const markup = models.data?.markup ?? 0;
   const shown = all.filter(m => m.id.toLowerCase().includes(filter.trim().toLowerCase()));
 
   const edit = (m: AdminModelView | null) => {
@@ -82,67 +90,64 @@ export default function ModelsTab() {
     if (yes) void act(() => client.admin.models.delete(m.id), `${m.id} deleted`);
   };
 
+  const count = (which: (m: AdminModelView) => boolean) => all.filter(which).length.toLocaleString();
+
   return (
     <>
-      <form className="mg-card" onSubmit={submit}>
-        <div className="mg-card-head"><h3 id="model-form">{editing ? `Edit ${editing.id}` : 'Add a model'}</h3></div>
-        <p className="mg-hint">
-          A full model schema, the same shape as a <code>models/*.yaml</code> row and checked by the same rules. The vendor
-          model called is the part of the id after <code>&lt;provider&gt;/</code>.
-        </p>
-        <textarea className="input mg-code" aria-labelledby="model-form" spellCheck={false} readOnly={save.busy} value={draft} data-testid="gateway-model-json" onChange={e => setDraft(e.target.value)} />
-        <ErrorBanner error={save.error} testid="gateway-models-error" />
-        <div className="mg-actions">
-          <button type="submit" className="btn btn-primary" data-testid={editing ? 'gateway-model-save' : 'gateway-model-create'} disabled={save.busy}>{editing ? 'Save model' : 'Add model'}</button>
-          {editing && <button type="button" className="btn btn-secondary" onClick={() => edit(null)}>Cancel</button>}
-        </div>
-      </form>
+      <Card title={editing ? `Edit ${editing.id}` : 'Add a model'} titleId="model-form" about={<>
+        A full model schema, the same shape as a <code>models/*.yaml</code> row and checked by the same rules. What the provider calls the model is
+        the part of the id after <code>&lt;provider&gt;/</code>.
+      </>}>
+        <form onSubmit={submit}>
+          <textarea className="input code" aria-labelledby="model-form" spellCheck={false} readOnly={save.busy} value={draft} data-testid="gateway-model-json" onChange={e => setDraft(e.target.value)} />
+          <ErrorBanner error={save.error} testid="gateway-models-error" />
+          <div className="form-actions">
+            <button type="submit" className="btn btn-primary" data-testid={editing ? 'gateway-model-save' : 'gateway-model-create'} disabled={save.busy}>{editing ? 'Save model' : 'Add model'}</button>
+            {editing && <button type="button" className="btn" onClick={() => edit(null)}>Cancel</button>}
+          </div>
+        </form>
+      </Card>
 
-      <div className="mg-card">
-        <div className="mg-card-head">
-          <h3>
-            Models{' '}
-            {models.data && <span className="mg-muted" data-testid="gateway-model-counts">({all.length} total · {all.filter(m => m.source === 'runtime').length} runtime · {all.filter(m => m.disabled).length} disabled)</span>}
-          </h3>
-          <input className="input" type="search" placeholder="Filter" aria-label="Filter models" value={filter} data-testid="gateway-model-filter" onChange={e => setFilter(e.target.value)} />
-        </div>
+      <Card title={<>Models {models.data && <small data-testid="gateway-model-counts">{all.length.toLocaleString()} in all · {count(m => m.source === 'runtime')} added here · {count(m => m.disabled)} disabled</small>}</>}
+        beside={<input className="input find" type="search" placeholder="Find a model" aria-label="Find a model" value={filter} data-testid="gateway-model-filter" onChange={e => setFilter(e.target.value)} />}>
         <ErrorBanner error={models.error} testid="gateway-models-load-error" onRetry={models.reload} />
         <ErrorBanner error={change.error} testid="gateway-model-change-error" />
-        {models.loading && <div className="mg-muted">Loading…</div>}
+        {models.loading && <div className="muted">Loading…</div>}
         {models.data && (
-          <div className="table-container">
-            <table>
-              <thead><tr><th>Id</th><th>Source</th><th>Media</th><th>Base cost</th><th>Status</th><th>Actions</th></tr></thead>
-              <tbody>
-                {shown.map(m => (
-                  <tr key={m.id} data-testid={`gateway-model-${m.id}`}>
-                    <td className="mg-mono">{m.id}</td>
-                    <td><span className="badge">{m.source}</span></td>
-                    <td><span className={`badge ${m.schema.media_type}`}>{m.schema.media_type}</span></td>
-                    <td className="nowrap">{formatPrice(m.schema.pricing.base_cost_usd)}</td>
-                    <td><span className={`badge ${m.disabled ? 'unhealthy' : 'healthy'}`}>{m.disabled ? 'disabled' : 'enabled'}</span></td>
-                    <td>
-                      <div className="row-actions">
-                        <button type="button" className="btn btn-secondary btn-small" data-testid={`gateway-model-toggle-${m.id}`} disabled={change.busy}
-                          onClick={() => void act(() => client.admin.models.setDisabled(m.id, !m.disabled), `${m.id} ${m.disabled ? 'enabled' : 'disabled'}`)}>
-                          {m.disabled ? 'Enable' : 'Disable'}
-                        </button>
-                        {m.source === 'runtime' && (
-                          <>
-                            <button type="button" className="btn btn-secondary btn-small" data-testid={`gateway-model-edit-${m.id}`} onClick={() => { edit(m); window.scrollTo({ top: 0 }); }}>Edit</button>
-                            <button type="button" className="btn btn-danger btn-small" data-testid={`gateway-model-delete-${m.id}`} disabled={change.busy} onClick={() => void remove(m)}>Delete</button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-                {shown.length === 0 && <tr><td colSpan={6} className="empty-row">No model matches</td></tr>}
-              </tbody>
-            </table>
-          </div>
+          <Table stacks rows={shown} idOf={m => m.id} rowTestid={m => `gateway-model-${m.id}`} empty="No model matches."
+            columns={[
+              { head: 'Model', cell: m => <code>{m.id}</code> },
+              { head: 'Source', wideOnly: true, cell: m => <span className="badge">{m.source}</span> },
+              { head: 'Type', cell: m => <MediaBadge type={m.schema.media_type} /> },
+              {
+                head: 'Price',
+                className: 'nowrap',
+                cell: ({ schema: { pricing: { base_cost_usd: usd } } }) => (
+                  <>{formatPrice(charged(usd, markup))}{markup > 0 && usd > 0 && <div className="muted small">its provider’s: {formatCost(usd)}</div>}</>
+                ),
+              },
+              { head: 'Status', cell: m => <span className={`badge ${m.disabled ? 'unhealthy' : 'healthy'}`}>{m.disabled ? 'disabled' : 'enabled'}</span> },
+              {
+                head: 'Actions',
+                acts: true,
+                cell: m => (
+                  <div className="row-actions">
+                    <button type="button" className="btn btn-small" data-testid={`gateway-model-toggle-${m.id}`} disabled={change.busy}
+                      onClick={() => void act(() => client.admin.models.setDisabled(m.id, !m.disabled), `${m.id} ${m.disabled ? 'enabled' : 'disabled'}`)}>
+                      {m.disabled ? 'Enable' : 'Disable'}
+                    </button>
+                    {m.source === 'runtime' && (
+                      <>
+                        <button type="button" className="btn btn-small" data-testid={`gateway-model-edit-${m.id}`} onClick={() => { edit(m); window.scrollTo({ top: 0 }); }}>Edit</button>
+                        <button type="button" className="btn btn-danger btn-small" data-testid={`gateway-model-delete-${m.id}`} disabled={change.busy} onClick={() => void remove(m)}>Delete</button>
+                      </>
+                    )}
+                  </div>
+                ),
+              },
+            ]} />
         )}
-      </div>
+      </Card>
     </>
   );
 }

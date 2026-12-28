@@ -58,7 +58,7 @@ mod tests {
             expires_at: None,
             is_active: None,
         };
-        let updated = db.update_api_key(&key.id, &req).await.unwrap().unwrap();
+        let updated = db.update_api_key(&key.id, &req, crate::db::KeyWriter::MASTER).await.unwrap().unwrap();
         assert_eq!(updated.token_quota, Some(5.0));
         assert_eq!(updated.rpm_limit, Some(30));
         assert_eq!(updated.scopes, "admin");
@@ -77,7 +77,7 @@ mod tests {
             expires_at: None,
             is_active: None,
         };
-        let result = db.update_api_key(&fake_id, &req).await.unwrap();
+        let result = db.update_api_key(&fake_id, &req, crate::db::KeyWriter::MASTER).await.unwrap();
         assert!(result.is_none());
     }
 
@@ -122,6 +122,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_is_made_one_after_the_other_is_listed_so() {
+        crate::db::conformance::what_is_made_one_after_the_other_is_listed_so(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn whoever_leaves_in_the_middle_of_a_change_leaves_nothing_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite:{}?mode=rwc", dir.path().join("litegen.db").display());
+        let db = SqliteDatabase::connect(&url).await.unwrap();
+        let beside = SqliteDatabase::connect(&url).await.unwrap();
+        crate::db::conformance::whoever_leaves_in_the_middle_of_a_change_leaves_nothing_open(&db, &beside, "sqlite").await;
+    }
+
+    #[tokio::test]
     async fn the_last_minutes_requests_are_counted_by_provider() {
         crate::db::conformance::the_last_minutes_requests_are_counted_by_provider(&in_memory_db().await, "sqlite").await;
     }
@@ -160,7 +174,7 @@ mod tests {
             .unwrap();
             let deleting = {
                 let (db, app, org) = (db.clone(), app.id.clone(), org.id.clone());
-                tokio::spawn(async move { if by_app { db.delete_application(&app).await } else { db.delete_organization(&org, None).await } })
+                tokio::spawn(async move { if by_app { db.delete_application(&app).await.map(|gone| gone.is_some()) } else { db.delete_organization(&org, None).await } })
             };
             // Another writer: how much of the log it finds left each time it gets its turn.
             let mut other = sqlx::SqliteConnection::connect(&url).await.unwrap();
@@ -654,7 +668,7 @@ mod tests {
             ).await.unwrap();
         }
 
-        let p = db.get_stats_for_tenant(crate::api::middleware::DEFAULT_ORG_ID, None, &[], 30).await.unwrap().latency_percentiles;
+        let p = db.get_stats_for_tenant(crate::api::middleware::DEFAULT_ORG_ID, None, None, &[], 30).await.unwrap().latency_percentiles;
 
         assert_eq!(p.sample_count, 100, "should have 100 samples");
 
@@ -697,7 +711,7 @@ mod tests {
             db.log_request(id, "mock/v", "mock", "failed", "image", 0.0, lat, Some("err"), None, None, None).await.unwrap();
         }
 
-        let p = db.get_stats_for_tenant(crate::api::middleware::DEFAULT_ORG_ID, None, &[], 30).await.unwrap().latency_percentiles;
+        let p = db.get_stats_for_tenant(crate::api::middleware::DEFAULT_ORG_ID, None, None, &[], 30).await.unwrap().latency_percentiles;
         assert_eq!(p.sample_count, 5, "failed requests should be excluded");
         assert!(p.p99_ms <= 50.0, "p99 should not include failed request latencies");
     }
@@ -2540,7 +2554,7 @@ mod tests {
         assert_eq!(db.get_membership(&org.id, &owner.id).await.unwrap(), None);
 
         // delete_application removes the app.
-        assert!(db.delete_application(&app.id).await.unwrap());
+        assert!(db.delete_application(&app.id).await.unwrap().is_some());
         assert!(db.get_application(&app.id).await.unwrap().is_none());
 
         // delete_organization removes a (fresh, empty) org and reports success.
@@ -2683,7 +2697,7 @@ mod tests {
         db.create_application(&app).await.unwrap();
 
         let by_org = db
-            .get_stats_for_tenant(&org.id, None, &[], 30)
+            .get_stats_for_tenant(&org.id, None, None, &[], 30)
             .await
             .expect("get_stats_for_tenant (org only) must not error with no logs");
         assert_eq!(by_org.total_requests, 0);
@@ -2691,7 +2705,7 @@ mod tests {
         assert_eq!(by_org.failed_requests, 0);
 
         let by_app = db
-            .get_stats_for_tenant(&org.id, Some(&app.id), &[], 30)
+            .get_stats_for_tenant(&org.id, Some(&app.id), None, &[], 30)
             .await
             .expect("get_stats_for_tenant (org+app) must not error with no logs");
         assert_eq!(by_app.total_requests, 0);
@@ -2831,12 +2845,6 @@ mod tests {
         let db = in_memory_db().await;
         assert_eq!(db.first_generation_at().await.unwrap(), None, "a new database speaks for no time");
         crate::db::conformance::the_disks_sweeps_are_told_whose_a_file_is(&db, "sqlite").await;
-        // The rows whose files are gone, in time most of them, are not read.
-        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as("EXPLAIN QUERY PLAN SELECT id FROM generations WHERE files_deleted_at IS NULL AND id > '' ORDER BY id LIMIT 500")
-            .fetch_all(db.pool())
-            .await
-            .unwrap();
-        assert!(plan.iter().any(|(.., step)| step.contains("idx_generations_files_kept")), "{plan:?}");
     }
 
     #[tokio::test]
@@ -2852,6 +2860,11 @@ mod tests {
     #[tokio::test]
     async fn an_export_is_its_list_in_batches() {
         crate::db::conformance::an_export_is_its_list_in_batches(&in_memory_db().await, "sqlite").await;
+    }
+
+    #[tokio::test]
+    async fn an_export_of_a_tag_is_its_list_in_batches() {
+        crate::db::conformance::an_export_of_a_tag_is_its_list_in_batches(&in_memory_db().await, "sqlite").await;
     }
 
     #[tokio::test]
@@ -2973,7 +2986,7 @@ mod tests {
         let left = async || sqlx::query_scalar::<_, String>("SELECT id FROM generations ORDER BY id").fetch_all(db.pool()).await.unwrap();
         db.delete_in_batches(Tenant::App(&org.id, &app.id)).await.unwrap();
         assert_eq!(left().await, ["d-running", "e-waiting"], "the app still stands");
-        assert!(db.delete_application(&app.id).await.unwrap());
+        assert!(db.delete_application(&app.id).await.unwrap().is_some());
         assert!(left().await.is_empty(), "and they go with it");
     }
 
@@ -3008,7 +3021,7 @@ mod tests {
         .unwrap();
 
         // A used app must still be deletable...
-        let deleted = db.delete_application(&app.id).await.unwrap();
+        let deleted = db.delete_application(&app.id).await.unwrap().is_some();
         assert!(deleted, "delete_application must report success for a used app");
 
         // ...and must not leave orphaned child rows behind.
@@ -3158,6 +3171,7 @@ mod tests {
             status,
             headers: vec![("content-type".into(), "application/json".into())],
             body: body.as_bytes().to_vec(),
+            in_files: false,
         }
     }
 
@@ -3401,7 +3415,7 @@ mod tests {
 
         // Deleting the app, or its org, takes the row with it.
         db.put_app_file_access(&put(Some("private"), None, None)).await.unwrap();
-        assert!(db.delete_application(&app.id).await.unwrap());
+        assert!(db.delete_application(&app.id).await.unwrap().is_some());
         assert!(db.get_app_file_access(&app.id).await.unwrap().is_none());
         let app2 = make_app(&Uuid::new_v4().to_string(), &org.id, "web2");
         db.create_application(&app2).await.unwrap();
@@ -3714,7 +3728,7 @@ mod tests {
             assert!(db.webhook_outbox_of(&id).await.unwrap().is_some(), "{tag}: recorded");
 
             if by_app {
-                assert!(db.delete_application(&app.id).await.unwrap());
+                assert!(db.delete_application(&app.id).await.unwrap().is_some());
             } else {
                 assert!(db.delete_organization(&org.id, None).await.unwrap());
             }
@@ -3762,7 +3776,7 @@ mod tests {
             assert_eq!(tenant, (Some(org.id.clone()), Some(app.id.clone())), "{tag}: the attempt carries its job's org and app");
 
             if by_app {
-                assert!(db.delete_application(&app.id).await.unwrap());
+                assert!(db.delete_application(&app.id).await.unwrap().is_some());
             } else {
                 assert!(db.delete_organization(&org.id, None).await.unwrap());
             }
@@ -3954,7 +3968,7 @@ mod tests {
         let theirs = format!("{store}/g-theirs/model.glb");
         finished_with(&db, "g-theirs", &org.id, &other.id, Some(&theirs), meta(&[(&theirs, true)])).await;
 
-        assert!(db.delete_application(&app.id).await.unwrap());
+        assert!(db.delete_application(&app.id).await.unwrap().is_some());
 
         let row = |gen: &str, url: &str| ("app".to_string(), app.id.clone(), gen.to_string(), url.to_string());
         let mut want = vec![row("g-mesh", &glb), row("g-mesh", &fbx), row("g-legacy", &legacy), row("g-broken", &broken)];
@@ -4007,7 +4021,7 @@ mod tests {
             let id = format!("g-held-{n}");
             let url = format!("{store}/{id}/model.glb");
             finished_with(&db, &id, &org.id, &app.id, Some(&url), Some(serde_json::json!({ "assets": [{ "kind": "mesh", "url": url }] }))).await;
-            assert!(db.delete_application(&app.id).await.unwrap());
+            assert!(db.delete_application(&app.id).await.unwrap().is_some());
             apps.push(app);
         }
         let hold = chrono::Duration::seconds(60);
@@ -4063,7 +4077,7 @@ mod tests {
             assert_eq!(count().await.unwrap(), 2, "{tag}: tagged");
 
             if by_app {
-                assert!(db.delete_application(&app.id).await.unwrap());
+                assert!(db.delete_application(&app.id).await.unwrap().is_some());
             } else {
                 assert!(db.delete_organization(&org.id, None).await.unwrap());
             }

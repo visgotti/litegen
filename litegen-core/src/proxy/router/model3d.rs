@@ -68,18 +68,17 @@ impl ProxyRouter {
         &self,
         schema: &ModelSchema,
         extras: &Model3dExtras,
-        app_creds: Option<ProviderCredentials>,
+        creds: &OrgCredentials,
     ) -> Result<crate::providers::Preflight, ProxyError> {
-        let gateways_key = app_creds.is_none();
-        if let Some(left) = self.let_be(&schema.provider, &schema.id, gateways_key).await {
+        if let Some(left) = self.let_be(&schema.provider, &schema.id, !creds.has(&schema.provider)).await {
             let mut attempts = Attempts::default();
             attempts.passed_over(&schema.provider, Skip::Open(left));
             return Err(attempts.into_error(&schema.id));
         }
         let key = extras.source.as_ref().map(|s| s.vendor_key.clone()).unwrap_or_default();
         let bound = key.fingerprint().is_some().then(|| key.clone());
-        let mut ring = self.ring_of(&schema.provider, &schema.id, app_creds.as_ref(), bound).await;
-        let found = self.registry.model3d_provider_for_request(&schema.provider, app_creds).await;
+        let mut ring = self.ring_of(&schema.provider, &schema.id, creds, bound).await;
+        let found = self.registry.model3d_provider_for_request(&schema.provider, creds.get(&schema.provider)).await;
         let provider = self.served(&schema.provider, found).await?;
         let limit = self.settings().vendor_timeout;
         loop {
@@ -101,8 +100,9 @@ impl ProxyRouter {
             };
             warn!(provider = %schema.provider, model = %schema.id, key = ring.name_of(&key), trouble = trouble.as_str(), error = %why, "a vendor turned the check of a 3D request down");
             if !self.turned_down(&mut ring, &key, trouble, e).await {
-                let told = ring.told().map(|(_, error)| error);
-                return Err(failure(&schema.id, &schema.provider, told, None, false).on(gateways_key));
+                let on = ring.on(&key);
+                let (error, on) = ring.told().map_or((None, on), |told| (Some(told.error), told.on));
+                return Err(failure(&schema.id, &schema.provider, error, None, false).on(on));
             }
         }
     }
@@ -118,21 +118,22 @@ impl ProxyRouter {
         materialized: &MaterializedRequest,
         app_creds: Option<ProviderCredentials>,
     ) -> Result<Model3dGenerationResponse, ProxyError> {
-        self.generate_model3d_keeping(schema, base, extras, materialized, app_creds, true).await
+        self.generate_model3d_keeping(schema, base, extras, materialized, &OrgCredentials::of(&schema.provider, app_creds), true).await
     }
 
     /// Submit a 3D generation, to keep its outputs or, with `keep` false, to
     /// hand out the vendor's own files (`keep_outputs`). Always async: the
     /// response is `pending`, and the poller (or `get_model3d_status`) drives
     /// it to a terminal state.
-    // `app_creds` is in `skip` because it is NOT loggable: its derived `Debug`
-    // prints a tenant's decrypted BYO `api_key`/`key_secret` verbatim, and an
-    // instrumented argument is recorded as a span attribute on every span AND
-    // inherited by every event inside it — so with the JSON/pretty fmt layer or
-    // an OTLP exporter the plaintext secret lands in the log sink. Same reason
-    // for `generate_image`/`generate_video`. Never remove one from this list.
+    // `creds` is in `skip` because it is NOT loggable: it holds a tenant's
+    // decrypted BYO `api_key`/`key_secret`, and an instrumented argument is
+    // recorded as a span attribute on every span AND inherited by every event
+    // inside it — so with the JSON/pretty fmt layer or an OTLP exporter the
+    // plaintext secret would land in the log sink, were its `Debug` ever
+    // derived. Same reason for `generate_image`/`generate_video`. Never remove
+    // one from this list.
     #[tracing::instrument(
-        skip(self, schema, base, extras, materialized, app_creds),
+        skip(self, schema, base, extras, materialized, creds),
         fields(model = %schema.id, provider = %schema.provider)
     )]
     pub async fn generate_model3d_keeping(
@@ -141,12 +142,11 @@ impl ProxyRouter {
         base: &BaseGenerationRequest,
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
-        app_creds: Option<ProviderCredentials>,
+        creds: &OrgCredentials,
         keep: bool,
     ) -> Result<Model3dGenerationResponse, ProxyError> {
         let plan = self.direct(schema, unit_price(schema, base, extras));
-        let creds = OrgCredentials::of(&schema.provider, app_creds);
-        let served = self.dispatch(&Model3dCall { schema, base, extras, materialized }, schema, &plan, &creds).await?;
+        let served = self.dispatch(&Model3dCall { schema, base, extras, materialized }, schema, &plan, creds).await?;
         // One submitted job makes one mesh, and is billed for one.
         let usage_info = Some(self.usage(plan.price_usd));
 
@@ -198,6 +198,8 @@ impl ProxyRouter {
             error: None,
             usage: usage_info,
             created,
+            files_kept_until: None,
+            files_deleted_at: None,
             metadata: None,
         })
     }
@@ -305,6 +307,8 @@ impl ProxyRouter {
             // The triple quoted at submit, not `None` — see `get_video_status`.
             usage,
             created,
+            files_kept_until: None,
+            files_deleted_at: None,
             metadata: None,
         };
         let stored = if kept_here { resp.assets.iter().map(|a| a.url.clone()).collect() } else { Vec::new() };
@@ -350,10 +354,10 @@ impl ProxyRouter {
 
     /// What a 3D request costs ([`Self::quote`]), by the `extras` its
     /// generation would be charged by.
-    #[tracing::instrument(skip(self, schema, base, extras, app_creds), fields(model = %schema.id))]
-    pub async fn quote_model3d(&self, schema: &ModelSchema, base: &BaseGenerationRequest, extras: &Model3dExtras, app_creds: Option<ProviderCredentials>) -> Result<CostEstimate, ProxyError> {
+    #[tracing::instrument(skip(self, schema, base, extras, creds), fields(model = %schema.id))]
+    pub async fn quote_model3d(&self, schema: &ModelSchema, base: &BaseGenerationRequest, extras: &Model3dExtras, creds: &OrgCredentials) -> Result<CostEstimate, ProxyError> {
         let plan = self.direct(schema, unit_price(schema, base, extras));
-        self.quote::<Model3dCall<'_>>(schema, &(), &plan, &OrgCredentials::of(&schema.provider, app_creds)).await
+        self.quote::<Model3dCall<'_>>(schema, &(), &plan, creds).await
     }
 }
 

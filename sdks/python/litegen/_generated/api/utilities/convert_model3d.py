@@ -108,6 +108,10 @@ def _parse_response(
         response_401 = ErrorResponse.from_dict(response.json())
 
         return response_401
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
     if response.status_code == 408:
         response_408 = ErrorResponse.from_dict(response.json())
 
@@ -120,6 +124,10 @@ def _parse_response(
         response_422 = ErrorResponse.from_dict(response.json())
 
         return response_422
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
@@ -185,7 +193,7 @@ def sync_detailed(
     is read with `from=usda` or `from=usdc`, whichever encoding it is in.
 
     Live: `curl --data-binary @fox.glb
-    \"https://app.litegen.ai/api/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
+    \"http://localhost:4000/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
     sk_live_...\" -o fox.obj`
 
     Args:
@@ -319,7 +327,7 @@ def sync(
     is read with `from=usda` or `from=usdc`, whichever encoding it is in.
 
     Live: `curl --data-binary @fox.glb
-    \"https://app.litegen.ai/api/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
+    \"http://localhost:4000/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
     sk_live_...\" -o fox.obj`
 
     Args:
@@ -448,7 +456,7 @@ async def asyncio_detailed(
     is read with `from=usda` or `from=usdc`, whichever encoding it is in.
 
     Live: `curl --data-binary @fox.glb
-    \"https://app.litegen.ai/api/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
+    \"http://localhost:4000/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
     sk_live_...\" -o fox.obj`
 
     Args:
@@ -580,7 +588,7 @@ async def asyncio(
     is read with `from=usda` or `from=usdc`, whichever encoding it is in.
 
     Live: `curl --data-binary @fox.glb
-    \"https://app.litegen.ai/api/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
+    \"http://localhost:4000/v1/utils/models3d/convert?from=glb&to=obj\" -H \"Authorization: Bearer
     sk_live_...\" -o fox.obj`
 
     Args:

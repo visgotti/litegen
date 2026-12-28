@@ -5,7 +5,7 @@ import { availabilityOf, choices, type Availability } from '../components/model-
 import ModelLine from './ModelLine';
 
 /** The parts of the list, in the order `choices` gives them. */
-const PARTS: Array<[Availability, string]> = [['live', 'Ready to use'], ['mock', 'Test models: free, no vendor is called'], ['setup', 'Not usable here yet']];
+const PARTS: Array<[Availability, string]> = [['live', 'Ready to use'], ['mock', 'Test models: free, no provider is called'], ['setup', 'Not usable here yet']];
 
 /**
  * The one model to run: a field that says which, and finds another by what is
@@ -79,7 +79,7 @@ export default function ModelField({ id, models, value, disabled, onChange }: {
               const from = shown.findIndex(m => availabilityOf(m) === state);
               return from >= 0 && (
                 <div key={state} role="group" aria-label={head}>
-                  <div className="pg-model-head" aria-hidden="true">{head}</div>
+                  <div className="part-title" aria-hidden="true">{head}</div>
                   {shown.filter(m => availabilityOf(m) === state).map((m, i) => (
                     <div key={m.id} id={`${listId}-${from + i}`} role="option" aria-selected={m.id === value} className={from + i === at ? 'pg-model-option active' : 'pg-model-option'}
                       data-testid={`playground-model-option-${m.id}`} onClick={() => pick(m)}>
@@ -90,7 +90,7 @@ export default function ModelField({ id, models, value, disabled, onChange }: {
               );
             })}
           </div>
-          {shown.length === 0 && <p className="mg-muted">No model matches “{typed.trim()}”.</p>}
+          {shown.length === 0 && <p className="muted">No model matches “{typed.trim()}”.</p>}
           {folded && (
             <button type="button" className="link-button" data-testid="playground-model-more" onClick={() => { setAll(true); field.current?.focus(); }}>
               Show the {others.length.toLocaleString()} that can’t be used here yet

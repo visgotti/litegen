@@ -1,4 +1,5 @@
 use super::*;
+use crate::management::set_by_others::{Loosens, Setter};
 use crate::management::types::LimitsInput;
 
 /// An API key to make, with all that is set of it from the start.
@@ -52,6 +53,44 @@ pub struct ApiKeyFilter<'a> {
     /// shown of their secret, in any case.
     pub q: Option<&'a str>,
     pub status: Option<KeyStatus>,
+}
+
+/// Who writes a key.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyWriter<'a> {
+    /// The id of the account, or of the key that belongs to its org, or
+    /// `master-key`: whose a block of it is, say.
+    pub by: &'a str,
+    /// Whether they may write any key of its org, and not their own alone.
+    pub any: bool,
+}
+
+impl KeyWriter<'static> {
+    pub const MASTER: Self = Self { by: "master-key", any: true };
+}
+
+impl KeyWriter<'_> {
+    /// How they stand to a key of `owner`'s.
+    pub(crate) fn stands_to(self, owner: Option<&str>) -> Setter {
+        match (owner == Some(self.by), self.any) {
+            (false, _) => Setter::Another,
+            (true, true) => Setter::Freely,
+            (true, false) => Setter::Held,
+        }
+    }
+}
+
+/// Why a key, or its limits, stayed as they were.
+#[derive(Debug, thiserror::Error)]
+pub enum KeyRefusal {
+    /// It is the writer's own, and they would have loosened what somebody else set.
+    #[error(transparent)]
+    Loosens(#[from] Loosens),
+    /// It can't be switched on: it was revoked, or somebody else blocked it.
+    #[error("the key stays off: {0:?}")]
+    StaysOff(KeySwitch),
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
 }
 
 /// What switching a key on or off did.

@@ -47,7 +47,8 @@ fn family(status: StatusCode, code: &str) -> &'static str {
 /// @see <https://github.com/openai/openai-node/blob/master/src/client.ts> (`shouldRetry`, 2026-12-27)
 pub const SHOULD_RETRY: HeaderName = HeaderName::from_static("x-should-retry");
 
-/// Whether an answer of this status turned its request away for now, before anything was done with it.
+/// Whether an answer of this status turned its request away for now, before anything was done with it. (One that failed when
+/// it was under way says so: [`HalfWay`].)
 fn turned_away_for_now(status: StatusCode) -> bool {
     matches!(status.as_u16(), 429 | 503)
 }
@@ -65,7 +66,8 @@ pub(crate) async fn say_whether_to_send_again(req: Request, next: Next) -> Respo
     let status = answer.status();
     if (status.is_client_error() || status.is_server_error()) && !answer.headers().contains_key(SHOULD_RETRY) {
         let failed = status.is_server_error() && status != StatusCode::NOT_IMPLEMENTED;
-        advise(&mut answer, turned_away_for_now(status) || status == StatusCode::REQUEST_TIMEOUT || (may_repeat && failed));
+        let untouched = turned_away_for_now(status) && answer.extensions().get::<HalfWay>().is_none();
+        advise(&mut answer, untouched || status == StatusCode::REQUEST_TIMEOUT || (may_repeat && failed));
     }
     answer
 }
@@ -129,6 +131,12 @@ pub fn missing_permission(permission: &str) -> Response {
     error(StatusCode::FORBIDDEN, "forbidden_permission", &format!("Permission '{permission}' required"))
 }
 
+/// The same for what somebody else made or has, to a caller who may do it with their own: `permission` is the one for
+/// everybody's, since they have the other.
+pub fn somebody_elses(permission: &str) -> Response {
+    error(StatusCode::FORBIDDEN, "forbidden_permission", &format!("Permission '{permission}' required: this one is somebody else's"))
+}
+
 /// The 403 for a key, or an app somebody signed in to, that wasn't given `scope`.
 pub fn missing_scope(scope: &str) -> Response {
     error(StatusCode::FORBIDDEN, "forbidden_scope", &format!("{scope} scope required"))
@@ -139,27 +147,116 @@ pub fn forbidden(message: &str) -> Response {
     error(StatusCode::FORBIDDEN, "forbidden", message)
 }
 
-/// The 500 for a failure of litegen's own. `cause` goes to the server's log, with the line that answered: a database
-/// error's text names tables and constraints, and can repeat what the caller sent.
-#[track_caller]
-pub fn internal(cause: impl Display) -> Response {
-    tracing::error!(error = %cause, at = %std::panic::Location::caller(), "a request failed inside litegen");
-    error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "internal server error")
+/// Why a request failed inside litegen.
+pub struct Cause {
+    /// For the server's log: a database error's text names tables and constraints, and can repeat what the caller sent.
+    said: String,
+    /// The database is away, which passes.
+    away: bool,
 }
 
-/// The answer to a request nothing was done for yet, since the database couldn't be asked whose it is. Where the database is
-/// away, that passes: a 503 that says when to ask again. Any other error of its is a fault ([`internal`]).
+impl Cause {
+    /// It, with `what` was being done.
+    pub fn of(self, what: impl Display) -> Self {
+        Self { said: format!("{what}: {}", self.said), ..self }
+    }
+}
+
+/// For the server's log alone.
+impl Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
+impl From<&sqlx::Error> for Cause {
+    fn from(e: &sqlx::Error) -> Self {
+        Self { said: e.to_string(), away: crate::db::is_away(e) }
+    }
+}
+
+impl From<sqlx::Error> for Cause {
+    fn from(e: sqlx::Error) -> Self {
+        (&e).into()
+    }
+}
+
+/// What is no database's error is a fault that stays one.
+macro_rules! faults {
+    ($($of:ty),+) => {
+        $(impl From<$of> for Cause {
+            fn from(e: $of) -> Self {
+                Self { said: e.to_string(), away: false }
+            }
+        })+
+    };
+}
+faults!(String, &String, &str, serde_json::Error, &serde_json::Error, tokio::task::JoinError, &tokio::task::JoinError, axum::Error, crate::auth::password::PasswordError);
+
+impl From<crate::db::KeyRefusal> for Cause {
+    fn from(why: crate::db::KeyRefusal) -> Self {
+        match why {
+            crate::db::KeyRefusal::Db(e) => e.into(),
+            why => why.to_string().into(),
+        }
+    }
+}
+
+/// The answer to a request that failed inside litegen for `cause`: a 500, or while the database is away a 503 that says when to
+/// ask again.
+#[track_caller]
+pub fn internal(cause: impl Into<Cause>) -> Response {
+    let cause = cause.into();
+    let message = if cause.away { AWAY } else { "internal server error" };
+    failed(message, cause)
+}
+
+/// [`internal`], with `message` for whoever sent the request, where they have to know how far it got.
+#[track_caller]
+pub fn failed(message: &str, cause: impl Into<Cause>) -> Response {
+    let Cause { said, away } = cause.into();
+    if !away {
+        tracing::error!(error = %said, at = %std::panic::Location::caller(), "a request failed inside litegen");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", message);
+    }
+    say_it_is_away(&said);
+    let (status, code) = (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    let mut body = error_body(status, code, message);
+    if let Some(error) = body["error"].as_object_mut() {
+        error.remove("retryable");
+    }
+    let mut answer = (status, [(header::RETRY_AFTER, ASK_AGAIN_SECS)], Json(body)).into_response();
+    answer.extensions_mut().insert(HalfWay);
+    answer
+}
+
+/// The answer to a request nothing was done for yet, since the database couldn't be asked whose it is, or on whose key it
+/// runs. Where the database is away it may be sent again as it is, whatever it asks for. Any other error is a fault
+/// ([`internal`]).
 #[track_caller]
 pub fn not_looked_up(e: &sqlx::Error) -> Response {
     if !crate::db::is_away(e) {
         return internal(e);
     }
-    // Each of them has a line of its own already (`api::requests`).
+    say_it_is_away(&e.to_string());
+    retry_later(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", AWAY, ASK_AGAIN_SECS)
+}
+
+const AWAY: &str = "litegen can't use its database just now";
+
+/// How long whoever needs the database is told to wait while it is away.
+pub(crate) const ASK_AGAIN_SECS: u64 = 5;
+
+/// On the answer to a request that failed when it was under way: nobody can say what was done of it by then.
+#[derive(Debug, Clone, Copy)]
+struct HalfWay;
+
+fn say_it_is_away(said: &str) {
+    // Each of those turned away has a line of its own already (`api::requests`).
     static SAID: crate::shared::Throttle = crate::shared::Throttle::new();
     if SAID.due(std::time::Instant::now()) {
-        tracing::warn!(error = %e, "the database doesn't answer: whoever asks is turned away for now, with a 503");
+        tracing::warn!(error = %said, "the database doesn't answer: whoever asks is turned away for now, with a 503");
     }
-    retry_later(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", "litegen can't reach its database just now", 5)
 }
 
 /// An error that may pass (429 or 503), with how many seconds to wait in `Retry-After`.
@@ -203,9 +300,14 @@ mod tests {
         for status in [200, 400, 404, 408, 409, 429, 500, 501, 502, 503] {
             app = app.route(&format!("/{status}"), answers(status));
         }
+        // The database went away: before anybody was let in, and in the middle of something.
+        app = app.route("/untouched", axum::routing::any(|| async { not_looked_up(&sqlx::Error::PoolTimedOut) }));
+        app = app.route("/half-way", axum::routing::any(|| async { internal(sqlx::Error::PoolTimedOut) }));
         let app = app.layer(axum::middleware::from_fn(say_whether_to_send_again));
-        for (method, again) in [("GET", ["408", "429", "500", "502", "503"].as_slice()), ("DELETE", &["408", "429", "500", "502", "503"]), ("POST", &["408", "429", "503"])] {
-            for status in ["200", "400", "404", "408", "409", "429", "500", "501", "502", "503", "said"] {
+        let of_any = ["408", "429", "503", "untouched"].as_slice();
+        let of_one_that_may_be_repeated = ["408", "429", "500", "502", "503", "untouched", "half-way"].as_slice();
+        for (method, again) in [("GET", of_one_that_may_be_repeated), ("DELETE", of_one_that_may_be_repeated), ("POST", of_any)] {
+            for status in ["200", "400", "404", "408", "409", "429", "500", "501", "502", "503", "said", "untouched", "half-way"] {
                 let req = Request::builder().method(method).uri(format!("/{status}")).body(Body::empty()).unwrap();
                 let answer = app.clone().oneshot(req).await.unwrap();
                 let said = answer.headers().get(SHOULD_RETRY).map(|v| v.to_str().unwrap() == "true");
@@ -214,6 +316,29 @@ mod tests {
         }
         for (status, says) in [(StatusCode::TOO_MANY_REQUESTS, Some(true)), (StatusCode::SERVICE_UNAVAILABLE, Some(true)), (StatusCode::CONFLICT, None)] {
             assert_eq!(error_body(status, "code", "m")["error"]["retryable"].as_bool(), says, "{status}");
+        }
+    }
+
+    /// A database that is away is no fault of the request's, nor for long. One that answers with an error is a fault.
+    #[tokio::test]
+    async fn a_failure_passes_while_the_database_is_away() {
+        let away = || sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let lent = away();
+        for (answer, message, retryable) in [
+            (internal(away()), "litegen can't use its database just now", None),
+            (internal(&lent), "litegen can't use its database just now", None),
+            (internal(Cause::from(away()).of("the thing could not be read")), "litegen can't use its database just now", None),
+            (failed("it is done by half", away()), "it is done by half", None),
+            (not_looked_up(&away()), "litegen can't use its database just now", Some(true)),
+        ] {
+            assert_eq!((answer.status(), &answer.headers()[header::RETRY_AFTER]), (StatusCode::SERVICE_UNAVAILABLE, &HeaderValue::from(5)));
+            let body = axum::body::to_bytes(answer.into_body(), 4096).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!((&body["error"]["code"], &body["error"]["message"]), (&"service_unavailable".into(), &message.into()));
+            assert_eq!(body["error"]["retryable"].as_bool(), retryable, "{body}");
+        }
+        for answer in [internal(sqlx::Error::RowNotFound), failed("internal server error", "a panic"), not_looked_up(&sqlx::Error::RowNotFound)] {
+            assert_eq!((answer.status(), answer.headers().get(header::RETRY_AFTER)), (StatusCode::INTERNAL_SERVER_ERROR, None));
         }
     }
 

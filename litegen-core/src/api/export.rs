@@ -14,9 +14,32 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt as _;
 
-use super::errors::internal;
+use super::errors::{internal, Cause};
 use super::pagination::{holding, offset, MOST_ROWS};
 use crate::db::{ExportBatch, ExportFrom};
+
+/// `cell` as a spreadsheet shows it and doesn't compute it. To one a cell that begins with `=`, `+`, `-` or `@` is a formula,
+/// which can read the others and send them somewhere, and what stands in these was chosen by somebody else: what they call a
+/// key, whom a request was for, what a vendor said. An apostrophe before it makes it text. Where semicolons part the cells, as
+/// in much of Europe, one begins behind each of them, and to a program that doesn't heed the quotes behind a tab and a line
+/// break too. A number stays a number.
+///
+/// @see <https://owasp.org/www-community/attacks/CSV_Injection>
+fn as_text(cell: String) -> String {
+    let formula = |c: char| matches!(c, '=' | '+' | '-' | '@');
+    if !cell.contains(formula) || cell.parse::<f64>().is_ok() {
+        return cell;
+    }
+    let (mut text, mut begins) = (String::with_capacity(cell.len() + 1), true);
+    for c in cell.chars() {
+        if begins && formula(c) {
+            text.push('\'');
+        }
+        begins = matches!(c, ';' | '\t' | '\n' | '\r');
+        text.push(c);
+    }
+    text
+}
 
 /// What a file is called and how a row of it is written.
 pub(crate) struct Csv<T> {
@@ -33,7 +56,7 @@ impl<T> Csv<T> {
             let _ = written.write_record(self.columns);
         }
         for row in rows {
-            let _ = written.write_record((self.record)(row));
+            let _ = written.write_record((self.record)(row).into_iter().map(as_text));
         }
         written.into_inner().unwrap_or_default()
     }
@@ -49,7 +72,7 @@ impl<T> Csv<T> {
         let before = offset(page, MOST_ROWS) as u64;
         let ExportBatch { rows, total, last } = match read(ExportFrom::Offset(before), MOST_ROWS).await {
             Ok(first) => first,
-            Err(e) => return internal(format!("an export could not be read: {e}")),
+            Err(e) => return internal(Cause::from(e).of("an export could not be read")),
         };
         let filename = format!("{}-{}.csv", self.name, chrono::Utc::now().format("%Y%m%d"));
         let begins = self.lines(&rows, true);
@@ -84,3 +107,26 @@ impl<T> Clone for Csv<T> {
 }
 
 impl<T> Copy for Csv<T> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_that_would_be_a_formula_is_text() {
+        for (cell, written) in [
+            ("=1+1", "'=1+1"),
+            ("+cmd|' /C calc'!A0", "'+cmd|' /C calc'!A0"),
+            ("-2+3", "'-2+3"),
+            ("@SUM(1+1)", "'@SUM(1+1)"),
+            ("a;=1+1;@x", "a;'=1+1;'@x"),
+            ("\t=1", "\t'=1"),
+            ("a\r\n-b", "a\r\n'-b"),
+        ] {
+            assert_eq!(as_text(cell.to_string()), written, "{cell:?}");
+        }
+        for plain in ["", "a=b", "0.0435", "-0.5", "+1", "2026-12-27T07:42:00+00:00", "ann@example.com", "gen-1", "a; b", "'=quoted"] {
+            assert_eq!(as_text(plain.to_string()), plain);
+        }
+    }
+}

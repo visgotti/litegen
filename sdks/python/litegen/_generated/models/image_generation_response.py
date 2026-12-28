@@ -1,7 +1,9 @@
+import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
+from dateutil.parser import isoparse
 
 from ..types import UNSET, Unset
 
@@ -27,6 +29,10 @@ class ImageGenerationResponse:
             id (str): Unique request ID for tracking.
             model (str): The model that was used.
             provider (str): The provider that handled the request.
+            files_kept_until (Union[None, Unset, datetime.datetime]): Until when litegen keeps the files: it deletes them
+                after that. Absent
+                where they stay until somebody deletes them, where it kept none, and once
+                they are gone.
             metadata (Union['ImageGenerationResponseMetadataType0', None, Unset]): The request's `metadata`, as sent.
             usage (Union['UsageInfo', None, Unset]): Cost information.
     """
@@ -36,6 +42,7 @@ class ImageGenerationResponse:
     id: str
     model: str
     provider: str
+    files_kept_until: Union[None, Unset, datetime.datetime] = UNSET
     metadata: Union["ImageGenerationResponseMetadataType0", None, Unset] = UNSET
     usage: Union["UsageInfo", None, Unset] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -58,6 +65,14 @@ class ImageGenerationResponse:
         model = self.model
 
         provider = self.provider
+
+        files_kept_until: Union[None, Unset, str]
+        if isinstance(self.files_kept_until, Unset):
+            files_kept_until = UNSET
+        elif isinstance(self.files_kept_until, datetime.datetime):
+            files_kept_until = self.files_kept_until.isoformat()
+        else:
+            files_kept_until = self.files_kept_until
 
         metadata: Union[Dict[str, Any], None, Unset]
         if isinstance(self.metadata, Unset):
@@ -86,6 +101,8 @@ class ImageGenerationResponse:
                 "provider": provider,
             }
         )
+        if files_kept_until is not UNSET:
+            field_dict["files_kept_until"] = files_kept_until
         if metadata is not UNSET:
             field_dict["metadata"] = metadata
         if usage is not UNSET:
@@ -116,6 +133,25 @@ class ImageGenerationResponse:
         model = d.pop("model")
 
         provider = d.pop("provider")
+
+        def _parse_files_kept_until(
+            data: object,
+        ) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                files_kept_until_type_0 = isoparse(data)
+
+                return files_kept_until_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        files_kept_until = _parse_files_kept_until(d.pop("files_kept_until", UNSET))
 
         def _parse_metadata(
             data: object,
@@ -161,6 +197,7 @@ class ImageGenerationResponse:
             id=id,
             model=model,
             provider=provider,
+            files_kept_until=files_kept_until,
             metadata=metadata,
             usage=usage,
         )

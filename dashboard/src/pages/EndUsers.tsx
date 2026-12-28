@@ -1,8 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { EndUserView, PaginatedResponse } from '@litegen/sdk';
+import Card from '../components/Card';
 import ErrorBanner from '../components/ErrorBanner';
+import Field from '../components/Field';
+import FilterBar from '../components/FilterBar';
 import LimitsEditor, { BudgetMeter } from '../components/LimitsEditor';
+import Nothing from '../components/Nothing';
+import PageHead from '../components/PageHead';
 import Pager from '../components/Pager';
 import Table from '../components/Table';
 import When from '../components/When';
@@ -10,12 +15,13 @@ import { useConfirm } from '../components/confirm';
 import { orNull } from '../components/limits';
 import { useCan } from '../components/useCan';
 import { useAction } from '../hooks/useAction';
+import { useAlerts } from '../hooks/useAlerts';
 import { useListFilters } from '../hooks/useListFilters';
 import { useLoad } from '../hooks/useLoad';
+import { useModels } from '../hooks/useModels';
 import { numberIn } from '../numbers';
 import { queryOf } from '../query';
 import { clientHere } from '../sdk-client';
-import '../management.css';
 
 /** End users: your callers' customers, tracked per request with `x-litegen-end-user`. */
 export default function EndUsers() {
@@ -31,7 +37,8 @@ export default function EndUsers() {
     const one = await orNull(client.endUsers.get(found, undefined, signal));
     return { data: one ? [one] : [], total: one ? 1 : 0, total_pages: 1 };
   });
-  const models = useLoad('models', signal => client.models.list({ all: true }, signal));
+  const models = useModels(true);
+  const alerts = useAlerts();
   const change = useAction();
   const confirm = useConfirm();
   const [newId, setNewId] = useState('');
@@ -82,59 +89,50 @@ export default function EndUsers() {
 
   return (
     <div>
-      <h2 className="page-title">End users</h2>
-      <p className="mg-hint">
-        Send <code>x-litegen-end-user: &lt;id&gt;</code> with a generation to attribute it to one of your customers.
-        Unknown ids are registered on first sight.{canEdit && ' Block an end user or give it a budget of its own.'}
-      </p>
+      <PageHead about={<>
+        Your own customers: send <code>x-litegen-end-user: &lt;id&gt;</code> with a request, and it is counted for that one. An id not seen before is
+        added by itself.{canEdit && ' Each can be blocked, and have a budget of its own.'}
+      </>} />
       <ErrorBanner error={users.error} testid="end-users-error" onRetry={users.reload} />
       <ErrorBanner error={change.error} testid="end-user-error" />
 
       {canEdit && (
-        <form className="mg-row mg-card" onSubmit={create}>
-          <label>End user id<input className="input" value={newId} placeholder="cust_123" data-testid="end-user-new-id" onChange={e => setNewId(e.target.value)} /></label>
-          <label>Alias<input className="input" value={newAlias} placeholder="optional" data-testid="end-user-new-alias" onChange={e => setNewAlias(e.target.value)} /></label>
-          <label>Budget (USD)<input className="input" value={newBudget} placeholder="none of its own" data-testid="end-user-new-budget" onChange={e => setNewBudget(e.target.value)} /></label>
-          <button type="submit" className="btn btn-primary" data-testid="end-user-create" disabled={change.busy || !newId.trim()}>Add end user</button>
-        </form>
+        <Card title="Add an end user">
+          <form className="form-row" onSubmit={create}>
+            <Field label="End user id"><input className="input" value={newId} placeholder="cust_123" data-testid="end-user-new-id" onChange={e => setNewId(e.target.value)} /></Field>
+            <Field label="Alias"><input className="input" value={newAlias} placeholder="optional" data-testid="end-user-new-alias" onChange={e => setNewAlias(e.target.value)} /></Field>
+            <Field label="Budget (USD)"><input className="input" value={newBudget} placeholder="none of its own" data-testid="end-user-new-budget" onChange={e => setNewBudget(e.target.value)} /></Field>
+            <button type="submit" className="btn btn-primary" data-testid="end-user-create" disabled={change.busy || !newId.trim()}>Add end user</button>
+          </form>
+        </Card>
       )}
 
-      {users.loading && <div className="loading">Loading end users…</div>}
-      <form className="mg-row" role="search" onSubmit={e => { e.preventDefault(); list.apply(); }}>
-        <input className="input find" type="search" placeholder="Find by id" aria-label="Find an end user by id" data-testid="end-user-find" value={list.draft.id}
-          onChange={e => { list.set({ id: e.target.value }); if (!e.target.value && found) list.clear(); }} />
-        <button type="submit" className="btn btn-secondary" data-testid="end-user-find-go">Find</button>
-      </form>
-      {users.data?.data.length === 0 && (
-        <div className="mg-muted" data-testid="end-users-empty">{found ? `No end user has the id ${found}.` : page > 1 ? 'No end users on this page.' : 'No end users yet.'}</div>
-      )}
-      {users.data && users.data.data.length > 0 && (
-        <Table rows={users.data.data} idOf={u => u.id} rowTestid={u => `end-user-row-${u.id}`} busy={users.pending} empty=""
+      <FilterBar testid="end-users" list={list} filters={[{ name: 'id', label: 'End user id', placeholder: 'the exact id' }]} />
+      {users.loading && <div className="loading">Loading…</div>}
+      {users.data && (
+        <Table stacks rows={users.data.data} idOf={u => u.id} rowTestid={u => `end-user-row-${u.id}`} busy={users.pending} emptyTestid="end-users-empty"
+          empty={found ? <>No end user has the id {found}. <button type="button" className="link-button" onClick={list.clear}>Show all of them</button></>
+            : <Nothing of="end users" list={list}>One is here once a request names it{canEdit && ', or you add it above'}.</Nothing>}
           columns={[
             {
               head: 'End user',
-              share: 100,
+              share: 18,
               cell: u => (
                 <>
-                  <span className="mg-mono" title={u.id}>{u.id}</span>
+                  <code title={u.id}>{u.id}</code>
                   {renaming?.id === u.id ? (
                     <form className="row-actions" onSubmit={rename}>
                       <input className="input" aria-label={`Alias of ${u.id}`} data-testid="end-user-alias-input" autoFocus value={renaming.alias}
                         onChange={e => setRenaming({ id: u.id, alias: e.target.value })} />{' '}
                       <button type="submit" className="btn btn-primary btn-small" data-testid="end-user-alias-save" disabled={change.busy}>Save</button>{' '}
-                      <button type="button" className="btn btn-secondary btn-small" onClick={() => setRenaming(null)}>Cancel</button>
+                      <button type="button" className="btn btn-small" onClick={() => setRenaming(null)}>Cancel</button>
                     </form>
                   ) : (
-                    <span className="mg-muted mg-small">
-                      {u.alias || 'no alias'}
+                    <span className="muted small beside">
+                      <span title={u.alias ?? undefined}>{u.alias || 'no alias'}</span>
                       {canEdit && (
-                        <>
-                          {' '}
-                          <button type="button" className="link-button" data-testid={`end-user-alias-edit-${u.id}`} aria-label={`Change the alias of ${u.id}`}
-                            onClick={() => setRenaming({ id: u.id, alias: u.alias ?? '' })}>
-                            Edit
-                          </button>
-                        </>
+                        <button type="button" className="link-button" data-testid={`end-user-alias-edit-${u.id}`} aria-label={`Change the alias of ${u.id}`}
+                          onClick={() => setRenaming({ id: u.id, alias: u.alias ?? '' })}>Edit</button>
                       )}
                     </span>
                   )}
@@ -142,28 +140,23 @@ export default function EndUsers() {
               ),
             },
             { head: 'Status', cell: u => <span className={`badge ${u.blocked ? 'unhealthy' : 'healthy'}`} data-testid={`end-user-status-${u.id}`}>{u.blocked ? 'blocked' : 'active'}</span> },
-            { head: 'Budget', cell: u => (u.limits ? <div style={{ minWidth: 160 }}><BudgetMeter limits={u.limits} /></div> : <span className="mg-muted">none</span>) },
-            { head: 'Last seen', className: 'nowrap', wideOnly: true, cell: u => (u.last_seen_at ? <When at={u.last_seen_at} ago /> : 'never') },
+            { head: 'Budget', cell: u => (u.limits ? <div className="budget-cell"><BudgetMeter limits={u.limits} /></div> : <span className="muted">none</span>) },
+            { head: 'Last seen', className: 'nowrap', wideOnly: true, cell: u => (u.last_seen_at ? <When at={u.last_seen_at} as="ago" /> : <span className="muted">never</span>) },
             {
               head: 'Theirs',
-              className: 'nowrap',
-              cell: u => (
-                <>
-                  <Link className="text-link" data-testid={`end-user-requests-${u.id}`} to={`/logs?${queryOf({ end_user: u.id })}`}>requests</Link>{' · '}
-                  <Link className="text-link" data-testid={`end-user-spend-${u.id}`} to={`/spend?${queryOf({ end_user: u.id })}`}>spend</Link>
-                </>
-              ),
+              // All of the organization's, as this list is: a log has one application's.
+              cell: u => <Link data-testid={`end-user-spend-${u.id}`} to={`/spend?${queryOf({ end_user: u.id })}`}>requests and spend</Link>,
             },
             canEdit && {
               head: 'Actions',
-              className: 'nowrap',
+              acts: true,
               cell: u => (
-                <span className="row-actions" style={{ flexWrap: 'nowrap' }}>
-                  <button type="button" className="btn btn-secondary btn-small" disabled={change.busy} data-testid={`end-user-${u.blocked ? 'unblock' : 'block'}-${u.id}`}
+                <span className="row-actions nowrap">
+                  <button type="button" className="btn btn-small" disabled={change.busy} data-testid={`end-user-${u.blocked ? 'unblock' : 'block'}-${u.id}`}
                     onClick={() => void act(() => (u.blocked ? client.endUsers.unblock(u.id) : client.endUsers.block(u.id)), `${u.id} ${u.blocked ? 'unblocked' : 'blocked'}`)}>
                     {u.blocked ? 'Unblock' : 'Block'}
                   </button>
-                  <button type="button" className="btn btn-secondary btn-small" aria-expanded={open === u.id} data-testid={`end-user-limits-${u.id}`}
+                  <button type="button" className="btn btn-small" aria-expanded={open === u.id} data-testid={`end-user-limits-${u.id}`}
                     onClick={() => setOpen(o => (o === u.id ? null : u.id))}>Limits</button>
                   <button type="button" className="btn btn-danger btn-small" disabled={change.busy} data-testid={`end-user-delete-${u.id}`} onClick={() => void remove(u)}>Delete</button>
                 </span>
@@ -174,10 +167,10 @@ export default function EndUsers() {
       {users.data && <Pager testid="end-users" page={page} pages={users.data.total_pages} total={`${users.data.total.toLocaleString()} end users`} onPage={list.goTo} />}
 
       {open && (
-        <div style={{ marginTop: 16 }}>
+        <div className="page-section">
           <LimitsEditor
-            testid="end-user-limits" of={open} title={`End-user budget — ${open}`} models={models} onChange={users.reload} ledTo
-            afterwards="The gateway's default for end users, if there is one, holds from then on."
+            testid="end-user-limits" of={open} title={`Budget of the end user ${open}`} models={models} alerts={alerts} onChange={users.reload} ledTo
+            afterwards="The gateway’s default for end users, if there is one, holds from then on."
             load={signal => orNull(client.endUsers.limits.get(open, undefined, signal))}
             save={b => client.endUsers.limits.set(open, b)}
             remove={() => client.endUsers.limits.delete(open)}

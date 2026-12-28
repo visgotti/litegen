@@ -108,6 +108,10 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -154,7 +158,7 @@ def sync_detailed(
      Each says whose it was: the key, the person, the end user and the tags,
     and any of them narrows the list. A person who may read only their own (a
     Member or a Viewer) finds the requests they made, signed in or with an API
-    key they own.
+    key they own, and so does such a key.
 
     `metadata[<key>]=<value>` (repeatable) keeps the requests whose `metadata`
     holds every pair. An `error` over 16 KiB isn't in a list: its row says so
@@ -238,7 +242,7 @@ def sync(
      Each says whose it was: the key, the person, the end user and the tags,
     and any of them narrows the list. A person who may read only their own (a
     Member or a Viewer) finds the requests they made, signed in or with an API
-    key they own.
+    key they own, and so does such a key.
 
     `metadata[<key>]=<value>` (repeatable) keeps the requests whose `metadata`
     holds every pair. An `error` over 16 KiB isn't in a list: its row says so
@@ -317,7 +321,7 @@ async def asyncio_detailed(
      Each says whose it was: the key, the person, the end user and the tags,
     and any of them narrows the list. A person who may read only their own (a
     Member or a Viewer) finds the requests they made, signed in or with an API
-    key they own.
+    key they own, and so does such a key.
 
     `metadata[<key>]=<value>` (repeatable) keeps the requests whose `metadata`
     holds every pair. An `error` over 16 KiB isn't in a list: its row says so
@@ -399,7 +403,7 @@ async def asyncio(
      Each says whose it was: the key, the person, the end user and the tags,
     and any of them narrows the list. A person who may read only their own (a
     Member or a Viewer) finds the requests they made, signed in or with an API
-    key they own.
+    key they own, and so does such a key.
 
     `metadata[<key>]=<value>` (repeatable) keeps the requests whose `metadata`
     holds every pair. An `error` over 16 KiB isn't in a list: its row says so

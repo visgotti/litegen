@@ -10,7 +10,7 @@ a backup, a health check. Settings are on [their own page](configuration.md), an
 | | [One container](#one-container) | [Compose](#compose) | [A droplet, by script](#a-droplet-by-script) | [Several servers](#several-servers) |
 |---|---|---|---|---|
 | For | trying it, one person | a team, on one server | a server at DigitalOcean, set up from your own machine | more than one server can do, or a server that may fail |
-| Needs | Docker | Docker; for HTTPS a domain | Node, a DigitalOcean account, a registry for the image | Postgres, S3 or the like, Redis, a load balancer |
+| Needs | Docker | Docker with Compose 2.24.4 or later; for HTTPS a domain | Node, a DigitalOcean account, a registry for the image | Postgres, S3 or the like, Redis, a load balancer |
 | Database | SQLite, in the volume | Postgres, beside it | Postgres, beside it | your Postgres |
 | Files | in the volume | in a volume | in a volume, or S3 | S3 |
 | HTTPS | none of its own | [two lines in `.env`](#https) | Caddy, set up for you | your load balancer's |
@@ -21,6 +21,17 @@ a backup, a health check. Settings are on [their own page](configuration.md), an
 download yet: the first start builds one, which compiles the server. That takes a few minutes on a
 fast computer and up to half an hour on a small server; later builds reuse most of it.
 
+**A build takes far more memory than LiteGen itself:** 4.6 GB with four processors or more, 4.2 GB with
+one. A server with less needs swap for it, once:
+
+```bash
+sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+```
+
+Or build it on another computer, with the same kind of processor, and bring it over:
+`docker save litegen | ssh you@your-server docker load`. Where [`deploy.js`](#a-droplet-by-script) builds on the
+droplet, it sees to 4 GB of swap by itself.
+
 ## Compose
 
 `docker-compose.yml` runs LiteGen, with its dashboard, and Postgres. Every setting comes from a file
@@ -28,13 +39,13 @@ fast computer and up to half an hour on a small server; later builds reuse most 
 
 ```bash
 git clone https://github.com/visgotti/litegen.git && cd litegen
-(umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \
+[ -e .env ] || (umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \
   -e "s|^LITEGEN__SECRETS_KEY=.*|LITEGEN__SECRETS_KEY=$(openssl rand -base64 32)|" .env.example > .env)
 docker compose up -d
 ```
 
 `http://localhost:4000` is the dashboard, and the API is at the same address. `docker compose logs litegen`
-says how the start went.
+says how the start went. Gone through once more, the commands leave a `.env` that is there as it is.
 
 - **Settings:** any variable of [configuration.md](configuration.md#every-variable) may stand in `.env`,
   a vendor's key among them. After a change: `docker compose up -d`.
@@ -42,7 +53,12 @@ says how the start went.
   `litegen.example.yaml` to `litegen.yaml`, fill it in, and take the `#` away from the
   `./litegen.yaml:/app/litegen.yaml:ro` line in `docker-compose.yml`. A variable beats the same setting
   in the file.
-- **Another port:** `LITEGEN_PORT=8080` in `.env`.
+- **Another port:** `LITEGEN_PORT=8080` in `.env`. (`LITEGEN__SERVER__HOST` and `LITEGEN__SERVER__PORT` are the ones inside
+  the container, which the stack sets itself.)
+- **A Postgres of your own:** `LITEGEN_DATABASE_URL=postgres://…` in `.env` ([Postgres](scaling.md#database-postgres)). The one
+  beside LiteGen starts all the same, and stays empty.
+- **It deletes each picture, clip and 3D model after 7 days.** For another time, or none, set *Delete after* on the dashboard's
+  Organization page (0 keeps them), or give it a bucket ([how long files are kept](storage-access.md#retention-and-deleting)).
 - **Keep `.env` safe.** Without its `LITEGEN__SECRETS_KEY` nobody can read the vendor keys you save on the
   dashboard, in a backup either.
 
@@ -62,17 +78,20 @@ for the server itself.
 
 ## One container
 
-SQLite and the files LiteGen keeps go into one volume:
+SQLite and the files LiteGen keeps go into one volume, and the settings come from a file `.env`, as with Compose:
 
 ```bash
+git clone https://github.com/visgotti/litegen.git && cd litegen
+[ -e .env ] || (umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \
+  -e "s|^LITEGEN__SECRETS_KEY=.*|LITEGEN__SECRETS_KEY=$(openssl rand -base64 32)|" .env.example > .env)
 docker build -t litegen .
-docker run -d --name litegen --restart unless-stopped -p 4000:4000 -v litegen-data:/app/data \
-  -e LITEGEN__MASTER_KEY="$(openssl rand -hex 32)" -e OPENAI_API_KEY=sk-... litegen
-docker exec litegen printenv LITEGEN__MASTER_KEY    # the key it was given
+docker run -d --name litegen --restart unless-stopped -p 4000:4000 -v litegen-data:/app/data --env-file .env litegen
 ```
 
-Settings come from variables (`-e`, or `--env-file .env`), from a config file, or from both. A variable beats the
-file:
+Keep `.env`: every later container needs the same keys. A changed line of it counts once the container is made anew (`docker rm -f litegen`, then
+`docker run …` again). Docker takes each line as it stands, so without quotes.
+
+Settings may come from a config file too, or from both. A variable beats the file:
 
 ```bash
 # A config file, read as /app/litegen.yaml
@@ -84,15 +103,17 @@ docker run -d --name litegen -p 4000:4000 -v litegen-data:/app/data \
   -v "$PWD/conf:/config:ro" litegen --config /config/litegen.yaml
 ```
 
-- **No vendor's key yet?** `-e LITEGEN__PROVIDERS__MOCK__API_KEY=` turns on models that need none and cost nothing, such as
-  `mock/visual-image-gen`.
+- **No vendor's key yet?** The line `LITEGEN__PROVIDERS__MOCK__API_KEY=` in `.env` turns on models that need none and cost nothing, such as
+  `mock/visual-image-gen`. Take it out for real use.
 - **`/app/data` holds everything it keeps:** the database (`/app/data/litegen.db`) and the files
   (`/app/data/assets`). Without a named volume, a new container starts empty.
 - **It deletes each of those files after 7 days,** unless you set another time or give it a bucket
   ([how long files are kept](storage-access.md#retention-and-deleting)).
 - It runs as user 1000, so a folder of your own mounted there must be writable by that user.
 - Without a master key it refuses to start ([why](#before-others-can-reach-it)).
-- For Postgres, set `LITEGEN_DATABASE_URL`, or its parts ([Postgres](scaling.md#database-postgres)).
+- For Postgres, set `LITEGEN_DATABASE_URL`, or its parts ([Postgres](scaling.md#database-postgres)). One that you run in Docker
+  yourself needs `--shm-size=256m`: Docker gives it 64 MB of shared memory, a report by tag over a large log takes 13 MB
+  of them, and once there are none left the report answers 500. The compose files here have it already.
 - The image has no Python, Node or Bun. For [hooks](hooks.md#deploying), build on it with what they need.
 - `docker stop` ends it in order: it finishes what it is doing first.
 - `docker build --target server -t litegen .` leaves the dashboard out, for a server where another program
@@ -107,7 +128,7 @@ droplet itself.
 
 ```bash
 npm ci
-cp .env.deploy.template .env.deploy     # and fill it in: the file explains each line
+cp -n .env.deploy.template .env.deploy  # and fill it in: the file explains each line
 node deploy.js provision                # makes the droplet, or finds it again
 node deploy.js proxy                    # LiteGen and Postgres
 node deploy.js web                      # the dashboard and the website
@@ -131,7 +152,8 @@ files, and a Redis for what they count together. [scaling.md](scaling.md) has th
   another address than loopback (it listens on all unless told otherwise), or has a
   `LITEGEN__SERVER__PUBLIC_BASE_URL` that isn't loopback, since a proxy then sends it strangers.
   `LITEGEN__ALLOW_NO_AUTH=true` turns that off, for a network you trust or behind a proxy that asks for a sign-in
-  itself. A server in [hosted mode](hosted.md) always asks for a key.
+  itself. Such a server has to know the address people use, below: it answers to no name it doesn't know
+  ([why](configuration.md#how-values-are-read)). A server in [hosted mode](hosted.md) always asks for a key.
 - **The Owner's account.** Whoever signs up first gets it: do it yourself, or name the only address that may
   (`LITEGEN__OWNER_EMAIL`, [accounts](accounts.md#the-first-account)).
 - **The address people use**, `LITEGEN__SERVER__PUBLIC_BASE_URL`. Links to files, invitations and the MCP addresses
@@ -178,8 +200,8 @@ LITEGEN_CORS_ORIGINS=https://app.example.com,https://admin.example.com
 | Address | |
 |---|---|
 | `GET /health/live` | The process runs: `200 {"status":"ok"}`. For a container's liveness probe. |
-| `GET /health/ready` | It can work: `200` when the database answers, `503` with `not_ready` when it doesn't and with `stopping` once it was told to stop. For a load balancer or a readiness probe. The providers it lists are for information. |
-| `GET /health` | The vendors, for you: it shows each vendor the gateway's own key ([what it asks](provider-config.md#checking-a-key)) and is `503` when one is in trouble. It takes the master key (on a single-tenant server a key with `read` will do). Never give it to a load balancer: one vendor's bad day would take every server out. |
+| `GET /health/ready` | It can work: `200` when the database answers, `503` with `not_ready` when it doesn't, or when it is a Postgres that takes no writes just now, and with `stopping` once it was told to stop. For a load balancer or a readiness probe. The providers it lists are for information. |
+| `GET /health` | The vendors, for you: it shows each vendor the gateway's own key, and on a single-tenant server the one saved under Providers ([what it asks](provider-config.md#checking-a-key)) and is `503` when one is in trouble. It takes the master key (on a single-tenant server a key with `read` will do). Never give it to a load balancer: one vendor's bad day would take every server out. |
 
 The image and the compose file have a health check already. What else a running server says of itself:
 [monitoring.md](monitoring.md).

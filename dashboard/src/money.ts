@@ -26,10 +26,12 @@ export function formatTotal(usd: number): string {
   return Math.abs(usd) < 1 ? formatCost(usd) : TO_THE_CENT.format(usd);
 }
 
-/**
- * A model's catalog price as the API serves it (website N3), with what it
- * buys: `base_cost_usd` is the vendor's price for the model's default request.
- */
+/** What is charged for `usd` of a provider's work: with what the gateway adds to it, in percent, where it adds anything. */
+export function charged(usd: number, markupPercent: number | null | undefined): number {
+  return usd * (1 + (markupPercent ?? 0) / 100);
+}
+
+/** A price with what it buys: `$0.2113536 / request`, the one a model's plainest request has. */
 export function formatPrice(usd: number): string {
   return `${formatCost(usd)} / request`;
 }

@@ -55,8 +55,7 @@ macro_rules! database_store {
             }
 
             async fn ping(&self) -> Result<(), sqlx::Error> {
-                sqlx::query("SELECT 1").execute(self.pool()).await?;
-                Ok(())
+                <$store>::ping(self).await
             }
 
             // ─── Server secrets ─────────────────────────────────────────────────

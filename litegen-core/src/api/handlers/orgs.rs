@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::api::audit::{audit, email_of, entry, record, transfer, Actor, Change};
 use crate::api::errors::{error, forbidden, internal, missing_permission, retry_later};
 use crate::api::middleware::rate_limit::{unverifiable_response, LimitRefusal};
-use crate::api::middleware::{granted_org, is_platform_admin, person_required, within_grant, AppState, KeyContext, DEFAULT_APP_ID, DEFAULT_ORG_ID};
+use crate::api::middleware::{granted_org, is_platform_admin, person_or_master_key_required, person_required, within_grant, AppState, KeyContext, DEFAULT_APP_ID, DEFAULT_ORG_ID};
 use crate::auth::permissions::{role_has, Permission};
 use crate::auth::tokens::generate_session_token;
 use crate::config::Mode;
@@ -30,7 +30,7 @@ use crate::types::{
 use crate::management::runtime::{self, key_hint};
 use crate::management::slug;
 use crate::proxy::registry::Unusable;
-use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
 use crate::api::pagination::{rows_of, RowsQuery};
 
 /// Whether `ctx` may act, in `org_id`, on someone whose role there is, or would be, each of `theirs`: the master key on
@@ -130,7 +130,7 @@ async fn require_member_perm(
             Err(e) => Err(internal(&e)),
         };
     }
-    let user = ctx.user.as_ref().ok_or_else(|| person_required(state, ctx))?;
+    let user = ctx.user.as_ref().ok_or_else(person_or_master_key_required)?;
     if !within_grant(ctx, org_id) {
         return Err(outside_the_grant());
     }
@@ -406,12 +406,16 @@ pub async fn get_org(
 }
 
 /// `org` as it is answered with, and whether it is suspended.
+async fn view_of(state: &AppState, org: Organization) -> Result<OrgView, sqlx::Error> {
+    let mut found = state.db.suspensions_of(std::slice::from_ref(&org.id)).await?;
+    let suspended = found.remove(&org.id);
+    Ok(OrgView::of(org, suspended))
+}
+
+/// The answer that shows `org`.
 pub(super) async fn shown(state: &AppState, org: Organization) -> Response {
-    match state.db.suspensions_of(std::slice::from_ref(&org.id)).await {
-        Ok(mut found) => {
-            let suspended = found.remove(&org.id);
-            (StatusCode::OK, Json(OrgView::of(org, suspended))).into_response()
-        }
+    match view_of(state, org).await {
+        Ok(view) => (StatusCode::OK, Json(view)).into_response(),
         Err(e) => internal(&e),
     }
 }
@@ -436,19 +440,38 @@ pub async fn patch_org(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
     ApiPath(id): ApiPath<String>,
-    ApiJson(body): ApiJson<UpdateOrgRequest>,
+    ApiChange(body, sent_back): ApiChange<UpdateOrgRequest>,
 ) -> Response {
     if let Err(resp) = require_member_perm(&state, &ctx, &id, Permission::OrgWrite).await {
+        return resp;
+    }
+    let was = match state.db.get_organization(&id).await {
+        Ok(Some(org)) => view_of(&state, org).await,
+        Ok(None) => return org_not_found(),
+        Err(e) => Err(e),
+    };
+    let mut was = match was {
+        Ok(view) => json!(view),
+        Err(e) => return internal(&e),
+    };
+    // A row of somebody's organizations has their own role there too.
+    if let (Some(_), Some(user)) = (sent_back.get("role"), &ctx.user) {
+        match state.db.get_membership(&id, &user.user_id).await {
+            Ok(role) => was["role"] = role.map(|role| role.as_str()).into(),
+            Err(e) => return internal(&e),
+        }
+    }
+    let named = json!({ "name": was["name"] });
+    if let Err(resp) = sent_back.still(was) {
         return resp;
     }
     let name = body.name.trim();
     if name.is_empty() {
         return error(StatusCode::BAD_REQUEST, "invalid_name", "Organization name is required");
     }
-    let was = named_org(&state, &id).await;
     match state.db.update_organization(&id, Some(name)).await {
         Ok(Some(org)) => {
-            audit(&state, &ctx, Some(&id), "org.update", "organization", &id, Change { before: was, after: Some(json!({ "name": org.name })) });
+            audit(&state, &ctx, Some(&id), "org.update", "organization", &id, Change { before: Some(named), after: Some(json!({ "name": org.name })) });
             shown(&state, org).await
         }
         Ok(None) => org_not_found(),
@@ -464,7 +487,7 @@ pub async fn patch_org(
     path = "/v1/orgs/{id}",
     params(("id" = String, Path, description = "Organization ID")),
     responses(
-        (status = 204, description = "Deleted"),
+        (status = 204, description = "Deleted, with its applications, keys, members, budgets, logs, generations and their files. What its requests cost stays in the reports of whoever runs the gateway, added up by day, model, provider, medium and status: nothing of who asked for what"),
         (status = 403, description = "Forbidden", body = crate::types::ErrorResponse),
         (status = 404, description = "Not found", body = crate::types::ErrorResponse),
         (status = 409, description = "`cannot_delete_default_org`: in single-tenant mode, the organization the deployment runs on", body = crate::types::ErrorResponse),
@@ -497,7 +520,7 @@ pub async fn delete_org(
         crate::shutdown::spawn_tracked(async move {
             let deleted = state.db.delete_organization(&id, Some(&entry)).await;
             if let Ok(true) = deleted {
-                crate::api::handlers::stop_jobs_left_running(&state, running).await;
+                crate::api::handlers::stop_jobs_left_running(&state, running, &[]).await;
                 // The delete recorded the files its apps kept in litegen's own
                 // store (migration 031): deleted from now on, until they're gone.
                 // Files in an app's own bucket are the customer's and stay.
@@ -764,7 +787,7 @@ pub async fn patch_member(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
     ApiPath((id, user_id)): ApiPath<(String, String)>,
-    ApiJson(body): ApiJson<UpdateMemberRequest>,
+    ApiChange(body, sent_back): ApiChange<UpdateMemberRequest>,
 ) -> Response {
     if let Err(resp) = require_member_perm(&state, &ctx, &id, Permission::MemberWrite).await {
         return resp;
@@ -786,6 +809,17 @@ pub async fn patch_member(
             Ok(None) => return error(StatusCode::NOT_FOUND, "member_not_found", "Member not found"),
             Err(e) => return internal(&e),
         };
+        // Now that they are known to be a member: whose address somebody else's is, is nobody's to try out here.
+        let mut now = json!({ "org_id": id, "user_id": user_id });
+        if sent_back.get("email").is_some() {
+            match state.db.get_user_by_id(&user_id).await {
+                Ok(account) => now["email"] = account.map(|account| account.email).into(),
+                Err(e) => return internal(&e),
+            }
+        }
+        if let Err(resp) = sent_back.still(now) {
+            return resp;
+        }
         match may_act_on(&state, &ctx, &id, &[current, body.role]).await {
             Ok(true) => {}
             Ok(false) => {
@@ -1064,13 +1098,16 @@ pub async fn patch_app(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
     ApiPath(app_id): ApiPath<String>,
-    ApiJson(body): ApiJson<UpdateAppRequest>,
+    ApiChange(body, sent_back): ApiChange<UpdateAppRequest>,
 ) -> Response {
     let (was, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
     if let Err(resp) = require_member_perm(&state, &ctx, &org_id, Permission::AppWrite).await {
+        return resp;
+    }
+    if let Err(resp) = sent_back.still(json!({ "id": was.id, "org_id": was.org_id, "slug": was.slug, "status": was.status })) {
         return resp;
     }
     let name = body.name.trim();
@@ -1095,7 +1132,7 @@ pub async fn patch_app(
     path = "/v1/apps/{app_id}",
     params(("app_id" = String, Path, description = "Application ID")),
     responses(
-        (status = 204, description = "Deleted"),
+        (status = 204, description = "Deleted, with its keys, budgets, logs, generations and their files. Its running jobs are cancelled, and give back what they were charged. What its requests cost stays in the organization's spend reports, added up by day, model, provider, medium and status: nothing of who asked for what"),
         (status = 403, description = "Forbidden", body = crate::types::ErrorResponse),
         (status = 404, description = "Not found", body = crate::types::ErrorResponse),
         (status = 409, description = "`cannot_delete_default_app`: in single-tenant mode, the application the deployment runs on", body = crate::types::ErrorResponse),
@@ -1124,8 +1161,8 @@ pub async fn delete_app(
         let (state, app_id) = (state.clone(), app_id.clone());
         crate::shutdown::spawn_tracked(async move {
             let deleted = state.db.delete_application(&app_id).await;
-            if let Ok(true) = deleted {
-                crate::api::handlers::stop_jobs_left_running(&state, running).await;
+            if let Ok(Some(cancelled)) = &deleted {
+                crate::api::handlers::stop_jobs_left_running(&state, running, cancelled).await;
                 // The delete recorded the files it kept in litegen's own store
                 // (migration 031), as an org's delete does.
                 crate::proxy::tenant_files::start_deleting(crate::access::present::Presenting::of(&state), "app", &app_id);
@@ -1135,8 +1172,8 @@ pub async fn delete_app(
         })
     };
     match deleted.await {
-        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Ok(false)) => error(StatusCode::NOT_FOUND, "app_not_found", "Application not found"),
+        Ok(Ok(Some(_))) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(None)) => error(StatusCode::NOT_FOUND, "app_not_found", "Application not found"),
         Ok(Err(e)) => internal(&e),
         Err(e) => internal(&e),
     }
@@ -1169,9 +1206,31 @@ async fn stored_settings(state: &AppState, org_id: &str, provider: &str) -> Resu
 /// The orgs' own vendor keys kept under a name no provider has, `(org, name)`: no generation finds them, so those orgs run
 /// on the gateway's keys, or on none. Saving one is refused now; the ones from before are named at startup.
 pub async fn keys_of_unknown_providers(db: &dyn DatabaseStore) -> Result<Vec<(String, String)>, sqlx::Error> {
-    let mut kept = db.org_provider_credential_names().await?;
-    kept.retain(|(_, provider)| !runtime::known_provider(provider));
-    Ok(kept)
+    let mut kept = db.every_org_provider_credential().await?;
+    kept.retain(|key| !runtime::known_provider(&key.provider));
+    Ok(kept.into_iter().map(|key| (key.org_id, key.provider)).collect())
+}
+
+/// What a start says of the orgs' own vendor keys that it can't open, without a secrets key or with another than they were
+/// stored with. What those orgs ask for there is refused (`submit::own_credential_of`), and nobody would know before the first
+/// of them writes in.
+pub async fn keys_that_cannot_be_opened(db: &dyn DatabaseStore, config: &crate::config::AppConfig) -> Result<Option<String>, sqlx::Error> {
+    use crate::util::words::listed;
+    let secrets_key = config.secrets_key.as_deref().and_then(crate::access::signing::decode_key);
+    let mut kept = db.every_org_provider_credential().await?;
+    kept.retain(|key| secrets_key.is_none_or(|secrets| crate::auth::secrets::decrypt(&secrets, &key.ciphertext, &key.nonce).is_err()));
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let orgs: std::collections::BTreeSet<&str> = kept.iter().map(|key| key.org_id.as_str()).collect();
+    let providers: std::collections::BTreeSet<&str> = kept.iter().map(|key| key.provider.as_str()).collect();
+    let whose = if orgs.len() == 1 { "1 organization".to_string() } else { format!("{} organizations", orgs.len()) };
+    let why = if secrets_key.is_some() { "with the LITEGEN__SECRETS_KEY that is set" } else { "without the LITEGEN__SECRETS_KEY they were stored with" };
+    Ok(Some(format!(
+        "vendor keys that {whose} stored (for {}) can't be opened {why}: whatever is asked for on them is refused, and never made on the gateway's own. Set the \
+         key they were stored with (docs/RUNBOOK.md, \"LITEGEN__SECRETS_KEY is lost\")",
+        listed(providers, "and"),
+    )))
 }
 
 /// Derive a safe, non-secret display hint from a credential blob. Shows the last
@@ -1373,10 +1432,7 @@ pub async fn check_org_provider_credential(
 
 /// What the questions about `org_id`'s vendor keys count against: a bucket of their own beside those of its API keys.
 fn key_checks_of(org_id: &str) -> uuid::Uuid {
-    use sha2::{Digest as _, Sha256};
-    let mut id = [0; 16];
-    id.copy_from_slice(&Sha256::digest(format!("questions about vendor keys\n{org_id}"))[..16]);
-    uuid::Uuid::from_bytes(id)
+    crate::util::uuid_of(&format!("questions about vendor keys\n{org_id}"))
 }
 
 // ─── DELETE /v1/orgs/{org_id}/provider-credentials/{provider} ───────────────
@@ -1738,7 +1794,7 @@ pub async fn put_app_storage(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
     ApiPath(app_id): ApiPath<String>,
-    ApiJson(body): ApiJson<PutAppStorageRequest>,
+    ApiChange(body, sent_back): ApiChange<PutAppStorageRequest>,
 ) -> Response {
     let (_, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
@@ -1758,6 +1814,10 @@ pub async fn put_app_storage(
             );
         }
     };
+    // Which external ID a role's policy has to name is litegen's to say.
+    if let Err(resp) = sent_back.still(json!({ "external_id": crate::proxy::aws_sts::external_id(&secrets_key, &app_id) })) {
+        return resp;
+    }
 
     let bucket_name = body.bucket_name.trim().to_string();
     if bucket_name.is_empty() {

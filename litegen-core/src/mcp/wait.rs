@@ -105,6 +105,7 @@ pub async fn run(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &Js
     let mut latest: Option<HttpReply> = None;
     let mut reads = 0;
     loop {
+        let caller = &caller.for_one_call();
         let reply = dispatch::get(shared, caller, &path).await;
         reads += 1;
         let delay = next_delay(reads, &reply);
@@ -113,7 +114,7 @@ pub async fn run(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &Js
         if reply.status.is_success() {
             let (status, percent) = state_of(&reply);
             if matches!(status.as_str(), "completed" | "failed" | "cancelled") {
-                let mut result = shaped(spec, &reply);
+                let mut result = shaped(shared, spec, &reply);
                 content::add_pictures(shared, caller, spec, args, &mut result).await;
                 return result;
             }
@@ -121,14 +122,14 @@ pub async fn run(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args: &Js
                 sink.report(percent, format!("{status} ({percent}%)")).await;
             }
             if out_of_time {
-                return still_running(spec, &reply);
+                return still_running(shared, spec, &reply);
             }
             latest = Some(reply);
         } else if !busy(reply.status) {
             return content::error_result(spec, &reply, serde_json::from_slice(&reply.body).ok());
         } else if out_of_time {
             return match &latest {
-                Some(state) => still_running(spec, state),
+                Some(state) => still_running(shared, spec, state),
                 None => content::error_result(spec, &reply, serde_json::from_slice(&reply.body).ok()),
             };
         }
@@ -143,18 +144,16 @@ fn state_of(reply: &HttpReply) -> (String, f64) {
 }
 
 /// The job's state, with a note to call again.
-fn still_running(spec: &ToolSpec, reply: &HttpReply) -> CallToolResult {
+fn still_running(shared: &McpShared, spec: &ToolSpec, reply: &HttpReply) -> CallToolResult {
     let (status, percent) = state_of(reply);
-    let mut result = shaped(spec, reply);
+    let mut result = shaped(shared, spec, reply);
     content::note(&mut result, format!("Still {status} ({percent}%). Call wait_for_generation again with the same id."));
     result
 }
 
 /// The job's state, shaped like its status tool's result, files linked.
-fn shaped(spec: &ToolSpec, reply: &HttpReply) -> CallToolResult {
+fn shaped(shared: &McpShared, spec: &ToolSpec, reply: &HttpReply) -> CallToolResult {
     let mut result = content::json_result(spec, reply);
-    if let Some(value) = result.structured_content.clone() {
-        result.content.extend(content::links(spec.def.name, &value));
-    }
+    content::link_files(shared, spec.def.name, &mut result);
     result
 }

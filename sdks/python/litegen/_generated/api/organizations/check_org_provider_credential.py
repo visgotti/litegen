@@ -32,6 +32,10 @@ def _parse_response(
         response_200 = StoredKeyCheck.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -73,7 +77,7 @@ def sync_detailed(
     org_id: str,
     provider: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[ErrorResponse, StoredKeyCheck]]:
     """POST /v1/orgs/{org_id}/provider-credentials/{provider}/check — Ask a vendor whether it takes the
     organization's own key
@@ -109,7 +113,7 @@ def sync(
     org_id: str,
     provider: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[ErrorResponse, StoredKeyCheck]]:
     """POST /v1/orgs/{org_id}/provider-credentials/{provider}/check — Ask a vendor whether it takes the
     organization's own key
@@ -140,7 +144,7 @@ async def asyncio_detailed(
     org_id: str,
     provider: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[ErrorResponse, StoredKeyCheck]]:
     """POST /v1/orgs/{org_id}/provider-credentials/{provider}/check — Ask a vendor whether it takes the
     organization's own key
@@ -174,7 +178,7 @@ async def asyncio(
     org_id: str,
     provider: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[ErrorResponse, StoredKeyCheck]]:
     """POST /v1/orgs/{org_id}/provider-credentials/{provider}/check — Ask a vendor whether it takes the
     organization's own key

@@ -13,7 +13,7 @@ export default function AddressNotice() {
   const can = useCan();
   if (!config.api_url || !onlyFromHere(config.api_url, window.location)) return null;
   return (
-    <p className="notice notice-warn page-notice" data-testid="address-notice">
+    <p className="notice notice-warn" data-testid="address-notice">
       You opened this gateway at {API_BASE}, but the links to files and the MCP addresses it hands out begin with {config.api_url}, which works on its own
       computer only.{' '}
       {can('system:config')

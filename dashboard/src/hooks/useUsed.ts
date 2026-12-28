@@ -1,3 +1,4 @@
+import { actsIn } from '../components/permissions';
 import { useCan } from '../components/useCan';
 import { useTenant } from '../context/tenant';
 import { readSpend } from '../reads';
@@ -11,12 +12,12 @@ const YEAR_MS = 365 * 86_400_000;
  * all of them). Nothing for an API key that only generates: what was asked for isn't its to read.
  */
 export function useUsed(everywhere = false) {
-  const { activeApp } = useTenant();
+  const { who, activeApp } = useTenant();
   const can = useCan();
   return useLoad(can('org:read') ? 'used' : null, async signal => {
     const from = new Date(Date.now() - YEAR_MS).toISOString();
     const of = async (group_by: 'model' | 'provider') => {
-      const { data } = await readSpend({ group_by, from, app_id: everywhere ? undefined : activeApp ?? undefined }, signal);
+      const { data } = await readSpend({ group_by, from, app_id: everywhere ? undefined : actsIn(who, activeApp) ?? undefined }, signal);
       return data.flatMap(row => row.group ?? []).sort();
     };
     const [models, providers] = await Promise.all([of('model'), of('provider')]);

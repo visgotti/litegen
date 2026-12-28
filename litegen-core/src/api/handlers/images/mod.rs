@@ -1,5 +1,6 @@
 use super::*;
 use crate::management::enforce::{admit, may_use, Asked, Charge};
+use crate::proxy::cache::{AnswerToCache, CacheOutcome, CachePolicy};
 use crate::proxy::router::Dearest;
 mod late;
 use late::*;
@@ -34,7 +35,7 @@ pub use status::*;
         (status = 403, description = "`model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read.", body = ErrorResponse),
         (status = 429, description = "`rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` is set). `parallel_limit_exceeded`: as many requests in flight as a limit allows. Or the vendor's own rate limit, retryable.", body = ErrorResponse),
         (status = 404, description = "`model_not_found`", body = ErrorResponse),
-        (status = 410, description = "`model_retired`: the model is past its retirement; `replaced_by` names its successor", body = ErrorResponse),
+        (status = 410, description = "`model_retired`: the model is past its retirement; `replaced_by` names its successor. `files_deleted`: a request with this `Idempotency-Key` was answered with a picture that has been deleted since (`generation_id` names it). Nothing ran; a new key has another made.", body = ErrorResponse),
         (status = 422, description = "`region_too_small`: an edit region smaller than the vendor takes. A reference that names a generation litegen can't use (`reference_images`: unreadable, too large, a format the model doesn't take). Or the files the request names are together more than litegen holds for one request (`source_too_large`; docs/gateway-settings.md).", body = ErrorResponse),
         (status = 502, description = "Provider error", body = ErrorResponse),
         (status = 409, description = "`idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set).", body = ErrorResponse),
@@ -78,9 +79,15 @@ pub async fn generate_image(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    // What its limits refuse is refused before anything it names is read.
+    // `Cache-Control: no-cache` / `no-store` opt this request out of the cache.
+    let cache_policy = CachePolicy::from_headers(&headers);
+    // What its limits refuse is refused before anything it names is read. Only a
+    // cached answer that is free is known by what it names, and asks nothing of
+    // a budget.
     let keys = state.router.keys_over(&mut validated.plan, &validated.schema, &org_creds).await;
-    let asked = Asked { model_id: &validated.schema.id, costs: costs_something(&validated.schema, validated.plan.dearest().of_all()), keys };
+    let costs = costs_something(&validated.schema, validated.plan.dearest().of_all());
+    let costs = (!state.router.may_be_free(&validated.plan, cache_policy)).then_some(costs);
+    let asked = Asked { model_id: &validated.schema.id, costs, keys };
     let admitted = match admit(&state, key_ctx.as_ref(), &attribution, asked).await {
         Ok(a) => a,
         Err(resp) => return resp,
@@ -104,7 +111,7 @@ pub async fn generate_image(
     // model's own form here, before anything is reserved or billed.
     let editing = async {
         let edit = apply_image_edit(&validated.schema, &validated.request, &mut materialized, state.materializer.publisher(), &validated.ctx.room, validated.ctx.marks).await;
-        edit.map_err(|refused| refused.answer(&validated.schema.id).into_response())
+        edit.map_err(|refused| refused.answer(&state, &validated.schema.id).into_response())
     };
     extras.edit = match fetched((&validated.place, &validated.ctx.room), key_ctx.as_ref(), editing).await {
         Ok(e) => e,
@@ -116,33 +123,40 @@ pub async fn generate_image(
     let app_id = key_ctx.as_ref().and_then(|c| c.app_id.clone());
     let policy = crate::access::policy_for(&state, app_id.as_deref()).await;
     let keep = crate::access::keeps_outputs(&policy, keep_header);
+    let cache_policy = if keep { cache_policy } else { CachePolicy::bypass() };
     // Tenant scope for the (process-global) cache. Composed so distinct
     // principals can NEVER share a bucket: org+app keeps an app-scoped request
     // separate from a sibling app and from the org scope, and when no tenant is
     // resolved we fall back to the calling principal (key/user/master) instead
     // of a shared global bucket. See `cache_scope`.
     let cache_scope = key_ctx.as_ref().map(|ctx| cache_scope_for(ctx, policy));
+    // A hit is served only while its generation has its files; the row read
+    // to check is the one a hit answers from.
+    let hit_check = KeptGeneration::new(state.db.clone());
+    let asked = || AnswerToCache::new(cache_scope.as_deref(), &validated.schema.id, &validated.request.base, &extras, &materialized, &validated.ctx.blob_parts);
+    let looked = state.router.look_in_cache(&validated.plan, cache_policy, asked, Some(&hit_check)).await;
+    // A hit costs the cached answer's price, or nothing with
+    // `cache.charge_hits: false` (docs/gateway-settings.md).
+    let free = looked.is_hit() && !state.router.settings().cache.charge_hits;
 
     // This request's own price (3D doc §3G): what the quote said and the
     // charge will take, or on a model route the most any of the deployments it
     // may go to costs. Held on the key's quota and on every budget before a
     // vendor is called; settled to the actual cost, or given back when nothing
-    // came of it.
+    // came of it. A free hit has none.
     let dearest = validated.plan.dearest().each(|usd| charged_price(&state, usd));
-    let mut limits = match admitted.reserve(&state, dearest).await {
+    let held = if free { Ok(admitted.free()) } else { admitted.reserve(&state, dearest).await };
+    let mut limits = match held {
         Ok(g) => g,
         Err(resp) => return resp,
     };
     let org_creds = if limits.own_keys_only() { state.router.own_keys_alone(&mut validated.plan, &validated.schema, org_creds).await } else { org_creds };
     let attributed = limits.attribution();
+    // Where its images go is known before they are made: a database that goes
+    // away meanwhile doesn't keep them from being kept.
+    let home = if keep && !looked.is_hit() { home_of(&state, app_id.as_deref()).await } else { Ok(None) };
 
     let log_metadata = validated.request.base.metadata.clone();
-    // `Cache-Control: no-cache` / `no-store` opt this request out of the cache.
-    let cache_policy = if keep {
-        crate::proxy::cache::CachePolicy::from_headers(&headers)
-    } else {
-        crate::proxy::cache::CachePolicy::bypass()
-    };
     // A job the vendor takes can be delivered late (docs/async-images.md)
     // when the adapter of the provider that takes it (on a model route, a
     // deployment's) can ask about it again, the result is kept, and no edit
@@ -158,20 +172,16 @@ pub async fn generate_image(
         Some(p) if deliverable && late_wherever_taken(&state, &validated, &org_creds).await => Some(p),
         _ => None,
     };
-    // A hit is served only while its generation has its files; the row read
-    // to check is the one a hit answers from.
-    let hit_check = KeptGeneration::new(state.db.clone());
     let another = ForAnotherRow { state: &state, key_ctx: key_ctx.as_ref(), gate: &gate, sent: &validated.request.base.reference_images, ctx: &validated.ctx, place: &validated.place };
     let call = crate::proxy::router::ImageCall {
         schema: &validated.schema,
         base: &validated.request.base,
         extras: &extras,
         materialized: &materialized,
-        parts: &validated.ctx.blob_parts,
         plan: &validated.plan,
         ready: &another,
     };
-    let call = state.router.generate_image_cached(call, &org_creds, cache_scope.as_deref(), cache_policy, Some(&hit_check));
+    let call = state.router.generate_image_cached(call, &org_creds, looked);
     let outcome = match prefer.as_ref() {
         Some((wait, _)) => crate::providers::with_wait(*wait, call).await,
         None => call.await,
@@ -180,10 +190,8 @@ pub async fn generate_image(
         Ok(crate::proxy::router::ImageAnswer { mut response, cache: cache_outcome, images, to_cache }) => {
             let latency = start.elapsed().as_millis() as i64;
             let cost = response.usage.as_ref().map(|u| u.cost_usd).unwrap_or(0.0);
-            // A cache hit costs the cached answer's price, or nothing with
-            // `cache.charge_hits: false` (docs/gateway-settings.md).
-            let hit = matches!(cache_outcome, crate::proxy::cache::CacheOutcome::Hit);
-            let charged = if hit && !state.router.settings().cache.charge_hits { 0.0 } else { cost };
+            let hit = cache_outcome == CacheOutcome::Hit;
+            let charged = if free { 0.0 } else { cost };
             if charged != cost {
                 // Its answer says what it was charged.
                 response.usage = Some(usage_from_row_cost(charged));
@@ -206,7 +214,7 @@ pub async fn generate_image(
             // its log row (which says `cache_hit`) and artifact have an id of
             // their own.
             let log_id = match cache_outcome {
-                crate::proxy::cache::CacheOutcome::Hit => format!("litegen-img-{}", Uuid::new_v4()),
+                CacheOutcome::Hit => format!("litegen-img-{}", Uuid::new_v4()),
                 _ => response.id.clone(),
             };
 
@@ -218,9 +226,8 @@ pub async fn generate_image(
             let logged = {
                 let db = state.db.clone();
                 let (id, model, provider) = (log_id.clone(), response.model.clone(), response.provider.clone());
-                let org_id = key_ctx.as_ref().and_then(|c| c.org_id.clone());
-                let app_id = app_id.clone();
-                let attributed = attributed.clone();
+                let (key_ctx, attributed) = (key_ctx.clone(), attributed.clone());
+                let (tried, logged) = tokio::sync::oneshot::channel();
                 crate::shutdown::spawn_tracked(async move {
                     let request = crate::db::LoggedRequest {
                         id: &id,
@@ -232,35 +239,34 @@ pub async fn generate_image(
                         latency_ms: latency,
                         error: None,
                         metadata: log_metadata.as_ref(),
-                        org_id: org_id.as_deref(),
-                        app_id: app_id.as_deref(),
+                        org_id: key_ctx.as_ref().and_then(|c| c.org_id.as_deref()),
+                        app_id: key_ctx.as_ref().and_then(|c| c.app_id.as_deref()),
                         attributed: Some(&attributed),
                         cache_hit: hit,
                     };
-                    if let Err(e) = db.log(&request).await {
-                        tracing::warn!(request_id = %id, cost_usd = charged, error = %e, "failed to log an image request");
-                    }
-                })
+                    log_what_was_made(&*db, key_ctx.as_ref(), &request, tried).await;
+                });
+                logged
             };
 
             // Keep the images and give the result a row (L3): a client can
             // then read it back by id, chain it as a reference, and download it
-            // for 7 days with a litegen key. Awaited, so the row exists when the
-            // response does; but the caller already holds the image, so a
-            // failed write is logged rather than failing the request.
+            // while it is kept with a litegen key. Awaited, so the row exists when the
+            // response does; but the caller already holds the image, so one that
+            // can't be written just now fails nothing: it follows.
             // A cached answer is the earlier generation's: its row and files
             // are kept already, and its links come from them. The row is the
             // one the cache's check read; a hit never writes one of its own.
             let earlier = if hit { hit_check.take_row() } else { None };
-            let kept = match earlier.as_ref() {
-                Some(row) => generation_assets(row),
-                None if hit => Vec::new(),
+            let KeptImages { files: kept, recorded } = match earlier.as_ref() {
+                Some(row) => KeptImages { files: generation_assets(row), recorded: true },
+                None if hit => KeptImages { files: Vec::new(), recorded: true },
                 None => {
                     // Its vendor has answered, and nothing runs any more. The bucket
                     // may be anybody's, and slow, so another request has the
                     // place, where there is room for the images meanwhile.
                     let held = images.iter().map(|image| image.len() as u64).sum();
-                    let keeping = keep_image_result(&state, key_ctx.as_ref(), &mut response, images, &validated, cost, &attributed, keep);
+                    let keeping = keep_image_result(&state, key_ctx.as_ref(), &mut response, images, &validated, cost, &attributed, home);
                     match validated.ctx.room.copy(held) {
                         Ok(()) => validated.place.free_while(keeping).await,
                         Err(_) => keeping.await,
@@ -324,15 +330,13 @@ pub async fn generate_image(
                     app_id: key_ctx.as_ref().and_then(|c| c.app_id.clone()),
                 }
             };
-            let described = {
-                let db = state.db.clone();
-                crate::shutdown::spawn_tracked(async move {
-                    if let Err(e) = db.insert_request_artifact(&artifact).await {
-                        tracing::warn!(error = %e, request_id = %artifact.request_id, "Failed to store request artifact");
-                    }
-                })
-            };
+            let described = describe_what_was_made(state.db.clone(), artifact);
             response.metadata = validated.request.base.metadata_map();
+            // A hit's files are the earlier generation's, and as old as that. A fresh image's row is a moment younger than its answer.
+            let files: Vec<_> = kept.iter().filter(|file| file.kept).map(|file| crate::store::KeptFile { url: file.url.clone(), place: None }).collect();
+            let made = earlier.as_ref().map(|row| row.created_at).or_else(|| chrono::DateTime::from_timestamp(response.created, 0)).unwrap_or_default();
+            let (keeping, own) = (policy.keeping(&state.router.config.image_storage), &*state.router.model3d_store);
+            response.files_kept_until = crate::proxy::retention::kept_until(keeping, own, &response.id, made, &files).await;
             // An image returned by URL goes out as the app's access mode says;
             // inline images are the caller's already.
             if response.data.iter().any(|d| d.url.is_some()) {
@@ -350,11 +354,7 @@ pub async fn generate_image(
                 }
             }
 
-            for written in [logged, described] {
-                if let Err(e) = written.await {
-                    tracing::warn!(request_id = %response.id, error = %e, "the image request's log writes did not finish");
-                }
-            }
+            _ = tokio::join!(logged, described);
             // An app (or org) deleted while this ran: what it wrote since is
             // removed, and the files it kept recorded for deletion.
             {
@@ -362,8 +362,14 @@ pub async fn generate_image(
                 let urls: Vec<String> = if made.is_some() { kept.iter().filter(|a| a.kept).map(|a| a.url.clone()).collect() } else { Vec::new() };
                 crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx.as_ref(), &log_id, made, &urls).await;
             }
+            // What its key records of it, where it has one: the files, by the
+            // generation that names them. Until that has its row, the whole answer.
+            let in_files = (recorded && headers.contains_key("idempotency-key")).then(|| crate::api::middleware::recorded::InFiles::of(&mut response, &kept)).flatten();
             let mut resp = (StatusCode::OK, Json(response)).into_response();
             resp.extensions_mut().insert(crate::api::middleware::idempotency::VendorAttempted);
+            if let Some(in_files) = in_files {
+                resp.extensions_mut().insert(in_files);
+            }
             resp.headers_mut().insert("x-litegen-cache", axum::http::HeaderValue::from_static(cache_outcome.as_str()));
             if let Some((k, v)) = dropped_header(&validated.plan.dropped(&validated.dropped)) {
                 resp.headers_mut().insert(k, v);
@@ -450,7 +456,7 @@ fn file() -> utoipa::openapi::schema::ObjectBuilder {
 
 fn mask() -> utoipa::openapi::schema::ObjectBuilder {
     file().description(Some(
-        "Which part of the first picture to edit: a PNG of the same size that is transparent there. One in black and white, as `POST          /v1/images/generations` takes it, is refused.",
+        "Which part of the first picture to edit: a PNG of the same size that is transparent there. One in black and white, as `POST /v1/images/generations` takes it, is refused.",
     ))
 }
 
@@ -525,13 +531,12 @@ pub async fn segment_image(
     let start = std::time::Instant::now();
     let schema = &validated.schema;
     let price = charged_price(&state, crate::capabilities::pricing::row_price_usd(schema));
-    let app_creds = match resolve_org_provider_credential(&state, &key_ctx, &schema.provider).await {
+    let org_creds = match org_credentials_at(&state, &key_ctx, &schema.provider).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let org_creds = crate::proxy::router::OrgCredentials::of(&schema.provider, app_creds.clone());
     let keys = state.router.keys_for(schema, &org_creds).await;
-    let asked = Asked { model_id: &schema.id, costs: costs_something(schema, price), keys };
+    let asked = Asked { model_id: &schema.id, costs: Some(costs_something(schema, price)), keys };
     let admitted = match admit(&state, key_ctx.as_ref(), &attribution, asked).await {
         Ok(a) => a,
         Err(resp) => return resp,
@@ -546,18 +551,18 @@ pub async fn segment_image(
         Err(resp) => return resp,
     };
     let attributed = limits.attribution();
-    let result = state.router.segment_image(schema, &validated.input, app_creds).await;
+    let result = state.router.segment_image(schema, &validated.input, &org_creds).await;
     let latency = start.elapsed().as_millis() as i64;
     match result {
         Ok(mut response) => {
-            let (org_id, app_id) = (key_ctx.as_ref().and_then(|c| c.org_id.clone()), key_ctx.as_ref().and_then(|c| c.app_id.clone()));
-            let (db, log_metadata) = (state.db.clone(), validated.metadata.clone());
+            let (db, log_metadata, whose) = (state.db.clone(), validated.metadata.clone(), key_ctx.clone());
             response.metadata = log_metadata.clone().and_then(|m| serde_json::from_value(m).ok());
             let cost = response.usage.as_ref().map(|u| u.cost_usd).unwrap_or(0.0);
             // The request log's row, written while the charge is settled and
             // awaited before the answer, as an image's is.
             let (id, model, provider) = (response.id.clone(), response.model.clone(), response.provider.clone());
-            let logged = crate::shutdown::spawn_tracked(async move {
+            let (tried, logged) = tokio::sync::oneshot::channel();
+            crate::shutdown::spawn_tracked(async move {
                 let request = crate::db::LoggedRequest {
                     id: &id,
                     model: &model,
@@ -568,14 +573,12 @@ pub async fn segment_image(
                     latency_ms: latency,
                     error: None,
                     metadata: log_metadata.as_ref(),
-                    org_id: org_id.as_deref(),
-                    app_id: app_id.as_deref(),
+                    org_id: whose.as_ref().and_then(|c| c.org_id.as_deref()),
+                    app_id: whose.as_ref().and_then(|c| c.app_id.as_deref()),
                     attributed: Some(&attributed),
                     cache_hit: false,
                 };
-                if let Err(e) = db.log(&request).await {
-                    tracing::warn!(request_id = %id, cost_usd = cost, error = %e, "failed to log a segmentation request");
-                }
+                log_what_was_made(&*db, whose.as_ref(), &request, tried).await;
             });
             limits.settle(&state, Charge::of(cost, !org_creds.has(&schema.provider))).await;
             crate::measures::generation(crate::measures::Ended {

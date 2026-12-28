@@ -40,7 +40,7 @@ describe('the OAuth consent page', () => {
   });
 
   it('describes each scope in plain words', () => {
-    expect(describeScope('ai:generate')).toBe("Generate images, video and 3D models (spends this org's budget)");
+    expect(describeScope('ai:generate')).toBe("Generate images, video and 3D models (spends this organization’s budget)");
     expect(describeScope('ai:read')).toBe('See models, and every generation you can see, prompts included');
     expect(describeScope('admin:read')).toBe('See keys, budgets, spend, logs and members');
     expect(describeScope('admin:write')).toBe('Change keys, budgets, end users, members and settings');

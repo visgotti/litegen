@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agoText, localInstant, rangeEnd, rangeStart, toLocalField, tookText, whenText } from './dates';
+import { agoText, calendarDay, inText, lengthText, localInstant, rangeEnd, rangeStart, toLocalField, tookText, whenText } from './dates';
 
 // Written against the zone the tests run in, whichever it is: what is typed
 // is local, what is sent is the same moment named in UTC.
@@ -53,5 +53,21 @@ describe('when something was', () => {
     expect([20, 60, 59 * 60, 3 * 3600, 30 * 3600, 5 * 86_400].map(ago)).toEqual(['just now', '1 min ago', '59 min ago', '3 h ago', '1 day ago', '5 days ago']);
     expect(ago(60 * 86_400)).toBe('Oct 28');
     expect(ago(-5), 'a clock a little ahead of this one').toBe('just now');
+  });
+
+  it('is as far ahead as it is, for what is to come, in the same words', () => {
+    const ahead = (seconds: number) => inText(new Date(now.getTime() + seconds * 1000).toISOString(), now);
+    expect([-60, 0, 20, 59 * 60, 3 * 3600, 30 * 3600, 30 * 86_400 + 82_800].map(ahead)).toEqual(['now', 'now', 'in 1 min', 'in 59 min', 'in 3 h', 'in 1 day', 'in 30 days']);
+  });
+
+  it('is a day of the calendar where it has no time: the same one in every time zone', () => {
+    expect(calendarDay('2026-12-26', now, 'en-US')).toBe('Dec 26');
+    expect(calendarDay('2027-01-31', now, 'en-US')).toBe('Jan 31, 2027');
+  });
+});
+
+describe('a length somebody set', () => {
+  it('is said in the largest unit that says it exactly', () => {
+    expect([90, 600, 3600, 5400, 86_400, 604_800].map(lengthText)).toEqual(['90 s', '10 min', '1 h', '90 min', '1 day', '7 days']);
   });
 });

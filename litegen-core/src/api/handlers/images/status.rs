@@ -16,7 +16,7 @@ use crate::types::ImageGenerationState;
     responses(
         (status = 200, description = "The generation as it stands", body = ImageGenerationState),
         (status = 403, description = "`no_active_org`: the caller acts in no organization. `forbidden_permission`: somebody else made it, and the caller may read only their own", body = ErrorResponse),
-        (status = 404, description = "`generation_not_found`: no such generation, or it isn't an image", body = ErrorResponse),
+        (status = 404, description = "`generation_not_found`: the caller has none by that id (an API key has its application's alone, unless another one's owner scope is `org`), or it isn't an image", body = ErrorResponse),
     ),
     tag = "Images"
 )]
@@ -44,9 +44,10 @@ pub async fn get_image_status(
     if let Some(route) = elsewhere {
         return error(StatusCode::NOT_FOUND, "generation_not_found", &format!("generation {id} is no image: read it at GET {route}{id}"));
     }
-    let mut data = Vec::new();
+    let (mut data, mut files_kept_until) = (Vec::new(), None);
     if gen.files_deleted_at.is_none() {
         let presenter = presenter_for(&state, key_ctx.as_ref(), &owner).await;
+        files_kept_until = presenter.row_kept_until(&gen).await;
         for (at, kept) in generation_assets(&gen).into_iter().enumerate() {
             let (url, expires_at) = presenter.url(Some(at), &kept.url).await;
             data.push(ImageResult {
@@ -70,6 +71,8 @@ pub async fn get_image_status(
         progress: gen.progress.clamp(0, 100) as u8,
         usage: Some(usage_from_row_cost(gen.cost_usd)),
         created: gen.created_at.timestamp(),
+        files_kept_until,
+        files_deleted_at: gen.files_deleted_at,
         metadata: gen.request_metadata(),
         id: gen.id,
         model: gen.model,

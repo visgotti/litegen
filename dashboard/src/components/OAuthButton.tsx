@@ -25,7 +25,7 @@ export default function OAuthButton({ provider, testid, label, disabled, onClick
   onClick: () => void;
 }) {
   return (
-    <button type="button" className="oauth-button" data-testid={testid} disabled={disabled} onClick={onClick}>
+    <button type="button" className="btn btn-wide" data-testid={testid} disabled={disabled} onClick={onClick}>
       {ICON[provider]}
       {label}
     </button>

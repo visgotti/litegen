@@ -237,12 +237,42 @@ test('npm run check runs the Node jobs side by side and says how each went', () 
   const said = join(SANDBOX, 'check.said');
   const res = spawnSync(process.execPath, [join(dir, 'scripts/ci/check.mjs'), '--env', `SAID=${said}`], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: join(SANDBOX, 'check-tmp') } });
   assert.notEqual(res.status, 0);
-  // The dashboard's stories need a browser: CI has them, this leaves them out.
   assert.deepEqual(readFileSync(said, 'utf8').trim().split('\n').filter((line) => line !== 'browser').sort(), ['dashboard', 'scripts', 'sdk']);
-  assert.equal(readFileSync(said, 'utf8').match(/browser/g).length, 3);
+  // The dashboard's stories and the website's pages need a browser: CI has one, this leaves them out.
+  assert.equal(readFileSync(said, 'utf8').match(/browser/g).length, 2);
   assert.match(res.stdout, /ok +dashboard/);
   assert.match(res.stdout, /FAILED +viewer/);
   assert.equal(existsSync(join(SANDBOX, 'check-tmp', 'litegen-ci', 'dashboard')), false);
+});
+
+test("npm run check -- --rust also runs the lint and the tests of the server and of the 3D library, by ci.yml's names of the steps", () => {
+  const { jobs } = readWorkflow(join(ROOT, '.github/workflows/ci.yml'));
+  const nothing = (name) => `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n      - name: Chromium\n        run: exit 1\n`;
+  // The steps of the job as they are called, each of which only says so.
+  const said = (name) => `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n${jobs[name].steps.filter((step) => step.name).map(({ name: title }) => `      - name: ${JSON.stringify(title)}\n        run: |\n          printf '%s\\n' ${JSON.stringify(`${name}: ${title}`)} >> "$SAID"\n`).join('')}`;
+  const { dir } = repository('check-rust', `jobs:\n${['landing', 'dashboard'].map(nothing).join('')}${['scripts', 'sdk-typescript', 'viewer'].map((name) => nothing(name).replace('exit 1', 'true')).join('')}${['core', 'converter'].map(said).join('')}`);
+  execFileSync('git', ['-c', 'user.name=ci', '-c', 'user.email=ci@localhost', 'commit', '-q', '--allow-empty', '-m', 'the tree'], { cwd: dir });
+  const file = join(SANDBOX, 'check-rust.said');
+  const res = spawnSync(process.execPath, [join(dir, 'scripts/ci/check.mjs'), '--rust', '--env', `SAID=${file}`], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: join(SANDBOX, 'check-rust-tmp') } });
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n'), [
+    'core: Clippy',
+    'core: Tests (lib, integration suites, examples)',
+    'core: The timing tests, alone',
+    'converter: Clippy (the 3D library and the core)',
+    "converter: The 3D library's tests, and the core's",
+    'converter: The timing tests, alone',
+  ]);
+});
+
+test('a step that is asked for by a name no step begins with is refused: a job with nothing to do would have passed', () => {
+  const { run } = repository('no-such-step', 'jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Lint\n        run: true\n      - run: echo tests\n');
+  for (const [asked, unknown] of [[['--steps', 'Lint,Test'], 'Test'], [['--until', 'Browser'], 'Browser']]) {
+    const res = run('test', ...asked);
+    assert.notEqual(res.status, 0, res.stdout);
+    assert.match(res.stderr, new RegExp(`no step that begins with "${unknown}".*Lint, echo tests`), res.stdout);
+  }
+  assert.equal(run('test', '--steps', 'Lint,echo').status, 0);
 });
 
 test('services.sh names what the tests need, and refuses a word it does not know', () => {

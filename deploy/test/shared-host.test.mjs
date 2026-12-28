@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const {
   resolveSharedConfig, composeCommand, noPublishedPortsCheck, healthCommand, imageCleanupCommand, renderSiteCaddyfile,
-  sitePublishScript, ownSite, dumpName, databaseBackupScript, backupCommand, nightlyBackupScript, startScript, stackSettingsCommand,
+  sitePublishScript, ownSite, dumpName, databaseBackupScript, backupCommand, nightlyBackupScript, startScript, stackSettingsCommand, swapForABuildScript,
 } = require('../shared-host.js');
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -309,6 +309,37 @@ function siteFixture(label, shell, { previous, failOn, own = false, upgraded = f
 
 const CADDY_ARGS = ['--adapter', 'caddyfile', '--config', '/etc/caddy/Caddyfile'];
 const read = (...p) => readFileSync(join(...p), 'utf8');
+
+// A build takes 4.2 GB with one processor, and the usual droplet has 2.
+for (const shell of SHELLS) {
+  test(`${shell}: a server that builds its own image has 4 GB of swap for it, whatever it had`, () => {
+    const bin = mkdtempSync(join(SANDBOX, 'swap-bin-'));
+    for (const name of ['fallocate', 'mkswap', 'swapon', 'chmod']) {
+      writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "$RAN"\n`, { mode: 0o755 });
+    }
+    for (const [before, files, made] of [
+      [[], [], [['swapfile', '4G']]],
+      [[['/swapfile', 2097148]], ['swapfile'], [['swapfile-build', '2G']]],
+      [[['/swapfile', 2097148], ['/swapfile-build', 2097148]], ['swapfile', 'swapfile-build'], []],
+      [[['/dev/vda2', 8388604]], [], []],
+    ]) {
+      const dir = mkdtempSync(join(SANDBOX, 'swap-'));
+      try {
+        writeFileSync(join(dir, 'swaps'), ['Filename Type Size Used Priority', ...before.map(([name, kb]) => `${name} file ${kb} 0 -2`)].join('\n') + '\n');
+        writeFileSync(join(dir, 'fstab'), 'LABEL=root / ext4 defaults 0 1\n');
+        files.forEach((file) => writeFileSync(join(dir, file), ''));
+        const script = swapForABuildScript().replaceAll('/proc/swaps', `${dir}/swaps`).replaceAll('/etc/fstab', `${dir}/fstab`).replaceAll('/swapfile', `${dir}/swapfile`);
+        execFileSync(shell, ['-c', script], { env: { PATH: `${bin}:/usr/bin:/bin`, RAN: join(dir, 'ran') }, stdio: 'pipe' });
+        const ran = existsSync(join(dir, 'ran')) ? readFileSync(join(dir, 'ran'), 'utf8').trim().split('\n') : [];
+        assert.deepEqual(ran.filter((line) => line.startsWith('fallocate')), made.map(([name, size]) => `fallocate -l ${size} ${dir}/${name}`), JSON.stringify(before));
+        assert.deepEqual(ran.filter((line) => line.startsWith('swapon')), made.map(([name]) => `swapon ${dir}/${name}`));
+        assert.equal(readFileSync(join(dir, 'fstab'), 'utf8'), 'LABEL=root / ext4 defaults 0 1\n' + made.map(([name]) => `${dir}/${name} none swap sw 0 0\n`).join(''));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+}
 
 for (const shell of SHELLS) {
   test(`${shell}: publish validates, then reloads, then swaps static files`, () => {

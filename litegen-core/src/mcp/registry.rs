@@ -57,7 +57,9 @@ pub const WAIT_MAX_SECS: u64 = 230;
 /// Those that change nothing though their route takes a POST.
 const READ_ONLY_EXTRA: [&str; 6] =
     ["estimate_image_cost", "estimate_video_cost", "estimate_3d_model_cost", "wait_for_generation", "check_gateway_provider", "check_org_provider_credential"];
-const DESTRUCTIVE_PREFIXES: [&str; 10] = ["revoke_", "delete_", "block_", "suspend_", "remove_", "reset_", "rotate_", "transfer_", "clear_", "cancel_"];
+/// Those that end or replace something, whatever their route's method: an
+/// organization's own vendor key goes in by a POST, over the one that is there.
+const DESTRUCTIVE_PREFIXES: [&str; 11] = ["set_", "revoke_", "delete_", "block_", "suspend_", "remove_", "reset_", "rotate_", "transfer_", "clear_", "cancel_"];
 /// Those that reach a vendor.
 const OPEN_WORLD: [&str; 7] = [
     "generate_image", "segment_image", "generate_video", "generate_3d_model", "wait_for_generation", "check_gateway_provider", "check_org_provider_credential",
@@ -173,7 +175,7 @@ pub fn render_reference(registry: &Registry) -> String {
         };
         let _ = writeln!(out, "## `{}`: {what} ({} tools)\n", surface.path(), tools.len());
         for toolset in surface.toolsets() {
-            let in_set: Vec<&&ToolSpec> = tools.iter().filter(|s| s.def.toolset == *toolset).collect();
+            let in_set: Vec<&&ToolSpec> = tools.iter().filter(|s| s.def.is_in(toolset)).collect();
             if in_set.is_empty() {
                 continue;
             }
@@ -266,12 +268,13 @@ fn gate_words(def: &ToolDef) -> String {
         Scope::Read => "`read`",
         Scope::Admin => "`admin`",
     };
+    let opened_by = |s: &Scope| if *s == Scope::Read { "`read` or `admin`" } else { scope(s) };
     match def.gate {
         // As `gate::passes` has it (`check_generation_principal`): a Viewer
         // holds no `generation:create`, whatever their credential's scopes.
         Gate::Scope(Scope::Generate) => "the `generate` scope (a signed-in person also needs `generation:create`)".to_string(),
-        Gate::Scope(s) => format!("the {} scope", scope(&s)),
-        Gate::OrgScope(s) => format!("the {} scope in an org (hosted: not the master key, which acts in none)", scope(&s)),
+        Gate::Scope(s) => format!("the {} scope", opened_by(&s)),
+        Gate::OrgScope(s) => format!("the {} scope in an org (hosted: not the master key, which acts in none)", opened_by(&s)),
         Gate::ClearCache => "the platform admin (single-tenant: owners, admins and `admin` keys)".to_string(),
         Gate::AnyScope(scopes) => format!("the {} scope", scopes.iter().map(scope).collect::<Vec<_>>().join(" or ")),
         Gate::OrgRead(p) => format!("org read access (`read` or `admin` scope, or a member role with `{}`)", p.as_str()),

@@ -217,9 +217,9 @@ models:
         let m = r.get("t/strict").unwrap();
         let mut req = img("hi");
         req.base.reference_images = vec![
-            ReferenceImage { kind: RefImageKind::Url, value: "u1".into(), role: Some("init".into()), time_s: None },
-            ReferenceImage { kind: RefImageKind::Url, value: "u2".into(), role: Some("mask".into()), time_s: None },
-            ReferenceImage { kind: RefImageKind::Url, value: "u3".into(), role: None, time_s: None },
+            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u1.png".into(), role: Some("init".into()), time_s: None },
+            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u2.png".into(), role: Some("mask".into()), time_s: None },
+            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u3.png".into(), role: None, time_s: None },
         ];
         let err = validate_image(m, req).unwrap_err();
         assert_eq!(err.code, "ref_total_exceeded");
@@ -231,8 +231,8 @@ models:
         let m = r.get("t/strict").unwrap();
         let mut req = img("hi");
         req.base.reference_images = vec![
-            ReferenceImage { kind: RefImageKind::Url, value: "u1".into(), role: Some("init".into()), time_s: None },
-            ReferenceImage { kind: RefImageKind::Url, value: "u2".into(), role: Some("init".into()), time_s: None },
+            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u1.png".into(), role: Some("init".into()), time_s: None },
+            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u2.png".into(), role: Some("init".into()), time_s: None },
         ];
         let err = validate_image(m, req).unwrap_err();
         assert_eq!(err.code, "ref_role_count_out_of_range");
@@ -244,7 +244,7 @@ models:
         let m = r.get("t/strict").unwrap();
         let mut req = img("hi");
         req.base.reference_images = vec![
-            ReferenceImage { kind: RefImageKind::Url, value: "u".into(), role: Some("ghost".into()), time_s: None },
+            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u.png".into(), role: Some("ghost".into()), time_s: None },
         ];
         let err = validate_image(m, req).unwrap_err();
         assert_eq!(err.code, "ref_role_unknown");
@@ -257,7 +257,7 @@ models:
         let mut req = img("hi");
         req.base.strict = false;
         req.base.reference_images = vec![
-            ReferenceImage { kind: RefImageKind::Url, value: "u".into(), role: Some("ghost".into()), time_s: None },
+            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u.png".into(), role: Some("ghost".into()), time_s: None },
         ];
         let out = validate_image(m, req).unwrap();
         assert!(out.request.base.reference_images.is_empty());
@@ -2134,6 +2134,47 @@ models:
                 assert!(message.contains("data:image/png;base64,") && message.len() < 400, "{model}: {bad}: {message}");
             }
             assert_eq!(checked(model, "https://files.example/a").unwrap().0, "url", "{model}");
+        }
+    }
+
+    /// "Use ~/Desktop/photo.png": a path on the caller's computer is neither an
+    /// address nor base64. Whoever sends one reads how the file gets here,
+    /// before anything is quoted or sent: a vendor that fetches its images
+    /// itself was sent the path.
+    #[test]
+    fn a_path_is_answered_with_the_way_to_send_the_file() {
+        use serde_json::json;
+        let mocks = CapabilityRegistry::shipped();
+        let checked = |model: &str, kind: &str, value: &str| -> Result<(), ValidationError> {
+            let row = mocks.get(model).unwrap();
+            let file = |format: &str| json!({ "type": kind, "value": value, "format": format });
+            match model {
+                "mock/extend-video" => validate_video(row, serde_json::from_value(json!({ "model": model, "prompt": "on", "source_video": file("gif") })).unwrap()).map(drop),
+                "mock/rig-3d" => validate_model3d(row, serde_json::from_value(json!({ "model": model, "source_model": file("glb") })).unwrap()).map(drop),
+                _ => validate_image(row, serde_json::from_value(json!({ "model": model, "prompt": "a fox", "reference_images": [{ "type": kind, "value": value }] })).unwrap()).map(drop),
+            }
+        };
+        for (model, param) in [
+            ("mock/url-refs-image", "reference_images[0].value"),
+            ("mock/base64-refs-image", "reference_images[0].value"),
+            ("mock/extend-video", "source_video.value"),
+            ("mock/rig-3d", "source_model.value"),
+        ] {
+            let paths = ["~/Desktop/photo.png", "/Users/me/photo.png", "./photo.png", r"C:\Users\me\photo.png", "file:///Users/me/photo.png"];
+            let urls = paths.into_iter().chain(["C:/Users/me/photo.png", "photo.png", "www.example.com/photo.png"]).map(|value| ("url", value));
+            for (kind, value) in urls.chain(paths.into_iter().chain(["https://example.com/photo.png"]).map(|value| ("base64", value))) {
+                let refused = checked(model, kind, value).expect_err(value);
+                assert_eq!((&*refused.code, refused.param.as_deref()), ("param_invalid", Some(param)), "{model}, {kind}: {value}");
+                assert!(refused.message.contains("POST /v1/uploads") && refused.message.contains(r#""type": "upload""#), "{value}: {}", refused.message);
+            }
+            // A JPEG's base64 begins with a slash, too.
+            for (kind, value) in [("base64", "/9j/4AAQSkZJRgABAQAAAQABAAD/2Q=="), ("url", "https://files.example/a"), ("url", "HTTP://files.example/a b.png")] {
+                assert!(checked(model, kind, value).is_ok(), "{model}, {kind}: {value}");
+            }
+        }
+        // What was uploaded to the vendor itself has an address that only the vendor knows.
+        for value in ["runway://upload-1", "asset://asset-20260222234430-mxpgh", "ssupload:?id=3115"] {
+            assert!(checked("mock/url-refs-image", "url", value).is_ok(), "{value}");
         }
     }
 

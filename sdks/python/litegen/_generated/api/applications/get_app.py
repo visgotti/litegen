@@ -30,6 +30,10 @@ def _parse_response(
         response_200 = Application.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -42,6 +46,10 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -62,7 +70,7 @@ def _build_response(
 def sync_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Application, ErrorResponse]]:
     """GET /v1/apps/{app_id} — Get an application; authorizes via its org (app:read).
 
@@ -91,7 +99,7 @@ def sync_detailed(
 def sync(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Application, ErrorResponse]]:
     """GET /v1/apps/{app_id} — Get an application; authorizes via its org (app:read).
 
@@ -115,7 +123,7 @@ def sync(
 async def asyncio_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Application, ErrorResponse]]:
     """GET /v1/apps/{app_id} — Get an application; authorizes via its org (app:read).
 
@@ -142,7 +150,7 @@ async def asyncio_detailed(
 async def asyncio(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Application, ErrorResponse]]:
     """GET /v1/apps/{app_id} — Get an application; authorizes via its org (app:read).
 

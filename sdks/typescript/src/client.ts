@@ -1,5 +1,5 @@
 import type { components } from "./generated/schema";
-import { LiteGenAPIError, LiteGenConnectionError, LiteGenTimeoutError } from "./errors";
+import { LiteGenAPIError, LiteGenConnectionError, LiteGenError, LiteGenTimeoutError } from "./errors";
 import {
   lastUpdate,
   MODEL3D_KIND,
@@ -244,9 +244,18 @@ export interface Generation {
   org_id?: string;
   /** Owning application. Absent for pre-tenancy / untenanted rows. */
   app_id?: string;
+  /**
+   * Until when LiteGen keeps its files: it deletes them after that. Absent where
+   * they stay until somebody deletes them, where it kept none, and once they are gone.
+   */
+  files_kept_until?: string | null;
   /** When LiteGen deleted its kept files. Absent while they are kept. */
   files_deleted_at?: string | null;
-  /** Why: `retention` (the app keeps files only so long) or `deleted` (on request). */
+  /**
+   * Why: `deleted` (on request), `retention` (after the days that somebody set for
+   * the app or the gateway) or `local_store` (nobody set any, and LiteGen's own disk
+   * had kept them for its days).
+   */
   files_deleted_reason?: string | null;
   /** How many of them it could not delete, since no store it uses now holds them. Absent when there were none. */
   files_left?: number | null;
@@ -445,8 +454,12 @@ export interface ListGenerationsOptions {
   media_type?: Schemas["MediaType"];
   model?: string;
   key_id?: string;
+  /** What this person made, signed in or with a key of theirs, by their account's id. */
+  user_id?: string;
   /** One of your customers (`endUser` of the call that made it). */
   end_user?: string;
+  /** Only what was made with this tag. */
+  tag?: string;
   /** A day (`2026-12-01`) or a time, both included. */
   from?: string;
   to?: string;
@@ -512,6 +525,15 @@ function isRawBody(body: unknown): body is RawBody {
     body instanceof ArrayBuffer ||
     ArrayBuffer.isView(body)
   );
+}
+
+/**
+ * `file`, which has to be a file's content. Anything else would go out as JSON
+ * and be taken for the file: a path, which Python's client reads, or a stream.
+ */
+function contentOf(file: RawBody, call: string): RawBody {
+  if (isRawBody(file)) return file;
+  throw new TypeError(`${call} takes the file itself, its bytes or a Blob, and neither its path nor a stream: \`await readFile(path)\` of "node:fs/promises" reads it, and in a browser a file input's \`files[0]\` is one`);
 }
 
 /** What `models3d.convert` hands back. */
@@ -941,7 +963,41 @@ interface Answer<T> {
 /** What a runtime says of a connection that failed. Node's reason is in `cause`, and has no message when it tried several addresses. */
 function reasonOf(err: unknown): string {
   const { message, cause } = err as { message?: string; cause?: { message?: string; code?: string } };
-  return cause?.message || cause?.code || message || String(err);
+  return (cause?.message || cause?.code || message || String(err)).trim();
+}
+
+/** No connection came about, so nothing was sent: nobody there, no way there, no certificate to trust, or no address at all. */
+const NEVER_MADE = /^(E(CONNREFUSED|HOSTUNREACH|HOSTDOWN|NETUNREACH|ADDRNOTAVAIL|NOTFOUND|AI_|PROTO)|ERR_(INVALID_URL|SSL|TLS)|UND_ERR_CONNECT_TIMEOUT|UNABLE_TO_|unknown scheme|bad port)|CERT/;
+/** One was there, and broke. */
+const CUT = /^(ECONNRESET|EPIPE|ETIMEDOUT|UND_ERR_SOCKET)$/;
+
+/** What a billed request that got no whole answer may have come to. */
+const MADE_ALL_THE_SAME = "may still be made there, and billed: its row is in `logs.list()`.";
+/** What an address is, more often than not, that answers and isn't the API's. */
+const THE_DASHBOARDS = "the dashboard's, beside which the API is often at /api";
+
+/**
+ * What to say of a request that got no answer from the server at `address`.
+ * Whether it can have arrived tells the code of the failure, which Node has on
+ * the cause and Bun on the error itself. Browsers tell nothing.
+ */
+function unanswered(address: string, err: unknown, billed: boolean): string {
+  const { code, cause } = err as { code?: string; cause?: { code?: string; message?: string; syscall?: string; errors?: Array<{ syscall?: string }> } };
+  const what = String(cause?.code ?? code ?? cause?.message ?? "");
+  const during = cause?.syscall ?? cause?.errors?.[0]?.syscall; // of the addresses a name stands for
+  const why = reasonOf(err);
+  if (NEVER_MADE.test(what) || during === "connect") return `Can't reach LiteGen at ${address} (\`baseUrl\`): ${why}`;
+  const [failed, it] = CUT.test(what)
+    ? [`The connection to LiteGen at ${address} was cut`, "It"]
+    : [`No answer from LiteGen at ${address} (\`baseUrl\`)`, "If the request arrived, it"];
+  return billed ? `${failed}: ${why.replace(/\.$/, "")}. ${it} ${MADE_ALL_THE_SAME}` : `${failed}: ${why}`;
+}
+
+/** Where a redirect led that `fetch` followed: the address, and what of it stands in place of the `baseUrl` when it is a route of the API's still. */
+function redirectOf(res: Response, path: string): { to: string; baseUrl?: string } | undefined {
+  if (!res.redirected || !res.url) return undefined;
+  const { origin, pathname } = new URL(res.url);
+  return { to: origin + pathname, ...(res.url.endsWith(path) ? { baseUrl: res.url.slice(0, -path.length) } : {}) };
 }
 
 /** A variable of the environment, where there is one that is set: not in a browser, nor in Deno without the permission to read it. */
@@ -1161,7 +1217,7 @@ export class LiteGenClient {
     method: string,
     path: string,
     read: (res: Response, restart: () => void) => Promise<T>,
-    { body, signal, headers: own, timeoutMs, billed, timeoutOption = "timeoutMs" }: SendOptions & { timeoutMs: number },
+    { body, signal, headers: own, timeoutMs, billed = false, timeoutOption = "timeoutMs" }: SendOptions & { timeoutMs: number },
   ): Promise<Answer<T>> {
     const url = `${this.baseUrl}${path}`;
     const headers = await this.buildHeaders(method, own);
@@ -1183,17 +1239,20 @@ export class LiteGenClient {
       timeout = inTime();
       begun = true;
     };
+    const asked = `${method} ${path.split("?")[0]}`;
+    const madeAllTheSame = billed ? ` It ${MADE_ALL_THE_SAME}` : "";
     // `fetch` rejects with a TypeError when no answer comes, and each runtime words it in its own way.
     const gaveNone = (err: unknown): never => {
       if (ctrl.signal.aborted || (err as Error | undefined)?.name !== "TypeError") throw err;
-      throw new LiteGenConnectionError(`Can't reach LiteGen at ${this.baseUrl} (\`baseUrl\`): ${reasonOf(err)}`, { cause: err });
+      throw new LiteGenConnectionError(unanswered(this.address, err, billed), { cause: err });
     };
     // Reading an answer that breaks off fails in any way a runtime likes: in
     // Firefox it is an `AbortError` that nobody asked for. What came whole and
     // isn't JSON is a SyntaxError.
-    const brokeOff = (err: unknown): never => {
-      if (ctrl.signal.aborted || err instanceof SyntaxError) throw err;
-      throw new LiteGenConnectionError(`LiteGen's answer to ${method} ${path.split("?")[0]} broke off: ${reasonOf(err)}`, { cause: err });
+    const unread = (err: unknown, res: Response): never => {
+      if (ctrl.signal.aborted || err instanceof LiteGenError) throw err;
+      if (err instanceof SyntaxError) throw this.notTheApis(res, asked, path, "JSON", err);
+      throw new LiteGenConnectionError(`LiteGen's answer to ${asked} broke off: ${reasonOf(err)}${madeAllTheSame && `.${madeAllTheSame}`}`, { cause: err });
     };
     const dispatcher = this.builtInFetch ? withoutNodesLimits() : undefined;
     try {
@@ -1210,14 +1269,12 @@ export class LiteGenClient {
         ...(dispatcher ? { dispatcher } : {}),
       }).catch(gaveNone);
       this.onResponse?.({ method, path, status: res.status, headers: res.headers, meta: readResponseMeta(res.headers) });
-      if (!res.ok) throw await this.apiError(res, ctrl.signal);
-      return { body: await read(res, restart).catch(brokeOff), headers: res.headers };
+      if (!res.ok) throw await this.apiError(res, path, billed, ctrl.signal);
+      return { body: await read(res, restart).catch((err: unknown) => unread(err, res)), headers: res.headers };
     } catch (err) {
       if (ctrl.signal.aborted && !signal?.aborted && !(err instanceof LiteGenAPIError)) {
         const waited = timeoutMs < 1000 ? `${timeoutMs} ms` : `${timeoutMs / 1000} s`;
-        const asked = `${method} ${path.split("?")[0]}`;
         const what = begun ? `sent no more of its answer to ${asked} for` : `didn't answer ${asked} within`;
-        const madeAllTheSame = billed ? " It may still be made there, and billed: its row is in `logs.list()`." : "";
         throw new LiteGenTimeoutError(`LiteGen ${what} ${waited} (\`${timeoutOption}\`).${madeAllTheSame}`);
       }
       throw err;
@@ -1227,8 +1284,30 @@ export class LiteGenClient {
     }
   }
 
+  /** The server's address, for an error to name. */
+  private get address(): string {
+    return this.baseUrl || "this page's own address";
+  }
+
+  /**
+   * The error for a 2xx answer that isn't what its route gives, but `wanted`
+   * is: another server's, at an address that isn't the API's. A dashboard's
+   * answers whatever it is asked for with its page.
+   */
+  private notTheApis(res: Response, asked: string, path: string, wanted: "JSON" | "CSV", cause?: SyntaxError): LiteGenError {
+    const page = res.headers.get("content-type")?.includes("html") || cause?.message.includes("'<'");
+    const redirect = redirectOf(res, path);
+    const at = `${this.address} (\`baseUrl\`)${redirect ? ` redirects to ${redirect.to}, which` : ""}`;
+    return new LiteGenError(
+      page
+        ? `${asked} was answered with a web page, not with ${wanted}: ${at} isn't the API's address. It may be ${THE_DASHBOARDS}.`
+        : `${asked} wasn't answered with ${wanted}, so ${at} may not be the API's address: ${cause?.message}`,
+      { cause },
+    );
+  }
+
   /** What a non-2xx answer says, as the error to throw. Its status alone, when the connection breaks off before the rest. */
-  private async apiError(res: Response, ended: AbortSignal): Promise<LiteGenAPIError> {
+  private async apiError(res: Response, path: string, billed: boolean, ended: AbortSignal): Promise<LiteGenAPIError> {
     const text = await res.text().catch((err: unknown) => {
       if (ended.aborted) throw err;
       return "";
@@ -1240,12 +1319,32 @@ export class LiteGenClient {
       // A framework's or a proxy's own answer.
     }
     const said = (parsedBody as { error?: unknown } | null)?.error;
+    const litegens = said !== null && typeof said === "object";
     const detail: Schemas["ErrorDetail"] = {
-      ...(said && typeof said === "object" ? (said as Schemas["ErrorDetail"]) : { type: "http_error", code: String(res.status), message: "" }),
+      ...(litegens ? (said as Schemas["ErrorDetail"]) : { type: "http_error", code: String(res.status), message: "" }),
     };
     // Never empty: people read it, and programs show it. HTTP/2 has no status text.
     detail.message ||= plainText(text, res.headers.get("content-type")) || `HTTP ${res.status} ${res.statusText}`.trim();
+    // `fetch` follows a redirect, but takes no key along to another origin, and
+    // makes a GET of a POST after a 301 or 302, which no route takes then: the
+    // refusal is of what was lost on the way, not of what the caller sent.
+    const redirect = redirectOf(res, path);
+    const words = detail.message.replace(/\.$/, "");
+    if (redirect?.baseUrl !== undefined && (res.status === 405 || !this.isAt(redirect.to))) {
+      detail.message = `${this.address} redirects to ${redirect.baseUrl}, and on the way a request loses its key, or what it sends: set \`baseUrl\` to ${redirect.baseUrl} instead. What came back was HTTP ${res.status}: ${detail.message}`;
+    } else if (!litegens && !redirect && (res.status === 404 || res.status === 405)) {
+      detail.message = `${words}, and not in LiteGen's words: ${this.address} (\`baseUrl\`) may not be the API's address, but ${THE_DASHBOARDS}.`;
+    } else if (!litegens && billed && res.status > 500 && res.status !== 503) {
+      // A proxy that waited less long than litegen takes. One that is at its own limits (503) passes nothing on.
+      detail.message = `${words}. If the request arrived, it ${MADE_ALL_THE_SAME}`;
+    }
     return new LiteGenAPIError(res.status, detail, parseRetryAfter(res.headers.get("retry-after")), res.headers, parsedBody ?? undefined);
+  }
+
+  /** Whether an address is at the origin of this client's own. */
+  private isAt(url: string): boolean {
+    const { location } = globalThis as { location?: { href: string } };
+    return new URL(this.baseUrl, location?.href ?? url).origin === new URL(url).origin;
   }
 
   /**
@@ -1310,16 +1409,19 @@ export class LiteGenClient {
    * for non-JSON downloads such as CSV export. Reuses the same auth +
    * active-tenant headers, so the download is scoped to the caller's active
    * org/app rather than the server-side first-org fallback. Its timeout is for
-   * a silence, and starts again with every piece that arrives.
+   * a silence, and starts again with every piece that arrives. `wanted` names
+   * the one kind of file its route gives, where a web page is no file.
    * @internal
    */
   async requestBlob(
     method: string,
     path: string,
     signal?: AbortSignal,
+    wanted?: "CSV",
   ): Promise<Blob> {
     const read = async (res: Response, restart: () => void): Promise<Blob> => {
       restart();
+      if (wanted && res.headers.get("content-type")?.includes("html")) throw this.notTheApis(res, `${method} ${path.split("?")[0]}`, path, wanted);
       // A `fetch` that streams no body shows no pieces: all of it has the one timeout.
       if (typeof res.body?.getReader !== "function") return res.blob();
       const body = res.body.getReader();
@@ -1739,6 +1841,7 @@ class Models3dNamespace {
    * conversion slot is busy or too many uploads are arriving at once.
    */
   async convert(input: RawBody, opts: ConvertModel3dOptions): Promise<Model3dConversion> {
+    const content = contentOf(input, "models3d.convert");
     const query = new URLSearchParams({ from: opts.from, to: opts.to });
     for (const [name, value] of [
       ["units", opts.units],
@@ -1758,7 +1861,7 @@ class Models3dNamespace {
       if (value !== undefined) query.set(name, value);
     }
     const { body: blob, headers } = await this.client.send("POST", `/v1/utils/models3d/convert?${query.toString()}`, (res) => res.blob(), {
-      body: input,
+      body: content,
       signal: opts.signal,
       headers: { "Content-Type": "application/octet-stream" },
       timeoutMs: opts.timeoutMs,
@@ -1966,7 +2069,7 @@ class LogsNamespace {
   exportCsv(opts: ExportLogsOptions = {}, signal?: AbortSignal): Promise<Blob> {
     const params = exportParams(opts.page);
     applyLogFilters(params, opts);
-    return this.client.requestBlob("GET", `/v1/logs?${params.toString()}`, signal);
+    return this.client.requestBlob("GET", `/v1/logs?${params.toString()}`, signal, "CSV");
   }
   /**
    * One request's row, as `list` shows it. Its id is the generation's when the
@@ -2344,7 +2447,7 @@ class AuditNamespace {
   exportCsv(opts: ExportAuditLogOptions = {}, signal?: AbortSignal): Promise<Blob> {
     const params = exportParams(opts.page);
     applyAuditFilters(params, opts);
-    return this.client.requestBlob("GET", `/v1/audit?${params.toString()}`, signal);
+    return this.client.requestBlob("GET", `/v1/audit?${params.toString()}`, signal, "CSV");
   }
 }
 
@@ -2359,7 +2462,7 @@ class UploadsNamespace {
    * later.
    *
    * ```ts
-   * const photo = await client.uploads.send(await openAsBlob("photo.png"));
+   * const photo = await client.uploads.send(await readFile("photo.png"));
    * await client.images.generate({
    *   model: "fal/flux-2-pro",
    *   prompt: "make it night",
@@ -2368,7 +2471,8 @@ class UploadsNamespace {
    * ```
    */
   async send(file: RawBody, signal?: AbortSignal): Promise<Upload> {
-    return this.put(await this.create(signal), file, signal);
+    const content = contentOf(file, "uploads.send");
+    return this.put(await this.create(signal), content, signal);
   }
 
   /** Make a link that takes one file within 15 minutes (`POST /v1/uploads`), to send it from elsewhere. */
@@ -2383,8 +2487,9 @@ class UploadsNamespace {
    * `upload_already_used`.
    */
   async put(link: Pick<UploadLink, "id" | "upload_url">, file: RawBody, signal?: AbortSignal): Promise<Upload> {
+    const content = contentOf(file, "uploads.put");
     const query = new URL(link.upload_url).search.slice(1);
-    return this.client.request("PUT", `/v1/uploads/${encodeURIComponent(link.id)}?${query}`, file, {
+    return this.client.request("PUT", `/v1/uploads/${encodeURIComponent(link.id)}?${query}`, content, {
       signal,
       headers: { "Content-Type": "application/octet-stream" },
     });
@@ -2425,8 +2530,8 @@ class GenerationsNamespace {
   /**
    * Every file litegen kept for a generation (`GET /v1/generations/{id}/assets`):
    * its images, its video, its meshes, textures and previews, each with its
-   * URL, size and SHA-256. Kept for at least 7 days, whatever happens to the
-   * vendor's own URLs.
+   * URL, size and SHA-256. They are there whatever happens to the vendor's own
+   * URLs, and `files_kept_until` says how long.
    */
   assets(id: string, signal?: AbortSignal): Promise<GenerationAssetList> {
     return this.client.request(
@@ -2948,10 +3053,19 @@ class LimitsNamespace {
     if (opts.orgId) params.set("org_id", opts.orgId);
     return this.client.request("GET", `/v1/limits?${pageParams(params, opts)}`, undefined, signal);
   }
-  /** The limits that apply to the caller: its key, org, app and member rows, and what the gateway's operator lets its org use (`org_cap`). */
+  /**
+   * The limits set for the caller: its key, org, app and member rows, and what the gateway's operator lets its org use
+   * (`org_cap`). What its key was given itself, such as a quota, has no row: `mine` has that too.
+   */
   async me(signal?: AbortSignal): Promise<EntityLimits[]> {
-    const resp = await this.client.request<LimitsListResponse>("GET", "/v1/limits/me", undefined, signal);
-    return resp.data;
+    return (await this.mine(signal)).data;
+  }
+  /**
+   * Everything that limits the caller: the rows of `me` (`data`), its key's own quota, what it has spent and its requests
+   * a minute (`key`), and whether its org or app allows some models only (`models_restricted_by`).
+   */
+  mine(signal?: AbortSignal): Promise<LimitsListResponse> {
+    return this.client.request("GET", "/v1/limits/me", undefined, signal);
   }
 }
 
@@ -3220,10 +3334,11 @@ class AdminOrgLimitsNamespace {
   /**
    * One page of every organization, newest first (500 a page unless you say, as
    * many as there can be), each with its limits: its own, the gateway's default
-   * (`follows_default`), or `null` when nothing holds it.
+   * (`follows_default`), or `null` when nothing holds it. `q` finds those that have
+   * it in their name, or whose id begins with it.
    */
-  listPage(opts: PageOptions = {}, signal?: AbortSignal): Promise<PaginatedResponse<OrgCapView>> {
-    return this.client.request("GET", `/v1/admin/orgs/limits?${pageParams(new URLSearchParams(), opts)}`, undefined, signal);
+  listPage({ q, ...page }: PageOptions & { q?: string } = {}, signal?: AbortSignal): Promise<PaginatedResponse<OrgCapView>> {
+    return this.client.request("GET", `/v1/admin/orgs/limits?${pageParams(new URLSearchParams(q ? { q } : {}), page)}`, undefined, signal);
   }
   get(orgId: string, signal?: AbortSignal): Promise<EntityLimits> {
     return this.client.request("GET", `/v1/admin/orgs/${encodeURIComponent(orgId)}/limits`, undefined, signal);

@@ -117,6 +117,8 @@ export interface TileResult {
   /** 3D only: the re-hosted asset list from the completed job. */
   assets?: Model3dAsset[];
   costUsd?: number;
+  /** Until when its files are kept, where LiteGen deletes them by itself. */
+  keptUntil?: string;
 }
 
 /** One result cell (model × index). */

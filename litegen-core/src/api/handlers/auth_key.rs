@@ -44,7 +44,9 @@ pub struct KeyIdentity {
     pub app: Option<WhereItActs>,
     /// What it may do, in the words `GET /v1/auth/me` has for a person: `org:read`
     /// for the logs, the spend and the limits, `generation:create`,
-    /// `key:write:any`… What only a signed-in person may do isn't among them.
+    /// `key:write:any`… Without `generation:read:any` it finds only the requests
+    /// and generations of whoever it belongs to. What only a signed-in person may
+    /// do isn't among them.
     pub permissions: Vec<String>,
     /// Whether it runs the gateway (`/v1/admin/…`): the master key does, and in
     /// single-tenant mode a key of the deployment's organization with `admin`.

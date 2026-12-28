@@ -81,11 +81,16 @@ pub(crate) fn require_gateway_admin(state: &AppState, ctx: &KeyContext) -> Resul
     } else if state.mode == crate::config::Mode::SingleTenant && acts_in_default_org(ctx) && ctx.key_id.is_some() && has_scope(ctx, Scope::Admin) {
         return Ok(());
     }
-    // On a hosted gateway nobody's role or key has it.
-    Err(match state.mode {
-        crate::config::Mode::Hosted => forbidden("gateway admin required"),
-        crate::config::Mode::SingleTenant => missing_permission(Permission::SystemConfig.as_str()),
-    })
+    Err(not_the_operator(state.mode, Permission::SystemConfig))
+}
+
+/// The refusal of what is for whoever runs the gateway, which takes `permission` in single-tenant mode. On a hosted gateway nobody's
+/// role or key has it.
+pub(crate) fn not_the_operator(mode: crate::config::Mode, permission: Permission) -> Response {
+    match mode {
+        crate::config::Mode::Hosted => forbidden("This is the gateway operator's, and takes the master key"),
+        crate::config::Mode::SingleTenant => missing_permission(permission.as_str()),
+    }
 }
 
 /// Access level an org-scoped endpoint needs.

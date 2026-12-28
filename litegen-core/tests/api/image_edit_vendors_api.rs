@@ -235,6 +235,24 @@ async fn fal_erase_receives_the_white_mask_as_sent_and_an_explicit_growth() {
     assert!(body.get("prompt").is_none(), "{body}");
 }
 
+/// fal fetches its images itself, but for a partial edit litegen reads them as well. A link of its own to a picture on
+/// this computer is refused with the way to name that picture, before fal is asked.
+#[tokio::test]
+async fn a_partial_edit_of_a_picture_of_litegens_own_is_told_how_to_name_it() {
+    let server = MockServer::start().await;
+    mount_fal_erase(&server).await;
+    let app = app_with_vendors(&server).await;
+    let (_, picture) = post(&app, json!({ "model": "mock/image-gen", "prompt": "a knight" })).await;
+    let mut edit = edit_body("fal/flux-pro-erase", &[], Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({ "prompt": "" }));
+    edit["reference_images"][0] = json!({ "type": "url", "value": picture["data"][0]["url"], "role": "init" });
+    let (status, refused) = post(&app, edit).await;
+    let error = &refused["error"];
+    assert_eq!((status, &error["code"], &error["param"]), (StatusCode::BAD_REQUEST, &json!("image_unreadable"), &json!("reference_images")), "{refused}");
+    let way = format!("{{\"type\": \"generation\", \"value\": {}}}", picture["id"]);
+    assert!(error["message"].as_str().is_some_and(|said| said.contains(&way)), "{refused}");
+    assert!(server.received_requests().await.unwrap().is_empty(), "fal wasn't asked");
+}
+
 #[tokio::test]
 async fn fal_erase_grows_its_own_mask_when_asked() {
     let server = MockServer::start().await;

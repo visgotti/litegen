@@ -72,10 +72,8 @@ pub(super) async fn resolve_job_credential_logging(
         Some("platform") => JobCredential::Platform,
         // Nothing recorded: the org's key if it stores one, else the gateway's.
         None => {
-            let (Some(org_id), Some(key)) = (gen.org_id.as_deref(), secrets_key) else {
-                return JobCredential::Platform;
-            };
-            match stored_org_credential(db, key, org_id, gen, loud).await {
+            let Some(org_id) = gen.org_id.as_deref() else { return JobCredential::Platform };
+            match stored_org_credential(db, secrets_key, org_id, gen, loud).await {
                 Ok(Some(creds)) => JobCredential::Org(creds),
                 Ok(None) => JobCredential::Platform,
                 Err(()) => unreadable(),
@@ -89,15 +87,7 @@ pub(super) async fn resolve_job_credential_logging(
                     "this job ran on a vendor account that is neither its org's nor the gateway's, so litegen could not ask the vendor about it".into(),
                 );
             };
-            let Some(key) = secrets_key else {
-                if loud {
-                    warn!(generation_id = %gen.id, provider = %gen.provider, "poller: no secrets key is configured to read the org's provider credential");
-                } else {
-                    tracing::debug!(generation_id = %gen.id, provider = %gen.provider, "poller: no secrets key is configured to read the org's provider credential");
-                }
-                return unreadable();
-            };
-            match stored_org_credential(db, key, org_id, gen, loud).await {
+            match stored_org_credential(db, secrets_key, org_id, gen, loud).await {
                 Ok(Some(creds)) => JobCredential::Org(creds),
                 Ok(None) => JobCredential::Unavailable(format!(
                     "the org's own key for {} was removed, so litegen could not ask the vendor about this job",
@@ -117,10 +107,10 @@ pub(super) fn recorded_vendor_account(gen: &crate::types::Generation) -> Option<
 
 /// `org_id`'s own stored key for `gen.provider`, decrypted: `Ok(None)` when
 /// the org stores none, `Err` when the lookup, the decrypt or the parse
-/// failed (each logged here).
+/// failed, or there is no secrets key to open it with (each logged here).
 async fn stored_org_credential(
     db: &Arc<dyn DatabaseStore>,
-    key: [u8; 32],
+    key: Option<[u8; 32]>,
     org_id: &str,
     gen: &crate::types::Generation,
     // Warn of a failure, else log it at debug (`resolve_job_credential_logging`).
@@ -141,6 +131,7 @@ async fn stored_org_credential(
             return Err(());
         }
     };
+    let key = key.ok_or_else(|| failed("could not be decrypted", &"LITEGEN__SECRETS_KEY isn't set"))?;
     let plaintext = crate::auth::secrets::decrypt(&key, &ct, &nonce).map_err(|e| failed("could not be decrypted", &e))?;
     let val = serde_json::from_slice::<serde_json::Value>(&plaintext).map_err(|e| failed("is corrupt", &e))?;
     Ok(Some(crate::providers::ProviderCredentials::from_json(&val)))

@@ -11,13 +11,15 @@ use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{audit, bad_request, ctx_of, internal, missing_permission, missing_scope, not_found, require_org, store, Access, DeletedResponse};
+use super::{audit, bad_request, ctx_of, internal, missing_scope, not_found, require_org, store, Access, DeletedResponse};
 use crate::api::audit::Change;
 use crate::api::errors::field_error;
+use crate::api::handlers::keys::{limits_unchanged, Writer};
 use crate::api::middleware::{is_platform_admin, AppState, KeyContext, Scope};
 use crate::api::names::Names;
-use crate::api::pagination::{clamp_page, clamp_per_page, page_of, MAX_PER_PAGE};
+use crate::api::pagination::{clamp_page, clamp_per_page, page_of, total_pages, MAX_PER_PAGE};
 use crate::auth::permissions::Permission;
+use crate::db::{KeyRefusal, KeyWriter};
 use crate::management::budget;
 use crate::management::enforce::{as_of, default_budget, in_force, load_current, without_default, Whose};
 use crate::management::store::ManagementStore;
@@ -96,11 +98,19 @@ pub(crate) fn starting(input: &LimitsInput, now: chrono::DateTime<Utc>) -> (Limi
     (kept, ends)
 }
 
-/// Save `input`, which [`validate_input`] let through, as this entity's limits.
-pub(crate) async fn save(store: &dyn ManagementStore, t: EntityType, id: &str, org_id: Option<&str>, input: &LimitsInput) -> Result<EntityLimits, sqlx::Error> {
+/// Save `input`, which [`validate_input`] let through, as this entity's limits:
+/// a key's, as far as `by` may.
+pub(crate) async fn save(
+    store: &dyn ManagementStore,
+    t: EntityType,
+    id: &str,
+    org_id: Option<&str>,
+    input: &LimitsInput,
+    by: Option<KeyWriter<'_>>,
+) -> Result<EntityLimits, KeyRefusal> {
     let now = Utc::now();
     let (input, reset_at) = starting(input, now);
-    Ok(as_of(store.save_limits(t, id, org_id, &input, reset_at, now).await?, now))
+    Ok(as_of(store.save_limits(t, id, org_id, &input, reset_at, now, by).await?, now))
 }
 
 /// `limits` as the people of its org are shown them, in a list and in the org's
@@ -141,6 +151,67 @@ pub(crate) async fn do_get(state: &AppState, store: &dyn ManagementStore, whose:
     }
 }
 
+/// Save `input` as these limits: a key's, as far as `by` may.
+async fn put_limits(
+    state: &AppState,
+    ctx: &KeyContext,
+    store: &dyn ManagementStore,
+    whose: Whose<'_>,
+    input: LimitsInput,
+    by: Option<KeyWriter<'_>>,
+) -> Result<Response, KeyRefusal> {
+    let (t, id, org_id) = whose;
+    if let Err(r) = validate_input(state, t, org_id, &input, "") {
+        return Ok(r);
+    }
+    // As they stand, on the row too: the save goes on from what the row counts.
+    let before = load_current(state, store, whose).await.ok().flatten();
+    let limits = save(store, t, id, org_id, &input, by).await?;
+    let change = Change { before: before.as_ref().and_then(logged), after: logged(&limits) };
+    audit(state, ctx, org_id, "limits.update", &format!("{}_limits", t.as_str()), id, change);
+    Ok((StatusCode::OK, Json(limits)).into_response())
+}
+
+/// Take away the limits somebody set: a key's, as far as `by` may. What is left
+/// holds from then on: the gateway's default, with nothing spent, where there is
+/// one.
+async fn delete_limits(state: &AppState, ctx: &KeyContext, store: &dyn ManagementStore, whose: Whose<'_>, by: Option<KeyWriter<'_>>) -> Result<Response, KeyRefusal> {
+    let (t, id, org_id) = whose;
+    let before = match store.get_limits(t, id).await? {
+        Some(row) if row.follows_default => return Ok(not_found("limits_not_found", "nobody set these limits: they are the gateway's default")),
+        row => row.map(|l| as_of(l, Utc::now())),
+    };
+    if !store.delete_limits(t, id, by).await? {
+        return Ok(none_set(t));
+    }
+    let change = Change { before: before.as_ref().and_then(logged), after: None };
+    audit(state, ctx, org_id, "limits.delete", &format!("{}_limits", t.as_str()), id, change);
+    Ok((StatusCode::OK, Json(DeletedResponse { deleted: true })).into_response())
+}
+
+/// Zero spend and start a fresh window from now: a key's, as far as `by` may.
+async fn reset_limits(state: &AppState, ctx: &KeyContext, store: &dyn ManagementStore, whose: Whose<'_>, by: Option<KeyWriter<'_>>) -> Result<Response, KeyRefusal> {
+    let (t, id, org_id) = whose;
+    let (before, limits) = loop {
+        let Some(before) = load_current(state, store, whose).await? else { return Ok(none_set(t)) };
+        let duration = before.budget_duration.as_deref();
+        let now = Utc::now();
+        let reset_at = budget::initial_reset_at(duration, now).unwrap_or(None);
+        // `None`: deleted, or given another window, since it was read.
+        if let Some(limits) = store.restart_limits(t, id, duration, reset_at, now, by).await? {
+            break (before, limits);
+        }
+    };
+    let change = Change { before: logged(&before), after: logged(&limits) };
+    audit(state, ctx, org_id, "limits.reset_spend", &format!("{}_limits", t.as_str()), id, change);
+    Ok((StatusCode::OK, Json(limits)).into_response())
+}
+
+// Whoever may set the limits of an organization, an application, a person there
+// or an end user may set them as they like. A key can be the writer's own, so
+// its routes say who writes, and answer what comes of it.
+
+/// [`put_limits`], of anything but a key.
 pub(crate) async fn do_put(
     state: &AppState,
     ctx: &KeyContext,
@@ -150,74 +221,17 @@ pub(crate) async fn do_put(
     org_id: Option<String>,
     input: LimitsInput,
 ) -> Response {
-    if let Err(r) = validate_input(state, t, org_id.as_deref(), &input, "") {
-        return r;
-    }
-    // As they stand, on the row too: the save goes on from what the row counts.
-    let before = load_current(state, store, (t, id, org_id.as_deref())).await.ok().flatten();
-    let limits = match save(store, t, id, org_id.as_deref(), &input).await {
-        Ok(l) => l,
-        Err(e) => return internal(e),
-    };
-    let change = Change { before: before.as_ref().and_then(logged), after: logged(&limits) };
-    audit(state, ctx, org_id.as_deref(), "limits.update", &format!("{}_limits", t.as_str()), id, change);
-    (StatusCode::OK, Json(limits)).into_response()
+    put_limits(state, ctx, store, (t, id, org_id.as_deref()), input, None).await.unwrap_or_else(|e| internal(e))
 }
 
-/// Take away the limits somebody set. What is left holds from then on: the
-/// gateway's default, with nothing spent, where there is one.
-pub(crate) async fn do_delete(
-    state: &AppState,
-    ctx: &KeyContext,
-    store: &dyn ManagementStore,
-    t: EntityType,
-    id: &str,
-    org_id: Option<&str>,
-) -> Response {
-    let before = match store.get_limits(t, id).await {
-        Ok(Some(row)) if row.follows_default => return not_found("limits_not_found", "nobody set these limits: they are the gateway's default"),
-        Ok(row) => row.map(|l| as_of(l, Utc::now())),
-        Err(e) => return internal(e),
-    };
-    match store.delete_limits(t, id).await {
-        Ok(true) => {
-            let change = Change { before: before.as_ref().and_then(logged), after: None };
-            audit(state, ctx, org_id, "limits.delete", &format!("{}_limits", t.as_str()), id, change);
-            (StatusCode::OK, Json(DeletedResponse { deleted: true })).into_response()
-        }
-        Ok(false) => none_set(t),
-        Err(e) => internal(e),
-    }
+/// [`delete_limits`], of anything but a key.
+pub(crate) async fn do_delete(state: &AppState, ctx: &KeyContext, store: &dyn ManagementStore, t: EntityType, id: &str, org_id: Option<&str>) -> Response {
+    delete_limits(state, ctx, store, (t, id, org_id), None).await.unwrap_or_else(|e| internal(e))
 }
 
-/// Zero spend and start a fresh window from now.
-pub(crate) async fn do_reset(
-    state: &AppState,
-    ctx: &KeyContext,
-    store: &dyn ManagementStore,
-    t: EntityType,
-    id: &str,
-    org_id: Option<&str>,
-) -> Response {
-    let (before, limits) = loop {
-        let before = match load_current(state, store, (t, id, org_id)).await {
-            Ok(Some(l)) => l,
-            Ok(None) => return none_set(t),
-            Err(e) => return internal(e),
-        };
-        let duration = before.budget_duration.as_deref();
-        let now = Utc::now();
-        let reset_at = budget::initial_reset_at(duration, now).unwrap_or(None);
-        match store.restart_limits(t, id, duration, reset_at, now).await {
-            Ok(Some(l)) => break (before, l),
-            // Deleted, or given another window, since it was read.
-            Ok(None) => {}
-            Err(e) => return internal(e),
-        }
-    };
-    let change = Change { before: logged(&before), after: logged(&limits) };
-    audit(state, ctx, org_id, "limits.reset_spend", &format!("{}_limits", t.as_str()), id, change);
-    (StatusCode::OK, Json(limits)).into_response()
+/// [`reset_limits`], of anything but a key.
+pub(crate) async fn do_reset(state: &AppState, ctx: &KeyContext, store: &dyn ManagementStore, t: EntityType, id: &str, org_id: Option<&str>) -> Response {
+    reset_limits(state, ctx, store, (t, id, org_id), None).await.unwrap_or_else(|e| internal(e))
 }
 
 // ─── Listing ─────────────────────────────────────────────────────────────────
@@ -248,7 +262,7 @@ pub struct ListLimitsQuery {
     responses(
         (status = 200, description = "A page of limits rows", body = LimitsListResponse),
         (status = 400, description = "Bad entity_type", body = ErrorResponse),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
+        (status = 403, description = "`no_active_org`: the caller acts in no organization", body = ErrorResponse),
     ),
     tag = "Budgets"
 )]
@@ -295,9 +309,11 @@ pub async fn list_limits(
     }
 }
 
-/// GET /v1/limits/me — The limits that apply to the calling key or session:
-/// its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
-/// and what the gateway's operator lets its organization use (`org_cap`).
+/// GET /v1/limits/me — Everything that limits the calling key or session: its
+/// key, org, app and member rows (LiteLLM's `/key/info` for the caller), what
+/// the gateway's operator lets its organization use (`org_cap`), the key's own
+/// quota and requests a minute (`key`), and whether its organization or
+/// application allows some models only (`models_restricted_by`).
 #[utoipa::path(
     get,
     path = "/v1/limits/me",
@@ -316,12 +332,32 @@ pub async fn my_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension
     };
     let now = Utc::now();
     let data: Vec<EntityLimits> = wanted.iter().zip(rows).filter_map(|((t, id), row)| in_force(&state, (*t, id, ctx.org_id.as_deref()), row, now)).collect();
-    let total = data.len() as u64;
     let mut rows: Vec<EntityLimits> = data.into_iter().map(for_its_people).collect();
-    match Names::told(&*state.db, Some(&ctx), ctx.org_id.as_deref()).of_limits(&mut rows).await {
-        Ok(()) => page_of(rows, total, 1, MAX_PER_PAGE),
-        Err(e) => internal(e),
-    }
+    let beside_them = async {
+        Names::told(&*state.db, Some(&ctx), ctx.org_id.as_deref()).of_limits(&mut rows).await?;
+        let key = match &ctx.key_id {
+            Some(id) => state.db.get_api_key(id).await?.map(|k| KeyAllowance { token_quota: k.token_quota, tokens_used: k.tokens_used, rpm_limit: k.rpm_limit }),
+            None => None,
+        };
+        let (pool, access) = state.db.models_allowed(ctx.org_id.as_deref(), ctx.app_id.as_deref()).await?;
+        let restricting = [(EntityType::Org, pool.limits()), (EntityType::App, access.limits())];
+        Ok::<_, sqlx::Error>((key, restricting.into_iter().filter(|(_, limits)| *limits).map(|(who, _)| who).collect()))
+    };
+    let (key, models_restricted_by) = match beside_them.await {
+        Ok(found) => found,
+        Err(e) => return internal(e),
+    };
+    let total = rows.len() as u64;
+    let mine = LimitsListResponse {
+        data: rows,
+        total,
+        page: 1,
+        per_page: MAX_PER_PAGE,
+        total_pages: total_pages(total, MAX_PER_PAGE),
+        key,
+        models_restricted_by: Some(models_restricted_by),
+    };
+    (StatusCode::OK, Json(mine)).into_response()
 }
 
 // ─── Keys ────────────────────────────────────────────────────────────────────
@@ -342,16 +378,12 @@ async fn authorize_key(state: &AppState, ctx: &KeyContext, id: &str, access: Acc
     if key.org_id.is_some() && key.org_id != ctx.org_id {
         return Err(not_found("key_not_found", "API key not found"));
     }
-    if let Some(user) = &ctx.user {
+    if ctx.user.is_some() {
         let (any, own) = match access {
             Access::Read => (Permission::KeyReadAny, Permission::KeyReadOwn),
             Access::Write => (Permission::KeyWriteAny, Permission::KeyWriteOwn),
         };
-        let owns = key.owner_user_id.as_deref() == Some(user.user_id.as_str());
-        if ctx.permissions.contains(&any) || (owns && ctx.permissions.contains(&own)) {
-            return Ok(key);
-        }
-        return Err(missing_permission(any.as_str()));
+        return crate::api::handlers::keys::authorize_key_for_session(Some(ctx), &key, any, own).map(|()| key);
     }
     if ctx.scopes.contains(&Scope::Admin) {
         return Ok(key);
@@ -377,6 +409,7 @@ macro_rules! key_handler {
     params(("id" = String, Path, description = "API key id")),
     responses(
         (status = 200, description = "Key limits", body = EntityLimits),
+        (status = 403, description = "`forbidden_permission`: not a key the caller may read", body = ErrorResponse),
         (status = 404, description = "Key or limits not found", body = ErrorResponse),
     ),
     tag = "Budgets"
@@ -395,6 +428,7 @@ pub async fn get_key_limits(State(state): State<Arc<AppState>>, ctx: Option<Exte
     request_body = LimitsInput,
     responses(
         (status = 200, description = "Updated key limits", body = EntityLimits),
+        (status = 403, description = "`limited_by_another`: the key is the caller's own, and this would loosen what somebody else set of its limits; they may only tighten that, unless they may write every key. `forbidden_permission`: not a key the caller may write", body = ErrorResponse),
         (status = 400, description = "Invalid limits", body = ErrorResponse),
         (status = 404, description = "Key not found", body = ErrorResponse),
     ),
@@ -407,7 +441,9 @@ pub async fn put_key_limits(
     ApiJson(input): ApiJson<LimitsInput>,
 ) -> Response {
     key_handler!(state, ctx, id, Access::Write, |store, key| {
-        do_put(&state, &ctx, store, EntityType::Key, &key.id.to_string(), key.org_id.clone(), input).await
+        let by = match Writer::of(&state, Some(&ctx)).await { Ok(by) => by, Err(r) => return r };
+        let whose = (EntityType::Key, &*key.id.to_string(), key.org_id.as_deref());
+        put_limits(&state, &ctx, store, whose, input, Some(by.writes())).await.unwrap_or_else(limits_unchanged)
     })
 }
 
@@ -419,13 +455,16 @@ pub async fn put_key_limits(
     params(("id" = String, Path, description = "API key id")),
     responses(
         (status = 200, description = "Limits removed", body = DeletedResponse),
+        (status = 403, description = "`limited_by_another`: the key is the caller's own, and this would loosen what somebody else set of its limits; they may only tighten that, unless they may write every key. `forbidden_permission`: not a key the caller may write", body = ErrorResponse),
         (status = 404, description = "Key or limits not found", body = ErrorResponse),
     ),
     tag = "Budgets"
 )]
 pub async fn delete_key_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
     key_handler!(state, ctx, id, Access::Write, |store, key| {
-        do_delete(&state, &ctx, store, EntityType::Key, &key.id.to_string(), key.org_id.as_deref()).await
+        let by = match Writer::of(&state, Some(&ctx)).await { Ok(by) => by, Err(r) => return r };
+        let whose = (EntityType::Key, &*key.id.to_string(), key.org_id.as_deref());
+        delete_limits(&state, &ctx, store, whose, Some(by.writes())).await.unwrap_or_else(limits_unchanged)
     })
 }
 
@@ -437,13 +476,16 @@ pub async fn delete_key_limits(State(state): State<Arc<AppState>>, ctx: Option<E
     params(("id" = String, Path, description = "API key id")),
     responses(
         (status = 200, description = "Limits with spend reset", body = EntityLimits),
+        (status = 403, description = "`limited_by_another`: the key is the caller's own, and this would loosen what somebody else set of its limits; they may only tighten that, unless they may write every key. `forbidden_permission`: not a key the caller may write", body = ErrorResponse),
         (status = 404, description = "Key or limits not found", body = ErrorResponse),
     ),
     tag = "Budgets"
 )]
 pub async fn reset_key_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
     key_handler!(state, ctx, id, Access::Write, |store, key| {
-        do_reset(&state, &ctx, store, EntityType::Key, &key.id.to_string(), key.org_id.as_deref()).await
+        let by = match Writer::of(&state, Some(&ctx)).await { Ok(by) => by, Err(r) => return r };
+        let whose = (EntityType::Key, &*key.id.to_string(), key.org_id.as_deref());
+        reset_limits(&state, &ctx, store, whose, Some(by.writes())).await.unwrap_or_else(limits_unchanged)
     })
 }
 
@@ -736,6 +778,7 @@ pub async fn get_app_limits(State(state): State<Arc<AppState>>, ctx: Option<Exte
     responses(
         (status = 200, description = "Updated app limits", body = EntityLimits),
         (status = 400, description = "Invalid limits", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: a role that may not change the application", body = ErrorResponse),
         (status = 404, description = "App not found", body = ErrorResponse),
     ),
     tag = "Budgets"
@@ -759,6 +802,7 @@ pub async fn put_app_limits(
     params(("app_id" = String, Path, description = "Application id")),
     responses(
         (status = 200, description = "Limits removed", body = DeletedResponse),
+        (status = 403, description = "`forbidden_permission`: a role that may not change the application", body = ErrorResponse),
         (status = 404, description = "App or limits not found", body = ErrorResponse),
     ),
     tag = "Budgets"
@@ -777,6 +821,7 @@ pub async fn delete_app_limits(State(state): State<Arc<AppState>>, ctx: Option<E
     params(("app_id" = String, Path, description = "Application id")),
     responses(
         (status = 200, description = "Limits with spend reset", body = EntityLimits),
+        (status = 403, description = "`forbidden_permission`: a role that may not change the application", body = ErrorResponse),
         (status = 404, description = "App or limits not found", body = ErrorResponse),
     ),
     tag = "Budgets"

@@ -226,7 +226,8 @@ so they work without Redis too, and config sync is only slower without it.
   requests' prices held for about two minutes. A request whose replica
   couldn't renew its lease for two minutes may find its record swept when it
   settles; it is then charged its whole cost, since the sweep gave back what
-  it held. A settlement that fails (the database didn't answer) is tried
+  it held. So is one whose settlement couldn't be asked for, because the
+  database was away for longer than that. A settlement that fails is tried
   again after a few seconds, then every 30 seconds until it lands, its
   reservation still held and renewed; one that landed with its answer lost
   finds its record gone and charges nothing more. A stop cuts the retries at
@@ -414,7 +415,7 @@ Every name below is accepted spelled both ways, `LITEGEN_DATABASE_*` and
 | `_NAME` | The database name. Required in parts mode. |
 | `_SSLMODE` | Optional. Added as `?sslmode=`. It takes any mode sqlx accepts: `disable`, `prefer`, `require`, `verify-ca` or `verify-full`. As in libpq, `require` encrypts without checking the certificate, and `verify-full` checks it. DigitalOcean's managed Postgres needs at least `require`. |
 | `_SSLROOTCERT` | Optional path to the CA certificate for `verify-ca` and `verify-full`, added as `sslrootcert=`. |
-| `_MAX_CONNECTIONS` | How many connections each replica opens at most, 1 to 1000. Default 10. With a URL or with parts; `database_max_connections` in the config file is the same. A replica that is busy all the time does nearly twice as much with 30. The server has a limit too (`SHOW max_connections`; a small managed Postgres takes a few dozen), and this times your replicas must stay below it, with room for the replicas an update starts beside the old ones. SQLite needs no such number. |
+| `_MAX_CONNECTIONS` | How many connections each replica opens at most, 1 to 1000. Default 10. With a URL or with parts; `database_max_connections` in the config file is the same. A replica that is busy all the time does nearly twice as much with 30. Now and then a replica opens one more for a moment, [to ask after a statement](#when-the-server-falls-silent). The server has a limit too (`SHOW max_connections`; a small managed Postgres takes a few dozen), and this times your replicas must stay below it, with room for the replicas an update starts beside the old ones. SQLite needs no such number. |
 | `_ALLOW_OTHER_TABLES` | `true` lets litegen start on a database that holds another application's tables, and change their `timestamp` columns. With a URL or with parts. Default `false`. |
 
 The URL is `postgres://user:password@host:port/name?sslmode=…&sslrootcert=…`,
@@ -496,13 +497,19 @@ the test setups. Prefer the new names in new deployments, as
 On Postgres, litegen limits each statement on the connections of its pool:
 
 - a statement runs for at most **5 minutes** (`statement_timeout`);
-- it waits for a lock for at most **30 seconds** (`lock_timeout`).
+- it waits for a lock for at most **30 seconds** (`lock_timeout`);
+- a transaction lies open for at most **15 seconds** with nothing asked in it
+  (`idle_in_transaction_session_timeout`). litegen asks one thing after the
+  other. One that waits for longer was lost with its connection, or with its
+  whole replica, and the rows it holds would be held for hours.
 
-A statement past either fails, as on any database error, rather than hold a
-connection (and in the poller, a slot) for as long as it runs or another
-transaction holds its rows. The poller asks about that job again at its next
-tick. The migrations at startup run first, on a connection of their own
-without these limits, so a long one is never cut.
+A statement past either of the first two fails, as on any database error, rather
+than hold a connection (and in the poller, a slot) for as long as it runs or
+another transaction holds its rows. The poller asks about that job again at its
+next tick, and what has to be written is [tried until it is
+there](#when-the-server-is-away-or-takes-no-writes). The migrations at startup run
+first, on a connection of their own without these limits, so a long one is never
+cut.
 
 A limit you set yourself wins. litegen sets each one only on a connection
 where nothing else has: the URL's `options`
@@ -513,15 +520,77 @@ is the one exception to the statement limit: its transaction runs without
 one (`SET LOCAL statement_timeout = 0`), so an org or an app with millions of
 logs or jobs is deleted all the same. Its lock limit stays.
 
-The server enforces both limits, so neither helps when it is the server that
-has gone: some failovers and firewalls drop a connection without a word, and
-the statement on it waits for an answer that never comes. litegen's background
-loops give up such a round and go on with the next one, on another connection
-(the log says that one `did not end in time and is given up`). So they do with
-the poll of a single job after 40 minutes, and with a webhook's attempt after
-5; either is then taken up again. The connection that was dropped takes one of
-the pool's 10 until the operating system gives up on it, about 15 minutes
-later.
+These limits belong to a session of Postgres. So do litegen's prepared
+statements, and the question [whether the server is at work for
+one](#when-the-server-falls-silent). A pooler in between has to give each of
+litegen's connections a session of its own (PgBouncer's `pool_mode = session`),
+or is best left out: litegen keeps its connections, and never opens more than
+you allow.
+
+#### When the server falls silent
+
+The server enforces these limits, so none helps when it is the server that
+has gone. Some failovers and firewalls drop a connection without a word: what
+was asked on it is never answered, and it looks alive for a quarter of an hour,
+or for good. litegen finds that out by itself, and goes on without a restart:
+
+- A connection that nobody has used for a second is asked whether it is well
+  before it is used. It has 5 seconds to answer, or another takes its place.
+- Whoever has waited 10 seconds for an answer has Postgres asked, on a
+  connection of its own, whether the process at the other end of theirs is at
+  work (`pg_stat_activity`). If it isn't, or nobody can reach it, and the same
+  goes 5 seconds later, the statement fails, its connection is closed and
+  another takes its place. The log says that a connection `hasn't answered for
+  15 s, and the server isn't at work for it`; it is up to 30 s where nobody
+  can be reached at all, since each of the two questions waits 5 seconds. What
+  really takes long is left to its time, whatever others ask meanwhile.
+- A try to connect has an end after 10 seconds too, and the next one goes to
+  whoever is there by then.
+
+So after a failover without a word, requests are answered again within seconds.
+What was asked at that moment gets 503 `service_unavailable`, and where that was
+a change, nobody can say whether it was made ([errors.md](errors.md)).
+
+Each replica gives its connections a name of their own in `application_name`:
+`litegen`, or the one in your URL (`?application_name=…`), with 12 letters and
+digits behind it. A Postgres that doesn't show what it is at work on
+(`track_activities` is off) can't be asked, so there a statement without an
+answer ends after 5 minutes and some seconds, whatever limit you have set.
+
+#### When the server is away, or takes no writes
+
+While no connection can be made, whoever needs one waits for it: until half a
+minute after the server went, so a restart or a failover costs most requests
+nothing but time. It doesn't matter whether nobody listens, or a balancer or a
+tunnel takes each connection and closes it. From then on everybody is told at
+once, with 503 `service_unavailable`, and one request a second finds out whether
+the server is back.
+
+A Postgres can answer and take no writes: a managed one whose disk is nearly
+full, or the old server of a failover, a standby by now, to which the name leads
+for a while longer. Requests that only read are answered. What changes something
+gets the 503, and so does a generation asked for with an API key, whose quota and
+budgets have to hold its price; `GET /health/ready` answers 503. litegen goes on
+finding out, with a new connection at most once a second, whether the name leads
+to another server by now, and leaves the old connections once it does. So after a
+failover it writes again within seconds, with no restart.
+
+What a vendor made meanwhile is not lost. Its caller has the picture, inline
+besides the link, which works once its row is there; litegen keeps the file. A
+job runs on; whoever sent it waits for its id for half a minute, and is then told
+which generation will have it. What couldn't be written of either (the row under
+Generations, the line in the log, the charge) is tried again after 1, 2, 4, 8 and
+15 seconds, and then every 30, until it is there, by the replica that had the
+request. The same goes for what may have been written: when a connection ends
+between a change and its answer, nobody knows. So nothing is undone before litegen
+has asked again. [What a restart loses of
+it](RUNBOOK.md#database-connection-errors).
+
+litegen's background loops have limits of their own besides. One gives up a
+round that takes too long and goes on with the next (the log says that it `did
+not end in time and is given up`). So it does with the poll of a single job
+after 40 minutes, and with a webhook's attempt after 5; either is then taken up
+again.
 
 `litegen_loop_last_round_timestamp_seconds{loop="…"}` on the metrics says when
 each loop of a replica last finished a round. A healthy `poller`, `webhooks`,

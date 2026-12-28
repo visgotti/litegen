@@ -47,6 +47,10 @@ pub trait ReservationStore: Send + Sync {
     /// row's spend after, `None` when the row is gone or nothing was written.
     async fn settle_limits(&self, id: &str, entity_type: EntityType, entity_id: &str, actual: f64, if_gone: IfGone) -> Result<Option<f64>, sqlx::Error>;
 
+    /// What a limits row's spend is made of, read in one step: what is settled,
+    /// and what the reservations hold of it. `None` when there is no such row.
+    async fn settled_and_held(&self, entity_type: EntityType, entity_id: &str) -> Result<Option<(f64, f64)>, sqlx::Error>;
+
     /// Give back what reservation `id` holds and delete its record, in one
     /// step. False when it has no record (settled, given back or swept).
     async fn release(&self, id: &str) -> Result<bool, sqlx::Error>;
@@ -322,7 +326,7 @@ pub(crate) async fn reserve_on_key_in(
         Ok(true) => Ok(Reserved::Held(Some(hold.live(sent)))),
         Ok(false) => Ok(Reserved::Refused),
         Err(e) => {
-            give_back_lost(records, &hold).await;
+            give_back_lost(records, &hold, &e).await;
             Err(e)
         }
     }
@@ -357,17 +361,20 @@ pub(crate) async fn reserve_on_limits_in(
         Ok(true) => Ok(Reserved::Held(Some(hold.live(sent)))),
         Ok(false) => Ok(Reserved::Refused),
         Err(e) => {
-            give_back_lost(records, &hold).await;
+            give_back_lost(records, &hold, &e).await;
             Err(e)
         }
     }
 }
 
-/// A reservation step that failed may still have taken effect, its answer
-/// lost (a dropped connection, a timeout): give back what its record holds,
-/// if it has one, at once. Failing that, its record lapses unrenewed, and
-/// the sweep gives it back.
-async fn give_back_lost(records: &dyn ReservationStore, hold: &Hold) {
+/// A reservation step that failed with `e` may still have taken effect, its
+/// answer lost (a dropped connection, a timeout): give back what its record
+/// holds, if it has one, at once. Failing that, its record lapses unrenewed,
+/// and the sweep gives it back.
+async fn give_back_lost(records: &dyn ReservationStore, hold: &Hold, e: &sqlx::Error) {
+    if !crate::db::may_have_landed(e) {
+        return;
+    }
     match records.release(&hold.id).await {
         Ok(true) => tracing::info!(reservation = %hold.id, "gave back a reservation whose answer was lost"),
         Ok(false) => {}
@@ -387,6 +394,13 @@ pub const SETTLE_RETRY_DELAYS: [std::time::Duration; 6] = [
     std::time::Duration::from_secs(30),
 ];
 
+/// The waits before each further try at what has to be written: `delays`, and
+/// then the last of them again and again.
+pub(crate) fn again_after(delays: &'static [std::time::Duration]) -> impl Iterator<Item = std::time::Duration> {
+    let every = delays.last().copied().unwrap_or(std::time::Duration::from_secs(30));
+    delays.iter().copied().chain(std::iter::repeat(every))
+}
+
 /// One attempt at settling a recorded reservation: the store call, with
 /// what to do if its record is gone.
 pub(crate) type SettleAttempt<T> = Box<dyn FnMut(IfGone) -> futures::future::BoxFuture<'static, Result<T, sqlx::Error>> + Send>;
@@ -397,15 +411,19 @@ pub(crate) type SettleAttempt<T> = Box<dyn FnMut(IfGone) -> futures::future::Box
 /// name it in the logs. The first attempt's answer, and the task trying it
 /// again if there is one.
 ///
-/// An attempt that fails may still have landed, its answer lost. So the
-/// record stays held, its lease renewed as before, and the settlement is
+/// The record stays held, its lease renewed as before, and the settlement is
 /// tried again in a tracked task after each of `delays`, then every last
-/// delay until it lands or the process stops, changing nothing if the record
-/// is gone. A record gone while its lease held can't have been swept: the
-/// earlier attempt landed, and there is nothing to do. Gone with its lease no
-/// longer sure, it can't be told which, so nothing more is charged, and an
-/// error says so. A stop waits for the retries no longer than its grace and
-/// then cuts them: the record, no longer renewed, goes to the sweep, which
+/// delay until it lands or the process stops. While no attempt can have landed
+/// (the database couldn't be asked, or said no), each charges the whole if the
+/// record is gone, as the first does: a database that was away for more than
+/// two minutes comes back to records whose leases lapsed, and sweeps them.
+///
+/// An attempt whose answer was lost may have landed. From then on nothing is
+/// changed if the record is gone. Gone while its lease held it can't have been
+/// swept: the earlier attempt landed, and there is nothing to do. Gone with its
+/// lease no longer sure, it can't be told which, so nothing more is charged,
+/// and an error says so. A stop waits for the retries no longer than its grace
+/// and then cuts them: the record, no longer renewed, goes to the sweep, which
 /// gives the reservation back (review round 3b, finding 1).
 pub(crate) async fn settle_recorded<T: Send + 'static>(
     record: Live,
@@ -415,17 +433,19 @@ pub(crate) async fn settle_recorded<T: Send + 'static>(
     mut attempt: SettleAttempt<T>,
     settled: fn(&T) -> bool,
 ) -> (Option<T>, Option<tokio::task::JoinHandle<()>>) {
-    match attempt(IfGone::ChargeActual).await {
+    let mut may_have_landed = match attempt(IfGone::ChargeActual).await {
         Ok(answer) => return (Some(answer), None),
-        Err(e) => tracing::warn!(error = %e, on = %on, actual, "a settlement failed; trying it again while its reservation stays held"),
-    }
+        Err(e) => {
+            tracing::warn!(error = %e, on = %on, actual, "a settlement failed; trying it again while its reservation stays held");
+            crate::db::may_have_landed(&e)
+        }
+    };
     let retries = crate::shutdown::spawn_tracked(async move {
-        let every = delays.last().copied().unwrap_or(std::time::Duration::from_secs(30));
         let mut failures: u32 = 1;
-        for delay in delays.iter().copied().chain(std::iter::repeat(every)) {
+        for delay in again_after(delays) {
             tokio::time::sleep(delay).await;
-            match attempt(IfGone::DoNothing).await {
-                Ok(answer) if settled(&answer) => return,
+            match attempt(if may_have_landed { IfGone::DoNothing } else { IfGone::ChargeActual }).await {
+                Ok(answer) if settled(&answer) || !may_have_landed => return,
                 Ok(_) if record.held_until().is_some_and(|until| std::time::Instant::now() < until) => return,
                 Ok(_) => {
                     tracing::error!(
@@ -438,6 +458,7 @@ pub(crate) async fn settle_recorded<T: Send + 'static>(
                 }
                 Err(e) => {
                     failures += 1;
+                    may_have_landed |= crate::db::may_have_landed(&e);
                     tracing::warn!(error = %e, on = %on, actual, failures, "a settlement failed again; it is tried again until it lands, its reservation held");
                 }
             }

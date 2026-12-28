@@ -30,8 +30,12 @@ export function modelText(m: ModelEntry, brand: string | undefined, t: (key: str
   return plain([m.id, m.displayName, brand ?? '', m.output === 'model3d' ? '3d' : m.output, m.task, ...does, ...m.tags].join(' '));
 }
 
-/** What an operation's row can be found by: where it is, what it says, what its group is for, and the names of what it takes. */
+/** What people call what is meant by a word of an operation's name: `generate_video` creates one, and `get_video_status` asks how a job is doing. */
+const ALSO_CALLED: Record<string, string> = { generate: 'create make', status: 'job' };
+
+/** What an operation's row can be found by: its name, where it is, what it says, what its group is for, and the names of what it takes. */
 export function endpointText(e: Endpoint, group: TagGroup): string {
   const names = (fields: Endpoint['bodyFields'] = []): string[] => fields.flatMap((f) => [f.name, ...names(f.fields)]);
-  return plain([e.method, e.path, e.title, e.text ?? '', group.name, group.description ?? '', ...e.params.map((p) => p.name), ...names(e.bodyFields)].join(' '));
+  const called = e.id.split('_').flatMap((word) => [word, ALSO_CALLED[word] ?? '']);
+  return plain([e.method, e.path, ...called, e.title, e.text ?? '', group.name, group.description ?? '', ...e.params.map((p) => p.name), ...names(e.bodyFields)].join(' '));
 }

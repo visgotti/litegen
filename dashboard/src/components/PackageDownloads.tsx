@@ -8,7 +8,7 @@ export default function PackageDownloads({ assets, testId }: { assets: Model3dAs
   const packages = packageDownloads(assets);
   if (packages.length === 0) return null;
   return (
-    <ul className="package-downloads" data-testid={testId}>
+    <ul className="plain-list" data-testid={testId}>
       {packages.map(p => (
         <li key={p.format}>
           <FileLink url={p.url} name={`model.${p.format.toLowerCase()}.zip`} testid={`${testId}-${p.format.toLowerCase()}`}>{packageLabel(p)}</FileLink>

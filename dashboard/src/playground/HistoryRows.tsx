@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react';
 import { Trash2 } from 'lucide-react';
+import Card from '../components/Card';
+import When from '../components/When';
 
 /** The last runs this browser kept, newest first. A press on one brings it back to the page. Test ids start with `tid`. */
 export default function HistoryRows<T extends { id: string; prompt: string; timestamp: string }>({ title, tid, entries, busy, about, onOpen, onDelete, more }: {
@@ -17,13 +19,12 @@ export default function HistoryRows<T extends { id: string; prompt: string; time
 }) {
   if (entries.length === 0) return null;
   return (
-    <section className="card">
-      <h3 className="card-title">{title}</h3>
+    <Card title={title}>
       <div className="form-stack">
         {entries.toReversed().map((entry, i) => (
           <div key={entry.id} className="list-row openable" data-testid={`${tid}-row-${i}`} aria-disabled={busy} onClick={() => { if (!busy) onOpen(entry); }}>
             <button type="button" className="row-open history-prompt" disabled={busy}>{entry.prompt || 'no prompt'}</button>
-            <span className="mg-muted mg-small nowrap"><code>{about(entry)}</code> · {new Date(entry.timestamp).toLocaleString()}</span>
+            <span className="muted small nowrap"><code>{about(entry)}</code> · <When at={entry.timestamp} as="ago" /></span>
             {more?.(entry, i)}
             <button type="button" className="btn btn-danger btn-small" data-testid={`${tid}-delete-${i}`} aria-label="Delete this run from the history" title="Delete"
               onClick={e => { e.stopPropagation(); onDelete(entry); }}>
@@ -32,6 +33,6 @@ export default function HistoryRows<T extends { id: string; prompt: string; time
           </div>
         ))}
       </div>
-    </section>
+    </Card>
   );
 }

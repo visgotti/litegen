@@ -39,7 +39,7 @@ type Fields = Required<Pick<PatchKeyBody, 'name' | 'token_quota' | 'rpm_limit' |
 function fieldsOf(form: KeyForm): Fields | string {
   const quota = numberIn(form.quota, 'Quota');
   if (typeof quota === 'string') return quota;
-  const rpm = wholeIn(form.rpm, 'RPM limit');
+  const rpm = wholeIn(form.rpm, 'Requests / minute');
   if (typeof rpm === 'string') return rpm;
   return {
     name: form.name.trim(),

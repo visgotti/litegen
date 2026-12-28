@@ -740,6 +740,9 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     if !m.litegen_params.is_empty() {
         return Err(bad(format!("model '{}' sets litegen_params, which the server computes; remove it", m.id)));
     }
+    if m.pricing.markup_percent.is_some() {
+        return Err(bad(format!("model '{}' sets pricing.markup_percent, which is the gateway's cost_markup_percent for all of them; remove it", m.id)));
+    }
     match (m.media_type, m.params.get("output_format"), m.params.get("background")) {
         (MediaType::Model3d, Some(ParamSpec::String(s)), _) => in_vocab("output_format", &s.enum_values, &formats)?,
         // PixelGenie L9: an image's container and background, from closed

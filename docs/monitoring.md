@@ -34,6 +34,8 @@ litegen writes its log to its standard output. In a file, with Docker or behind 
 2026-12-27T14:03:11.204513Z  WARN request{request_id=req-6b1f… method=POST route=/v1/images/generations key_id=8f14…}: litegen::api::handlers::submit::record: Image generation failed generation_id=litegen-img-6750dc61-… model=openai/gpt-image-2.6-flare provider=openai code=vendor_error error=openai failed for model …
 ```
 
+Nobody else writes a line of it: what a caller or a vendor said stands in the line it belongs to, a line break in it as `\n`.
+
 What stands in `request{…}` is the request the line belongs to: its id, method and route, and once they are known
 whose it is (`org_id`, `key_id` or `user_id`) and the generation it made or failed at (`generation_id`). The route is
 as litegen declares it, `/v1/generations/{id}`, and never the address itself, which may hold a secret.
@@ -44,7 +46,8 @@ as litegen declares it, `/v1/generations/{id}`, and never the address itself, wh
   request is the first of an event's `spans`. To read it by eye:
   `docker logs litegen | jq -r '[.timestamp, .level, .fields.message, .spans[0].request_id // ""] | @tsv'`.
 - **How much it says** is `observability.log_level`, or `RUST_LOG`, which beats it: `info` (the default), `warn`, or a
-  filter such as `info,litegen=debug`.
+  filter such as `info,litegen=debug`. A `RUST_LOG` that is none of them (`WARNING`, `verbose`) is passed over, and the
+  log's first lines say so.
 
 What the levels mean:
 

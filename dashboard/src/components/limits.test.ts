@@ -8,8 +8,8 @@ import {
   durationLabel,
   entityLabel,
   formFromLimits,
+  heldTo,
   limitsFromForm,
-  resetsIn,
   namedModels,
 } from './limits';
 
@@ -78,9 +78,9 @@ describe('limits form', () => {
     expect(limitsFromForm({ ...EMPTY_FORM, maxBudget: 'abc' })).toMatch(/Max budget/);
     expect(limitsFromForm({ ...EMPTY_FORM, softBudget: '-2' })).toMatch(/Soft budget/);
     expect(limitsFromForm({ ...EMPTY_FORM, maxBudget: '5', softBudget: '6' })).toMatch(/must not exceed/);
-    expect(limitsFromForm({ ...EMPTY_FORM, rpm: '0' })).toMatch(/RPM/);
-    expect(limitsFromForm({ ...EMPTY_FORM, rpm: '1.5' })).toMatch(/RPM/);
-    expect(limitsFromForm({ ...EMPTY_FORM, maxParallel: '0' })).toMatch(/parallel/);
+    expect(limitsFromForm({ ...EMPTY_FORM, rpm: '0' })).toMatch(/^Requests \/ minute/);
+    expect(limitsFromForm({ ...EMPTY_FORM, rpm: '1.5' })).toMatch(/^Requests \/ minute/);
+    expect(limitsFromForm({ ...EMPTY_FORM, maxParallel: '0' })).toMatch(/^Requests at once/);
   });
 });
 
@@ -109,22 +109,13 @@ describe('formatting', () => {
     expect(durationLabel('12h')).toBe('12h');
   });
 
-  it('counts down to a reset', () => {
-    const now = new Date('2026-10-01T00:00:00Z');
-    expect(resetsIn(null, now)).toBe('');
-    expect(resetsIn('garbage', now)).toBe('');
-    expect(resetsIn('2026-09-30T00:00:00Z', now)).toBe('resets now');
-    expect(resetsIn('2026-10-04T04:00:00Z', now)).toBe('resets in 3d 4h');
-    expect(resetsIn('2026-10-01T02:30:00Z', now)).toBe('resets in 2h 30m');
-    expect(resetsIn('2026-10-01T00:00:20Z', now)).toBe('resets in 1m');
-  });
-
   it('names whom a limit holds, by id without its org prefix where there is no name', () => {
     expect(entityLabel({ entity_type: 'member', entity_id: 'o1:u1', entity_name: 'jane@x.test' })).toBe('jane@x.test');
     expect(entityLabel({ entity_type: 'member', entity_id: 'o1:u1' })).toBe('u1');
     expect(entityLabel({ entity_type: 'end_user', entity_id: 'o1:cust:42', entity_name: 'cust:42' })).toBe('cust:42');
     expect(entityLabel({ entity_type: 'end_user', entity_id: 'o1:cust:42', entity_name: 'Jane & Co' })).toBe('cust:42 (Jane & Co)');
     expect(entityLabel({ entity_type: 'org', entity_id: 'o1', entity_name: 'Acme' })).toBe('Acme');
+    expect(entityLabel({ entity_type: 'key', entity_id: '366e7b40-4b9f-42f0-b60e-d51bd1dd4e6d' }), 'somebody else’s').toBe('key 366e7b40…');
     expect(entityLabel({ entity_type: 'org_cap', entity_id: 'o1', entity_name: 'Acme' })).toBe('set by its operator');
   });
 });
@@ -136,5 +127,13 @@ describe('the models an allowlist names', () => {
     expect(namedModels(['a', 'b'])).toBe('a and b');
     expect(namedModels(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c, d, and e');
     expect(namedModels(['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toBe('a, b, c, d, and 3 more');
+  });
+});
+
+describe('what a limits row holds one to beside its budget', () => {
+  it('is said in few words, and nothing where there is nothing', () => {
+    expect(heldTo({ rpm_limit: 1, max_parallel_requests: 4, allowed_models: ['a', 'b'] })).toBe('1 request a minute · 4 at once · 2 models');
+    expect(heldTo({ rpm_limit: 1200, allowed_models: [] })).toBe('1,200 requests a minute · no model');
+    expect(heldTo({ allowed_models: null })).toBe('');
   });
 });

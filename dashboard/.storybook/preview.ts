@@ -1,10 +1,6 @@
 import type { Preview } from '@storybook/react-vite';
-// Both global stylesheets, in the app's order (main.tsx imports index.css,
-// App.tsx imports App.css): without them `.btn`, `.input` and every `.pg-*`
-// class renders unstyled.
-import '../src/index.css';
+// The app's one stylesheet (App.tsx imports it): without it every story renders unstyled.
 import '../src/App.css';
-import './preview.css';
 
 const preview: Preview = {
   parameters: {

@@ -44,6 +44,15 @@ impl TestApp {
     fn db_path(&self) -> std::path::PathBuf {
         self._tmp.path().to_path_buf()
     }
+
+    /// What the row of generation `id` notes for litegen itself, which no answer tells.
+    async fn noted(&self, id: &str) -> Value {
+        let url = format!("sqlite://{}?mode=rwc", self.db_path().display());
+        let pool = sqlx::sqlite::SqlitePool::connect(&url).await.expect("open sqlite");
+        let metadata: String = sqlx::query_scalar("SELECT metadata FROM generations WHERE id = ?").bind(id).fetch_one(&pool).await.expect("the row");
+        pool.close().await;
+        serde_json::from_str(&metadata).expect("JSON")
+    }
 }
 
 async fn spawn_app() -> TestApp {
@@ -1731,11 +1740,8 @@ async fn a_routed_video_job_records_the_account_its_deployment_ran_on() {
     let row = bearer.get_with(&format!("/v1/generations/{id}"), &[("authorization", &auth)]).await;
     assert_eq!(row.status, 200, "{:?}", row.body);
     assert_eq!(row.body["provider"], "mock", "the deployment that took it: {:?}", row.body);
-    assert_eq!(
-        row.body["metadata"]["vendor_account"], "platform",
-        "the mock deployment ran on the gateway's own account, not on the org's Luma key: {:?}",
-        row.body["metadata"]
-    );
+    let noted = app.noted(&id).await;
+    assert_eq!(noted["vendor_account"], "platform", "the mock deployment ran on the gateway's own account, not on the org's Luma key: {noted}");
 }
 
 // The image twin, for a late image (late-route, 2026-11-14): the poller asks
@@ -1784,11 +1790,8 @@ async fn a_late_routed_image_records_the_account_its_deployment_ran_on() {
         let row = bearer.get_with(&format!("/v1/generations/{id}"), &h).await;
         assert_eq!(row.status, 200, "{:?}", row.body);
         assert_eq!(row.body["provider"], "mock", "the deployment that took it: {:?}", row.body);
-        assert_eq!(
-            row.body["metadata"]["vendor_account"], expected.as_str(),
-            "after storing the org's {provider} key: {:?}",
-            row.body["metadata"]
-        );
+        let noted = app.noted(&id).await;
+        assert_eq!(noted["vendor_account"], expected.as_str(), "after storing the org's {provider} key: {noted}");
     }
 }
 

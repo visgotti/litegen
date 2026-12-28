@@ -40,6 +40,15 @@ pub struct NameOf {
     pub owner: Option<String>,
 }
 
+/// A vendor credential of an org's own, as it is kept: under the name of its provider, sealed with the secrets key.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct KeptCredential {
+    pub org_id: String,
+    pub provider: String,
+    pub ciphertext: String,
+    pub nonce: String,
+}
+
 /// Where a person stands in an organization, for a request that acts there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {

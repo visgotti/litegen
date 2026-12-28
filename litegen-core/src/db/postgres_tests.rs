@@ -14,6 +14,7 @@
 //!   dropdb litegen_stats_test
 
 use crate::db::prelude::*;
+use super::door::Door;
 use super::{DatabaseStore, PostgresDatabase};
 use crate::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
 use uuid::Uuid;
@@ -64,7 +65,7 @@ async fn stats_queries_decode_avg_latency_against_postgres() {
     // Global Overview stats — must decode, not 500. Exercises the totals, model,
     // and provider queries (all three carry an AVG(latency_ms) column).
     let global = db
-        .get_stats_for_tenant(DEFAULT_ORG_ID, None, &[], 30)
+        .get_stats_for_tenant(DEFAULT_ORG_ID, None, None, &[], 30)
         .await
         .expect("get_stats_for_tenant must decode AVG(latency_ms) NUMERIC into f64");
     assert!(global.total_requests >= 1, "inserted row should be counted");
@@ -80,14 +81,14 @@ async fn stats_queries_decode_avg_latency_against_postgres() {
 
     // Tenant-scoped Overview stats — the exact path that errored after login.
     let by_org = db
-        .get_stats_for_tenant(DEFAULT_ORG_ID, None, &[], 30)
+        .get_stats_for_tenant(DEFAULT_ORG_ID, None, None, &[], 30)
         .await
         .expect("get_stats_for_tenant (org) must decode AVG(latency_ms)");
     assert!(by_org.total_requests >= 1);
     assert!(by_org.avg_latency_ms > 0.0);
 
     let by_app = db
-        .get_stats_for_tenant(DEFAULT_ORG_ID, Some(DEFAULT_APP_ID), &[], 30)
+        .get_stats_for_tenant(DEFAULT_ORG_ID, Some(DEFAULT_APP_ID), None, &[], 30)
         .await
         .expect("get_stats_for_tenant (org+app) must decode AVG(latency_ms)");
     assert!(by_app.total_requests >= 1);
@@ -425,7 +426,7 @@ async fn idempotency_records_against_postgres() {
     }
     assert_eq!(started.len(), 1);
 
-    let stored = StoredResponse { status: 504, headers: vec![("content-type".into(), "application/json".into())], body: b"{\"x\":1}".to_vec() };
+    let stored = StoredResponse { status: 504, headers: vec![("content-type".into(), "application/json".into())], body: b"{\"x\":1}".to_vec(), in_files: false };
     db.idempotency_complete_held(&scope, "k", &started[0], &stored).await.unwrap();
     assert_eq!(db.idempotency_begin_held(&scope, "k", "h", "req-x", lease).await.unwrap(), IdempotencyBegin::Replay(stored));
     assert_eq!(db.idempotency_begin_held(&scope, "k", "other", "req-y", lease).await.unwrap(), IdempotencyBegin::Conflict);
@@ -458,7 +459,7 @@ async fn metadata_filters_and_refunds_against_postgres() {
     let (rows, total) = db.get_request_logs_for_tenant_filtered(DEFAULT_ORG_ID, None, &filter, 1, 50).await.expect("filtered logs");
     assert_eq!((total, rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>()), (1, vec![castle.as_str()]));
     for app in [None, Some(DEFAULT_APP_ID)] {
-        let stats = db.get_stats_for_tenant(DEFAULT_ORG_ID, app, &pairs, 30).await.expect("filtered stats");
+        let stats = db.get_stats_for_tenant(DEFAULT_ORG_ID, app, None, &pairs, 30).await.expect("filtered stats");
         assert_eq!((stats.total_requests, stats.total_cost_usd), (1, 0.5), "app {app:?}");
     }
 
@@ -536,7 +537,7 @@ async fn app_file_access_round_trips_and_goes_with_its_app_against_postgres() {
     db.put_app_file_access(&put(&a1.id, Some("private"), None)).await.unwrap();
     let row = db.get_app_file_access(&a1.id).await.unwrap().expect("stored");
     assert_eq!((row.keep_outputs, row.retention_days, row.signed_links.as_deref()), (None, None, None));
-    assert!(db.delete_application(&a1.id).await.unwrap(), "the app deletes with its access row");
+    assert!(db.delete_application(&a1.id).await.unwrap().is_some(), "the app deletes with its access row");
     assert!(db.get_app_file_access(&a1.id).await.unwrap().is_none());
     db.put_app_file_access(&put(&a2.id, Some("signed"), None)).await.unwrap();
     assert!(db.delete_organization(&org.id, None).await.unwrap(), "the org deletes with its apps' access rows");
@@ -1966,6 +1967,83 @@ async fn a_deleted_generations_request_leaves_the_webhook_log_against_postgres()
     crate::db::conformance::a_deleted_generations_request_leaves_the_webhook_log(&db, &Uuid::new_v4().simple().to_string()).await;
 }
 
+/// Postgres twin of `an_export_of_a_tag_is_its_list_in_batches`.
+#[tokio::test]
+async fn an_export_of_a_tag_is_its_list_in_batches_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping an_export_of_a_tag_is_its_list_in_batches_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
+    crate::db::conformance::an_export_of_a_tag_is_its_list_in_batches(&db, &Uuid::new_v4().simple().to_string()).await;
+}
+
+/// Postgres twin of `what_is_made_one_after_the_other_is_listed_so`.
+#[tokio::test]
+async fn what_is_made_one_after_the_other_is_listed_so_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping what_is_made_one_after_the_other_is_listed_so_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
+    crate::db::conformance::what_is_made_one_after_the_other_is_listed_so(&db, &Uuid::new_v4().simple().to_string()).await;
+}
+
+/// Postgres keeps a plan with a statement that stays prepared, and from its sixth use on a connection that may be one made for
+/// the average organization. For the largest of sixty the lists and reports then took up to eight times as long, and those
+/// of a rare customer a hundred times, until litegen was started anew. So what they ask is planned each time for whom it is
+/// asked.
+#[tokio::test]
+async fn a_list_is_planned_for_whom_it_is_asked_against_postgres() {
+    use crate::db::{ApiKeyFilter, AuditLogOrg, ExportFrom, GenerationFilter, RequestLogFilter, TenantAuditFilter};
+    use crate::management::store::ManagementStore;
+    use crate::management::types::{EntityType, SpendFilter, SpendGroupBy};
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_list_is_planned_for_whom_it_is_asked_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    // One connection, so that it says of all of them what stays prepared.
+    let one = crate::db::PostgresSettings { max_connections: 1, ..Default::default() };
+    let db = PostgresDatabase::connect_as(&url, one).await.expect("connect + migrate against the test Postgres");
+    let (org, app) = (DEFAULT_ORG_ID, Some(DEFAULT_APP_ID));
+    let logs = || RequestLogFilter { tag: Some("t"), status: Some("completed"), ..Default::default() };
+    let entries = TenantAuditFilter { action: Some("key.update"), ..Default::default() };
+    db.list_generations_page(org, app, &GenerationFilter { end_user: Some("e"), ..Default::default() }, 1, 2).await.unwrap();
+    db.get_request_logs_for_tenant_filtered(org, app, &logs(), 1, 2).await.unwrap();
+    db.export_request_logs(org, app, &logs(), &ExportFrom::Offset(0), 2).await.unwrap();
+    db.list_audit_log_for_tenant_filtered(AuditLogOrg::Org(org), &entries, 1, 2).await.unwrap();
+    db.export_audit_log(AuditLogOrg::Org(org), &entries, &ExportFrom::Offset(0), 2).await.unwrap();
+    db.list_api_keys_for_app(DEFAULT_APP_ID, &ApiKeyFilter::default(), 2, 2).await.unwrap();
+    db.list_webhook_deliveries("nobodys", 1, 2).await.unwrap();
+    db.recent_requests(60).await.unwrap();
+    db.get_stats_for_tenant(org, app, None, &[], 30).await.unwrap();
+    db.list_users(2, 2).await.unwrap();
+    db.list_org_members(org, 2, 2).await.unwrap();
+    db.list_limits(Some(org), Some(EntityType::Key), &[], 1, 2).await.unwrap();
+    db.list_organizations(Some("acme"), None, 1, 2).await.unwrap();
+    db.list_end_users(org, 1, 2).await.unwrap();
+    let spent = SpendFilter { org_id: Some(org.into()), tag: Some("t".into()), ..Default::default() };
+    db.spend_report(&spent, SpendGroupBy::Key).await.unwrap();
+    db.spend_totals(&spent).await.unwrap();
+    db.spend_logs(&spent, None, 1, 2).await.unwrap();
+    let kept: Vec<String> = sqlx::query_scalar("SELECT statement FROM pg_prepared_statements").fetch_all(db.pool()).await.unwrap();
+    let of_a_table: Vec<&String> = kept.iter().filter(|sql| sql.contains(" FROM ") && !sql.contains("pg_prepared_statements") && !sql.contains("pg_settings")).collect();
+    assert!(!kept.is_empty() && of_a_table.is_empty(), "{} stay prepared: {of_a_table:#?}", of_a_table.len());
+}
+
+/// Postgres twin of `whoever_leaves_in_the_middle_of_a_change_leaves_nothing_open`.
+#[tokio::test]
+async fn whoever_leaves_in_the_middle_of_a_change_leaves_nothing_open_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping whoever_leaves_in_the_middle_of_a_change_leaves_nothing_open_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let one = crate::db::PostgresSettings { max_connections: 1, ..Default::default() };
+    let db = PostgresDatabase::connect_as(&url, one).await.expect("connect + migrate against the test Postgres");
+    let beside = PostgresDatabase::connect_as(&url, one).await.expect("connect + migrate against the test Postgres");
+    crate::db::conformance::whoever_leaves_in_the_middle_of_a_change_leaves_nothing_open(&db, &beside, &Uuid::new_v4().simple().to_string()).await;
+}
+
 /// Postgres twin of `the_last_minutes_requests_are_counted_by_provider`.
 #[tokio::test]
 async fn the_last_minutes_requests_are_counted_by_provider_against_postgres() {
@@ -2019,7 +2097,7 @@ async fn a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt_against_postgr
         let ending = HeldRow::hold(&url, "UPDATE generations SET status = 'completed', completed_at = now() WHERE id = $1", &id).await;
         let deleting = {
             let (db, org, app) = (db.clone(), org.clone(), app.clone());
-            tokio::spawn(async move { if by_app { db.delete_application(&app).await } else { db.delete_organization(&org, None).await } })
+            tokio::spawn(async move { if by_app { db.delete_application(&app).await.map(|gone| gone.is_some()) } else { db.delete_organization(&org, None).await } })
         };
         ending.until_waited_on(&url).await;
         ending.release().await;
@@ -3339,6 +3417,7 @@ async fn a_statement_waiting_on_a_held_row_gives_up_at_the_lock_timeout_against_
     let limits = super::postgres::StatementLimits {
         statement: std::time::Duration::from_secs(60),
         lock: std::time::Duration::from_millis(200),
+        ..super::postgres::StatementLimits::DEFAULT
     };
     let db = PostgresDatabase::connect_with_limits(&url, limits).await.expect("connect + migrate against the test Postgres");
     let id = format!("litegen-lock-timeout-{}", Uuid::new_v4());
@@ -3369,6 +3448,7 @@ async fn a_statement_stops_at_the_statement_timeout_against_postgres() {
     let limits = super::postgres::StatementLimits {
         statement: std::time::Duration::from_millis(200),
         lock: std::time::Duration::from_secs(60),
+        ..super::postgres::StatementLimits::DEFAULT
     };
     let db = PostgresDatabase::connect_with_limits(&url, limits).await.expect("connect + migrate against the test Postgres");
     let slow = tokio::time::timeout(std::time::Duration::from_secs(10), sqlx::query("SELECT pg_sleep(5)").execute(db.pool())).await;
@@ -3390,6 +3470,7 @@ async fn an_operators_own_timeout_wins_over_litegens_against_postgres() {
     let limits = super::postgres::StatementLimits {
         statement: std::time::Duration::from_secs(60),
         lock: std::time::Duration::from_millis(250),
+        ..super::postgres::StatementLimits::DEFAULT
     };
     let settings = |options: &'static str| {
         let url = with_param(&url, options);
@@ -3433,6 +3514,7 @@ async fn migrations_wait_out_a_lock_past_the_lock_timeout_against_postgres() {
     let limits = super::postgres::StatementLimits {
         statement: std::time::Duration::from_secs(60),
         lock: std::time::Duration::from_millis(100),
+        ..super::postgres::StatementLimits::DEFAULT
     };
     let connecting = tokio::spawn(async move { PostgresDatabase::connect_with_limits(&tagged, limits).await.map(|_| ()) });
     let mut observer = sqlx::PgConnection::connect(&url).await.expect("a connection to watch the locks");
@@ -3567,7 +3649,7 @@ async fn terminal_writes_record_webhook_deliveries_where_webhooks_are_sent_again
     db.update_generation_status(&id("done"), "failed", 100, None, Some("again"), now()).await.unwrap();
     assert_eq!(db.webhook_outbox_of(&id("done")).await.unwrap(), first, "a row already terminal records no second delivery");
 
-    assert!(db.delete_application(&app).await.unwrap());
+    assert!(db.delete_application(&app).await.unwrap().is_some());
     assert_eq!(db.webhook_outbox_of(&id("cancelled")).await.unwrap(), None, "deleting the app took its deliveries");
 }
 
@@ -3785,7 +3867,7 @@ async fn an_attempt_sent_from_memory_carries_its_jobs_org_and_app_against_postgr
         assert_eq!(tenant, (Some(org.clone()), Some(app.clone())), "{tag}: the attempt carries its job's org and app");
 
         if by_app {
-            assert!(db.delete_application(&app).await.unwrap());
+            assert!(db.delete_application(&app).await.unwrap().is_some());
         } else {
             assert!(db.delete_organization(&org, None).await.unwrap());
         }
@@ -4132,7 +4214,7 @@ async fn file_deletion_claims_against_postgres() {
         let kept = format!("{base}/{id}/model.glb");
         finished_generation(&db, &id, &org, &apps[0], Some(&kept), Some(serde_json::json!({ "assets": [{ "kind": "mesh", "url": kept }] }))).await;
     }
-    assert!(db.delete_application(&apps[0]).await.unwrap());
+    assert!(db.delete_application(&apps[0]).await.unwrap().is_some());
     let of = Some(("app", apps[0].as_str()));
     let hold = chrono::Duration::seconds(60);
 
@@ -4197,6 +4279,7 @@ async fn a_large_org_is_deleted_under_a_short_statement_timeout_against_postgres
     let limits = super::postgres::StatementLimits {
         statement: std::time::Duration::from_millis(25),
         lock: std::time::Duration::from_secs(30),
+        ..super::postgres::StatementLimits::DEFAULT
     };
     let limited = PostgresDatabase::connect_with_limits(&url, limits).await.expect("connect + migrate against the test Postgres");
 
@@ -4256,7 +4339,7 @@ async fn deleting_an_app_or_an_org_takes_its_requests_tags_against_postgres() {
         assert_eq!(count().await.unwrap(), 2, "tagged");
 
         if by_app {
-            assert!(db.delete_application(&apps[0]).await.unwrap());
+            assert!(db.delete_application(&apps[0]).await.unwrap().is_some());
         } else {
             assert!(db.delete_organization(&org, None).await.unwrap());
         }
@@ -4347,7 +4430,7 @@ async fn a_tag_written_while_its_apps_delete_runs_goes_with_its_log_row_against_
         .expect("a tag of a log row that is still there");
     held.release().await;
 
-    assert!(deleting.await.expect("the delete's task").expect("the delete"), "the app was deleted");
+    assert!(deleting.await.expect("the delete's task").expect("the delete").is_some(), "the app was deleted");
     assert_eq!(tags_of(&db, &request).await, 0, "the tag went with its log row");
 }
 
@@ -4375,7 +4458,7 @@ async fn a_tag_written_after_its_log_row_was_deleted_is_refused_against_postgres
     };
     held.release().await;
 
-    assert!(deleting.await.expect("the delete's task").expect("the delete"), "the app was deleted");
+    assert!(deleting.await.expect("the delete's task").expect("the delete").is_some(), "the app was deleted");
     let written = writing.await.expect("the tag's task");
     assert_eq!(tags_of(&db, &request).await, 0, "no tag is left of a deleted log row: {written:?}");
     assert!(
@@ -4761,52 +4844,178 @@ async fn migration_0039_indexes_the_artifacts_a_generation_served_against_postgr
     assert!(plan.contains("idx_request_artifacts_served_generation"), "{plan}");
 }
 
-/// The way to a Postgres, on which every connection can be counted and cut.
-struct Door {
-    url: String,
-    /// How often litegen has sent something: each time is a round trip.
-    sent: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-    open: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
+/// Through `door`, with every one of its four connections made. An answer may take half a second before anybody wonders.
+async fn a_busy_pool(door: &Door, limits: super::postgres::StatementLimits) -> std::sync::Arc<PostgresDatabase> {
+    let limits = super::postgres::StatementLimits { patience: std::time::Duration::from_millis(500), ..limits };
+    let settings = crate::db::PostgresSettings { max_connections: 4, ..Default::default() };
+    let db = std::sync::Arc::new(PostgresDatabase::connect_with(&door.url, limits, settings).await.expect("connect through the door"));
+    let all = (0..8).map(|_| sqlx::query("SELECT pg_sleep(0.1)").execute(db.pool()));
+    futures::future::try_join_all(all).await.expect("they are well");
+    assert_eq!(db.pool().size(), 4);
+    all_are_back(&db).await;
+    db
 }
 
-impl Door {
-    async fn before(url: &str) -> Door {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut url = reqwest::Url::parse(url).expect("LITEGEN_PG_TEST_URL is a URL");
-        let server = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap_or(5432));
-        let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        url.set_host(Some("127.0.0.1")).unwrap();
-        url.set_port(Some(door.local_addr().unwrap().port())).unwrap();
-        let made = Door { url: url.to_string(), sent: Default::default(), open: Default::default() };
-        let (sent, open) = (made.sent.clone(), made.open.clone());
-        tokio::spawn(async move {
-            while let Ok((litegen, _)) = door.accept().await {
-                let (server, sent) = (server.clone(), sent.clone());
-                let through = tokio::spawn(async move {
-                    let postgres = tokio::net::TcpStream::connect(server).await.unwrap();
-                    let ((mut from, mut back), (mut answers, mut to)) = (litegen.into_split(), postgres.into_split());
-                    let asking = async {
-                        let mut some = vec![0; 1 << 16];
-                        while let Ok(n @ 1..) = from.read(&mut some).await {
-                            sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            to.write_all(&some[..n]).await.unwrap();
-                        }
-                    };
-                    tokio::select! {
-                        _ = asking => {}
-                        _ = tokio::io::copy(&mut answers, &mut back) => {}
-                    }
-                });
-                open.lock().unwrap().push(through.abort_handle());
-            }
-        });
-        made
+/// A server without room just now, on its disk, in its memory or for one more connection, has some again later. It takes writes
+/// again, lets a lock go, or another transaction out of the way. Whoever asks is told so, and what has to be there is written
+/// then. What is wrong with a statement stays wrong.
+#[tokio::test]
+async fn what_passes_is_told_from_what_is_wrong_with_a_statement_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping what_passes_is_told_from_what_is_wrong_with_a_statement_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate");
+    let passes = [
+        "08006", "08P01", "25006", "25P03", "40001", "40P01", "53000", "53100", "53200", "53300", "55006", "55P03", "57000", "57014", "57P01", "57P05", "58000",
+        "58030",
+    ];
+    let stays = ["22P02", "23503", "23505", "25P02", "40002", "42P01", "53400", "55000", "58P01", "XX000"];
+    let mut wrong = Vec::new();
+    for (code, away) in passes.map(|code| (code, true)).into_iter().chain(stays.map(|code| (code, false))) {
+        let e = sqlx::query(&format!("DO $$ BEGIN RAISE EXCEPTION 'says {code}' USING ERRCODE = '{code}'; END $$")).execute(db.pool()).await.expect_err("it says no");
+        assert_eq!(e.as_database_error().and_then(|e| e.code()).as_deref(), Some(code));
+        if crate::db::is_away(&e) != away {
+            wrong.push(code);
+        }
     }
+    assert!(wrong.is_empty(), "taken for the other: {wrong:?}");
+}
 
-    /// End every connection, as a server does that is started anew.
-    fn cut(&self) {
-        self.open.lock().unwrap().drain(..).for_each(|through| through.abort());
+/// Until none of the connections is in use, or for ten seconds.
+async fn all_are_back(db: &PostgresDatabase) {
+    for _ in 0..100 {
+        let of = db.pool().in_use();
+        if of.open == of.idle {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+    panic!("connections that nobody uses are still taken: {:?}", db.pool().in_use());
+}
+
+/// Some failovers and firewalls drop a connection without a word, and what is asked on it is never answered. With as many
+/// statements as there are connections, litegen answered nobody any more until it was started anew. Each of them has an end now,
+/// wherever it stands, and gives its place to a connection that is well.
+#[tokio::test]
+async fn connections_that_are_lost_without_a_word_are_replaced_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping connections_that_are_lost_without_a_word_are_replaced_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let door = Door::before(&url).await;
+    let db = a_busy_pool(&door, super::postgres::StatementLimits::DEFAULT).await;
+    let ask = || sqlx::query("SELECT 1");
+    // Two have written in a transaction, one is about to keep it, and one has asked for something that its caller leaves.
+    let (mut writing, mut keeping) = (db.pool().begin().await.unwrap(), db.pool().begin().await.unwrap());
+    ask().execute(&mut *writing).await.unwrap();
+    ask().execute(&mut *keeping).await.unwrap();
+    let left = tokio::time::timeout(std::time::Duration::from_millis(50), sqlx::query("SELECT pg_sleep(60)").execute(db.pool()));
+    door.lose();
+    let waiting = async {
+        let (left, written, kept, all) = tokio::join!(left, ask().execute(&mut *writing), keeping.commit(), futures::future::join_all((0..7).map(|_| ask().execute(db.pool()))));
+        assert!(left.is_err(), "its caller left");
+        assert!(written.is_err() && kept.is_err(), "{written:?} {kept:?}");
+        for answer in all {
+            if let Err(e) = answer {
+                assert!(crate::db::is_away(&e), "{e}");
+            }
+        }
+        drop(writing);
+        for _ in 0..20 {
+            ask().execute(db.pool()).await.expect("on a connection that is well");
+        }
+        all_are_back(&db).await;
+    };
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(20), waiting).await;
+    assert!(ended.is_ok(), "somebody still waited after 20 s, with {:?} in use", db.pool().in_use());
+}
+
+/// While nobody answers at all, whoever asks is told so in time; and once somebody does, the next one is answered at once.
+#[tokio::test]
+async fn a_server_that_falls_silent_is_asked_again_when_it_is_back_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_server_that_falls_silent_is_asked_again_when_it_is_back_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let door = Door::before(&url).await;
+    let db = a_busy_pool(&door, super::postgres::StatementLimits::DEFAULT).await;
+    door.is_away(true);
+    // As many as there are connections. Whoever comes after them waits for a new one, half a minute at most.
+    let all = futures::future::join_all((0..4).map(|_| sqlx::query("SELECT 1").execute(db.pool())));
+    let all = tokio::time::timeout(std::time::Duration::from_secs(20), all).await.expect("somebody still waited after 20 s");
+    assert!(all.iter().all(|answer| answer.as_ref().is_err_and(crate::db::is_away)), "{all:?}");
+
+    // These wait for new connections, which somebody takes who says nothing. Such a try has an end of its own: it held its place
+    // for half a minute, long after the server was back.
+    let latecomers = futures::future::try_join_all((0..20).map(|_| sqlx::query("SELECT 1").execute(db.pool())));
+    let back = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        door.is_away(false);
+        tokio::time::Instant::now()
+    };
+    let (answers, back) = tokio::join!(latecomers, back);
+    answers.expect("the server is back");
+    assert!(back.elapsed() < std::time::Duration::from_secs(5), "the server is back, and somebody still waited for {:?}", back.elapsed());
+}
+
+/// What really takes long is left to its time: the server says that it is at work on it. (A server that keeps that to itself is
+/// taken at its word until its own limit is over.)
+#[tokio::test]
+async fn a_statement_that_takes_long_is_left_alone_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_statement_that_takes_long_is_left_alone_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    // Enough that a server which stands still for a moment, with everything else asked of it here, isn't taken for one that is gone.
+    let limits = super::postgres::StatementLimits { patience: std::time::Duration::from_secs(2), ..super::postgres::StatementLimits::DEFAULT };
+    let long = (limits.patience * 2).as_secs_f64();
+    let left_to_its_time = async |hides: &str| {
+        let url = if hides.is_empty() { url.clone() } else { with_param(&url, hides) };
+        let db = PostgresDatabase::connect_with_limits(&url, limits).await.expect("connect + migrate against the test Postgres");
+        sqlx::query("SELECT pg_sleep($1)").bind(long).execute(db.pool()).await.unwrap_or_else(|e| panic!("{hides}: {e}"));
+        let mut tx = db.pool().begin().await.unwrap();
+        sqlx::query("SELECT pg_sleep($1)").bind(long).execute(&mut *tx).await.unwrap_or_else(|e| panic!("in a transaction, {hides}: {e}"));
+        tx.commit().await.unwrap();
+    };
+    tokio::join!(left_to_its_time(""), left_to_its_time("options=-c%20track_activities%3Doff"));
+}
+
+/// Where the server won't say whether it is at work, a statement that is lost ends a little after the server would have ended it.
+#[tokio::test]
+async fn a_statement_has_an_end_where_nobody_can_say_whether_it_runs_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_statement_has_an_end_where_nobody_can_say_whether_it_runs_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let door = Door::before(&with_param(&url, "options=-c%20track_activities%3Doff")).await;
+    let limits = super::postgres::StatementLimits { statement: std::time::Duration::from_secs(3), ..super::postgres::StatementLimits::DEFAULT };
+    let db = a_busy_pool(&door, limits).await;
+    door.lose();
+    let asked = std::time::Instant::now();
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(20), sqlx::query("SELECT 1").execute(db.pool())).await;
+    let answer = answer.expect("it still waited after 20 s");
+    assert!(answer.as_ref().is_err_and(crate::db::is_away), "{answer:?}");
+    assert!(asked.elapsed() > limits.statement, "given up after {:?}, when the server might still have been at it", asked.elapsed());
+}
+
+/// After a statement of a transaction has failed, Postgres keeps nothing of it, and answers its `COMMIT` as if all were well.
+/// Whoever is told that a change is kept can rely on it.
+#[tokio::test]
+async fn a_transaction_that_failed_is_not_said_to_be_kept_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_transaction_that_failed_is_not_said_to_be_kept_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
+    let name = format!("kept-{}", Uuid::new_v4().simple());
+    let write = || sqlx::query("INSERT INTO server_secrets (name, value) VALUES ($1, 'x')").bind(&name);
+    let mut tx = db.pool().begin().await.unwrap();
+    write().execute(&mut *tx).await.unwrap();
+    write().execute(&mut *tx).await.expect_err("there is one of that name");
+    let kept = tx.commit().await;
+    let there: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM server_secrets WHERE name = $1").bind(&name).fetch_one(db.pool()).await.unwrap();
+    assert_eq!((kept.is_ok(), there), (false, 0));
 }
 
 /// Every statement was two round trips: first whether the connection is well, which had just answered another. With a
@@ -4867,4 +5076,165 @@ async fn a_restart_of_the_server_costs_one_statement_against_postgres() {
         sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
     }
+}
+
+/// Whoever waits for an answer has the server asked whether it is at work for their connection. It was asked whether it is at work
+/// on such a statement, for anybody: with many callers who ask the same, somebody always is, and each time the wait was doubled.
+#[tokio::test]
+async fn a_lost_connection_is_found_out_while_others_ask_the_same_against_postgres() {
+    use sqlx::Executor as _;
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_lost_connection_is_found_out_while_others_ask_the_same_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let door = Door::before(&url).await;
+    let db = a_busy_pool(&door, super::postgres::StatementLimits::DEFAULT).await;
+    let same = || sqlx::query("SELECT pg_sleep(0.3)");
+    door.lose_whoever_says("this one is lost");
+    let mut lost = db.pool().begin().await.unwrap();
+    (&mut *lost).execute("/* this one is lost */ SELECT 1").await.unwrap();
+
+    let asked = std::time::Instant::now();
+    let others = futures::future::join_all((0..3).map(|_| async {
+        while asked.elapsed() < std::time::Duration::from_secs(6) {
+            same().execute(db.pool()).await.expect("on a connection that is well");
+        }
+    }));
+    let waiting = async {
+        let answer = same().execute(&mut *lost).await;
+        (answer, asked.elapsed())
+    };
+    let ((answer, took), _) = tokio::join!(waiting, others);
+    assert!(answer.as_ref().is_err_and(crate::db::is_away), "{answer:?}");
+    assert!(took < std::time::Duration::from_secs(3), "whoever asked on it waited {took:?}, others at work or not");
+}
+
+/// After a failover the old server may still be there and take new connections, though no writes any more. Once another has taken
+/// its place, whoever connects anew can write. litegen went on with the connections it had, for the half hour that each lives:
+/// every picture and every change was refused, and it said all the while that it was ready.
+#[tokio::test]
+async fn a_server_that_takes_no_writes_is_left_for_the_next_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_server_that_takes_no_writes_is_left_for_the_next_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let (server, name, db) = own_database(&url, "litegen_no_writes").await;
+    let takes_writes = async |takes: bool| {
+        let sets = if takes { "RESET default_transaction_read_only" } else { "SET default_transaction_read_only = on" };
+        sqlx::query(&format!("ALTER DATABASE {name} {sets}")).execute(&server).await.unwrap();
+    };
+    let write = || sqlx::query("INSERT INTO server_secrets (name, value) VALUES (gen_random_uuid()::text, 'x')").execute(db.pool());
+    write().await.expect("it takes writes");
+    takes_writes(false).await;
+    sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1").bind(&name).execute(&server).await.unwrap();
+    // Every connection there may be, made again.
+    for _ in 0..2 {
+        futures::future::join_all((0..10).map(|_| sqlx::query("SELECT pg_sleep(0.1)").execute(db.pool()))).await;
+    }
+    let refused = write().await.expect_err("it takes none");
+    let ready = db.ping().await;
+    takes_writes(true).await;
+    let since = std::time::Instant::now();
+    while write().await.is_err() && since.elapsed() < std::time::Duration::from_secs(10) {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let took = since.elapsed();
+    let mut still_refused = 0;
+    for _ in 0..3 {
+        still_refused += futures::future::join_all((0..10).map(|_| write())).await.iter().filter(|written| written.is_err()).count();
+    }
+    let ready_again = db.ping().await;
+    db.pool().close().await;
+    drop_own_database(&server, &name).await;
+
+    assert!(crate::db::is_away(&refused), "it passes: {refused}");
+    assert!(ready.as_ref().is_err_and(crate::db::is_away), "nothing can be written, and it was said to be ready: {ready:?}");
+    assert!(took < std::time::Duration::from_secs(5), "nothing could be written for {took:?} since any new connection takes it");
+    assert_eq!(still_refused, 0, "of 30 writes, once one was taken");
+    ready_again.expect("it takes writes again");
+}
+
+/// A balancer, a tunnel or Docker's own proxy goes on taking connections while nobody is behind it, and closes each at once. That is
+/// no fault of what was to be asked: whoever asks waits as if nobody took the connection, and is answered once somebody is there.
+#[tokio::test]
+async fn a_connection_that_is_taken_and_closed_is_tried_again_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_connection_that_is_taken_and_closed_is_tried_again_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let door = Door::before(&url).await;
+    let db = a_busy_pool(&door, super::postgres::StatementLimits::DEFAULT).await;
+    door.is_shut(true);
+    // The first finds its connection gone, and nobody knows what became of what it asked.
+    let first = sqlx::query("SELECT 1").execute(db.pool()).await;
+    assert!(first.as_ref().is_err_and(crate::db::is_away), "{first:?}");
+    let all = futures::future::join_all((0..8).map(|_| sqlx::query("SELECT 1").execute(db.pool())));
+    let opens = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        door.is_shut(false);
+    };
+    let (all, ()) = tokio::join!(all, opens);
+    let failed: Vec<_> = all.into_iter().filter_map(Result::err).map(|e| e.to_string()).collect();
+    assert!(failed.is_empty(), "{} of 8: {failed:?}", failed.len());
+}
+
+/// Nobody has to wait half a minute for each thing they ask of a database that has been away for longer than that already: a picture
+/// that was made then came to its caller after four minutes, since it asks for nine. Whoever comes is told at once, and one a
+/// second finds out when it is back.
+#[tokio::test]
+async fn nobody_waits_again_for_a_server_that_has_been_away_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping nobody_waits_again_for_a_server_that_has_been_away_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let ms = std::time::Duration::from_millis;
+    let door = Door::before(&url).await;
+    let db = a_busy_pool(&door, super::postgres::StatementLimits { connection: ms(2000), ..super::postgres::StatementLimits::DEFAULT }).await;
+    let ask = async || {
+        let asked = std::time::Instant::now();
+        (sqlx::query("SELECT 1").execute(db.pool()).await.map(drop), asked.elapsed())
+    };
+    door.is_shut(true);
+    let (lost, _) = ask().await;
+    assert!(lost.as_ref().is_err_and(crate::db::may_have_landed), "it was asked, and nobody knows: {lost:?}");
+    let (waited, took) = ask().await;
+    assert!(waited.as_ref().is_err_and(|e| crate::db::is_away(e) && !crate::db::may_have_landed(e)), "nobody was asked: {waited:?}");
+    assert!(took > ms(1500) && took < ms(4000), "for as long as anybody waits: {took:?}");
+    let asked = std::time::Instant::now();
+    for _ in 0..30 {
+        assert!(ask().await.0.is_err_and(|e| crate::db::is_away(&e)));
+    }
+    assert!(asked.elapsed() < ms(1000), "{:?} for thirty", asked.elapsed());
+
+    door.is_shut(false);
+    let open = std::time::Instant::now();
+    while ask().await.0.is_err() {
+        assert!(open.elapsed() < ms(5000), "it is back, and nobody found out");
+        tokio::time::sleep(ms(50)).await;
+    }
+    assert!(open.elapsed() < ms(2000), "found out after {:?}", open.elapsed());
+}
+
+/// A connection that is lost in the middle of a transaction, or a replica whose host dies in one, leaves it open at the server, with
+/// every row it holds: everybody whose request counts on the same budget waited for that row, for hours. The server ends it.
+#[tokio::test]
+async fn a_transaction_that_is_lost_lets_go_of_its_rows_against_postgres() {
+    let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
+        eprintln!("skipping a_transaction_that_is_lost_lets_go_of_its_rows_against_postgres: set LITEGEN_PG_TEST_URL");
+        return;
+    };
+    let door = Door::before(&url).await;
+    let limits = super::postgres::StatementLimits { open: std::time::Duration::from_secs(1), ..super::postgres::StatementLimits::DEFAULT };
+    let db = a_busy_pool(&door, limits).await;
+    let name = format!("held-{}", Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO server_secrets (name, value) VALUES ($1, 'x')").bind(&name).execute(db.pool()).await.unwrap();
+    let hold = "UPDATE server_secrets SET value = 'y' WHERE name = $1";
+    let mut lost = db.pool().begin().await.unwrap();
+    sqlx::query(hold).bind(&name).execute(&mut *lost).await.unwrap();
+    door.lose();
+    // Another replica, whose way is well.
+    let other = PostgresDatabase::connect(&url).await.unwrap();
+    let had = tokio::time::timeout(std::time::Duration::from_secs(10), sqlx::query(hold).bind(&name).execute(other.pool())).await;
+    had.expect("the row was still held after 10 s").unwrap();
+    lost.commit().await.expect_err("and nothing of it is said to be kept");
 }

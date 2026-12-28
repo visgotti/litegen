@@ -1,0 +1,7 @@
+# Read by every cargo command in this repository. The Dockerfile takes it along, and so does a deploy that builds on the server.
+[env]
+# As its crate builds SQLite (SQLITE_ENABLE_MEMORY_MANAGEMENT), all connections of a process read through one cache of pages, behind
+# one lock that is taken for each: eight reports at once took twenty times as long as one, and held up every picture. Without it
+# each connection has a cache of its own. litegen-core/src/db/sqlite/connections.rs says how large, and a test there asks the
+# library how it was built.
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_MEMORY_MANAGEMENT"

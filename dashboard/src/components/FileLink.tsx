@@ -3,6 +3,7 @@ import { saveFile } from '../download';
 import { statusOf } from '../errors';
 import { fileRouteOf } from '../file-route';
 import { useAction } from '../hooks/useAction';
+import { useFileLinks } from '../hooks/useApiAddress';
 import { client } from '../sdk-client';
 import { withExtension, type FilePlace } from './result-file';
 
@@ -29,10 +30,13 @@ export default function FileLink({ url, name, place, opens, testid, label, class
   children: ReactNode;
 }) {
   const save = useAction();
-  const route = fileRouteOf(url) ?? (place && !opens && isElsewhere(url) ? place : null);
+  const { here, given } = useFileLinks();
+  // Saved, it comes from where this page is; opened, its address is there to be handed on.
+  const link = opens ? given(url) : here(url);
+  const route = fileRouteOf(url) ?? (place && !opens && isElsewhere(link) ? place : null);
   if (!route) {
     // A new tab keeps the dashboard open.
-    return <a href={url} className={className} download={opens ? undefined : name} target="_blank" rel="noopener noreferrer" data-testid={testid} aria-label={label}>{children}</a>;
+    return <a href={link} className={className} download={opens ? undefined : name} target="_blank" rel="noopener noreferrer" data-testid={testid} aria-label={label}>{children}</a>;
   }
   return (
     <>

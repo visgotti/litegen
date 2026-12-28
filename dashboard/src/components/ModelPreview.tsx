@@ -28,7 +28,7 @@ export default function ModelPreview(props: ModelPreviewProps) {
       <Suspense
         fallback={
           <section className="mp" data-testid={testId} data-state="loading" aria-label="3D model inspector">
-            <span data-testid={`${testId}-loading`} style={{ color: '#8b949e' }}>loading viewer…</span>
+            <span data-testid={`${testId}-loading`} className="muted">Loading the viewer…</span>
           </section>
         }
       >

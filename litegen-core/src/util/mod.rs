@@ -15,6 +15,16 @@ pub(crate) fn header_value(text: &str) -> Result<reqwest::header::HeaderValue, r
     reqwest::header::HeaderValue::from_bytes(text.as_bytes())
 }
 
+/// The id that stands for `text`, the same in every process: the first half of its SHA-256. What counts requests goes by such ids,
+/// in Redis too, where an older server counts beside this one, and so does the row of an alert that is told once. Under another
+/// text it would be another id, and the count would begin anew.
+pub(crate) fn uuid_of(text: &str) -> uuid::Uuid {
+    use sha2::{Digest as _, Sha256};
+    let mut id = [0; 16];
+    id.copy_from_slice(&Sha256::digest(text)[..16]);
+    uuid::Uuid::from_bytes(id)
+}
+
 /// `m`, locked, whether or not an earlier holder panicked: for a map or a
 /// counter, each change to which leaves it whole.
 pub(crate) fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

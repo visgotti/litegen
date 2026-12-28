@@ -39,19 +39,20 @@ describe('sign-in words', () => {
     expect(socialRefusal('account_exists')).toMatch(/An account here has this address.*then connect GitHub or Google under Account/);
     expect(socialRefusal('account_exists', 'invitation')).toMatch(/An account here has this address.*then join/);
     expect(socialRefusal('email_password_account', 'invitation')).toMatch(/Sign in with it, then join/);
-    expect(socialRefusal('email_mismatch', 'connect')).toMatch(/isn't this account's/);
+    expect(socialRefusal('email_mismatch', 'connect')).toMatch(/isn’t this account’s/);
     expect(socialRefusal('provider_in_use', 'connect')).toMatch(/another account/);
   });
 
   it('still says so for a code it does not know', () => {
     expect(socialRefusal('something_new')).toBe('Sign-in failed (something_new). Try again.');
-    expect(socialRefusal('something_new', 'connect')).toMatch(/couldn't be connected \(something_new\)/);
+    expect(socialRefusal('something_new', 'connect')).toMatch(/couldn’t be connected \(something_new\)/);
   });
 
   it('says what to do first when a social sign-in is the only way in', () => {
     const only = refusal(409, 'last_sign_in_method', 'the only way');
     expect(disconnectRefusal(only, 'github', ['github', 'google'])).toMatch(/GitHub is the only way .* Connect Google first, or set a password/);
     expect(disconnectRefusal(only, 'github', ['github']), 'no other to connect here').toMatch(/only way .* Set a password first/);
+    expect(disconnectRefusal(only, 'github', ['github']), 'an Owner has no admin above them').toMatch(/for its Owner whoever runs this gateway/);
     expect(disconnectRefusal(refusal(404, 'not_connected', 'GitHub is not connected'), 'github', [])).toBe('GitHub is not connected');
   });
 

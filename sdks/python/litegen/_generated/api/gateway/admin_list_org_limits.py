@@ -12,10 +12,13 @@ from ...types import UNSET, Response, Unset
 
 def _get_kwargs(
     *,
+    q: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = UNSET,
     per_page: Union[Unset, int] = UNSET,
 ) -> Dict[str, Any]:
     params: Dict[str, Any] = {}
+
+    params["q"] = q
 
     params["page"] = page
 
@@ -39,6 +42,10 @@ def _parse_response(
         response_200 = OrgCapListResponse.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -47,6 +54,10 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -71,15 +82,17 @@ def _build_response(
 def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
+    q: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = UNSET,
     per_page: Union[Unset, int] = UNSET,
 ) -> Response[Union[ErrorResponse, OrgCapListResponse]]:
     """GET /v1/admin/orgs/limits — Every organization, newest first, a page at a
     time, with what the gateway lets it use: limits of its own, the gateway's
     default (`follows_default`), or null when nothing holds it. And whether it
-    is suspended.
+    is suspended. `q` finds one by its name or by the beginning of its id.
 
     Args:
+        q (Union[Unset, str]):
         page (Union[Unset, int]):
         per_page (Union[Unset, int]):
 
@@ -92,6 +105,7 @@ def sync_detailed(
     """
 
     kwargs = _get_kwargs(
+        q=q,
         page=page,
         per_page=per_page,
     )
@@ -106,15 +120,17 @@ def sync_detailed(
 def sync(
     *,
     client: Union[AuthenticatedClient, Client],
+    q: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = UNSET,
     per_page: Union[Unset, int] = UNSET,
 ) -> Optional[Union[ErrorResponse, OrgCapListResponse]]:
     """GET /v1/admin/orgs/limits — Every organization, newest first, a page at a
     time, with what the gateway lets it use: limits of its own, the gateway's
     default (`follows_default`), or null when nothing holds it. And whether it
-    is suspended.
+    is suspended. `q` finds one by its name or by the beginning of its id.
 
     Args:
+        q (Union[Unset, str]):
         page (Union[Unset, int]):
         per_page (Union[Unset, int]):
 
@@ -128,6 +144,7 @@ def sync(
 
     return sync_detailed(
         client=client,
+        q=q,
         page=page,
         per_page=per_page,
     ).parsed
@@ -136,15 +153,17 @@ def sync(
 async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
+    q: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = UNSET,
     per_page: Union[Unset, int] = UNSET,
 ) -> Response[Union[ErrorResponse, OrgCapListResponse]]:
     """GET /v1/admin/orgs/limits — Every organization, newest first, a page at a
     time, with what the gateway lets it use: limits of its own, the gateway's
     default (`follows_default`), or null when nothing holds it. And whether it
-    is suspended.
+    is suspended. `q` finds one by its name or by the beginning of its id.
 
     Args:
+        q (Union[Unset, str]):
         page (Union[Unset, int]):
         per_page (Union[Unset, int]):
 
@@ -157,6 +176,7 @@ async def asyncio_detailed(
     """
 
     kwargs = _get_kwargs(
+        q=q,
         page=page,
         per_page=per_page,
     )
@@ -169,15 +189,17 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
+    q: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = UNSET,
     per_page: Union[Unset, int] = UNSET,
 ) -> Optional[Union[ErrorResponse, OrgCapListResponse]]:
     """GET /v1/admin/orgs/limits — Every organization, newest first, a page at a
     time, with what the gateway lets it use: limits of its own, the gateway's
     default (`follows_default`), or null when nothing holds it. And whether it
-    is suspended.
+    is suspended. `q` finds one by its name or by the beginning of its id.
 
     Args:
+        q (Union[Unset, str]):
         page (Union[Unset, int]):
         per_page (Union[Unset, int]):
 
@@ -192,6 +214,7 @@ async def asyncio(
     return (
         await asyncio_detailed(
             client=client,
+            q=q,
             page=page,
             per_page=per_page,
         )

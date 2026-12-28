@@ -17,7 +17,7 @@ In the repository's root:
 
 ```bash
 # Settings: a key for the administrator, one to encrypt vendor keys with
-(umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \
+[ -e .env ] || (umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \
   -e "s|^LITEGEN__SECRETS_KEY=.*|LITEGEN__SECRETS_KEY=$(openssl rand -base64 32)|" .env.example > .env)
 
 # The dashboard: it is made of the SDK and the 3D viewer too
@@ -83,6 +83,7 @@ litegen-core/            the server, in Rust
                          manifest and tests are packages/3d-converter's
   migrations/            the database's steps, for SQLite and for Postgres
   tests/                 the tests that go through the API
+.cargo/config.toml       how every cargo command here builds SQLite
 models/                  the catalog itself, one YAML file a vendor
 dashboard/               the web app (React, Vite)
 sdks/                    TypeScript and Python, with what is generated from sdks/openapi.json
@@ -96,6 +97,30 @@ deploy.js, deploy/       a server at DigitalOcean, set up by script
 examples/hooks/          hooks to start from
 docs/                    these pages (docs/superpowers/ holds plans and designs of their day)
 ```
+
+## The tests
+
+```bash
+cargo test --manifest-path litegen-core/Cargo.toml --lib <name>                      # those of the library with <name> in their path
+cargo test --manifest-path litegen-core/Cargo.toml --test api <suite>::              # one suite that goes through the API
+cargo test --manifest-path litegen-core/Cargo.toml --test catalog_conformance        # a program of its own, by its file's name
+cargo test --manifest-path packages/3d-converter/Cargo.toml -p litegen-mesh <name>   # the 3D library's
+```
+
+`npm run ci -- <job>` runs the dashboard's, an SDK's or the website's, all of them. For less there is the command in that
+folder's `package.json`, and `pytest` for the Python SDK. A test that needs Postgres, Redis or S3 skips itself where there is
+none ([how to have them](ci.md#running-a-jobs-steps-yourself)).
+
+Where a new one goes:
+
+- **What one function does:** at the end of its own file, in `mod tests`. An adapter's test starts a stand-in for the vendor
+  (`wiremock`) and looks at what is sent to it.
+- **What a request gets:** a suite in `litegen-core/tests/api/`. A new suite is a file there, and its line `mod <name>;` in the
+  `main.rs` beside it. `tests/harness/` makes a whole server with the test models, in memory (`harness::app_with_mock_3d()`),
+  and `tests/harness/people.rs` one with people in it, on SQLite and on Postgres.
+- **What only the program itself shows,** its start, its settings, its log: `litegen-core/tests/*_e2e.rs`, each a program of its
+  own.
+- **What the catalog says of a model:** `litegen-core/tests/catalog_conformance.rs`, with the vendor's page that it is from.
 
 ## Vendors and models
 

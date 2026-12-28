@@ -21,7 +21,7 @@ CASES = [
     pytest.param(lambda c: c.logs.export_csv(**LOG, **FROM), "/v1/logs", {**LOG, "from": "2026-12-01", "format": "csv"}, id="logs.export_csv"),
     pytest.param(lambda c: c.logs.get("l1", org_id="o1"), "/v1/logs/l1", {"org_id": "o1"}, id="logs.get"),
     pytest.param(lambda c: c.generations.list(**WHOSE, **FROM), "/v1/generations", {**WHOSE, "from": "2026-12-01", "page": "1", "per_page": "50"}, id="generations.list"),
-    pytest.param(lambda c: c.generations.iterate(**WHOSE), "/v1/generations", {**WHOSE, "per_page": "100"}, id="generations.iterate"),
+    pytest.param(lambda c: c.generations.iterate(**WHOSE, user_id="u1", tag="a"), "/v1/generations", {**WHOSE, "user_id": "u1", "tag": "a", "per_page": "100"}, id="generations.iterate"),
     pytest.param(lambda c: c.stats.get(days=7, org_id="o1"), "/v1/stats", {"days": "7", "org_id": "o1"}, id="stats.get"),
     pytest.param(lambda c: c.spend.logs(status="failed", id="i1"), "/v1/spend/logs", {"status": "failed", "id": "i1", "page": "1", "per_page": "50"}, id="spend.logs"),
     pytest.param(lambda c: c.spend.report(status="failed", group_by="key"), "/v1/spend/report", {"status": "failed", "group_by": "key"}, id="spend.report"),

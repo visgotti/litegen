@@ -91,7 +91,7 @@ pub(in crate::api) async fn read_stored(store: &dyn ImageStorage, key: &str, max
 /// `asset`, one of `gen`'s kept files, and its content type, from whichever
 /// store has it: the app's own bucket or litegen's. `what` is what it is
 /// ("video", "mesh").
-pub(in crate::api::handlers) async fn read_asset(
+pub(in crate::api) async fn read_asset(
     state: &AppState,
     gen: &Generation,
     asset: &GenerationAsset,
@@ -117,6 +117,26 @@ pub(in crate::api::handlers) async fn read_asset(
     in_its_time(max, &named, read).await
 }
 
+/// Why the file at `url`, which a request names, can't be had. Where it is one that litegen keeps itself, with what names
+/// it instead: litegen fetches public addresses alone, and a link of its own may name this very computer, or ask for a
+/// key. A generation's id stands for its clip, its mesh or, as a reference image (`as_picture`), its first picture.
+pub(in crate::api::handlers) fn unfetched(state: &AppState, url: &str, why: &str, as_picture: bool) -> String {
+    let link = url.split(['?', '#']).next().unwrap_or(url);
+    let file_route = format!("{}/v1/generations/", state.router.config.server.public_base_url());
+    let (generation, first) = match link.strip_prefix(&file_route).and_then(|rest| rest.split_once("/assets/")) {
+        Some((id, index)) => (id.to_string(), index.split('/').next() == Some("0")),
+        None => {
+            let key = state.router.model3d_store.key_of(link);
+            let Some((key, id)) = key.as_deref().and_then(|key| Some((key, crate::store::generation_of(key)?))) else { return why.to_string() };
+            (id.to_string(), key.rsplit('/').next().is_some_and(|name| name.starts_with("image_0")))
+        }
+    };
+    if as_picture && !(first && generation.starts_with("litegen-img-")) {
+        return format!("{why}. LiteGen keeps that file itself: send it through POST /v1/uploads, and name what that answers instead");
+    }
+    format!("{why}. LiteGen keeps that file itself: name its generation instead, as {{\"type\": \"generation\", \"value\": \"{generation}\"}}")
+}
+
 /// What a public URL answers, unless it is over `max` bytes or there is no
 /// `room` for it.
 async fn read_url(url: &str, max: u64, room: &Room) -> Result<Bytes, SourceError> {
@@ -139,7 +159,10 @@ async fn read_source(state: &AppState, key_ctx: Option<&KeyContext>, src: &Sourc
     match src.kind {
         SourceKind::Upload => crate::api::handlers::uploads::read(state, key_ctx, &src.value, max, room).await,
         SourceKind::Base64 => read_base64(&src.value, max),
-        SourceKind::Url => read_url(&src.value, max, room).await,
+        SourceKind::Url => read_url(&src.value, max, room).await.map_err(|e| match e {
+            SourceError::Fetch(why) => SourceError::Fetch(unfetched(state, &src.value, &why, false)),
+            e => e,
+        }),
         SourceKind::Generation => Err(SourceError::NotFound(format!("generation {} is not one you can read", src.value))),
     }
 }

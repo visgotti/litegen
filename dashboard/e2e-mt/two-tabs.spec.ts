@@ -85,10 +85,11 @@ test('limits of an end user or a key are saved where they were opened, whatever 
   const owner = await newOwner(page, 'Here');
   const there = await owner.call<{ id: string }>('POST', '/v1/orgs', { name: 'There' });
   await owner.call('POST', '/v1/end-users', { id: 'cust_1' });
-  const key = await owner.call<{ id: string }>('POST', '/v1/keys', { name: 'k' });
+  await owner.call('POST', '/v1/keys', { name: 'k' });
   const pages = [
     ['/end-users', () => page.getByTestId('end-user-limits-cust_1').click(), 'end-user-limits', /^\/v1\/end-users\/cust_1\/limits$/],
-    ['/budgets', () => page.getByTestId('key-select').selectOption(key.id), 'key-limits', /^\/v1\/keys\/[^/]+\/limits$/],
+    // The form of the only key there is, open by itself.
+    ['/budgets', () => expect(page.getByTestId('key-limits')).toContainText('Budget of the API key k'), 'key-limits', /^\/v1\/keys\/[^/]+\/limits$/],
   ] as const;
   for (const [at, open, form, path] of pages) {
     await page.goto(at);

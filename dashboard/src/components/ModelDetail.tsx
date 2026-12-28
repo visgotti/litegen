@@ -9,10 +9,11 @@ import { client } from '../sdk-client';
 import CopyButton from './CopyButton';
 import ErrorBanner from './ErrorBanner';
 import ModelUse from './ModelUse';
+import Part from './Part';
 import SidePanel from './SidePanel';
 import { buildCurl, capabilityLabels, catalogFacts, describePrompt, describeSpec, longPromptPrice, refRoleRows } from './model-detail';
-import { priceOf } from './model-list';
-import { missingFor } from './permissions';
+import { priceOf, providersPrice } from './model-list';
+import { holds, missingFor } from './permissions';
 
 /** One model in full: what it can do, what it costs, and what a request to it may hold. */
 export default function ModelDetail({ model, onClose }: { model: ModelInfo; onClose: () => void }) {
@@ -31,16 +32,17 @@ export default function ModelDetail({ model, onClose }: { model: ModelInfo; onCl
   const rules = model.pricing?.variable_pricing?.length ?? 0;
   const longPrompt = longPromptPrice(model);
   const price = priceOf(model);
+  const own = holds(who, 'system:config') && providersPrice(model);
 
   return (
     <SidePanel title={model.name || model.id} testid="model-detail-panel" closeTestid="model-detail-close" onClose={onClose}
       actions={mayTry && <Link className="btn btn-primary btn-small" data-testid="model-detail-try" to={`/playground?model=${encodeURIComponent(model.id)}`}>Try in the Playground</Link>}>
       <div className="side-panel-content">
-        <p className="mg-mono mg-muted">{model.id}</p>
+        <p className="hint mono">{model.id}</p>
         <ModelUse model={model} testid="model-detail-needs" onStay={onClose} />
-        {docsUrl && <p><a className="text-link" href={docsUrl} target="_blank" rel="noreferrer" data-testid="model-detail-docs">Provider API reference ↗</a></p>}
+        {docsUrl && <p className="hint"><a href={docsUrl} target="_blank" rel="noreferrer" data-testid="model-detail-docs">Provider API reference ↗</a></p>}
 
-        <Card title="Capabilities">
+        <Part title="Capabilities">
           <div className="chips">
             {caps.map(label => <span key={label} className="badge healthy">{label}</span>)}
             {caps.length === 0 && '—'}
@@ -50,18 +52,19 @@ export default function ModelDetail({ model, onClose }: { model: ModelInfo; onCl
             {formats.length > 0 && <Fact name="Formats" testid="model-detail-formats">{formats.join(', ')}</Fact>}
             {facts.map(([label, value]) => <Fact key={label} name={label} testid={`model-detail-fact-${label.toLowerCase().replace(/[^a-z]+/g, '-')}`}>{value}</Fact>)}
           </dl>
-        </Card>
+        </Part>
 
-        <Card title="Pricing">
+        <Part title="Pricing">
           <span data-testid="model-detail-price">{price ? `${price.rate}${price.note && ` · ${price.note}`}, every parameter at its default` : '—'}</span>
-          {rules > 0 && <span className="mg-muted"> · the price follows the request ({rules} rule{rules === 1 ? '' : 's'})</span>}
-          {longPrompt && <div className="mg-muted" data-testid="model-detail-long-prompt">A long prompt: {longPrompt}</div>}
-        </Card>
+          {rules > 0 && <span className="muted"> · the price follows the request ({rules} rule{rules === 1 ? '' : 's'})</span>}
+          {longPrompt && <div className="muted" data-testid="model-detail-long-prompt">A long prompt: {longPrompt}</div>}
+          {own && <div className="muted" data-testid="model-detail-own-price">Its provider asks for {own}, and this gateway adds {model.pricing?.markup_percent}%.</div>}
+        </Part>
 
         <ErrorBanner error={schema.error} testid="model-detail-error" onRetry={schema.reload} />
-        {schema.loading && <div className="mg-muted">Loading…</div>}
+        {schema.loading && <div className="muted">Loading…</div>}
         {s && <Schema schema={s} />}
-        <CopyButton text={buildCurl(address, model, s)} what="the curl command" label="Copy as curl" testid="model-detail-copy-curl" />
+        <div className="form-actions"><CopyButton text={buildCurl(address, model, s)} what="the curl command" label="Copy as curl" testid="model-detail-copy-curl" /></div>
       </div>
     </SidePanel>
   );
@@ -75,32 +78,23 @@ function Schema({ schema }: { schema: ModelSchema }) {
   const passthrough = schema.extra_allowlist ?? [];
   return (
     <>
-      <Card title="Inputs">
+      <Part title="Inputs">
         <dl className="facts">
           <Fact name={<code>prompt</code>} testid="model-detail-prompt">{describePrompt(schema)}</Fact>
-          {roles.map(r => <Fact key={r.role} name={<>{r.label} <code className="mg-small">{r.role}</code></>} testid={`model-detail-ref-${r.role}`}>{r.rule}</Fact>)}
+          {roles.map(r => <Fact key={r.role} name={<>{r.label} <code className="small">{r.role}</code></>} testid={`model-detail-ref-${r.role}`}>{r.rule}</Fact>)}
           {roles.length > 1 && maxTotal != null && <Fact name="Images per request">up to {maxTotal}</Fact>}
         </dl>
-      </Card>
-      <Card title="Params & allowed values">
-        {params.length === 0 && <span className="mg-muted">No tunable params.</span>}
+      </Part>
+      <Part title="Params and their values">
+        {params.length === 0 && <span className="muted">No tunable params.</span>}
         <dl className="facts">
           {params.map(([name, spec]) => <Fact key={name} name={<code>{name}</code>} testid={`param-${name}`}>{describeSpec(spec)}</Fact>)}
         </dl>
         {passthrough.length > 0 && (
-          <p data-testid="model-detail-extra" className="mg-muted mg-small">Provider passthrough (<code>extra</code>): <code>{passthrough.join(', ')}</code></p>
+          <p data-testid="model-detail-extra" className="hint">Provider passthrough (<code>extra</code>): <code>{passthrough.join(', ')}</code></p>
         )}
-      </Card>
+      </Part>
     </>
-  );
-}
-
-function Card({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="nested trace-section">
-      <h4>{title}</h4>
-      {children}
-    </section>
   );
 }
 

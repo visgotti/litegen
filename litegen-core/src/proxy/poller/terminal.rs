@@ -172,7 +172,8 @@ pub(crate) struct Stored {
 ///
 /// - Its row, its request log's and its refund are one transaction
 ///   ([`DatabaseStore::end_job`]): of the observers that see it end, exactly one
-///   ends it, and an error leaves it in flight for the next.
+///   ends it, and an error leaves it in flight for the next. One that may
+///   have been written all the same is asked for again: the row then says.
 /// - The observer that ended it sends its webhook, which that transaction
 ///   recorded.
 /// - Each asset it kept is recorded with where it is ([`record_places`]).
@@ -191,7 +192,7 @@ pub(crate) async fn finish_generation(
 ) -> Result<crate::db::JobEnded, sqlx::Error> {
     use crate::db::JobEnded;
     let (db, wh_client, mode, presenting) = (db.clone(), notify.wh_client.clone(), notify.mode, notify.presenting.cloned());
-    let (id, org_id, app_id) = (job.id.clone(), job.org_id.clone(), job.app_id.clone());
+    let (id, org_id, app_id, cost_usd) = (job.id.clone(), job.org_id.clone(), job.app_id.clone(), job.cost_usd);
     let finished = crate::shutdown::spawn_tracked(async move {
         let Ending { status, progress, result_url, failure, mut metadata, stored, claim, yields } = ending;
         if let (Some(metadata), Some(stored)) = (metadata.as_mut(), stored.as_ref()) {
@@ -206,7 +207,17 @@ pub(crate) async fn finish_generation(
             yields_to: yields.then(|| crate::proxy::delivery_lease::delivery_of_another(claim.as_ref())),
         };
         let made = end.made();
-        let ended = db.end_job(&id, &end).await?;
+        let ended = match db.end_job(&id, &end).await {
+            Err(e) if crate::db::may_have_landed(&e) => match db.end_job(&id, &end).await? {
+                // Ended so by the try whose answer was lost. What comes after an end is owed all the same.
+                JobEnded::Before(row) if row.status == status => {
+                    let refunded_usd = if row.status == GenerationStatus::Completed { 0.0 } else { cost_usd };
+                    JobEnded::Here { row, refunded_usd }
+                }
+                ended => ended,
+            },
+            ended => ended?,
+        };
         // The end is written, or another observer's is: the next one that asks
         // for the delivery finds it done.
         drop(claim);

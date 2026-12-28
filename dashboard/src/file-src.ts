@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { client } from './sdk-client';
 import { fileRouteOf, firstLinks } from './file-route';
 import { storedFileFetch } from './file-fetch';
+import { useFileLinks } from './hooks/useApiAddress';
 
-type Fetched = { url: string; src: string; mime?: string };
+type Fetched = { url: string; src?: string; mime?: string; refused?: unknown };
 
 /**
  * The links to show files by (`firstLinks`). A list is read again every few
@@ -27,11 +28,11 @@ export function useFirstLinks(newest: readonly string[]): { links: readonly stri
 }
 
 /**
- * The `src` to give an element showing a stored file. Every URL is used as it
- * is, except litegen's file route (`fileRouteOf`): that file is downloaded
- * through the dashboard's own client — its credentials and active tenant —
- * and handed over as a `blob:` URL. `undefined` while it loads; if the
- * download fails, the URL itself, so the element shows its own error.
+ * The `src` to give an element showing a stored file: its link, where this page
+ * reaches it (`useFileLinks`). But for litegen's file route (`fileRouteOf`):
+ * that file is downloaded through the dashboard's own client — its credentials
+ * and active tenant — and handed over as a `blob:` URL. `undefined` while it
+ * loads, and if it can't be had.
  */
 export function useFileSrc(url: string | null | undefined): string | undefined {
   return useFileSource(url).src;
@@ -40,12 +41,15 @@ export function useFileSrc(url: string | null | undefined): string | undefined {
 /**
  * [`useFileSrc`], with the content type the file route served the file as
  * (`undefined` for any other URL, or while it loads): a file-route URL has no
- * extension to tell a GIF from a video by. The first link to a file stays, and
+ * extension to tell a GIF from a video by, and with the error where that route
+ * didn't hand it over (`refused`), which `NotShown` says in its place: a key may
+ * read of a generation whose files are another's. The first link to a file stays, and
  * `renew` takes a newer one (`useFirstLinks`): an element calls it once its
  * `src` no longer loads.
  */
-export function useFileSource(newest: string | null | undefined): { src: string | undefined; mime: string | undefined; renew: () => boolean } {
+export function useFileSource(newest: string | null | undefined): { src?: string; mime?: string; refused?: unknown; renew: () => boolean } {
   const { links: [url], renew } = useFirstLinks(newest ? [newest] : []);
+  const { here } = useFileLinks();
   const [fetched, setFetched] = useState<Fetched | null>(null);
   useEffect(() => {
     const route = url ? fileRouteOf(url) : null;
@@ -58,19 +62,21 @@ export function useFileSource(newest: string | null | undefined): { src: string 
         objectUrl = URL.createObjectURL(blob);
         setFetched({ url, src: objectUrl, mime: blob.type || undefined });
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setFetched({ url, src: url });
+      .catch(e => {
+        if (!controller.signal.aborted) setFetched({ url, refused: e });
       });
     return () => {
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [url]);
-  if (!url) return { src: undefined, mime: undefined, renew };
-  if (!fileRouteOf(url)) return { src: url, mime: undefined, renew };
-  return fetched?.url === url ? { src: fetched.src, mime: fetched.mime, renew } : { src: undefined, mime: undefined, renew };
+  if (!url) return { renew };
+  if (!fileRouteOf(url)) return { src: here(url), renew };
+  return fetched?.url === url ? { src: fetched.src, mime: fetched.mime, refused: fetched.refused, renew } : { renew };
 }
 
-/** `fetch` for a stored file, for the 3D viewer, which downloads its model
- *  itself: the file route goes through the dashboard's client, as above. */
-export const fetchStoredFile = storedFileFetch((id, index, signal) => client.generations.downloadAsset(id, index, signal));
+/** `fetch` for a stored file, for the 3D viewer, which downloads its model itself: as above, and the same one from render to render. */
+export function useStoredFileFetch(): typeof fetch {
+  const { here } = useFileLinks();
+  return useMemo(() => storedFileFetch((id, index, signal) => client.generations.downloadAsset(id, index, signal), here), [here]);
+}

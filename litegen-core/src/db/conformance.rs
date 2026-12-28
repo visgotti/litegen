@@ -286,6 +286,8 @@ pub(crate) async fn a_persons_list_is_what_they_and_their_keys_made(db: &dyn Dat
         let filter = RequestLogFilter { made_by: Some(person), ..Default::default() };
         let (rows, total) = db.get_request_logs_for_tenant_filtered(&org.id, None, &filter, 1, 50).await.unwrap();
         assert_eq!((rows.iter().map(|r| r.id.clone()).collect(), total), (names(theirs), theirs.len() as u64), "{person}'s requests");
+        let stats = db.get_stats_for_tenant(&org.id, Some(&app.id), Some(person), &[], 30).await.unwrap();
+        assert_eq!(stats.total_requests, theirs.len() as u64, "the figures over {person}'s requests");
         for (name, ..) in made {
             let yes = theirs.contains(&name);
             assert_eq!(db.generation_made_by(&id(name), person).await.unwrap(), yes, "generation {name}, {person}");
@@ -391,7 +393,11 @@ pub(crate) async fn a_request_is_found_by_whose_it_was(db: &dyn DatabaseStore, t
     for (what, filter, want) in [
         ("a key", GenerationFilter { key_id: Some(&by_key), ..Default::default() }, vec!["a"]),
         ("a person", GenerationFilter { made_by: Some(&ann), ..Default::default() }, vec!["a"]),
+        ("another", GenerationFilter { user_id: Some(&eve), ..Default::default() }, vec!["b"]),
         ("an end user", GenerationFilter { end_user: Some("alice"), ..Default::default() }, vec!["a", "b"]),
+        ("a tag", GenerationFilter { tag: Some("web"), ..Default::default() }, vec!["a", "b"]),
+        ("a tag of an end user's", GenerationFilter { tag: Some("spring sale"), end_user: Some("alice"), ..Default::default() }, vec!["a"]),
+        ("a tag of nobody's", GenerationFilter { tag: Some("spring"), ..Default::default() }, vec![]),
         ("a status", GenerationFilter { status: Some("completed"), ..Default::default() }, vec!["b"]),
         ("a medium", GenerationFilter { media_type: Some("video"), ..Default::default() }, vec!["b", "c"]),
         ("a model", GenerationFilter { model: Some(mock_b), ..Default::default() }, vec!["b"]),
@@ -656,7 +662,7 @@ pub(crate) async fn uploads_hold_room_until_they_are_deleted(db: &dyn DatabaseSt
     let Reserved(third) = reserve(&apps[0], "u2", 90).await else { panic!("with its room and its link") };
     assert!(due("app", &apps[0]).await.is_empty(), "none is due for a day");
 
-    assert!(db.delete_application(&apps[0]).await.unwrap());
+    assert!(db.delete_application(&apps[0]).await.unwrap().is_some());
     let due_with_it = |id: i64, upload: &str| (id, format!("http://h/{upload}"), format!("litegen/uploads/{upload}"));
     assert_eq!(due("app", &apps[0]).await, [due_with_it(first, "u1"), due_with_it(third, "u2")], "due with the app");
     assert!(!db.settle_upload(third, 90).await.unwrap(), "a file that arrives now is the caller's to delete");
@@ -696,7 +702,7 @@ pub(crate) async fn a_kept_file_is_known_by_its_place(db: &dyn DatabaseStore, ta
 
     let hold = chrono::Duration::seconds(60);
     let places = |queued: &[super::TenantFileDeletion]| queued.iter().map(|d| (d.generation_id.clone(), d.file(&crate::store::LocalModel3dStorage::new("no-such-folder", String::new())))).collect::<Vec<_>>();
-    assert!(db.delete_application(&app).await.unwrap());
+    assert!(db.delete_application(&app).await.unwrap().is_some());
     let queued = db.claim_tenant_file_deletions(Some(("app", &app)), 10, hold).await.unwrap();
     assert_eq!(places(&queued), [(ids[0].clone(), file(&ids[0]))]);
 
@@ -839,7 +845,7 @@ pub(crate) async fn text_from_outside_is_stored_without_nul(db: &dyn DatabaseSto
     let filter = RequestLogFilter { metadata: &metadata, ..Default::default() };
     let (rows, total) = db.get_request_logs_for_tenant_filtered(&org, None, &filter, 1, 10).await.expect("the filter reads past it");
     assert_eq!((rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), total), (vec![plain.as_str()], 1));
-    assert_eq!(db.get_stats_for_tenant(&org, None, &metadata, 30).await.expect("and so do the stats").total_requests, 1);
+    assert_eq!(db.get_stats_for_tenant(&org, None, None, &metadata, 30).await.expect("and so do the stats").total_requests, 1);
 
     // The error of a file that couldn't be deleted.
     let unplaced = KeptFile { url: "http://h/f".into(), place: None };
@@ -868,7 +874,7 @@ pub(crate) async fn a_key_reads_back_any_limit_it_was_given(db: &dyn DatabaseSto
     let listed = db.list_api_keys_for_app(&app, &Default::default(), 1, 100).await.expect("the app's keys are listed").0;
     assert_eq!(listed.len(), limits.len());
     let raise = |to: u32| UpdateApiKeyRequest { rpm_limit: Some(Some(to)), name: None, token_quota: None, scopes: None, webhook_url: None, expires_at: None, is_active: None };
-    let changed = db.update_api_key(&listed[0].id, &raise(u32::MAX)).await.unwrap().expect("the key");
+    let changed = db.update_api_key(&listed[0].id, &raise(u32::MAX), crate::db::KeyWriter::MASTER).await.unwrap().expect("the key");
     assert_eq!(changed.rpm_limit, Some(u32::MAX));
 }
 
@@ -994,6 +1000,7 @@ pub(crate) async fn a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt(db:
                 budget_duration: None,
                 spend_usd: 0.0,
                 budget_reset_at: None,
+                budget_day: None,
                 soft_budget_alerted_at: None,
                 hard_budget_alerted_at: None,
                 allowed_models: None,
@@ -1016,7 +1023,7 @@ pub(crate) async fn a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt(db:
 
     let job = format!("job-{tag}");
     job_of(db, (&org, &apps[0]), Some(&keys[0]), &job).await;
-    assert!(db.delete_application(&apps[0]).await.unwrap());
+    assert!(db.delete_application(&apps[0]).await.unwrap().is_some());
     let mut others = vec![org.clone(), org.clone(), member_entity_id(&org, "ann"), end_user_entity_id(&org, "ann@example.com"), apps[1].clone(), keys[1].to_string()];
     others.sort();
     assert_eq!(left(&org).await, others, "the app's budget and its key's are gone");
@@ -1416,6 +1423,37 @@ pub(crate) async fn an_export_is_its_list_in_batches(db: &dyn DatabaseStore, tag
     }
 }
 
+/// An export of what few requests carry is that list too, in its order, batch after batch, and nothing of the others. Shared by
+/// the SQLite and Postgres tests; `tag` keeps one run's rows apart.
+#[cfg(test)]
+pub(crate) async fn an_export_of_a_tag_is_its_list_in_batches(db: &dyn DatabaseStore, tag: &str) {
+    use super::traits::{ExportFrom, LoggedRequest, RequestLogFilter};
+    use crate::management::types::Attribution;
+    let (org, app) = org_and_app(db, &format!("tagged-{tag}")).await;
+    let few = format!("few-{tag}");
+    for n in 0..30 {
+        let whose = Attribution { tags: if n % 3 == 0 { vec![few.clone(), "all".into()] } else { vec!["all".into()] }, ..Default::default() };
+        let id = uuid::Uuid::new_v4().to_string();
+        db.log(&LoggedRequest { id: &id, model: "m", provider: "p", status: "completed", media_type: "image", org_id: Some(&org), app_id: Some(&app), attributed: Some(&whose), ..Default::default() }).await.unwrap();
+    }
+    for (narrowed, rows) in [(Some(few.as_str()), 10), (Some("all"), 30), (Some("nobodys"), 0)] {
+        let filter = || RequestLogFilter { tag: narrowed, ..Default::default() };
+        let (listed, total) = db.get_request_logs_for_tenant_filtered(&org, Some(&app), &filter(), 1, 100).await.unwrap();
+        let listed: Vec<String> = listed.into_iter().map(|row| row.id).collect();
+        assert_eq!((listed.len(), total), (rows, rows as u64), "{narrowed:?}");
+        let (mut exported, mut from) = (Vec::new(), ExportFrom::Offset(0));
+        loop {
+            let batch = db.export_request_logs(&org, Some(&app), &filter(), &from, 4).await.unwrap();
+            assert!(batch.rows.len() <= 4);
+            assert_eq!(batch.total, if exported.is_empty() { total } else { 0 }, "{narrowed:?}");
+            exported.extend(batch.rows.into_iter().map(|row| row.id));
+            let Some(last) = batch.last else { break };
+            from = ExportFrom::After(last);
+        }
+        assert_eq!(exported, listed, "{narrowed:?}");
+    }
+}
+
 /// The lists that the API brings ten thousand rows at a time: each row is on one
 /// page, rows of one moment too, and the total counts what may be listed and
 /// nothing else. Shared by the SQLite and Postgres tests; `tag` keeps one run's
@@ -1636,6 +1674,59 @@ pub(crate) async fn the_disks_sweeps_are_told_whose_a_file_is(db: &dyn DatabaseS
     assert!(first <= db.get_generation(&gen(5)).await.unwrap().unwrap().created_at);
 }
 
+/// What is made one after the other is listed so, the newest first, however short the time between: SQLite keeps the second
+/// of a row, and what was made within one stood in the order of their random ids. Shared by the SQLite and Postgres tests;
+/// `tag` keeps one run's rows apart.
+#[cfg(test)]
+pub(crate) async fn what_is_made_one_after_the_other_is_listed_so(db: &dyn DatabaseStore, tag: &str) {
+    use super::traits::{ApiKeyFilter, AuditLogOrg, GenerationFilter, RequestLogFilter, TenantAuditFilter};
+    use crate::management::types::SpendFilter;
+    let (org, app) = org_and_app(db, &format!("in-turn-{tag}")).await;
+    let key = key_of(db, (&org, &app), &format!("in-turn-{tag}"), None).await;
+    let id = || uuid::Uuid::new_v4().to_string();
+    let (mut keys, mut jobs, mut entries, mut attempts) = (vec![format!("in-turn-{tag}")], Vec::new(), Vec::new(), Vec::new());
+    for n in 0..8 {
+        keys.push(format!("{n}-{tag}"));
+        key_of(db, (&org, &app), &keys[n + 1], None).await;
+        jobs.push(id());
+        job_of(db, (&org, &app), Some(&key), &jobs[n]).await;
+        entries.push(id());
+        let entry = AuditLogEntry {
+            id: entries[n].clone(),
+            actor_key_id: None,
+            actor_user_id: None,
+            actor_label: "ann@example.com".into(),
+            action: "key.update".into(),
+            target_type: "api_key".into(),
+            target_id: key.to_string(),
+            before_json: None,
+            after_json: None,
+            created_at: chrono::Utc::now(),
+            org_id: Some(org.clone()),
+            left_out: vec![],
+        };
+        db.insert_audit_log(&entry).await.unwrap();
+        attempts.push(id());
+        db.insert_webhook_delivery(&attempt_for(&key, &jobs[n], &attempts[n], "no")).await.unwrap();
+    }
+    for made in [&mut keys, &mut jobs, &mut entries, &mut attempts] {
+        made.reverse();
+    }
+    let (listed, _) = db.list_api_keys_for_app(&app, &ApiKeyFilter::default(), 1, 50).await.unwrap();
+    assert_eq!(listed.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), keys, "keys");
+    let (listed, _) = db.list_generations_page(&org, Some(&app), &GenerationFilter::default(), 1, 50).await.unwrap();
+    assert_eq!(listed.iter().map(|job| job.id().to_string()).collect::<Vec<_>>(), jobs, "generations");
+    let (listed, _) = db.get_request_logs_for_tenant_filtered(&org, Some(&app), &RequestLogFilter::default(), 1, 50).await.unwrap();
+    assert_eq!(listed.into_iter().map(|row| row.id).collect::<Vec<_>>(), jobs, "the request log");
+    let spent = SpendFilter { org_id: Some(org.clone()), ..Default::default() };
+    let (listed, _) = db.management().unwrap().spend_logs(&spent, None, 1, 50).await.unwrap();
+    assert_eq!(listed.into_iter().map(|row| row.id).collect::<Vec<_>>(), jobs, "the spend log");
+    let (listed, _) = db.list_audit_log_for_tenant_filtered(AuditLogOrg::Org(&org), &TenantAuditFilter::default(), 1, 50).await.unwrap();
+    assert_eq!(listed.into_iter().map(|entry| entry.id).collect::<Vec<_>>(), entries, "the audit log");
+    let (listed, _) = db.list_webhook_deliveries(&key.to_string(), 1, 50).await.unwrap();
+    assert_eq!(listed.into_iter().map(|attempt| attempt.id).collect::<Vec<_>>(), attempts, "a key's webhook deliveries");
+}
+
 /// What `GET /health` says of the last minutes: each provider's requests by media type, those that failed, and neither what
 /// the cache answered nor what is older.
 #[cfg(test)]
@@ -1668,4 +1759,50 @@ pub(crate) async fn the_last_minutes_requests_are_counted_by_provider(db: &dyn D
         found.into_iter().map(|recent| (recent.media_type, recent.requests, recent.failed)).collect::<Vec<_>>()
     };
     assert_eq!(counted(15).await, [("image".to_string(), 2, 1), ("video".to_string(), 2, 1)]);
+}
+
+/// A request's work ends where it stands when its caller hangs up. Whatever step of a change that is, the change is made whole or
+/// not at all, and what is written next is kept. `db` has one connection that writes, and `beside` reads the same database, as
+/// everybody else sees it. A transaction left open on that connection took all that came after it: each write was answered as
+/// done, seen by nobody else, and gone with the connection. Shared by the SQLite and Postgres tests; `tag` keeps one run's rows
+/// apart.
+#[cfg(test)]
+pub(crate) async fn whoever_leaves_in_the_middle_of_a_change_leaves_nothing_open(db: &dyn DatabaseStore, beside: &dyn DatabaseStore, tag: &str) {
+    let (org, app) = org_and_app(db, &format!("leaves-{tag}")).await;
+    // Each begins its transaction in another way.
+    for which in ["an organization's models", "an application's models"] {
+        let mut ended = false;
+        for steps in 1.. {
+            assert!(steps < 400, "{which}: it never came to its end");
+            let models = [format!("mock/a-{steps}"), format!("mock/b-{steps}")];
+            let pool = OrgAllowedModels { mode: "select".into(), models: models.to_vec() };
+            let mut change: futures::future::BoxFuture<'_, Result<(), sqlx::Error>> = match which {
+                "an organization's models" => Box::pin(db.set_org_model_pool(&org, &pool)),
+                _ => Box::pin(db.set_app_model_access(&app, "select", &models)),
+            };
+            for _ in 0..steps {
+                if let std::task::Poll::Ready(done) = futures::poll!(change.as_mut()) {
+                    done.unwrap();
+                    ended = true;
+                    break;
+                }
+                // What it waits for comes in the meantime.
+                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+            }
+            drop(change);
+
+            let name = format!("{steps} steps");
+            db.update_organization(&org, Some(&name)).await.unwrap_or_else(|e| panic!("{which}, left after {steps} steps: {e}"));
+            let seen = beside.get_organization(&org).await.unwrap().unwrap().name;
+            assert_eq!(seen, name, "{which}, left after {steps} steps: what was written next isn't kept");
+            let (of_org, of_app) = beside.models_allowed(Some(&org), Some(&app)).await.unwrap();
+            let allowed = if which == "an organization's models" { of_org.models } else { of_app.models };
+            assert!(allowed.is_empty() || allowed.len() == 2, "{which}, left after {steps} steps: made by half: {allowed:?}");
+            if ended {
+                assert_eq!(allowed, models, "{which}: it came to its end");
+                break;
+            }
+        }
+        assert!(ended);
+    }
 }

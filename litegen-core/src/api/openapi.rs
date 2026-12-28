@@ -8,7 +8,7 @@ use utoipa::OpenApi;
         version = env!("CARGO_PKG_VERSION"),
         description = "Universal proxy for AI image, video and 3D model generation.\n\nEvery answer has the header `X-Request-Id`: the one its request came with, if that is 1 to 128 visible ASCII characters, else a new one. The server's log has it on every line about the request."
     ),
-    modifiers(&OnTheField, &OpenAllOfMembers, &ServedOnlyFields, &SharedAnswers, &EditsAsGenerations, &UnreadBodies, &ListsInTurn, &Credentials),
+    modifiers(&OnTheField, &OpenAllOfMembers, &ServedOnlyFields, &SharedAnswers, &EditsAsGenerations, &UnreadBodies, &ListsInTurn, &NamesInQueries, &WithoutADatabase, &Credentials),
     paths(
         crate::api::handlers::generate_image,
         crate::api::handlers::edit_image,
@@ -273,14 +273,14 @@ use utoipa::OpenApi;
         crate::types::CacheStatus,
         crate::types::HealthResponse, crate::types::VersionInfo,
         crate::types::ModelListResponse,
-        crate::types::ApiKeyInfo,
-        crate::types::ApiKeyListResponse,
-        crate::types::ApiKeyCreatedResponse,
+        crate::management::types::ApiKeyInfo,
+        crate::management::types::ApiKeyListResponse,
+        crate::management::types::ApiKeyCreatedResponse,
         crate::types::RevokeKeyResponse,
         crate::types::CacheClearedResponse,
-        crate::types::ApiKeyDetail,
+        crate::management::types::ApiKeyDetail,
         crate::types::UpdateApiKeyRequest,
-        crate::types::RotatedKeyResponse,
+        crate::management::types::RotatedKeyResponse,
         crate::types::WebhookDelivery,
         crate::api::handlers::WebhookTestResult,
         crate::api::handlers::WebhookDeliveryState,
@@ -342,7 +342,7 @@ use utoipa::OpenApi;
         crate::api::handlers::orgs::TransferOwnerRequest,
         crate::api::handlers::auth_key::KeyIdentity,
         crate::api::handlers::auth_key::WhereItActs,
-        crate::types::ApiKeyOwner,
+        crate::management::types::ApiKeyOwner,
         crate::api::handlers::orgs::CreateProviderCredentialRequest,
         crate::api::handlers::orgs::PutAppStorageRequest,
         // Stored-file access (docs/storage-access.md)
@@ -387,6 +387,7 @@ use utoipa::OpenApi;
         crate::management::types::LimitsInput,
         crate::management::types::EffectiveBudget,
         crate::management::types::LimitsListResponse,
+        crate::management::types::KeyAllowance,
         crate::management::types::OrgCapView,
         crate::management::types::OrgCapListResponse,
         crate::management::types::EndUser,
@@ -496,7 +497,7 @@ impl utoipa::Modify for OnTheField {
 }
 
 /// Says how a request shows who sends it, what an operation answers when it doesn't, which operations
-/// ([`PUBLIC_OPERATIONS`]) ask no one, and which ([`FOR_PEOPLE`]) take no key.
+/// ([`PUBLIC_OPERATIONS`]) ask no one, and which ([`FOR_PEOPLE`], [`refuses_every_key`]) take no API key.
 struct Credentials;
 
 /// `(method, path)`: each operation that answers a signed-in person alone, and tells a key so (403 `session_required`).
@@ -518,6 +519,13 @@ const FOR_PEOPLE: [(&str, &str); 14] = [
     ("post", "/v1/orgs"),
 ];
 
+/// Whether the operations at `path` take the master key or the sign-in of a person, and refuse every API key, whatever its
+/// scopes (403 `session_required`): an organization with its people, applications and vendor keys, the accounts, and the apps
+/// that somebody has connected. Limits are a key's to manage too. `tests/api/access_api.rs` holds this to the router.
+fn refuses_every_key(path: &str) -> bool {
+    ["/v1/orgs/", "/v1/apps/", "/v1/users", "/v1/oauth/grants"].iter().any(|group| path.starts_with(group)) && !path.contains("/limits")
+}
+
 /// `(method, path)`: each operation that takes no credentials. `tests/api/access_api.rs` holds the list to the router.
 const PUBLIC_OPERATIONS: [(&str, &str); 14] = [
     ("get", "/auth/redirect"),
@@ -536,6 +544,42 @@ const PUBLIC_OPERATIONS: [(&str, &str); 14] = [
     ("put", "/v1/uploads/{id}"),
 ];
 
+/// What the layers around a handler refuse the caller of an operation that a key may call: `(the code its 403 has to name, what
+/// it says)` of each. `tests/api/access_api.rs` holds this to the router.
+fn refused_around(method: &str, path: &str) -> Vec<(&'static str, &'static str)> {
+    const FOR_ANY_KEY: [&str; 3] = ["/v1/auth/key", "/v1/auth/logout", "/v1/limits/me"];
+    const NO_ORG: (&str, &str) = ("`no_active_org`", "`no_active_org`: the caller acts in no organization");
+    const NOT_THAT_ROLE: (&str, &str) = ("`forbidden_permission`", "`forbidden_permission`: a person's role that doesn't allow it; the message names what it takes");
+    const NO_SCOPE: (&str, &str) = ("`forbidden_scope`", "`forbidden_scope`: the key lacks the scope that this takes; the message names it");
+    if FOR_ANY_KEY.contains(&path) {
+        vec![]
+    } else if path.starts_with("/v1/admin/") {
+        vec![("`forbidden_permission`", "`forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope")]
+    } else if path.starts_with("/v1/orgs/") {
+        vec![("`forbidden`", "`forbidden`: not an organization whose limits the caller manages")]
+    } else if path.starts_with("/v1/end-users") {
+        if method == "get" { vec![NO_SCOPE, NO_ORG] } else { vec![NO_SCOPE, NOT_THAT_ROLE, NO_ORG] }
+    } else if ["/v1/uploads", "/v1/utils/models3d/convert"].contains(&path) {
+        vec![NO_SCOPE, NOT_THAT_ROLE, NO_ORG]
+    } else {
+        vec![NO_SCOPE]
+    }
+}
+
+/// `answers` with `says` in the description of `status`: beside the route's own words, unless they name `code` already or
+/// name none.
+fn told(answers: &mut std::collections::BTreeMap<String, utoipa::openapi::RefOr<utoipa::openapi::response::Response>>, status: &str, code: &str, says: &str) {
+    use utoipa::openapi::RefOr;
+    match answers.get_mut(status) {
+        Some(RefOr::T(own)) if ["Forbidden", "Gateway admin required"].contains(&own.description.as_str()) => own.description = says.to_string(),
+        Some(RefOr::T(own)) if !own.description.contains(code) => own.description = format!("{}. {says}", own.description.trim_end_matches('.')),
+        Some(_) => {}
+        None => {
+            answers.insert(status.to_string(), refusal(says));
+        }
+    }
+}
+
 impl utoipa::Modify for Credentials {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme};
@@ -543,27 +587,43 @@ impl utoipa::Modify for Credentials {
             .scheme(HttpAuthScheme::Bearer)
             .description(Some("An API key (`sk_live_…`) or the master key: `Authorization: Bearer <key>`."))
             .build();
+        let master_key = HttpBuilder::new()
+            .scheme(HttpAuthScheme::Bearer)
+            .description(Some("The gateway's master key (`LITEGEN__MASTER_KEY`), where no API key will do, whatever its scopes: `Authorization: Bearer <key>`."))
+            .build();
         let session = ApiKeyValue::with_description(
             "litegen_session",
             "A dashboard sign-in. A request that changes something also sends its CSRF token (`GET /v1/auth/csrf`) as `X-CSRF-Token`.",
         );
         let components = openapi.components.get_or_insert_with(Default::default);
         components.add_security_scheme("api_key", SecurityScheme::Http(key));
+        components.add_security_scheme("master_key", SecurityScheme::Http(master_key));
         components.add_security_scheme("session", SecurityScheme::ApiKey(ApiKey::Cookie(session)));
-        openapi.security = Some(["api_key", "session"].map(|scheme| SecurityRequirement::new(scheme, [] as [&str; 0])).to_vec());
+        let any_of = |schemes: &[&str]| Some(schemes.iter().map(|scheme| SecurityRequirement::new(*scheme, [] as [&str; 0])).collect::<Vec<_>>());
+        openapi.security = any_of(&["api_key", "session"]);
         for (path, item) in &mut openapi.paths.paths {
             let operations = [("get", &mut item.get), ("post", &mut item.post), ("put", &mut item.put), ("patch", &mut item.patch), ("delete", &mut item.delete)];
             for (method, operation) in operations {
                 let Some(operation) = operation else { continue };
                 if PUBLIC_OPERATIONS.contains(&(method, path.as_str())) {
                     operation.security = Some(Vec::new());
-                } else {
-                    if FOR_PEOPLE.contains(&(method, path.as_str())) {
-                        operation.security = Some(vec![SecurityRequirement::new("session", [] as [&str; 0])]);
-                    }
-                    let answers = &mut operation.responses.responses;
-                    answers.entry("401".into()).or_insert_with(|| refusal("`authentication_error`: the key or the sign-in is missing, wrong, expired or revoked"));
+                    continue;
                 }
+                let answers = &mut operation.responses.responses;
+                answers.entry("401".into()).or_insert_with(|| refusal("`authentication_error`: the key or the sign-in is missing, wrong, expired or revoked"));
+                let (takes, says): (&[&str], _) = match FOR_PEOPLE.contains(&(method, path.as_str())) {
+                    true => (&["session"], "`session_required`: an API key asked, and this is for a signed-in person"),
+                    false if refuses_every_key(path) => (&["master_key", "session"], "`session_required`: an API key asked, and this takes the master key or the sign-in of a person"),
+                    false => {
+                        told(answers, "429", "`rate_limit_exceeded`", TOO_MANY.trim_end_matches('.'));
+                        for (code, says) in refused_around(method, path) {
+                            told(answers, "403", code, says);
+                        }
+                        continue;
+                    }
+                };
+                operation.security = any_of(takes);
+                told(answers, "403", "session_required", says);
             }
         }
     }
@@ -615,7 +675,7 @@ impl utoipa::Modify for OpenAllOfMembers {
 struct ServedOnlyFields;
 
 /// `(schema, field)`: each field [`ServedOnlyFields`] marks.
-const SERVED_ONLY_FIELDS: [(&str, &str); 1] = [("ModelSchema", "litegen_params")];
+const SERVED_ONLY_FIELDS: [(&str, &str); 2] = [("ModelSchema", "litegen_params"), ("CapabilityModelPricing", "markup_percent")];
 
 impl utoipa::Modify for ServedOnlyFields {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
@@ -649,6 +709,7 @@ const READ_INPUTS: [&str; 4] = ["/v1/images/generations", "/v1/videos/generation
 
 const UNSERVED: &str = "`provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes.";
 const NO_MODEL: &str = "`model_not_found`: litegen has no model by this id.";
+const UNREAD: &str = "`internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. Nothing was sent to a vendor.";
 const NO_SOURCE: &str = "`source_not_found`: a generation or upload named as an input isn't there, or isn't one you can read.";
 const NOT_READY: &str = "`source_not_ready`: a generation named as an input hasn't finished yet.";
 const TOO_MANY: &str = "`rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again).";
@@ -656,12 +717,13 @@ const UNCOUNTED: &str = "`rate_limit_unverifiable`: a limit is counted in Redis,
 const RETIRED: &str = "`model_retired`: the model is past its retirement; `replaced_by` names its successor";
 
 /// `(status, what it says, what it says on a quote, which asks for no budget)`.
-const SHARED_ANSWERS: [(&str, &str, Option<&str>); 11] = [
+const SHARED_ANSWERS: [(&str, &str, Option<&str>); 12] = [
     ("400", UNSERVED, Some(UNSERVED)),
     ("402", "`quota_exceeded`: what is left of the key's quota doesn't cover the price. `budget_exceeded`: a budget of the key, its app, its organization, the member or the end user is spent, or what the gateway lets the organization use on the gateway's own vendor keys. Nothing was sent to a vendor.", None),
-    ("403", "`model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `end_user_blocked`: the end user named is blocked. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization.",
-        Some("`model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization.")),
+    ("403", "`model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `end_user_blocked`: the end user named is blocked. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization.",
+        Some("`model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization.")),
     ("404", NO_MODEL, Some(NO_MODEL)),
+    ("500", UNREAD, Some(UNREAD)),
     ("404", NO_SOURCE, Some(NO_SOURCE)),
     ("409", NOT_READY, Some(NOT_READY)),
     ("410", RETIRED, Some(RETIRED)),
@@ -787,6 +849,72 @@ impl utoipa::Modify for ListsInTurn {
     }
 }
 
+/// `(method, path)`: each operation whose address isn't its sender's alone, so that it passes over a name in its query that
+/// it doesn't know: the way back from a sign-in (Google adds its `scope`), a link to a file or for one, which goes from hand
+/// to hand (a chat program adds `utm_source`), what a balancer asks, and what programs written for OpenAI ask, whose users
+/// can't change what they send. Every other refuses one ([`QueryNames`]).
+const TAKE_ANY_NAME: [(&str, &str); 10] = [
+    ("get", "/auth/redirect"),
+    ("get", "/health/live"),
+    ("get", "/health/ready"),
+    ("get", "/v1/generations/{id}/assets/{index}"),
+    ("get", "/v1/generations/{id}/assets/{index}/signed"),
+    ("get", "/v1/models"),
+    ("get", "/v1/models/{id}"),
+    ("post", "/v1/images/edits"),
+    ("post", "/v1/images/generations"),
+    ("put", "/v1/uploads/{id}"),
+];
+
+/// What an operation answers to a name in its query that it doesn't take.
+struct NamesInQueries;
+
+impl utoipa::Modify for NamesInQueries {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::RefOr;
+        let said = "`unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does";
+        for (path, item) in &mut openapi.paths.paths {
+            let operations = [("get", &mut item.get), ("post", &mut item.post), ("put", &mut item.put), ("patch", &mut item.patch), ("delete", &mut item.delete)];
+            for (method, operation) in operations {
+                let Some(operation) = operation.as_mut().filter(|_| !TAKE_ANY_NAME.contains(&(method, path.as_str()))) else { continue };
+                match operation.responses.responses.get_mut("400") {
+                    Some(RefOr::T(own)) => own.description = format!("{}. {said}", own.description.trim_end_matches('.')),
+                    Some(RefOr::Ref(_)) => {}
+                    None => {
+                        operation.responses.responses.insert("400".into(), refusal(said));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What every operation answers while the database can't be used, which each asks for something, if only whose request it
+/// has ([`internal`](crate::api::errors::internal)). The probes say it in a report of their own.
+struct WithoutADatabase;
+
+impl utoipa::Modify for WithoutADatabase {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::RefOr;
+        const READS: &str = "`service_unavailable`: litegen can't use its database just now; ask again after `Retry-After`";
+        const CHANGES: &str = "`service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made";
+        for (_, item) in openapi.paths.paths.iter_mut().filter(|(path, _)| !path.starts_with("/health")) {
+            let of_reads = [&mut item.get, &mut item.put, &mut item.delete].map(|operation| (operation, READS));
+            let of_changes = [&mut item.post, &mut item.patch].map(|operation| (operation, CHANGES));
+            for (operation, said) in of_reads.into_iter().chain(of_changes) {
+                let Some(operation) = operation else { continue };
+                match operation.responses.responses.get_mut("503") {
+                    Some(RefOr::T(own)) => own.description = format!("{}. {said}", own.description.trim_end_matches('.')),
+                    Some(RefOr::Ref(_)) => {}
+                    None => {
+                        operation.responses.responses.insert("503".into(), refusal(said));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A key a request body sent that its published schema documents no property
 /// for (E2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -825,10 +953,14 @@ fn document() -> &'static serde_json::Value {
     DOC.get_or_init(|| serde_json::to_value(ApiDoc::openapi()).expect("the OpenAPI document serialises"))
 }
 
+/// What the document calls `method`. A route that takes GET answers HEAD.
+fn listed_as(method: &axum::http::Method) -> String {
+    if method == axum::http::Method::HEAD { "get".to_string() } else { method.as_str().to_ascii_lowercase() }
+}
+
 /// The address of every documented route that takes `method`, as the document writes it: `/v1/generations/{id}`.
 pub(crate) fn routes_taking(method: &axum::http::Method) -> impl Iterator<Item = &'static str> {
-    // A route that takes GET answers HEAD.
-    let method = if method == axum::http::Method::HEAD { "get".to_string() } else { method.as_str().to_ascii_lowercase() };
+    let method = listed_as(method);
     let paths = document()["paths"].as_object().into_iter().flatten();
     paths.filter(move |(_, operations)| operations.get(&method).is_some()).map(|(path, _)| path.as_str())
 }
@@ -881,8 +1013,42 @@ pub(crate) fn unknown_fields(schema: &str, body: &serde_json::Value) -> Vec<Unkn
     out
 }
 
+/// The names an operation takes in its query, by the published document: each, and whether it is a map's, whose keys are the
+/// caller's own (`metadata[project]`).
+pub(crate) struct QueryNames(Vec<(&'static str, bool)>);
+
+impl QueryNames {
+    /// Those of `method` on `route`, as axum writes the route. `None` where any name is taken ([`TAKE_ANY_NAME`]), and for
+    /// what the document doesn't have.
+    pub(crate) fn of(method: &axum::http::Method, route: &str) -> Option<Self> {
+        let (method, path) = (listed_as(method), route.replace("{*", "{"));
+        let operation = document()["paths"][&path].get(&method).filter(|_| !TAKE_ANY_NAME.contains(&(&method, &path)))?;
+        let parameters = operation["parameters"].as_array().into_iter().flatten().filter(|parameter| parameter["in"] == "query");
+        Some(Self(parameters.filter_map(|parameter| Some((parameter["name"].as_str()?, parameter["style"] == "deepObject"))).collect()))
+    }
+
+    /// These, for an address that isn't in the document.
+    pub(crate) fn only(names: &[&'static str]) -> Self {
+        Self(names.iter().map(|name| (*name, false)).collect())
+    }
+
+    /// Whether `name` is one of them. One that begins with `_` is nobody's: programs add such a name so that nothing on the
+    /// way answers from its memory.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        name.starts_with('_') || self.0.iter().any(|(own, map)| if *map { super::extract::key_in(own, name).is_some() } else { *own == name })
+    }
+
+    /// All of them, in a sentence.
+    pub(crate) fn told(&self) -> String {
+        let names: Vec<String> = self.0.iter().map(|(name, map)| if *map { format!("{name}[<key>]") } else { name.to_string() }).collect();
+        if names.is_empty() { "It takes none".to_string() } else { format!("It takes: {}", names.join(", ")) }
+    }
+}
+
 /// The fields an operation takes in its JSON body, by the published document.
 pub(crate) struct BodyFields {
+    /// Its address, as the document writes it.
+    path: String,
     request: &'static serde_json::Value,
     /// What it may come back in, changed: the operation's own answer, what a
     /// `GET` shows at the same address, and an entry of the list one up. None
@@ -914,12 +1080,13 @@ impl BodyFields {
             Some("OrgTransferOwnerRequest") => Some("new_owner_id"),
             _ => None,
         };
-        Some(Self { request, views, alias })
+        Some(Self { path, request, views, alias })
     }
 
     /// The keys of `body` the request has no field for, at any depth. Those of
     /// an answer that came back whole are no fault: a client may change what it
-    /// was given and send all of it.
+    /// was given and send all of it. What it changed there is judged by who
+    /// knows what is so ([`SentBack`](crate::api::extract::SentBack)).
     pub(crate) fn unknown(&self, body: &serde_json::Value) -> Vec<UnknownField> {
         let not_in = |schema| {
             let mut out = Vec::new();
@@ -936,6 +1103,28 @@ impl BodyFields {
             }
         }
         unknown
+    }
+
+    /// What `body` has beside the request's own fields, taken out of it: the
+    /// rest of an answer that came back, where nothing is [`unknown`](Self::unknown).
+    pub(crate) fn beside(&self, body: &mut serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        let (Keys::Closed(own), Some(fields)) = (keys(document(), self.request, None, 0), body.as_object_mut()) else { return Default::default() };
+        let beside: Vec<String> = fields.keys().filter(|name| !own.contains_key(name.as_str())).cloned().collect();
+        beside.into_iter().filter_map(|name| fields.remove_entry(&name)).collect()
+    }
+
+    /// Whether `body` has a field that neither the request nor any answer it may come back in does.
+    pub(crate) fn has_a_stranger(&self, body: &serde_json::Value) -> bool {
+        let shapes: Vec<_> = std::iter::once(&self.request).chain(&self.views).map(|schema| keys(document(), schema, None, 0)).collect();
+        let known = |name: &str| name == LEFT_OUT || shapes.iter().any(|shape| if let Keys::Closed(fields) = shape { fields.contains_key(name) } else { true });
+        body.as_object().is_some_and(|sent| !sent.keys().all(|name| known(name)))
+    }
+
+    /// The route that sets `field` of the same thing, where that has one of its
+    /// own, and what it takes: `PUT /v1/keys/{id}/limits`.
+    pub(crate) fn set_by(&self, field: &str) -> Option<(String, Self)> {
+        let route = format!("{}/{field}", self.path);
+        Self::of(&axum::http::Method::PUT, &route).map(|takes| (format!("PUT {route}"), takes))
     }
 
     /// The first text of `body` that is longer than the document lets it be.
@@ -1607,11 +1796,14 @@ mod tests {
     /// Dashboard-server review #2 (orchestrator's ruling): the server computes
     /// `litegen_params` and serves it; it is never taken. The schema says so,
     /// so a generator leaves it out of what a client sends to the admin API.
+    /// So it does of the gateway's markup.
     #[test]
-    fn litegen_params_is_read_only() {
+    fn what_the_server_computes_of_a_model_is_read_only() {
         let d = doc();
-        let lp = property(&d["components"]["schemas"]["ModelSchema"], "litegen_params");
-        assert_eq!(lp["readOnly"], json!(true), "{lp}");
+        for (schema, field) in super::SERVED_ONLY_FIELDS {
+            let served = property(&d["components"]["schemas"][schema], field);
+            assert_eq!(served["readOnly"], json!(true), "{schema}.{field}: {served}");
+        }
     }
 
     /// Registry review #12: a `/health` entry's `modality` is one of three
@@ -2073,7 +2265,7 @@ mod tests {
         let at = |path: &str, top_level: bool| UnknownField { path: path.to_string(), top_level };
         let body = json!({
             "model": "m", "prompt": "p", "duration": 10, "colour": null, "aspect_ratio": null,
-            "reference_images": [{ "type": "url", "value": "u" }, { "type": "url", "value": "u", "weight": 2 }],
+            "reference_images": [{ "type": "url", "value": "https://x/u.png" }, { "type": "url", "value": "https://x/u.png", "weight": 2 }],
             "time_range": { "start_s": 0, "end_s": 1, "stop_s": 2 },
             "extra": { "anything": { "goes": 1 } }, "metadata": { "k": "v" },
         });
@@ -2267,8 +2459,10 @@ mod tests {
             "/health",
             &[
                 ("200", Some("HealthResponse"), &[]),
+                ("400", Some("ErrorResponse"), &["unknown_field"]),
                 ("401", Some("ErrorResponse"), &["authentication_error"]),
-                ("403", Some("ErrorResponse"), &[]),
+                ("403", Some("ErrorResponse"), &["forbidden_scope"]),
+                ("429", Some("ErrorResponse"), &["rate_limit_exceeded"]),
                 ("503", Some("HealthResponse"), &["status: degraded"]),
             ],
         );
@@ -2294,9 +2488,10 @@ mod tests {
                 ("404", Some("ErrorResponse"), &[]),
                 ("410", Some("ErrorResponse"), &["files_deleted", "vendor_file_gone"]),
                 ("416", Some("ErrorResponse"), &["range_not_satisfiable"]),
+                ("429", Some("ErrorResponse"), &["rate_limit_exceeded"]),
                 ("500", Some("ErrorResponse"), &[]),
                 ("502", Some("ErrorResponse"), &["storage_unreadable", "vendor_file_unreachable"]),
-                ("503", Some("ErrorResponse"), &["hook_failed"]),
+                ("503", Some("ErrorResponse"), &["hook_failed", "service_unavailable"]),
             ],
         );
     }
@@ -2319,6 +2514,7 @@ mod tests {
                 ("416", Some("ErrorResponse"), &["range_not_satisfiable"]),
                 ("500", Some("ErrorResponse"), &[]),
                 ("502", Some("ErrorResponse"), &["storage_unreadable", "vendor_file_unreachable"]),
+                ("503", Some("ErrorResponse"), &["service_unavailable"]),
             ],
         );
     }
@@ -2402,6 +2598,24 @@ mod tests {
         descriptions(&d, &mut all);
         let ours: Vec<&str> = all.iter().filter(|text| note.is_match(text)).copied().collect();
         assert!(all.len() > 1000 && ours.is_empty(), "{} of {}: {:?}", ours.len(), all.len(), ours.first());
+    }
+
+    /// A line of the source that is broken in two leaves its indentation in the text, unless a `\` stands at the break: ten
+    /// spaces in the middle of a route, in the reference and in both SDKs.
+    #[test]
+    fn no_text_has_a_hole_in_it() {
+        fn holes(of: &Value, at: &str, found: &mut Vec<String>) {
+            match of {
+                Value::Object(fields) => fields.iter().for_each(|(name, v)| holes(v, &format!("{at}/{name}"), found)),
+                Value::Array(items) => items.iter().enumerate().for_each(|(i, v)| holes(v, &format!("{at}/{i}"), found)),
+                // Lists and code in a text begin with spaces.
+                Value::String(text) if text.lines().any(|line| line.trim().contains("  ")) => found.push(format!("{at}: {text}")),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        holes(&doc(), "", &mut found);
+        assert!(found.is_empty(), "{found:#?}");
     }
 
     /// A quote refuses a model its caller may not use, as the generation does.

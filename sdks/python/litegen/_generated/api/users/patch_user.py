@@ -101,7 +101,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchUserRequest,
 ) -> Response[Union[ErrorResponse, PublicUser]]:
     """PATCH /v1/users/{id} — Change a person's role, their address, or whether their account is active
@@ -134,7 +134,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchUserRequest,
 ) -> Optional[Union[ErrorResponse, PublicUser]]:
     """PATCH /v1/users/{id} — Change a person's role, their address, or whether their account is active
@@ -162,7 +162,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchUserRequest,
 ) -> Response[Union[ErrorResponse, PublicUser]]:
     """PATCH /v1/users/{id} — Change a person's role, their address, or whether their account is active
@@ -193,7 +193,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PatchUserRequest,
 ) -> Optional[Union[ErrorResponse, PublicUser]]:
     """PATCH /v1/users/{id} — Change a person's role, their address, or whether their account is active

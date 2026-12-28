@@ -73,6 +73,23 @@ test('an address with a model or an operation in it opens that row, right below 
   }
 });
 
+test('an opened operation says what each thing it takes may be, once, and a search finds it by its name', async ({ page }) => {
+  /** What an operation takes under `name`, in its opened row. */
+  const taken = (id: string, name: string) => page.locator(`[id="${id}"] li`).filter({ has: page.getByText(name, { exact: true }) }).first();
+  await page.goto('/en/reference#spend_report');
+  await expect(taken('spend_report', 'group_by')).toContainText('query');
+  for (const value of ['model', 'end_user', 'tag']) await expect(taken('spend_report', 'group_by').getByText(value, { exact: true })).toHaveCount(1);
+  await page.goto('/en/reference#generate_image');
+  for (const value of ['png', 'webp', 'jpeg']) await expect(taken('generate_image', 'output_format').getByText(value, { exact: true })).toHaveCount(1);
+  await expect(taken('generate_image', 'region')).toContainText('Its left edge');
+
+  const search = page.locator('#rest').getByRole('searchbox');
+  for (const [query, id] of [['generate video', 'generate_video'], ['create image', 'generate_image'], ['job status', 'get_video_status']]) {
+    await search.fill(query);
+    await expect(page.locator(`[id="${id}"]`), query).toBeVisible();
+  }
+});
+
 test('opening a row puts it into the address, and a search never hides the row an address asks for', async ({ page }) => {
   await page.goto('/en/reference');
   const search = page.getByRole('searchbox').first();

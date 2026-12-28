@@ -6,7 +6,12 @@ Connect Windsurf's Cascade agent to LiteGen's MCP server.
 
 - Windsurf installed. On Teams and Enterprise plans an admin may need to
   turn MCP on, and a team allowlist blocks every server not on it.
-- A LiteGen API key from the dashboard's **Keys** page, with the **AI**
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page, with the **AI**
   preset for `/mcp`. The management tools at `/admin/mcp` need a second key
   with the **Management** preset. See [permissions](../permissions.md).
 - The key in an environment variable Windsurf can see:
@@ -22,7 +27,7 @@ Windows `%AppData%/devin/mcp_config.json`), and add:
 {
   "mcpServers": {
     "litegen": {
-      "serverUrl": "https://app.litegen.ai/api/mcp",
+      "serverUrl": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${env:LITEGEN_API_KEY}" }
     }
   }
@@ -32,21 +37,17 @@ Windows `%AppData%/devin/mcp_config.json`), and add:
 Windsurf replaces `${env:LITEGEN_API_KEY}` when it connects. Save the file,
 then press the refresh button in the MCP panel.
 
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
-
 ## Add the admin endpoint
 
 ```json
 {
   "mcpServers": {
     "litegen": {
-      "serverUrl": "https://app.litegen.ai/api/mcp",
+      "serverUrl": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${env:LITEGEN_API_KEY}" }
     },
     "litegen-admin": {
-      "serverUrl": "https://app.litegen.ai/api/admin/mcp",
+      "serverUrl": "http://127.0.0.1:4000/admin/mcp",
       "headers": { "Authorization": "Bearer ${env:LITEGEN_ADMIN_KEY}" }
     }
   }
@@ -62,7 +63,7 @@ to hide in the server's `disabledTools`:
 
 ```json
 "litegen-admin": {
-  "serverUrl": "https://app.litegen.ai/api/admin/mcp?toolsets=keys,budgets,spend",
+  "serverUrl": "http://127.0.0.1:4000/admin/mcp?toolsets=keys,budgets,spend",
   "headers": { "Authorization": "Bearer ${env:LITEGEN_ADMIN_KEY}" },
   "disabledTools": ["revoke_api_key", "rotate_api_key"]
 }
@@ -91,7 +92,7 @@ Instead of a key, Windsurf can sign in with your LiteGen account. Leave out
 {
   "mcpServers": {
     "litegen": {
-      "serverUrl": "https://app.litegen.ai/api/mcp"
+      "serverUrl": "http://127.0.0.1:4000/mcp"
     }
   }
 }

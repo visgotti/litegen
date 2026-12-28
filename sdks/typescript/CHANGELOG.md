@@ -34,11 +34,12 @@ minor release may change behaviour, and says how here.
   `spend.logs`. Awaited, each is the page it was.
 - What one is looking for, on more lists: `logs.list` and its CSV export by
   `id`, `media_type`, `key_id`, `user_id`, `end_user` and `tag`;
-  `generations.list` by `status`, `media_type`, `model`, `key_id`, `end_user`,
-  `from` and `to`; `keys.list` by `q` (in the name, say) and `status`;
+  `generations.list` by `status`, `media_type`, `model`, `key_id`, `user_id`,
+  `end_user`, `tag`, `from` and `to`; `keys.list` by `q` (in the name, say) and `status`;
   `audit.list` by `actor` and `target_id`; `spend.report` and `spend.logs` by
   `status`; `models.list` by what a model can do (`supports`) and its `task`;
-  `admin.models.list` by `provider`, `media_type`, `source` and `disabled`. The
+  `admin.models.list` by `provider`, `media_type`, `source` and `disabled`;
+  `admin.orgLimits.listPage` by `q` (in the name, or how the id begins). The
   master key reads another organization's logs, generations and statistics with
   `org_id`.
 - Whose it was, by name: `key_name`, `user_email`, `end_user` and `tags` on the
@@ -55,6 +56,10 @@ minor release may change behaviour, and says how here.
   call that makes it.
 - `keys.current()`: the key the client acts with, where it acts and what it may
   do.
+- `limits.mine()`: all that limits the caller. Beside the rows of `limits.me()`
+  it has the key's own quota, what it has spent and its requests a minute
+  (`key`), and who allows it some models only (`models_restricted_by`). A key
+  with nothing but a quota has no row, so `limits.me()` alone reads `[]`.
 - `admin.providers.check(name)` and `orgs.providerCredentials.check(orgId,
   provider)`: whether the vendor takes a key that is stored.
 - `admin.testAlert()`: sends a test alert to the gateway's `alert_webhook_url`,
@@ -303,7 +308,14 @@ minor release may change behaviour, and says how here.
   once whatever it says, and so is every change, unless it is billed and
   `maxRetries` is set.
 - A lost connection throws a `LiteGenConnectionError`, a `LiteGenError`, where
-  it threw the bare `TypeError` of `fetch`. That one is its `cause`.
+  it threw the bare `TypeError` of `fetch`. That one is its `cause`. Its message
+  tells a server that isn't there from a connection that was cut, after which a
+  billed request may be made all the same, and says so; so does the error for a
+  proxy's own 502 or 504. Browsers don't tell the two apart, nor does it there.
+- An answer that isn't JSON throws a `LiteGenError` that names the address and
+  what came, such as a dashboard's page, where it threw a bare `SyntaxError`,
+  now its `cause`. A page in place of a CSV export is one as well, and a 404 or
+  405 that isn't litegen's says that the address may be the wrong one.
 - A wait for a job reads its state less often the longer it runs, unless you
   give an `intervalMs`: every 2 s for the first 20 s, then after a tenth of the
   time waited, at most 10 s. A job of ten minutes takes some 77 reads, not 300.
@@ -464,6 +476,12 @@ minor release may change behaviour, and says how here.
 
 ### Fixed
 
+- `uploads.send`, `uploads.put` and `models3d.convert` throw a `TypeError` for
+  anything but a file's content. In plain JavaScript a path or a stream went out
+  as JSON text, was taken for the file, and only the picture made with it failed.
+- With `http://` where the server wants `https://`, the error names the address
+  to set. `fetch` follows the redirect without the key, so it said "Missing API
+  key", or that the route takes no `GET`. A redirect that works goes on working.
 - `timeoutMs: Infinity` waits without end. It gave up at once.
 - An `authorization` in `defaultHeaders` and the client's `Authorization` were
   sent as one header with two values. The client's own takes its place, in

@@ -59,6 +59,14 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -90,7 +98,9 @@ def sync_detailed(
     `latency_percentiles` the last hour's.
 
     `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset.
+    `metadata` holds every pair: spend per project, per asset. For somebody who
+    may read only their own requests (a Member, a Viewer, a key that acts for
+    one) they are then of those alone.
 
     Args:
         days (Union[Unset, int]):  Default: 30.
@@ -132,7 +142,9 @@ def sync(
     `latency_percentiles` the last hour's.
 
     `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset.
+    `metadata` holds every pair: spend per project, per asset. For somebody who
+    may read only their own requests (a Member, a Viewer, a key that acts for
+    one) they are then of those alone.
 
     Args:
         days (Union[Unset, int]):  Default: 30.
@@ -169,7 +181,9 @@ async def asyncio_detailed(
     `latency_percentiles` the last hour's.
 
     `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset.
+    `metadata` holds every pair: spend per project, per asset. For somebody who
+    may read only their own requests (a Member, a Viewer, a key that acts for
+    one) they are then of those alone.
 
     Args:
         days (Union[Unset, int]):  Default: 30.
@@ -209,7 +223,9 @@ async def asyncio(
     `latency_percentiles` the last hour's.
 
     `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
-    `metadata` holds every pair: spend per project, per asset.
+    `metadata` holds every pair: spend per project, per asset. For somebody who
+    may read only their own requests (a Member, a Viewer, a key that acts for
+    one) they are then of those alone.
 
     Args:
         days (Union[Unset, int]):  Default: 30.

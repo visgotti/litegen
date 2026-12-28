@@ -37,6 +37,14 @@ class Generation:
             `litegen.yaml`. `local_store`: nobody set one, and litegen's own disk
             had kept them for its days (`local_store_days` in the app's access
             settings).
+        files_kept_until (Union[None, Unset, datetime.datetime]): Until when litegen keeps this generation's files: the
+            first of its hourly
+            sweeps after that deletes them. That is the `retention_days` after
+            `created_at` that somebody set for the app or the gateway, or in
+            `litegen.yaml`, or where nobody did, the days litegen's own disk keeps a
+            file (`local_store_days` in the app's access settings). Absent where they
+            stay until somebody deletes them, where litegen kept none, and once they
+            are gone (`files_deleted_at`).
         files_left (Union[None, Unset, int]): How many of its kept files litegen couldn't delete with the rest,
             because no store it uses now holds them: they are in a bucket the app
             has given up, say, and stay there. Absent when there were none.
@@ -45,9 +53,14 @@ class Generation:
             `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
             when the rest of it is over 32 KiB, or `error_message`, `result_url` or
             `provider_job_id` over 16 KiB. Or it found no room on a page, which
-            brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
-            nothing was left out.
-        metadata (Union[Unset, Any]): Arbitrary JSON metadata.
+            brings 4 MiB of them. Without `metadata` nobody can tell which files were
+            kept, so `files_kept_until` is left out with it. `GET
+            /v1/generations/{id}` has it all. Absent when nothing was left out.
+        metadata (Union[Unset, Any]): What was asked for and what was made, as JSON: `request`, with your own labels in
+            its `metadata`; `end_user`, whom it was
+            for; `source`, the mesh it was made from; a clip's `segments`; `keep_outputs`, false where litegen kept no copy;
+            and
+            `assets`, its files.
         org_id (Union[None, Unset, str]): Owning tenant (organization). None for pre-tenancy / untenanted rows.
         provider_job_id (Union[None, Unset, str]): Provider-assigned job ID used for polling.
         result_url (Union[None, Unset, str]): Final result URL when completed.
@@ -66,6 +79,7 @@ class Generation:
     error_message: Union[None, Unset, str] = UNSET
     files_deleted_at: Union[None, Unset, datetime.datetime] = UNSET
     files_deleted_reason: Union[None, Unset, str] = UNSET
+    files_kept_until: Union[None, Unset, datetime.datetime] = UNSET
     files_left: Union[None, Unset, int] = UNSET
     key_id: Union[None, UUID, Unset] = UNSET
     left_out: Union[Unset, List[str]] = UNSET
@@ -125,6 +139,14 @@ class Generation:
             files_deleted_reason = UNSET
         else:
             files_deleted_reason = self.files_deleted_reason
+
+        files_kept_until: Union[None, Unset, str]
+        if isinstance(self.files_kept_until, Unset):
+            files_kept_until = UNSET
+        elif isinstance(self.files_kept_until, datetime.datetime):
+            files_kept_until = self.files_kept_until.isoformat()
+        else:
+            files_kept_until = self.files_kept_until
 
         files_left: Union[None, Unset, int]
         if isinstance(self.files_left, Unset):
@@ -188,6 +210,8 @@ class Generation:
             field_dict["files_deleted_at"] = files_deleted_at
         if files_deleted_reason is not UNSET:
             field_dict["files_deleted_reason"] = files_deleted_reason
+        if files_kept_until is not UNSET:
+            field_dict["files_kept_until"] = files_kept_until
         if files_left is not UNSET:
             field_dict["files_left"] = files_left
         if key_id is not UNSET:
@@ -289,6 +313,25 @@ class Generation:
             d.pop("files_deleted_reason", UNSET)
         )
 
+        def _parse_files_kept_until(
+            data: object,
+        ) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                files_kept_until_type_0 = isoparse(data)
+
+                return files_kept_until_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        files_kept_until = _parse_files_kept_until(d.pop("files_kept_until", UNSET))
+
         def _parse_files_left(data: object) -> Union[None, Unset, int]:
             if data is None:
                 return data
@@ -360,6 +403,7 @@ class Generation:
             error_message=error_message,
             files_deleted_at=files_deleted_at,
             files_deleted_reason=files_deleted_reason,
+            files_kept_until=files_kept_until,
             files_left=files_left,
             key_id=key_id,
             left_out=left_out,

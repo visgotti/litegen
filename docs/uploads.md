@@ -6,8 +6,8 @@ file goes straight from your shell to LiteGen, and never through the model.
 
 ```bash
 # 1. A link. Nothing is stored yet.
-curl -X POST https://app.litegen.ai/api/v1/uploads -H "Authorization: Bearer $LITEGEN_API_KEY"
-# {"id":"0b9c…","object":"upload","upload_url":"https://app.litegen.ai/api/v1/uploads/0b9c…?owner=…",
+curl -X POST http://localhost:4000/v1/uploads -H "Authorization: Bearer $LITEGEN_API_KEY"
+# {"id":"0b9c…","object":"upload","upload_url":"http://127.0.0.1:4000/v1/uploads/0b9c…?owner=…",
 #  "upload_url_expires_at":"…","max_bytes":268435456}
 
 # 2. The file, raw: no JSON, no base64, no multipart, and no key. The link is the permission.
@@ -16,7 +16,7 @@ curl --fail-with-body -T photo.png "$UPLOAD_URL"
 #  "expires_at":"…","reference":{"type":"upload","value":"0b9c…"}}
 
 # 3. Use it.
-curl -X POST https://app.litegen.ai/api/v1/images/generations \
+curl -X POST http://localhost:4000/v1/images/generations \
   -H "Authorization: Bearer $LITEGEN_API_KEY" -H "Content-Type: application/json" \
   -d '{"model":"fal/flux-2-pro","prompt":"make it night",
        "reference_images":[{"type":"upload","value":"0b9c…","role":"init"}]}'
@@ -47,7 +47,7 @@ A reference image can also travel in the generation request. Send
 each file in a part named by the `value` of a reference of type `blob`.
 
 ```bash
-curl https://app.litegen.ai/api/v1/images/generations \
+curl http://localhost:4000/v1/images/generations \
   -H "Authorization: Bearer $LITEGEN_API_KEY" \
   -F 'request={"model":"openai/gpt-image-2.6-flare","prompt":"make it night","reference_images":[{"type":"blob","value":"photo","role":"init"}]};type=application/json' \
   -F 'photo=@street.png'

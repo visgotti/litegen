@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { KeyIdentity, MeOrg } from '@litegen/sdk';
-import { holds, keepsAccount, missingFor, outranks, startOf, type PageNeeds, type Who } from './permissions';
+import { actsIn, holds, keepsAccount, listsModels, missingFor, outranks, startOf, type PageNeeds, type Who } from './permissions';
 
 // What a sign-in is offered: what the server says it may do. A person's
 // permissions and outranked roles are those of the org they act in
@@ -15,6 +15,15 @@ const GATEWAY = ['system:config', 'cache:clear', 'audit:read', 'org:read'];
 const hostedMaster = key([...GATEWAY, 'user:read:any'], { id: null, name: null, org: null, app: null, operator: true });
 const singleMaster = key([...GATEWAY, 'user:read:any', 'key:read:any', 'generation:create'], { id: null, name: null, operator: true });
 const singleAdminKey = key([...GATEWAY, 'key:read:any', 'generation:create'], { name: 'Ops', operator: true });
+
+describe('the application somebody acts in', () => {
+  it('is the one that a person has chosen, and a key’s own, the master key’s of a gateway of one organization too', () => {
+    expect(actsIn(person(org('member', [])), 'staging')).toBe('staging');
+    expect(actsIn(person(null), null)).toBeNull();
+    expect([key([]), singleMaster].map(who => actsIn(who, null))).toEqual(['web', 'web']);
+    expect(actsIn(hostedMaster, null), 'it acts in none').toBeNull();
+  });
+});
 
 describe('a person', () => {
   it("is offered the active org's served permissions, whatever the role says", () => {
@@ -49,6 +58,12 @@ describe('an API key', () => {
     expect(holds(hostedMaster, 'generation:create'), 'it acts in no organization').toBe(false);
   });
 
+  it('lists the models if it generates or reads, as every person does', () => {
+    expect([['generate'], ['read'], ['read', 'admin'], ['admin']].map(scopes => listsModels(key([], { scopes })))).toEqual([true, true, true, false]);
+    expect(listsModels(person(org('viewer', [])))).toBe(true);
+    expect(listsModels({ ...hostedMaster, scopes: ['generate', 'read', 'admin'] } as Who)).toBe(true);
+  });
+
   it('acts on people only as the gateway’s operator', () => {
     expect(outranks(singleMaster)).toEqual(['admin', 'member', 'viewer']);
     expect(outranks(key(['org:read']))).toEqual([]);
@@ -57,7 +72,7 @@ describe('an API key', () => {
 
 describe('which pages are offered', () => {
   const pages: Array<PageNeeds & { path: string }> = [
-    { path: '/', needs: 'org', perm: 'org:read' }, { path: '/models' }, { path: '/keys', needs: 'org', perm: ['key:read:own', 'key:read:any'] },
+    { path: '/', needs: 'org', perm: 'org:read' }, { path: '/models', models: true }, { path: '/keys', needs: 'org', perm: ['key:read:own', 'key:read:any'] },
     { path: '/playground', needs: 'org', perm: 'generation:create' }, { path: '/audit', perm: 'audit:read' }, { path: '/spend', perm: 'org:read' }, { path: '/gateway', perm: 'system:config' },
     { path: '/members', needs: 'account' }, { path: '/users', perm: 'user:read:any', mode: 'single_tenant' },
   ];
@@ -77,6 +92,7 @@ describe('which pages are offered', () => {
   it('a key by what it may do, whatever its organization is', () => {
     expect(offered(key(['generation:create', 'generation:read:any']), true)).toEqual(['/models', '/playground']);
     expect(offered(key(['org:read', 'generation:read:any']), true)).toEqual(['/', '/models', '/spend']);
+    expect(offered(key(['org:read', 'key:read:any', 'audit:read'], { scopes: ['admin'] }), true), 'one that only manages may not list the models').toEqual(['/', '/keys', '/audit', '/spend']);
   });
 
   it('a person by their permissions, and the Users page only in single-tenant mode, once that is known', () => {

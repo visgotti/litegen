@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ApiKeyInfo } from '@litegen/sdk';
-import { mostUsed, quotasByShare, successRate } from './overview-data';
+import { budgetsByShare, mostUsed, successRate } from './overview-data';
 
 // The Overview's figures: what the server counted, as the rows the page draws.
 
@@ -29,10 +29,16 @@ describe('the models used most', () => {
   });
 });
 
-describe('the quotas', () => {
-  const key = (name: string, tokens_used: number, token_quota: number | null, status = 'active') => ({ name, tokens_used, token_quota, status, is_active: status === 'active' }) as ApiKeyInfo;
+describe('the keys’ budgets', () => {
+  const key = (name: string, tokens_used: number, token_quota: number | null, more: object = {}) => ({ name, tokens_used, token_quota, limits: null, status: 'active', is_active: true, ...more }) as ApiKeyInfo;
   it('come with the one nearest its end first, and only of keys that work and have one', () => {
-    const rows = quotasByShare([key('a tenth', 5, 50), key('over', 388, 200), key('none', 9, null), key('closed', 1, 0), key('gone', 9, 9, 'revoked'), key('just over', 52, 50)]);
-    expect(rows.map(k => k.name)).toEqual(['closed', 'over', 'just over', 'a tenth']);
+    const rows = budgetsByShare([key('a tenth', 5, 50), key('over', 388, 200), key('none', 9, null), key('closed', 1, 0), key('gone', 9, 9, { status: 'revoked', is_active: false }), key('just over', 52, 50)]);
+    expect(rows.map(r => r.key.name)).toEqual(['closed', 'over', 'just over', 'a tenth']);
+  });
+
+  it('are quotas and budgets for a while alike', () => {
+    const limits = { spend_usd: 19, max_budget_usd: 20, budget_duration: '1w' };
+    const rows = budgetsByShare([key('half', 25, 50), key('this week', 900, null, { limits })]);
+    expect(rows.map(r => [r.key.name, r.budget.spend_usd, r.budget.max_budget_usd])).toEqual([['this week', 19, 20], ['half', 25, 50]]);
   });
 });

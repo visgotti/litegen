@@ -1,6 +1,7 @@
 // The Overview page's figures, kept free of React so they are unit-tested.
 import type { ApiKeyInfo, ProxyStats } from '@litegen/sdk';
 import { shareText } from '../numbers';
+import { budgetOf, type KeyBudget } from './key-quota';
 
 /** Of the requests that ended by themselves, how many completed: one still running, or cancelled, says nothing about it. */
 export function successRate({ successful_requests: good, failed_requests: bad }: Pick<ProxyStats, 'successful_requests' | 'failed_requests'>): string {
@@ -16,9 +17,12 @@ export function mostUsed({ models_used: used, total_requests, total_cost_usd }: 
   return { named, others: rest(named) };
 }
 
-const quotaShare = (k: ApiKeyInfo) => (k.token_quota! > 0 ? k.tokens_used / k.token_quota! : Infinity);
+const share = ({ spend_usd: spent, max_budget_usd: most }: KeyBudget) => (most > 0 ? spent / most : Infinity);
 
-/** The keys that work and have a quota, the one nearest its end, or furthest past it, first. */
-export function quotasByShare(keys: readonly ApiKeyInfo[]): ApiKeyInfo[] {
-  return keys.filter(k => k.is_active && k.token_quota != null).sort((a, b) => quotaShare(b) - quotaShare(a) || a.name.localeCompare(b.name));
+/** The keys that work and may spend so much, with the budget that stops each first: the one nearest its end, or furthest past it, leads. */
+export function budgetsByShare(keys: readonly ApiKeyInfo[]): Array<{ key: ApiKeyInfo; budget: KeyBudget }> {
+  return keys.flatMap(key => {
+    const budget = key.is_active ? budgetOf(key) : null;
+    return budget ? [{ key, budget }] : [];
+  }).sort((a, b) => share(b.budget) - share(a.budget) || a.key.name.localeCompare(b.key.name));
 }

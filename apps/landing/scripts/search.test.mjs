@@ -52,6 +52,19 @@ test('an operation is found by what it does, what it takes and what its group is
   const paths = (query) => rows.filter(([, text]) => finder(query)(text)).map(([row]) => row);
   assert.ok(paths('create key').includes('post /v1/keys'));
   assert.ok(paths('reference_images').includes('post /v1/images/generations'));
+  // By its name, which is also what a client generated from the document calls it, and the words people have for it.
+  for (const [query, row] of [
+    ['generate video', 'post /v1/videos/generations'],
+    ['generate a 3d model', 'post /v1/models3d/generations'],
+    ['create image', 'post /v1/images/generations'],
+    ['make a video', 'post /v1/videos/generations'],
+    ['list models', 'get /v1/models'],
+    ['list_models', 'get /v1/models'],
+    ['video status', 'get /v1/videos/{id}'],
+    ['job status', 'get /v1/videos/{id}'],
+    ['job status', 'get /v1/models3d/{id}'],
+  ]) assert.ok(paths(query).includes(row), `"${query}" misses ${row}: ${paths(query).join(', ')}`);
+  assert.ok(paths('create').length < rows.length / 3, `"create" finds ${paths('create').length}`);
   // Only the group says what these are for.
   assert.ok(paths('mcp').some((row) => row.includes('/v1/oauth/')), paths('mcp').join(' '));
   assert.ok(paths('post models3d').length < rows.length / 4);

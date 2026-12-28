@@ -18,7 +18,8 @@ class ImageResult:
     Attributes:
         index (int): Index in the batch.
         b64_json (Union[None, Unset, str]): The image itself, base64-encoded: always with `response_format:
-            b64_json`, and with `url` too when litegen has no object storage.
+            b64_json`, and with `url` too when litegen has no object storage, or
+            couldn't record the image yet: the URL works as soon as it has.
         content_type (Union[Unset, str]): Content type of the image (e.g. "image/png").
         direction (Union[None, Unset, str]): The facing this image shows, from a `directions` request: `south`
             (towards the viewer), `south-east`, `east`, …

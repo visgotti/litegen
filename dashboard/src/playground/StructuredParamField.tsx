@@ -1,7 +1,11 @@
-import { useId, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 import { X, Plus, RefreshCw } from 'lucide-react';
+import Field from '../components/Field';
+import Upload from '../components/Upload';
 import { extensionOf } from '../components/model3d-assets';
 import { sourceLimits } from '../components/model-detail';
+import { shortId } from '../components/requests';
+import { whenText } from '../dates';
 import { useAction } from '../hooks/useAction';
 import { boxOf, wireValue } from './params';
 import { useRecentGenerations } from './useRecentGenerations';
@@ -37,13 +41,12 @@ function NumberFields({ tid, keys, draft, onChange, step = '1', min = 0, max, la
   labels?: Record<string, string>;
 }) {
   return (
-    <div className="pg-structured-row">
+    <div className="pg-line">
       {keys.map(k => (
-        <label key={k} className="pg-structured-num">
-          <span>{labels?.[k] ?? k}</span>
+        <Field key={k} label={labels?.[k] ?? k}>
           <input type="number" className="input" data-testid={`${tid}-${k}`} min={min} max={max} step={step}
             value={str(draft[k])} onChange={e => onChange({ ...draft, [k]: e.target.value })} />
-        </label>
+        </Field>
       ))}
     </div>
   );
@@ -52,9 +55,9 @@ function NumberFields({ tid, keys, draft, onChange, step = '1', min = 0, max, la
 /** One removable row of a list control. */
 function Row({ tid, i, onRemove, children }: { tid: string; i: number; onRemove: () => void; children: ReactNode }) {
   return (
-    <li className="pg-structured-item" data-testid={`${tid}-item-${i}`}>
-      <div className="pg-structured-item-body">{children}</div>
-      <button type="button" className="pg-ref-remove" data-testid={`${tid}-remove-${i}`} aria-label={`Remove ${i + 1}`}
+    <li className="nested pg-part" data-testid={`${tid}-item-${i}`}>
+      <div className="pg-parts">{children}</div>
+      <button type="button" className="pg-remove" data-testid={`${tid}-remove-${i}`} aria-label={`Remove ${i + 1}`}
         onClick={onRemove}>
         <X size={12} aria-hidden="true" />
       </button>
@@ -64,7 +67,7 @@ function Row({ tid, i, onRemove, children }: { tid: string; i: number; onRemove:
 
 function AddButton({ tid, disabled, onAdd, label }: { tid: string; disabled: boolean; onAdd: () => void; label: string }) {
   return (
-    <button type="button" className="btn btn-secondary pg-structured-add" data-testid={`${tid}-add`} disabled={disabled} onClick={onAdd}>
+    <button type="button" className="btn btn-small" data-repeats data-testid={`${tid}-add`} disabled={disabled} onClick={onAdd}>
       <Plus size={12} aria-hidden="true" /> {label}
     </button>
   );
@@ -125,15 +128,15 @@ function PaletteControl({ tid, spec, value, onChange }: Props) {
   const colours = list(value);
   const cap = maxOf(spec, 'max_colors');
   return (
-    <div className="pg-structured">
-      <ul className="pg-palette">
+    <div className="pg-parts">
+      <ul className="row-actions">
         {colours.map((c, i) => (
-          <li key={i} className="pg-palette-item" data-testid={`${tid}-item-${i}`}>
+          <li key={i} className="pg-line" data-testid={`${tid}-item-${i}`}>
             <input type="color" data-testid={`${tid}-color-${i}`} aria-label={`Colour ${i + 1}`}
               value={/^#[0-9a-f]{6}$/i.test(c) ? c : '#000000'}
               onChange={e => onChange(colours.map((x, j) => (j === i ? e.target.value : x)))} />
             <code>{c}</code>
-            <button type="button" className="pg-ref-remove" data-testid={`${tid}-remove-${i}`} aria-label={`Remove colour ${i + 1}`}
+            <button type="button" className="pg-remove" data-testid={`${tid}-remove-${i}`} aria-label={`Remove colour ${i + 1}`}
               onClick={() => onChange(colours.filter((_, j) => j !== i))}>
               <X size={12} aria-hidden="true" />
             </button>
@@ -142,7 +145,7 @@ function PaletteControl({ tid, spec, value, onChange }: Props) {
       </ul>
       <AddButton tid={tid} label="Colour" disabled={colours.length >= cap}
         onAdd={() => onChange([...colours, '#4a90d9'])} />
-      {spec.forced === false && <span className="pg-param-description">A hint: the model prefers these colours.</span>}
+      {spec.forced === false && <span>A hint: the model prefers these colours.</span>}
     </div>
   );
 }
@@ -151,11 +154,11 @@ function LayoutControl({ tid, spec, value, onChange }: Props) {
   const kinds = list(spec.kinds);
   const rows = useList(value, onChange, maxOf(spec), () => ({ kind: kinds[0] ?? 'object', x: '0.1', y: '0.1', w: '0.3', h: '0.3' }));
   return (
-    <div className="pg-structured">
-      <ul className="pg-structured-list">
+    <div className="pg-parts">
+      <ul className="pg-parts">
         {rows.items.map((d, i) => (
           <Row key={i} tid={tid} i={i} onRemove={() => rows.remove(i)}>
-            <div className="pg-structured-row">
+            <div className="pg-line">
               <select className="input" data-testid={`${tid}-kind-${i}`} aria-label={`Box ${i + 1} kind`} value={str(d.kind)}
                 onChange={e => rows.set(i, { ...d, kind: e.target.value })}>
                 {kinds.map(k => <option key={k} value={k}>{k}</option>)}
@@ -169,7 +172,7 @@ function LayoutControl({ tid, spec, value, onChange }: Props) {
             <NumberFields tid={`${tid}-${i}`} keys={['x', 'y', 'w', 'h']} draft={d} step="0.05" max={1}
               onChange={next => rows.set(i, next)} />
             {!boxOf(d) && (
-              <span className="pg-structured-note" data-testid={`${tid}-unsent-${i}`}>
+              <span className="note-warn" data-testid={`${tid}-unsent-${i}`}>
                 Not sent: a box needs its x, y, w and h.
               </span>
             )}
@@ -187,11 +190,11 @@ function AnimationsControl({ tid, spec, value, onChange }: Props) {
   const rows = useList(value, onChange, maxOf(spec), () => ({ preset: presets[0] ?? '', name: '' }));
   const sent = asDrafts(wireValue(spec, value));
   return (
-    <div className="pg-structured">
-      <ul className="pg-structured-list">
+    <div className="pg-parts">
+      <ul className="pg-parts">
         {rows.items.map((d, i) => (
           <Row key={i} tid={tid} i={i} onRemove={() => rows.remove(i)}>
-            <div className="pg-structured-row">
+            <div className="pg-line">
               {presets.length > 0 && (
                 <select className="input" data-testid={`${tid}-preset-${i}`} aria-label={`Clip ${i + 1} preset`} value={str(d.preset)}
                   onChange={e => rows.set(i, { ...d, preset: e.target.value })}>
@@ -204,7 +207,7 @@ function AnimationsControl({ tid, spec, value, onChange }: Props) {
                 onChange={e => rows.set(i, { ...d, name: e.target.value })} />
             </div>
             {textToMotion && !d.preset && (
-              <div className="pg-structured-row">
+              <div className="pg-line">
                 <input className="input" data-testid={`${tid}-prompt-${i}`} aria-label={`Clip ${i + 1} motion prompt`}
                   placeholder="describe the motion" value={str(d.prompt)}
                   onChange={e => rows.set(i, { ...d, prompt: e.target.value })} />
@@ -213,12 +216,12 @@ function AnimationsControl({ tid, spec, value, onChange }: Props) {
                   onChange={e => rows.set(i, { ...d, duration_s: e.target.value })} />
               </div>
             )}
-            <div className="pg-structured-row">
-              <label className="pg-param-set-item">
+            <div className="pg-line">
+              <label className="toggle-row">
                 <input type="checkbox" data-testid={`${tid}-loop-${i}`} checked={d.loop === true}
                   onChange={e => rows.set(i, { ...d, loop: e.target.checked })} /> loop
               </label>
-              <label className="pg-param-set-item">
+              <label className="toggle-row">
                 <input type="checkbox" data-testid={`${tid}-in-place-${i}`} checked={d.in_place === true}
                   onChange={e => rows.set(i, { ...d, in_place: e.target.checked })} /> in place
               </label>
@@ -228,7 +231,7 @@ function AnimationsControl({ tid, spec, value, onChange }: Props) {
       </ul>
       <AddButton tid={tid} label="Clip" disabled={rows.full} onAdd={rows.add} />
       {rows.items.length > 0 && sent.length < rows.items.length && (
-        <span className="pg-structured-note" data-testid={`${tid}-unsent`}>
+        <span className="note-warn" data-testid={`${tid}-unsent`}>
           A clip needs a preset or a motion prompt; the others are not sent.
         </span>
       )}
@@ -244,14 +247,13 @@ function SourceControl({ tid, spec, value, onChange }: Props) {
   const type = draft.type === 'url' || draft.type === 'upload' ? draft.type : 'generation';
   const recent = useRecentGenerations(isVideo ? 'video' : 'model3d', type === 'generation');
   const uploads = useUploads();
-  const file = useId();
   const send = useAction();
 
   const pick = (picked: File | undefined) => picked && send.run(async () => {
     const named: Draft = { type: 'upload', value: '', name: picked.name };
     onChange(named);
     try {
-      const upload = await uploads.send(file, picked);
+      const upload = await uploads.send(tid, picked);
       // A mesh as text (obj, stl, …) can't be told apart by its bytes: then its name says what it is.
       if (upload) onChange({ ...named, value: upload.id, format: upload.format || extensionOf(picked.name) });
     } catch (e) {
@@ -260,7 +262,7 @@ function SourceControl({ tid, spec, value, onChange }: Props) {
     }
   });
   const choose = (kind: string) => {
-    uploads.stop(file);
+    uploads.stop(tid);
     send.setError('');
     onChange({ type: kind, value: '' });
   };
@@ -274,38 +276,38 @@ function SourceControl({ tid, spec, value, onChange }: Props) {
   );
 
   return (
-    <div className="pg-structured">
-      <div className="pg-structured-row">
+    <div className="pg-parts">
+      <div className="pg-line">
         <select className="input" data-testid={`${tid}-type`} aria-label="Source kind" value={type} onChange={e => choose(e.target.value)}>
           <option value="generation">a generation of mine</option>
           <option value="url">a URL</option>
           <option value="upload">a file from this computer</option>
         </select>
         {type === 'generation' && (
-          <button type="button" className="btn btn-secondary" data-testid={`${tid}-refresh`} title="Reload my recent generations"
-            aria-label="Reload my recent generations" onClick={recent.reload}>
+          <button type="button" className="btn" data-testid={`${tid}-refresh`} title="Refresh my recent generations"
+            aria-label="Refresh my recent generations" onClick={recent.reload}>
             <RefreshCw size={12} aria-hidden="true" />
           </button>
         )}
       </div>
-      {limits && <span className="pg-param-description" data-testid={`${tid}-limits`}>{limits}</span>}
+      {limits && <span data-testid={`${tid}-limits`}>{limits}</span>}
       {type === 'generation' && (
         <>
           <select className="input" data-testid={`${tid}-pick`} aria-label={`Pick a completed ${isVideo ? 'video' : '3D'} generation`}
             value={recent.items.some(g => g.id === draft.value) ? str(draft.value) : ''}
             onChange={e => onChange({ type: 'generation', value: e.target.value })}>
-            <option value="">{recent.loading ? 'loading…' : recent.error ? 'could not be read' : recent.items.length ? 'pick a completed generation' : 'no completed generations yet'}</option>
+            <option value="">{recent.loading ? 'Loading…' : recent.error ? 'could not be read' : recent.items.length ? 'pick a completed generation' : 'no completed generations yet'}</option>
             {recent.items.map(g => (
-              <option key={g.id} value={g.id}>{`${g.model} · ${new Date(g.created_at).toLocaleString()} · ${g.id.slice(0, 8)}`}</option>
+              <option key={g.id} value={g.id}>{`${g.model} · ${whenText(g.created_at)} · ${shortId(g.id)}`}</option>
             ))}
           </select>
-          {recent.error && <span className="pg-ref-error" role="alert" data-testid={`${tid}-error`}>{recent.error}</span>}
+          {recent.error && <span className="said-no" role="alert" data-testid={`${tid}-error`}>{recent.error}</span>}
           <input className="input" data-testid={`${tid}-value`} aria-label="Generation id" placeholder="or paste a generation id"
             value={str(draft.value)} onChange={e => onChange({ type: 'generation', value: e.target.value })} />
         </>
       )}
       {type === 'url' && (
-        <div className="pg-structured-row">
+        <div className="pg-line">
           <input type="url" className="input" data-testid={`${tid}-value`} aria-label="Source URL" placeholder="https://…"
             value={str(draft.value)} onChange={e => onChange({ ...draft, type: 'url', value: e.target.value })} />
           {format}
@@ -313,20 +315,17 @@ function SourceControl({ tid, spec, value, onChange }: Props) {
       )}
       {type === 'upload' && (
         <>
-          <div className="pg-structured-row">
-            <label className="btn btn-secondary pg-ref-upload" aria-disabled={send.busy}>
-              {draft.value ? 'Another file' : 'Choose a file'}
-              <input type="file" className="pg-ref-file" data-testid={`${tid}-file`} accept={isVideo ? 'video/*,image/gif' : undefined} disabled={send.busy}
-                aria-label="Source file" onChange={e => { void pick(e.target.files?.[0]); e.target.value = ''; }} />
-            </label>
+          <div className="pg-line">
+            <Upload data-testid={`${tid}-file`} accept={isVideo ? 'video/*,image/gif' : undefined} disabled={send.busy}
+              aria-label="Source file" onChange={e => { void pick(e.target.files?.[0]); e.target.value = ''; }}>{draft.value ? 'Another file' : 'Choose a file'}</Upload>
             {draft.value ? format : null}
           </div>
           {(draft.name || draft.value) && (
-            <span className="pg-param-description" data-testid={`${tid}-uploaded`} aria-live="polite">
+            <span data-testid={`${tid}-uploaded`} aria-live="polite">
               {str(draft.name) || 'an uploaded file'}{draft.value ? '' : ' · sending…'}
             </span>
           )}
-          {send.error && <span className="pg-ref-error" role="alert" data-testid={`${tid}-error`}>{send.error}</span>}
+          {send.error && <span className="said-no" role="alert" data-testid={`${tid}-error`}>{send.error}</span>}
         </>
       )}
     </div>
@@ -337,8 +336,8 @@ function SegmentationControl({ tid, spec, value, onChange }: Props) {
   const types = list(spec.types);
   const rows = useList(value, onChange, maxOf(spec), () => ({ type: types[0] ?? 'point' }));
   return (
-    <div className="pg-structured">
-      <ul className="pg-structured-list">
+    <div className="pg-parts">
+      <ul className="pg-parts">
         {rows.items.map((d, i) => (
           <Row key={i} tid={tid} i={i} onRemove={() => rows.remove(i)}>
             <select className="input" data-testid={`${tid}-type-${i}`} aria-label={`Prompt ${i + 1} kind`} value={str(d.type)}

@@ -47,7 +47,7 @@ export default function Login() {
     <AuthCard title="Sign in">
       {/* Back from a reset link's page (`/reset-password/:token`). */}
       {query.get('reset') === 'done' && (
-        <div className="alert alert-success" data-testid="login-notice">Password changed: sign in with the new one.</div>
+        <div className="notice notice-good" data-testid="login-notice">Password changed: sign in with the new one.</div>
       )}
       <ErrorBanner error={error} testid="login-error" />
 
@@ -67,7 +67,7 @@ export default function Login() {
 
       {providers.length > 0 && (
         <div className="auth-providers">
-          {config.password_enabled && <div className="auth-or">or continue with</div>}
+          {config.password_enabled && <div className="auth-switch-link">or continue with</div>}
           {providers.map(p => (
             <OAuthButton key={p} provider={p} testid={`oauth-${p}`} label={`Sign in with ${PROVIDER_NAME[p]}`} onClick={() => leaveToSignIn(p, { next })} />
           ))}
@@ -79,7 +79,7 @@ export default function Login() {
       )}
       <div className="auth-switch-link">
         {signUp === 'closed' ? <span data-testid="login-by-invitation">New here? Ask an admin of this gateway for an invitation.</span>
-          : <>Don&apos;t have an account? <Link to={toSignUp} data-testid="login-signup-link">Sign up</Link></>}
+          : <>Don’t have an account? <Link to={toSignUp} data-testid="login-signup-link">Sign up</Link></>}
       </div>
       <KeySignIn next={next} />
     </AuthCard>

@@ -97,7 +97,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: AddMemberRequest,
 ) -> Response[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/orgs/{id}/members — Invite a member to this org (requires member:invite).
@@ -129,7 +129,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: AddMemberRequest,
 ) -> Optional[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/orgs/{id}/members — Invite a member to this org (requires member:invite).
@@ -156,7 +156,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: AddMemberRequest,
 ) -> Response[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/orgs/{id}/members — Invite a member to this org (requires member:invite).
@@ -186,7 +186,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: AddMemberRequest,
 ) -> Optional[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/orgs/{id}/members — Invite a member to this org (requires member:invite).

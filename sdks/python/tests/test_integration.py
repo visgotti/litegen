@@ -1186,6 +1186,14 @@ def test_budget_is_enforced_through_the_facade(owner, base_url):
     admin.limits.delete_app(owner.app_id)
 
 
+def test_a_key_is_told_its_own_quota(owner, base_url):
+    made = LiteGenClient(api_key=owner.api_key, base_url=base_url).keys.create("a quota alone", scopes=["generate"], token_quota=7.0, rpm_limit=30)
+    key = LiteGenClient(api_key=made["key"], base_url=base_url)
+    key.images.generate(model="mock/expensive-image", prompt="one")
+    assert key.limits.me() == [], "it has no row"
+    assert key.limits.mine().get("key") == {"token_quota": 7.0, "tokens_used": 5.0, "rpm_limit": 30}
+
+
 def test_what_the_operator_lets_an_org_use(owner, master_client, base_url):
     org = owner.org_id
     r = _ok(admin_put_org_limits.sync_detailed(org, client=master_client, body=LimitsInput.from_dict({"max_budget_usd": 7.0})), 200)

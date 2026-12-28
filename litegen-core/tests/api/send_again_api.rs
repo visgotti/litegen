@@ -299,3 +299,47 @@ async fn asking_about_a_job_takes_nothing_of_what_a_key_may_send() {
     assert_eq!((refused.status, refused.code(), refused.again()), (429, "rate_limit_exceeded", (Some("true"), Some(true))), "{}", refused.body);
     assert!(refused.header("retry-after").is_some());
 }
+
+/// While the database is away, nothing has been asked of a vendor and nobody's sign-in is wrong: each is told when to ask again.
+/// What may be sent again without a second thought says so: a picture that no vendor has heard of, and whatever only reads.
+/// A change may have been made just before the database went, and nobody can tell.
+#[tokio::test]
+async fn while_the_database_is_away_a_request_may_be_sent_again() {
+    use litegen::db::DatabaseStore;
+    let (app, db, _fal) = gateway(|_| {}).await;
+    let (_, of_a_key) = key(&app, "somebody", json!({})).await;
+    DatabaseStore::close(&*db).await;
+    let (master, a_key) = (bearer(MASTER), bearer(&of_a_key));
+    let (master, a_key) = (master.as_str(), a_key.as_str());
+    let picture = json!({ "model": "mock/image-gen", "prompt": "a fox" });
+    let clip = json!({ "model": "mock/video-gen", "prompt": "a fox" });
+    let person = json!({ "email": "ann@example.com", "password": "a-long-test-password-1" });
+    let another = json!({ "name": "one more" });
+    let asked = [
+        ("POST", IMAGES, Some(master), Some(&picture), "true"),
+        ("POST", IMAGES, Some(a_key), Some(&picture), "true"),
+        ("POST", VIDEOS, Some(master), Some(&clip), "true"),
+        ("POST", "/v1/images/cost", Some(master), Some(&picture), "true"),
+        ("GET", "/v1/models", Some(master), None, "true"),
+        ("GET", "/v1/keys", Some(master), None, "true"),
+        ("GET", "/v1/logs", Some(master), None, "true"),
+        ("GET", "/v1/spend/report", Some(master), None, "true"),
+        ("DELETE", "/v1/keys/0b9f3c3e-2f0a-4a7e-9d53-1f1c5a1f0b11", Some(master), None, "true"),
+        ("POST", "/v1/keys", Some(master), Some(&another), "false"),
+        ("POST", "/v1/auth/login", None, Some(&person), "false"),
+        ("POST", "/v1/auth/signup", None, Some(&person), "false"),
+        ("GET", "/v1/auth/invitations/some-token", None, None, "true"),
+    ];
+    let mut wrong = Vec::new();
+    for (verb, uri, authorization, body, again) in asked {
+        let headers: Vec<(&str, &str)> = authorization.map(|key| ("authorization", key)).into_iter().collect();
+        let answer = send(&app, verb, uri, &headers, body).await;
+        let said = (answer.status, answer.code(), answer.header("x-should-retry"), answer.header("retry-after").is_some());
+        if said != (503, "service_unavailable", Some(again), true) {
+            wrong.push(format!("{verb} {uri} ({}): {said:?}: {}", if authorization == Some(master) { "master key" } else { "others" }, answer.body));
+        }
+        // What the body says of it, where it says something, is no other thing.
+        assert!(answer.again().1.is_none_or(|said| said.to_string() == again), "{verb} {uri}: {}", answer.body);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

@@ -34,7 +34,9 @@ class KeyIdentity:
             which acts in none.
         permissions (List[str]): What it may do, in the words `GET /v1/auth/me` has for a person: `org:read`
             for the logs, the spend and the limits, `generation:create`,
-            `key:write:any`… What only a signed-in person may do isn't among them.
+            `key:write:any`… Without `generation:read:any` it finds only the requests
+            and generations of whoever it belongs to. What only a signed-in person may
+            do isn't among them.
         scopes (List[str]): What it holds of `generate`, `read` and `admin`: what it was given, as far
             as the role of whoever it belongs to lets it.
     """

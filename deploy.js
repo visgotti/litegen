@@ -275,7 +275,8 @@ function serverSettings() {
     LITEGEN__OBSERVABILITY__METRICS_REQUIRE_AUTH: 'true',
     // Read with jq, or by whatever collects it (docs/monitoring.md).
     LITEGEN__OBSERVABILITY__JSON_LOGS: 'true',
-    RUST_LOG: 'info',
+    // It beats litegen's own name for the same setting, so only where that isn't given.
+    ...(inFile.get('LITEGEN__OBSERVABILITY__LOG_LEVEL') ? {} : { RUST_LOG: 'info' }),
     ...Object.fromEntries(names.map((key) => [key, inFile.get(key)])),
   };
 }
@@ -604,6 +605,8 @@ async function provision() {
       if (ip) { persistEnvVar('DO_DROPLET_IP', ip); await waitForSsh(ip); }
       return ip;
     }
+  } else {
+    console.log(`  [dry-run] would look for the droplet ${dropletName} first, and use it again if it is there. Otherwise:`);
   }
 
   const fingerprint = await ensureSshKey();
@@ -648,7 +651,7 @@ function ghcrImageRef() {
 
 // What the Dockerfile copies into the server's image: its whole build context.
 const IMAGE_FILES = [
-  'Dockerfile', 'litegen-core/Cargo.toml', 'litegen-core/Cargo.lock', 'litegen-core/build.rs', 'litegen-core/src', 'litegen-core/migrations', 'models',
+  'Dockerfile', '.cargo/config.toml', 'litegen-core/Cargo.toml', 'litegen-core/Cargo.lock', 'litegen-core/build.rs', 'litegen-core/src', 'litegen-core/migrations', 'models',
   'packages/3d-converter/Cargo.toml', 'packages/3d-converter/mesh',
 ];
 
@@ -721,12 +724,15 @@ async function settleSecrets(ssh, host) {
   console.log(`  Made ${blank.join(', ')} for this stack and saved them in ${ENV_NAME}. Keep a copy of that file: the server's data can't be read without them.`);
 }
 
+// What the stack of 23 December 2026 set by itself, to what LiteGen does anyway. No env file ever had it.
+const SET_BY_ITSELF = { LITEGEN__MODE: 'single_tenant', LITEGEN__AUTH__ALLOW_PASSWORD: 'true', LITEGEN__IMAGE_STORAGE__BACKEND: 'local' };
+
 // An older copy of the env file than the one the server was last deployed from
 // lacks what was added since. Going without it can be meant, so it is only said.
 function sayWhatGoes(there, host) {
   const settings = serverSettings();
   const compose = fs.readFileSync(path.join(ROOT, 'deploy/docker-compose.prod.yml'), 'utf8');
-  const gone = Object.keys(there).filter((key) => there[key] && !settings[key] && !isDatabases(key) && !compose.includes(` ${key}:`)).sort();
+  const gone = Object.keys(there).filter((key) => there[key] && there[key] !== SET_BY_ITSELF[key] && !settings[key] && !isDatabases(key) && !compose.includes(` ${key}:`)).sort();
   if (gone.length) console.log(`\n  ${host} runs with ${listOf(gone)}, which ${ENV_NAME} doesn't have. After this deploy it won't.`);
 }
 
@@ -920,10 +926,7 @@ async function buildOnDroplet(ssh, host, imageSha, imageLatest) {
   }
 
   console.log('  Building image on the droplet (native amd64)...');
-  // 2G swap so the Rust release build doesn't OOM the 2GB box.
-  await sshExec(ssh,
-    `[ -f /swapfile ] || (fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab)`,
-    'ensure 2G swap');
+  await sshExec(ssh, sharedHost.swapForABuildScript(), 'have the swap that a build needs');
 
   // Never litegen-core/target/.
   const ctx = '/tmp/litegen-ctx.tgz';

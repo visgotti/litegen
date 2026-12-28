@@ -6,6 +6,8 @@
 //! the file's [`Place`]: the store that has it and its key there. Rows from
 //! before places were recorded have the URL alone.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -103,19 +105,43 @@ pub fn record_places(metadata: &mut Value, store: &dyn ImageStorage) {
     }
 }
 
-/// A row's `metadata` as an answer carries it: without its files' places.
-/// Serde's `serialize_with` of the one type that rows go out as.
+/// What of a row's `metadata` is told: what was asked for, for whom and with
+/// what, and the files that were made. The rest of it is litegen's own paper:
+/// how the job goes on (`image_job`, `stage_context`, `delivery`), whose key it
+/// runs on (`vendor_key`, `vendor_account`), who is at work on it (`leases`),
+/// what it is charged to (`billing`). A note that isn't named here is told to
+/// nobody, so a new one need not be thought of.
+const TOLD: [&str; 6] = ["request", "end_user", "source", "segments", "keep_outputs", "assets"];
+
+/// A row's `metadata` as an answer and a webhook carry it: what is [`TOLD`],
+/// without its files' places. Serde's `serialize_with` of the one type that rows
+/// go out as.
 pub(crate) fn hand_out<S: serde::Serializer>(metadata: &Option<Value>, serializer: S) -> Result<S::Ok, S::Error> {
-    let assets = |m: &Value| m.get("assets").and_then(Value::as_array).is_some_and(|a| a.iter().any(|a| a.get(PLACE).is_some()));
-    if !metadata.as_ref().is_some_and(assets) {
-        return metadata.serialize(serializer);
-    }
-    let mut metadata = metadata.clone();
-    let assets = metadata.as_mut().and_then(|m| m.get_mut("assets")).and_then(Value::as_array_mut);
-    for asset in assets.into_iter().flatten().filter_map(Value::as_object_mut) {
+    let Some(Value::Object(noted)) = metadata else { return metadata.serialize(serializer) };
+    let told = noted.iter().filter(|(name, _)| TOLD.contains(&name.as_str()));
+    serializer.collect_map(told.map(|(name, value)| (name, if name == "assets" { Cow::Owned(without_places(value.clone())) } else { Cow::Borrowed(value) })))
+}
+
+fn without_places(mut assets: Value) -> Value {
+    for asset in assets.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
         asset.remove(PLACE);
     }
-    metadata.serialize(serializer)
+    assets
+}
+
+/// The body of a webhook, `sent` once and kept since, as an answer shows it.
+/// Earlier versions sent a row with litegen's notes in it: those are told to
+/// nobody here either. Any other body is shown as it went out, to the letter.
+/// Serde's `serialize_with` of the one type that deliveries go out as.
+pub(crate) fn hand_out_sent<S: serde::Serializer>(sent: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    let without_notes = || {
+        let mut row: Value = serde_json::from_str(sent).ok()?;
+        let metadata = row.get_mut("metadata")?.as_object_mut()?;
+        let noted = metadata.len();
+        metadata.retain(|name, _| TOLD.contains(&name.as_str()));
+        (metadata.len() < noted).then(|| row.to_string())
+    };
+    serializer.serialize_str(without_notes().as_deref().unwrap_or(sent))
 }
 
 /// The files litegen kept for a generation, from its row's `result_url` and
@@ -318,18 +344,49 @@ mod tests {
         assert!(!file("https://old.example/litegen/3d/g1/model.glb", Some(("local", "litegen/3d/g1/preview.png"))).has_key(key));
     }
 
-    /// The place is for litegen: it names the operator's bucket.
+    /// A row is litegen's working paper: which bucket its files are in, how its job goes on, whose key it runs on, who is at work
+    /// on it and what it is charged to. An answer and a webhook have what was asked for and what was made.
     #[test]
-    fn a_row_is_handed_out_without_its_files_places() {
+    fn a_row_is_handed_out_without_what_litegen_keeps_for_itself() {
         #[derive(Serialize)]
         struct Row(#[serde(serialize_with = "hand_out")] Option<Value>);
         let store = Shelf::new(Some("s3:minio:9000/ours"), "https://files.example", &[]);
-        let plain = json!({ "assets": [{ "url": "https://files.example/a.png" }], "request": { "prompt": "a cube" } });
-        let mut recorded = plain.clone();
+        let told = json!({
+            "assets": [{ "url": "https://files.example/a.png" }],
+            "request": { "prompt": "a cube", "metadata": { "project": "castle" } },
+            "end_user": "ann",
+            "keep_outputs": false,
+            "segments": [{ "start_s": 0.0 }],
+            "source": { "generation_id": "litegen-3d-1" },
+        });
+        let mut recorded = told.clone();
         record_places(&mut recorded, &store);
-        assert_ne!(recorded, plain);
-        assert_eq!(serde_json::to_value(Row(Some(recorded))).unwrap(), plain);
-        assert_eq!(serde_json::to_value(Row(Some(plain.clone()))).unwrap(), plain);
-        assert_eq!(serde_json::to_value(Row(None)).unwrap(), Value::Null);
+        assert_ne!(recorded, told);
+        let own = json!({
+            "image_job": { "resume": { "status_url": "http://operator:proxy-pass@proxy.example/requests/r1/status" } },
+            "stage_context": { "endpoint": "fal-ai/trellis" },
+            "delivery": { "requested_formats": ["glb"] },
+            "requested_formats": ["glb"],
+            "vendor_key": "8130bac7.a9fc20cc",
+            "vendor_account": "platform",
+            "vendor_model": "mock/image-gen",
+            "leases": { "delivery": { "by": "poller:1" } },
+            "billing": { "limits": [{ "entity_type": "user", "entity_id": "u-1" }] },
+        });
+        recorded.as_object_mut().unwrap().extend(own.as_object().unwrap().clone());
+        for (row, out) in [(Some(recorded.clone()), told.clone()), (Some(told.clone()), told.clone()), (Some(own), json!({})), (Some(json!("text")), json!("text")), (None, Value::Null)] {
+            assert_eq!(serde_json::to_value(Row(row)).unwrap(), out);
+        }
+
+        // A webhook that an earlier version sent had all of it, and its log has it still.
+        #[derive(Serialize)]
+        struct Delivery(#[serde(serialize_with = "hand_out_sent")] String);
+        let shown = |sent: String| serde_json::from_value::<String>(serde_json::to_value(Delivery(sent)).unwrap()).unwrap();
+        recorded["assets"] = told["assets"].clone();
+        let before = json!({ "id": "litegen-img-1", "metadata": recorded }).to_string();
+        assert_eq!(serde_json::from_str::<Value>(&shown(before)).unwrap(), json!({ "id": "litegen-img-1", "metadata": told }));
+        for sent in [format!(r#"{{ "id": 1, "metadata": {told} }}"#), r#"{ "metadata": null }"#.into(), r#"{"type": "alert.test"}"#.into(), String::new(), "no JSON".into()] {
+            assert_eq!(shown(sent.clone()), sent, "as it was sent, to the letter");
+        }
     }
 }

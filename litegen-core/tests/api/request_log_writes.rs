@@ -364,6 +364,26 @@ async fn a_free_cache_hit_charges_nothing() {
     }
 }
 
+/// Whoever holds the log's export against a vendor's invoice sees which rows no vendor was asked for.
+#[tokio::test]
+async fn the_logs_export_says_which_rows_the_cache_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _db) = harness::app_with_hooks_tweaked(dir.path(), Some(MASTER), Vec::new(), |_| {}).await;
+    send(&app, "PUT", "/v1/admin/settings", MASTER, Some(json!({ "cache_enabled": true }))).await;
+    for _ in 0..2 {
+        let (status, _, body) = send(&app, "POST", "/v1/images/generations", MASTER, Some(json!({ "model": "mock/priced-image", "prompt": "a fox" }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let req = Request::get("/v1/logs?format=csv").header("authorization", format!("Bearer {MASTER}")).body(Body::empty()).unwrap();
+    let csv = axum::body::to_bytes(app.oneshot(req).await.unwrap().into_body(), 1 << 20).await.unwrap();
+    let csv = String::from_utf8(csv.to_vec()).unwrap();
+    let mut lines = csv.lines().map(|line| line.rsplit(',').next().unwrap());
+    assert_eq!(lines.next(), Some("cache_hit"), "last, since scripts read the others by their place: {csv}");
+    let mut hits: Vec<&str> = lines.collect();
+    hits.sort_unstable();
+    assert_eq!(hits, ["false", "true"], "{csv}");
+}
+
 /// `cache_charge_hits` round-trips through `PUT`/`GET /v1/admin/settings`,
 /// with the value in force; left out, the config's (true) is.
 #[tokio::test]

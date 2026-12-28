@@ -1,3 +1,5 @@
+import { createReadStream } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { LiteGenClient } from "../src/client";
 import type { ReferenceImage, SourceRef, Upload, UploadLink } from "../src";
@@ -53,6 +55,28 @@ describe("client.uploads", () => {
     expect(link).toEqual(LINK);
     expect(await litegen.uploads.put(link, new Blob(["file"]))).toEqual(UPLOAD);
     expect(sent).toHaveLength(2);
+  });
+
+  it("takes a file's content, and refuses its name before anything is sent", async () => {
+    // Without types nobody else says so: the name would go out as the file, and only the picture made with it would fail.
+    const wrong: Array<[string, unknown]> = [
+      ["a path, as Python takes one", "photo.png"],
+      ["a stream, as OpenAI's client takes one", createReadStream(fileURLToPath(import.meta.url))],
+      ["nothing", undefined],
+      ["a URL", new URL("file:///photo.png")],
+    ];
+    for (const [what, file] of wrong) {
+      const { litegen, sent } = client(LINK, UPLOAD);
+      for (const call of [() => litegen.uploads.send(file as Blob), () => litegen.uploads.put(LINK, file as Blob)]) {
+        const err = await call().then(() => expect.fail(`${what} was sent`), (e: unknown) => e as Error);
+        expect(err, what).toBeInstanceOf(TypeError);
+        expect(err.message, what).toContain("await readFile(");
+      }
+      expect(sent, what).toEqual([]);
+    }
+    for (const file of [new Blob(["x"]), new Uint8Array(1), new ArrayBuffer(1), Buffer.from("x"), new DataView(new ArrayBuffer(1))]) {
+      expect(await client(LINK, UPLOAD).litegen.uploads.send(file)).toEqual(UPLOAD);
+    }
   });
 
   it("an upload's reference is an input as it stands", () => {

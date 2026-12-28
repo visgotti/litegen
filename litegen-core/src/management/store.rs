@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 
 use super::budget::DefaultBudget;
 use super::types::*;
+use crate::db::{KeyRefusal, KeyWriter};
 
 /// The most groups a spend report lists.
 pub const MAX_SPEND_GROUPS: usize = 1000;
@@ -46,14 +47,20 @@ pub trait ManagementStore: Send + Sync {
     /// The limits rows these entities have.
     async fn limits_of(&self, entity_type: EntityType, entity_ids: &[String]) -> Result<Vec<EntityLimits>, sqlx::Error>;
     /// A page of the gateway's organizations, `(id, name)`, newest first, and
-    /// how many there are. `unless_empty` names one that isn't among them while
-    /// nobody belongs to it.
-    async fn list_organizations(&self, unless_empty: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<(String, crate::db::Listed<String>)>, u64), sqlx::Error>;
+    /// how many there are. `q`: only those that have this in their name, or
+    /// whose id begins with it, in any case. `unless_empty` names one that isn't
+    /// among them while nobody belongs to it.
+    async fn list_organizations(&self, q: Option<&str>, unless_empty: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<(String, crate::db::Listed<String>)>, u64), sqlx::Error>;
     /// Save a row's configuration, and answer the row, which follows no default
     /// from then on. What it counts (its spend, its window, its alerts) moves
     /// while a caller edits it, so none of that is written from a copy: a row
     /// that is new, or whose `budget_duration` changes, starts a window with
     /// nothing spent, ending at `reset_at`; any other keeps its own.
+    ///
+    /// Of a key's limits this says who changes them (`by`), here and in the two
+    /// below: what somebody else set, the person the key belongs to doesn't
+    /// loosen ([`super::set_by_others`]).
+    #[allow(clippy::too_many_arguments)]
     async fn save_limits(
         &self,
         entity_type: EntityType,
@@ -62,7 +69,8 @@ pub trait ManagementStore: Send + Sync {
         input: &LimitsInput,
         reset_at: Option<DateTime<Utc>>,
         at: DateTime<Utc>,
-    ) -> Result<EntityLimits, sqlx::Error>;
+        by: Option<KeyWriter<'_>>,
+    ) -> Result<EntityLimits, KeyRefusal>;
     /// Add a row as given, unless the entity has one. Whether it did.
     async fn insert_limits(&self, limits: &EntityLimits) -> Result<bool, sqlx::Error>;
     /// Give an entity of `org_id` the gateway's `default` as its budget: a row
@@ -89,10 +97,11 @@ pub trait ManagementStore: Send + Sync {
         budget_duration: Option<&str>,
         reset_at: Option<DateTime<Utc>>,
         at: DateTime<Utc>,
-    ) -> Result<Option<EntityLimits>, sqlx::Error>;
-    async fn delete_limits(&self, entity_type: EntityType, entity_id: &str) -> Result<bool, sqlx::Error>;
-    /// Start a new window: zero spend, clear its alerts, set the next reset.
-    /// Conditional on the row still having `expected_reset_at`, so two callers
+        by: Option<KeyWriter<'_>>,
+    ) -> Result<Option<EntityLimits>, KeyRefusal>;
+    async fn delete_limits(&self, entity_type: EntityType, entity_id: &str, by: Option<KeyWriter<'_>>) -> Result<bool, KeyRefusal>;
+    /// Start a new window: zero spend, clear its alerts, set the next reset and
+    /// the day of the month it goes by. Conditional on the row still having `expected_reset_at`, so two callers
     /// that both saw the lapsed window reset it exactly once.
     async fn roll_limits_window(
         &self,
@@ -100,6 +109,7 @@ pub trait ManagementStore: Send + Sync {
         entity_id: &str,
         expected_reset_at: Option<DateTime<Utc>>,
         next_reset_at: Option<DateTime<Utc>>,
+        day: Option<u32>,
     ) -> Result<bool, sqlx::Error>;
     /// Atomically add `amount` to spend unless that would pass the hard cap.
     /// False when the cap would be exceeded or the row does not exist.
@@ -129,7 +139,9 @@ pub trait ManagementStore: Send + Sync {
     // ─── Spend ──────────────────────────────────────────────────────────
     /// Spend by group: at most [`MAX_SPEND_GROUPS`], and whether there are
     /// more. Hours and days run oldest first, and keep the latest; other
-    /// groups run dearest first, and keep the dearest.
+    /// groups run dearest first, and keep the dearest. What deleted applications
+    /// came to is in them: by something that isn't known of those any more, as a
+    /// row of its own ([`SpendReportRow::deleted`]).
     async fn spend_report(&self, filter: &SpendFilter, group_by: SpendGroupBy) -> Result<(Vec<SpendReportRow>, bool), sqlx::Error>;
     /// How many requests a filter covers, and what they cost together.
     async fn spend_totals(&self, filter: &SpendFilter) -> Result<(u64, f64), sqlx::Error>;

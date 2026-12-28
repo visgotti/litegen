@@ -245,14 +245,9 @@ fn hidden_settings(file: &config::Config, layers: &[&[Setting]]) -> Vec<String> 
 /// variable, that litegen doesn't have: a misspelt one changes nothing, which
 /// the operator should hear of. It names where it was written and never its
 /// value, which may be a secret meant for another name.
-fn unread_settings(file: Option<&ConfigFile>, variables: &[Setting]) -> Result<Vec<String>, config::ConfigError> {
-    let mut written = config::Config::builder();
-    if let Some(file) = file {
-        written = written.add_source(Tree(file.tree.clone()));
-    }
-    let written = written.add_source(Layer(variables.to_vec())).build()?;
-    Ok(super::unread::settings_litegen_lacks(written.cache)
-        .into_iter()
+fn unread_settings(written: config::Value, variables: &[Setting]) -> Vec<String> {
+    let lacks = super::reading::settings_litegen_lacks(written).into_iter();
+    lacks
         .map(|(written_in, path)| {
             if variables.iter().any(|v| v.variable == written_in) {
                 format!("{written_in} changes nothing: litegen has no setting {path}")
@@ -260,7 +255,7 @@ fn unread_settings(file: Option<&ConfigFile>, variables: &[Setting]) -> Result<V
                 format!("{path} in {written_in} changes nothing: litegen has no such setting")
             }
         })
-        .collect())
+        .collect()
 }
 
 /// The compose file's own name for the public address, which means nothing to litegen itself.
@@ -268,15 +263,18 @@ const COMPOSE_ADDRESS: (&str, &str) = ("LITEGEN_PUBLIC_BASE_URL", "LITEGEN__SERV
 
 /// A startup warning for each variable that is a setting's name with one
 /// underscore too few. `LITEGEN_OWNER_EMAIL` changes nothing, and whoever wrote
-/// it should hear that anybody may still sign up as the Owner.
+/// it should hear that anybody may still sign up as the Owner. Unless its value
+/// is passed on under the right name, as docker-compose.yml does with a
+/// `LITEGEN_MASTER_KEY`.
 fn one_underscore(env: &HashMap<String, String>) -> Vec<String> {
     let mut said: Vec<String> = env
         .iter()
         .filter(|(_, value)| !value.trim().is_empty())
-        .filter_map(|(variable, _)| {
+        .filter_map(|(variable, value)| {
             let name = variable.strip_prefix("LITEGEN_").filter(|name| !name.starts_with('_') && !["DATABASE_URL", "DATABASE_MAX_CONNECTIONS"].contains(name))?;
-            let first = name.split("__").next().unwrap_or_default().to_lowercase();
-            super::setting_names().contains(&first.as_str()).then(|| format!("{variable} changes nothing: the setting is LITEGEN__{name}"))
+            let (first, meant) = (name.split("__").next().unwrap_or_default().to_lowercase(), format!("LITEGEN__{name}"));
+            let changes_nothing = super::setting_names().contains(&first.as_str()) && env.get(&meant) != Some(value);
+            changes_nothing.then(|| format!("{variable} changes nothing: the setting is {meant}"))
         })
         .collect();
     let given = |name: &str| env.get(name).is_some_and(|value| !value.trim().is_empty());
@@ -328,6 +326,32 @@ fn settle_image_storage(config: &mut AppConfig) -> Result<(), config::ConfigErro
         config.startup_warnings.push(format!(
             "image_storage.s3 is ignored: it names no bucket (LITEGEN_S3_BUCKET or image_storage.s3.bucket_name), and image_storage.backend is {backend}, not s3"
         ));
+    }
+    Ok(())
+}
+
+/// The addresses that what litegen hands out begins with: links to files,
+/// invitations, the page somebody signs in on. Written without `https://`, as
+/// the domain of the line above it in `.env.example` is, one was taken as it
+/// stood, and nobody could open a link. A blank one is none.
+fn settle_addresses(config: &mut AppConfig) -> Result<(), config::ConfigError> {
+    let cdn = config.image_storage.s3.as_mut().map(|s3| &mut s3.custom_public_url);
+    let addresses = [
+        ("server.public_base_url", Some(&mut config.server.public_base_url)),
+        ("image_storage.s3.custom_public_url", cdn),
+        ("mcp.oauth.consent_url", Some(&mut config.mcp.oauth.consent_url)),
+    ];
+    for (path, address) in addresses.into_iter().filter_map(|(path, address)| Some((path, address?))) {
+        *address = address.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(String::from);
+        // A path goes behind the others. The page gets a `request` beside whatever its address asks already.
+        let is_a_page = path == "mcp.oauth.consent_url";
+        if let Some(text) = address.as_deref().filter(|text| !super::is_of_the_web(text) || (!is_a_page && text.contains(['?', '#']))) {
+            let written_in = config.set_by.get(path).map_or("the configuration", String::as_str);
+            let ends = if is_a_page { "" } else { ", without a ? or a # in it" };
+            return Err(config::ConfigError::Message(format!(
+                "{path} must be an address as a browser opens it, such as https://litegen.example.com{ends}, not {text:?} (in {written_in})"
+            )));
+        }
     }
     Ok(())
 }
@@ -599,17 +623,19 @@ pub fn config_file(cwd: &Path, config_flag: Option<&Path>, env: &HashMap<String,
 pub fn load_config_with(cwd: &Path, file: Option<&ConfigFile>, env: &HashMap<String, String>) -> Result<AppConfig, config::ConfigError> {
     let vendor = load_provider_env_overrides(env);
     let litegen = litegen_variables(env);
-    let aliases = named_settings(env, LITEGEN_ALIASES);
-    let mut builder = config::Config::builder().add_source(config::Config::try_from(&AppConfig::default())?);
-    if let Some(file) = file {
-        builder = builder.add_source(Tree(file.tree.clone()));
-    }
-    let mut config: AppConfig = builder
+    let mut aliases = named_settings(env, LITEGEN_ALIASES);
+    let (rust_log, no_filter): (Vec<Setting>, Vec<Setting>) =
+        named_settings(env, &[("RUST_LOG", "observability.log_level")]).into_iter().partition(|rust_log| super::is_a_log_filter(&rust_log.value));
+    aliases.extend(rust_log);
+    let written = config::Config::builder()
+        .add_source(Tree(file.map(|file| file.tree.clone()).unwrap_or_default()))
         .add_source(Layer(vendor.clone()))
         .add_source(Layer(litegen.clone()))
         .add_source(Layer(aliases.clone()))
-        .build()?
-        .try_deserialize()?;
+        .build()?;
+    let all = config::Config::builder().add_source(config::Config::try_from(&AppConfig::default())?).add_source(written.clone()).build()?;
+    let mut config: AppConfig = super::read(all.cache)?;
+    config.set_by = super::reading::set_by(&written.cache);
     config.config_file = file.map(|f| f.path.clone());
     let file_alone = match file {
         Some(file) => {
@@ -621,12 +647,17 @@ pub fn load_config_with(cwd: &Path, file: Option<&ConfigFile>, env: &HashMap<Str
     config.startup_warnings.extend(hidden_settings(&file_alone, &[&vendor, &litegen, &aliases]));
     let idle = config.idle_setting_warnings();
     config.startup_warnings.extend(idle);
-    config.startup_warnings.extend(unread_settings(file, &litegen)?);
+    config.startup_warnings.extend(unread_settings(written.cache, &litegen));
     config.startup_warnings.extend(one_underscore(env));
+    config.startup_warnings.extend(no_filter.iter().map(|rust_log| {
+        let (word, takes, level) = (&rust_log.value, super::LOG_FILTERS, &config.observability.log_level);
+        format!("RUST_LOG is passed over: it takes {takes}, not {word:?}. The log goes by observability.log_level, {level}")
+    }));
     // The file's own may be blank too (`os.environ/` names a variable that is
     // empty): a key no one could send would answer every request 401.
     config.master_key = config.master_key.filter(|key| !key.trim().is_empty());
     settle_image_storage(&mut config)?;
+    settle_addresses(&mut config)?;
 
     // The database and Redis connection settings, which have a URL form and a
     // parts form (`connections.rs`).
@@ -1404,8 +1435,6 @@ mod tests {
         assert!(!c.startup_warnings.iter().any(|w| w.contains("litegen.db")), "{:?}", c.startup_warnings);
     }
 
-    /// A setting written with one underscore changes nothing, and nothing said
-    /// so: a gateway with `LITEGEN_OWNER_EMAIL` let anybody be its Owner.
     #[test]
     fn the_databases_connections_are_counted_in_the_file_or_by_a_variable() {
         let dir = dir_with(&[("litegen.yaml", "database_max_connections: 25\n")]);
@@ -1421,6 +1450,8 @@ mod tests {
         assert!(none.contains("database_max_connections must be a number of connections, 1 to 1000"), "{none}");
     }
 
+    /// A setting written with one underscore changes nothing, and nothing said
+    /// so: a gateway with `LITEGEN_OWNER_EMAIL` let anybody be its Owner.
     #[test]
     fn a_setting_with_one_underscore_is_said_to_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1430,5 +1461,157 @@ mod tests {
         for (written, meant) in [("LITEGEN_OWNER_EMAIL", "LITEGEN__OWNER_EMAIL"), ("LITEGEN_SERVER__PORT", "LITEGEN__SERVER__PORT")] {
             assert!(said.iter().any(|w| w.contains(&format!("{written} changes nothing")) && w.contains(meant) && !w.contains("example.com")), "{written}: {said:?}");
         }
+    }
+
+    /// Docker Compose passes a `LITEGEN_MASTER_KEY` of `.env` on as `LITEGEN__MASTER_KEY`, and every line of the file besides:
+    /// the first name was said to change nothing, while the key was the one in force.
+    #[test]
+    fn a_name_whose_value_is_passed_on_is_not_said_to_change_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let said = |passed_on: &str| {
+            let c = loaded(load(dir.path(), &[("LITEGEN_MASTER_KEY", "a-key"), ("LITEGEN__MASTER_KEY", passed_on)]), passed_on);
+            c.startup_warnings.iter().filter(|w| w.contains("LITEGEN_MASTER_KEY changes nothing")).count()
+        };
+        assert_eq!((said("a-key"), said("another")), (0, 1));
+    }
+
+    // ── What is refused, and in which words ──────────────────────────────
+
+    /// A setting that is a choice, set to another word, stopped the start with `enum Mode does not have variant constructor
+    /// host`: neither which setting that is nor what it takes.
+    #[test]
+    fn a_choice_there_is_not_is_refused_with_those_there_are() {
+        let empty = tempfile::tempdir().unwrap();
+        for (path, takes) in [
+            ("mode", "single_tenant or hosted"),
+            ("storage_access.mode", "public, signed or private"),
+            ("storage_access.owner_scope", "key, app or org"),
+            ("storage_access.signed_links", "store or litegen"),
+            ("webhooks.internal_targets", "admins or everyone"),
+            ("image_storage.backend", "local or s3"),
+        ] {
+            let variable = format!("LITEGEN__{}", path.to_uppercase().replace('.', "__"));
+            let yaml = match path.split_once('.') {
+                Some((section, name)) => format!("{section}:\n  {name}: host\n"),
+                None => format!("{path}: host\n"),
+            };
+            let in_a_file = dir_with(&[("litegen.yaml", &yaml)]);
+            for (refusal, written_in) in [
+                (refused(load(empty.path(), &[(&variable, "host")]), &variable), variable.as_str()),
+                (refused(load(in_a_file.path(), &[]), &yaml), "litegen.yaml"),
+            ] {
+                assert!(refusal.contains(&format!("{path} must be {takes}, not \"host\"")) && refusal.contains(written_in), "{refusal}");
+            }
+        }
+    }
+
+    /// Every other refusal names its setting and where that stands too, and shows nothing that was written where a section
+    /// goes: `openai: sk-…` is a key in the wrong place.
+    #[test]
+    fn whatever_is_refused_is_named_with_the_place_it_stands_in() {
+        for (yaml, named) in [
+            ("cache: true\n", "cache"),
+            ("model_routes:\n  - deployments: []\n", "model_routes[0]"),
+            ("storage_access:\n  mdoe: private\n", "storage_access"),
+            ("providers:\n  openai: sk-a-key-in-the-wrong-place\n", "providers.openai"),
+            ("cors:\n  allowed_origins: https://a.example\n", "cors.allowed_origins"),
+            ("server:\n  port: 70000\n", "server.port"),
+            ("cache:\n  max_items: 0\n", "cache.max_items"),
+            ("mode:\n", "mode"),
+        ] {
+            let refusal = refused(load(dir_with(&[("litegen.yaml", yaml)]).path(), &[]), yaml);
+            assert!(refusal.contains(named) && refusal.contains("litegen.yaml"), "{yaml}: {refusal}");
+            assert!(!refusal.contains("sk-a-key") && !refusal.contains("struct"), "{yaml}: {refusal}");
+        }
+    }
+
+    /// Whoever takes the `#` off a section's first line alone has set nothing. It stopped the start, with `invalid type: unit
+    /// value, expected a map`.
+    #[test]
+    fn a_section_with_nothing_in_it_sets_nothing() {
+        let of = |c: AppConfig| format!("{:?}", AppConfig { config_file: None, startup_warnings: Vec::new(), ..c });
+        let nothing = of(loaded(load(dir_with(&[("litegen.yaml", "# nothing\n")]).path(), &[]), "a file of comments"));
+        // Each of these is one value, and one that is empty can't be right.
+        let values = ["mode", "database_url", "cost_markup_percent", "database_max_connections"];
+        for name in super::super::setting_names().iter().filter(|name| !values.contains(name)) {
+            let dir = dir_with(&[("litegen.yaml", &format!("{name}:\n"))]);
+            assert_eq!(of(loaded(load(dir.path(), &[]), name)), nothing, "{name}");
+        }
+        for deeper in ["mcp:\n  oauth:\n", "mesh:\n  draco:\n", "image_storage:\n  s3:\n"] {
+            assert_eq!(of(loaded(load(dir_with(&[("litegen.yaml", deeper)]).path(), &[]), deeper)), nothing, "{deeper}");
+        }
+        // And what a variable says of it holds.
+        let dir = dir_with(&[("litegen.yaml", "cache:\nproviders:\n  openai:\n")]);
+        let c = loaded(load(dir.path(), &[("LITEGEN__CACHE__MAX_ITEMS", "5"), ("OPENAI_API_KEY", "sk-1")]), "empty sections, and variables");
+        assert_eq!((c.cache.max_items, openai_key(&c)), (5, Some("sk-1")));
+    }
+
+    /// `LITEGEN_DOMAIN`, a line above it in `.env.example`, is rightly without `https://`. Here every link to a file began so,
+    /// and nobody could open one.
+    #[test]
+    fn an_address_that_links_begin_with_is_one_of_the_web_or_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = [("LITEGEN__IMAGE_STORAGE__BACKEND", "s3"), ("LITEGEN_S3_BUCKET", "b"), ("LITEGEN_S3_ACCESS_KEY_ID", "k"), ("LITEGEN_S3_SECRET_ACCESS_KEY", "s")];
+        for (variable, path) in [("LITEGEN__SERVER__PUBLIC_BASE_URL", "server.public_base_url"), ("LITEGEN__IMAGE_STORAGE__S3__CUSTOM_PUBLIC_URL", "image_storage.s3.custom_public_url")] {
+            let with = |address| [bucket.as_slice(), &[(variable, address)]].concat();
+            for address in ["litegen.example.com", "litegen.example.com:4000", "localhost:4000", "ftp://litegen.example.com", "https://", "https://litegen.example.com?a=b", "https://litegen.example.com/#top", "https://https://litegen.example.com"] {
+                let refusal = refused(load(dir.path(), &with(address)), address);
+                assert!(refusal.contains(path) && refusal.contains(variable) && refusal.contains(address) && refusal.contains("https://litegen.example.com"), "{address}: {refusal}");
+            }
+            for address in ["", " ", "https://litegen.example.com", "https://litegen.example.com/", " https://example.com/api/ ", "http://localhost:4000", "http://10.1.2.3:4000"] {
+                loaded(load(dir.path(), &with(address)), address);
+            }
+        }
+        // A CDN may fetch from another address, and the consent page's `request` goes to what its address asks already.
+        let consent = "LITEGEN__MCP__OAUTH__CONSENT_URL";
+        for (variable, address) in [
+            ("LITEGEN__IMAGE_STORAGE__S3__CUSTOM_PUBLIC_URL", "https://cdn.example/fetch/https://bucket.example"),
+            (consent, "https://portal.example/sign-in?for=litegen"),
+            (consent, "https://portal.example/#/consent"),
+        ] {
+            loaded(load(dir.path(), &[bucket.as_slice(), &[(variable, address)]].concat()), address);
+        }
+        assert!(refused(load(dir.path(), &[(consent, "portal.example/consent")]), consent).contains("mcp.oauth.consent_url"));
+        // In the file as well.
+        let file = dir_with(&[("litegen.yaml", "server:\n  public_base_url: litegen.example.com\n")]);
+        assert!(refused(load(file.path(), &[]), "in the file").contains("server.public_base_url"));
+    }
+
+    /// `S3`, and `minio` with a bucket and its keys, kept every file on litegen's own disk and deleted it after a week, without
+    /// a word but `local disk` in the log.
+    #[test]
+    fn the_storage_backend_is_s3_or_local_in_any_case_and_no_other_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |backend: &str| load(dir.path(), &[("LITEGEN__IMAGE_STORAGE__BACKEND", backend), ("LITEGEN_S3_BUCKET", "b")]);
+        for (written, meant) in [("s3", "s3"), ("S3", "s3"), (" s3 ", "s3"), ("local", "local"), ("Local", "local"), ("", "local")] {
+            assert_eq!(loaded(of(written), written).image_storage.backend, meant, "{written:?}");
+        }
+        for word in ["minio", "r2", "aws", "disk"] {
+            let refusal = refused(of(word), word);
+            assert!(refusal.contains("image_storage.backend") && refusal.contains("local or s3") && refusal.contains("LITEGEN_S3_ENDPOINT_URL"), "{refusal}");
+        }
+        assert!(refused(load(dir.path(), &[("LITEGEN__IMAGE_STORAGE__BACKEND", "S3")]), "S3 without a bucket").contains("LITEGEN_S3_BUCKET"));
+    }
+
+    /// `RUST_LOG=WARNING`: the filter reads a word that is no level as the name of a module, so the log said nothing at all, of
+    /// errors neither. It is held to what `observability.log_level` takes, and that one is said to lose when it does.
+    #[test]
+    fn rust_log_is_held_to_what_the_log_level_takes() {
+        let dir = dir_with(&[("litegen.yaml", "observability:\n  log_level: warn\n")]);
+        let of = |rust_log: &str| {
+            let c = loaded(load(dir.path(), &[("RUST_LOG", rust_log)]), rust_log);
+            (c.observability.log_level, c.startup_warnings)
+        };
+        for word in ["WARNING", "verbose", "loud,litegen=debug"] {
+            let (level, warnings) = of(word);
+            assert_eq!(level, "warn", "{word}");
+            assert!(warnings.iter().any(|w| w.contains("RUST_LOG") && w.contains(word) && w.contains("info,litegen=debug")), "{word}: {warnings:?}");
+        }
+        for filter in ["info,litegen=debug", "debug", "ERROR", "litegen", "3"] {
+            let (level, warnings) = of(filter);
+            assert_eq!(level, filter);
+            assert!(warnings.iter().any(|w| w.contains("observability.log_level in litegen.yaml is ignored because RUST_LOG is set")), "{filter}: {warnings:?}");
+        }
+        assert_eq!(of(" "), ("warn".to_string(), Vec::new()), "a blank one is none");
     }
 }

@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 use super::crypto::random_token;
 use super::store::{McpOAuthStore, OAuthClient, Registration};
 use super::OAuthShared;
+use crate::api::middleware::body::{read_json, UnreadableBody};
 
 /// How long a fetched metadata document is trusted before it is fetched again.
 const METADATA_TTL: chrono::Duration = chrono::Duration::hours(24);
@@ -131,7 +132,7 @@ fn is_metadata_url(client_id: &str) -> bool {
 /// wrong with it.
 fn metadata_client(client_id: &str, bytes: &[u8], now: DateTime<Utc>) -> Result<OAuthClient, ClientError> {
     let invalid = |m: &str| ClientError::InvalidMetadata(format!("the client's metadata document {m}"));
-    let doc = match serde_json::from_slice::<Value>(bytes) {
+    let doc = match read_json(bytes) {
         Ok(Value::Object(doc)) => doc,
         _ => return Err(invalid("is not a JSON object")),
     };
@@ -281,8 +282,9 @@ pub async fn register(State(shared): State<Arc<OAuthShared>>, body: Bytes) -> Re
     let Some(store) = shared.state.db.mcp_oauth() else {
         return registration_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "OAuth is not available");
     };
-    let mut meta = match serde_json::from_slice::<Value>(&body) {
+    let mut meta = match read_json(&body) {
         Ok(Value::Object(meta)) => meta,
+        Err(e @ UnreadableBody::Nul { .. }) => return registration_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", &e.message()),
         _ => return registration_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "the body must be a JSON object"),
     };
     let redirect_uris = match redirect_uris(&meta) {
@@ -322,7 +324,8 @@ pub async fn register(State(shared): State<Arc<OAuthShared>>, body: Bytes) -> Re
     };
     if let Err(e) = store.upsert_client(&client).await {
         tracing::error!(error = %e, "OAuth client registration failed");
-        return registration_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "the client could not be stored");
+        let (status, code) = if crate::db::is_away(&e) { (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable") } else { (StatusCode::INTERNAL_SERVER_ERROR, "server_error") };
+        return registration_error(status, code, "the client could not be stored");
     }
 
     let mut answer = json!({

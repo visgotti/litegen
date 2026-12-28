@@ -44,6 +44,10 @@ def _parse_response(
             response_200.append(response_200_item)
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -75,7 +79,7 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PublicUser"]]]:
@@ -107,7 +111,7 @@ def sync_detailed(
 
 def sync(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PublicUser"]]]:
@@ -134,7 +138,7 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PublicUser"]]]:
@@ -164,7 +168,7 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PublicUser"]]]:

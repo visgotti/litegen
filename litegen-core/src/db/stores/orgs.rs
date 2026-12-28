@@ -219,7 +219,7 @@ macro_rules! org_store {
                 self.get_application(id).await
             }
 
-            async fn delete_application(&self, id: &str) -> Result<bool, sqlx::Error> {
+            async fn delete_application(&self, id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
                 <$store>::delete_application(self, id).await
             }
 
@@ -284,8 +284,8 @@ macro_rules! org_store {
                 Ok(rows.into_iter().map(provider_credential_from_row).collect())
             }
 
-            async fn org_provider_credential_names(&self) -> Result<Vec<(String, String)>, sqlx::Error> {
-                sqlx::query_as("SELECT org_id, provider FROM org_provider_credentials ORDER BY org_id, provider").fetch_all(self.pool()).await
+            async fn every_org_provider_credential(&self) -> Result<Vec<KeptCredential>, sqlx::Error> {
+                sqlx::query_as("SELECT org_id, provider, ciphertext, nonce FROM org_provider_credentials ORDER BY org_id, provider").fetch_all(self.pool()).await
             }
 
             async fn delete_org_provider_credential(

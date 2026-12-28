@@ -98,7 +98,7 @@ test('an app set to signed, then private links; the gateway default; private pre
   const viewer = page.getByTestId('playground-mesh-viewer');
   await expectMeshLoaded(viewer);
   // The viewer fetched the private route itself, through the dashboard's
-  // credentialed fetch (fetchStoredFile): the route refuses a request without
+  // credentialed fetch (useStoredFileFetch): the route refuses a request without
   // credentials, and the mesh above was drawn from it.
   await expect(viewer).toHaveAttribute('data-src', mesh.url);
   expect((await request.get(mesh.url)).status(), 'the route without credentials').toBe(401);

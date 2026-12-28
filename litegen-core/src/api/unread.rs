@@ -387,7 +387,7 @@ mod tests {
             org_id: None,
             app_id: None,
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }));
         handed.push(unread.hand_on(models, true));
         assert_eq!(whole(handed).await, [true, true, true, true, false, true]);

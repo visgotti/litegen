@@ -2006,6 +2006,7 @@ mod tests {
             metadata: Some(serde_json::json!({ "requested_formats": ["glb"], "delivery": { "requested_formats": "glb" } })),
             org_id: None,
             app_id: None,
+            files_kept_until: None,
             files_deleted_at: None,
             files_deleted_reason: None,
             files_left: None,

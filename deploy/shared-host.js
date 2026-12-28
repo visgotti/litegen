@@ -455,6 +455,20 @@ function sitePublishScript(site, { dashboardTgz, landingTgz }) {
   ].join('\n');
 }
 
+// A build of the image takes 4.2 GB of memory with one processor, and the usual droplet has 2: so a server that builds its own has
+// at least this much swap. One that has less, from an earlier deploy, gets what is missing in a file beside it.
+const SWAP_FOR_A_BUILD_GB = 4;
+
+function swapForABuildScript() {
+  return [
+    "have=$(awk 'NR > 1 { kb += $3 } END { print int(kb / 1048576 + 0.5) }' /proc/swaps)",
+    `if [ "$have" -lt ${SWAP_FOR_A_BUILD_GB} ]; then file=/swapfile`,
+    'if [ -e "$file" ]; then file=/swapfile-build; fi',
+    `fallocate -l $((${SWAP_FOR_A_BUILD_GB} - have))G "$file" && chmod 600 "$file" && mkswap "$file" && swapon "$file" && echo "$file none swap sw 0 0" >> /etc/fstab`,
+    'fi',
+  ].join('; ');
+}
+
 module.exports = {
   resolveSharedConfig,
   composeCommand,
@@ -471,4 +485,5 @@ module.exports = {
   backupCommand,
   nightlyBackupScript,
   startScript,
+  swapForABuildScript,
 };

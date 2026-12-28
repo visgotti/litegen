@@ -90,18 +90,13 @@ export interface Field {
   /** Compact constraint string, e.g. `≥ 0`, `1–64 chars`. */
   constraint?: string;
   default?: string;
-  nullable?: boolean;
   /** Nested object / array-of-object fields, depth-capped. */
   fields?: Field[];
 }
 
-export interface Param {
-  name: string;
+/** A parameter, which is a field that is sent outside the body: `in` says where. */
+export interface Param extends Field {
   in: string;
-  required: boolean;
-  type: string;
-  description?: string;
-  constraint?: string;
 }
 
 export interface ResponseView {
@@ -122,8 +117,8 @@ export interface Endpoint {
   /** The rest of that text, its marks as they stand (`markup.ts` reads them). */
   text?: string;
   deprecated: boolean;
-  /** What it asks of the caller: an API key, the sign-in of a person (it takes no key), or nothing. */
-  auth: 'key' | 'session' | 'none';
+  /** What it asks of the caller: an API key; the master key, or a person's sign-in; that sign-in alone; or nothing. */
+  auth: 'key' | 'master' | 'session' | 'none';
   params: Param[];
   /** Flattened request-body fields (application/json), if any. */
   bodyFields?: Field[];
@@ -193,32 +188,31 @@ function splitNullable(type: string | string[] | undefined): { types: string[]; 
   return { types: arr.filter((t) => t !== 'null'), nullable };
 }
 
-/** Human-readable type label for a schema (resolves one $ref hop for naming). */
-export function typeLabel(raw: JsonSchema, spec: OpenApiSpec): string {
+/** What the document writes as "null, or this": this. Any other schema as it is. */
+function whenGiven(schema: JsonSchema): JsonSchema {
+  const variants = (schema.oneOf ?? schema.anyOf)?.filter((variant) => variant.type !== 'null');
+  return variants?.length === 1 ? variants[0] : schema;
+}
+
+/** Each kind of value a schema takes, by the name a person reads. */
+function kindsOf(raw: JsonSchema, spec: OpenApiSpec): string[] {
   const { schema, name } = resolve(raw, spec);
-  if (name && (schema.type === 'object' || schema.properties || schema.allOf)) return name;
-
-  if (schema.allOf?.length) return name ?? 'object';
+  if (schema.allOf?.length || schema.properties || schema.type === 'object') return [name ?? 'object'];
   const variants = schema.oneOf ?? schema.anyOf;
-  if (variants?.length) {
-    const labels = variants.map((v) => typeLabel(v, spec));
-    return [...new Set(labels)].join(' | ') || 'object';
-  }
+  if (variants?.length) return variants.flatMap((variant) => kindsOf(variant, spec));
+  const kinds = [schema.type ?? (schema.enum ? 'enum' : 'any')].flat();
+  return kinds.map((kind) => {
+    if (kind !== 'array' || !schema.items) return kind;
+    const items = typeLabel(schema.items, spec);
+    return items.includes(' | ') ? `(${items})[]` : `${items}[]`;
+  });
+}
 
-  const { types, nullable } = splitNullable(schema.type);
-  let base: string;
-  if (types.includes('array')) {
-    base = schema.items ? `${typeLabel(schema.items, spec)}[]` : 'array';
-  } else if (types.length) {
-    base = types[0];
-  } else if (schema.properties) {
-    base = name ?? 'object';
-  } else if (schema.enum) {
-    base = 'enum';
-  } else {
-    base = 'any';
-  }
-  return nullable ? `${base} | null` : base;
+/** Human-readable type label for a schema: each kind it may be, once, and `null` last. */
+export function typeLabel(raw: JsonSchema, spec: OpenApiSpec): string {
+  const kinds = new Set(kindsOf(raw, spec));
+  const nullable = kinds.delete('null');
+  return [...kinds, ...(nullable ? ['null'] : [])].join(' | ');
 }
 
 function constraintOf(s: JsonSchema): string | undefined {
@@ -233,9 +227,13 @@ function constraintOf(s: JsonSchema): string | undefined {
   return parts.length ? parts.join(' · ') : undefined;
 }
 
-function enumValues(s: JsonSchema): string[] | undefined {
-  if (!s.enum?.length) return undefined;
-  return s.enum.map((v) => (typeof v === 'string' ? v : JSON.stringify(v)));
+/** The values a schema allows, where it allows only some: its own, a type's it refers to, one variant's, or those of a list's items. */
+function valuesOf(raw: JsonSchema, spec: OpenApiSpec): string[] | undefined {
+  const { schema } = resolve(raw, spec);
+  const values = schema.enum
+    ? schema.enum.filter((v) => v !== null).map((v) => (typeof v === 'string' ? v : JSON.stringify(v)))
+    : [...(schema.oneOf ?? schema.anyOf ?? []), ...(schema.items ? [schema.items] : [])].flatMap((inner) => valuesOf(inner, spec) ?? []);
+  return values.length ? [...new Set(values)] : undefined;
 }
 
 /** Merge `allOf` members + own properties into a single property bag. */
@@ -268,34 +266,29 @@ export function flattenFields(raw: JsonSchema, spec: OpenApiSpec, depth = 0, usu
   const names = [...new Set([...needed(usual), ...needed(all), ...usual, ...all])].filter((name) => name in properties);
 
   return names.map((name) => {
-    const propRaw = properties[name];
-    const { schema: prop } = resolve(propRaw, spec);
-    const { nullable } = splitNullable(prop.type);
-    const field: Field = {
-      name,
-      required: required.has(name),
-      type: typeLabel(propRaw, spec),
-      description: prop.description ?? propRaw.description,
-      enumValues: enumValues(prop),
-      constraint: constraintOf(prop),
-      default: prop.default !== undefined ? JSON.stringify(prop.default) : undefined,
-      nullable,
-    };
-
-    // Recurse into object properties and arrays-of-objects.
-    const { types } = splitNullable(prop.type);
-    if (prop.properties || prop.allOf) {
-      const children = flattenFields(prop, spec, depth + 1);
-      if (children.length) field.fields = children;
-    } else if (types.includes('array') && prop.items) {
-      const { schema: items } = resolve(prop.items, spec);
-      if (items.properties || items.allOf) {
-        const children = flattenFields(items, spec, depth + 1);
-        if (children.length) field.fields = children;
-      }
-    }
-    return field;
+    const { field, inside } = fieldOf(name, required.has(name), properties[name], spec);
+    const children = inside ? flattenFields(inside, spec, depth + 1) : [];
+    return children.length ? { ...field, fields: children } : field;
   });
+}
+
+/** What there is to say of a field or a parameter, and the object that is in it, or in each item of it. */
+function fieldOf(name: string, required: boolean, raw: JsonSchema, spec: OpenApiSpec): { field: Field; inside?: JsonSchema } {
+  const { schema: outer } = resolve(raw, spec);
+  const { schema: given } = resolve(whenGiven(outer), spec);
+  const standard = outer.default ?? given.default;
+  const field: Field = {
+    name,
+    required,
+    type: typeLabel(raw, spec),
+    // Its own words before those of its type, which say what every such field is.
+    description: raw.description ?? outer.description ?? given.description,
+    enumValues: valuesOf(raw, spec),
+    constraint: constraintOf(given),
+    default: standard === undefined ? undefined : JSON.stringify(standard),
+  };
+  const items = given.items && splitNullable(given.type).types.includes('array') ? resolve(given.items, spec).schema : given;
+  return { field, ...(items.properties || items.allOf ? { inside: items } : {}) };
 }
 
 /* ── Example synthesis ──────────────────────────────────────────────────── */
@@ -356,24 +349,22 @@ export function buildExample(raw: JsonSchema, spec: OpenApiSpec, depth = 0, seen
 /** Where an operation's own text shows a command: "Live: `curl …`". */
 const SHOWN = /[ \t]*Live: `(curl [^`]+)`\.?/;
 
-/** That command, on the page's host and key, an option a line. */
-function shownCurl(op: OperationObject): string | undefined {
-  return SHOWN.exec(`${op.summary ?? ''}\n${op.description ?? ''}`)?.[1]
-    .replace(/https:\/\/app\.litegen\.ai\/api/g, CURL_BASE)
-    .replace(/sk_live_\.\.\./g, '$$LITEGEN_API_KEY')
-    .replace(/(?<!^curl) (?=(?:-H|-d|-o|-T|--data-binary) )/g, ' \\\n  ');
-}
+/** The variable that a command reads its key from. */
+const KEY_IN = { key: '$LITEGEN_API_KEY', master: '$LITEGEN__MASTER_KEY' };
 
-/** What a body that may be left out holds when it is there: the document has it as "null, or this". */
-function whenGiven(schema: JsonSchema): JsonSchema {
-  const variants = (schema.oneOf ?? schema.anyOf)?.filter((variant) => variant.type !== 'null');
-  return variants?.length === 1 ? variants[0] : schema;
+/** That command, on the page's host and with the key its route takes, an option a line. */
+function shownCurl(op: OperationObject, key: string): string | undefined {
+  return SHOWN.exec(`${op.summary ?? ''}\n${op.description ?? ''}`)?.[1]
+    .replace(/http:\/\/localhost:4000/g, CURL_BASE)
+    .replace(/sk_live_\.\.\./g, () => key)
+    .replace(/(?<!^curl) (?=(?:-H|-d|-o|-T|--data-binary) )/g, ' \\\n  ');
 }
 
 function authOf(op: OperationObject, spec: OpenApiSpec): Endpoint['auth'] {
   const ways = (op.security ?? spec.security ?? []).map((way) => Object.keys(way));
   if (ways.length === 0) return 'none';
-  return ways.every((way) => way.includes('session')) ? 'session' : 'key';
+  if (ways.every((way) => way.includes('session'))) return 'session';
+  return ways.some((way) => way.includes('master_key')) && !ways.some((way) => way.includes('api_key')) ? 'master' : 'key';
 }
 
 const FORM = 'multipart/form-data';
@@ -389,7 +380,7 @@ function curlFor(method: HttpMethod, path: string, params: Param[], auth: Endpoi
   const query = params.filter((p) => p.in === 'query' && p.required).map((p) => `${p.name}=<${p.name}>`).join('&');
   const url = `${CURL_BASE}${path}${query && `?${query}`}`;
   const options = [`curl -X ${method.toUpperCase()} "${url}"`];
-  if (auth === 'key') options.push('-H "Authorization: Bearer $LITEGEN_API_KEY"');
+  if (auth === 'key' || auth === 'master') options.push(`-H "Authorization: Bearer ${KEY_IN[auth]}"`);
   if (auth === 'session') {
     options.push('-b "litegen_session=$LITEGEN_SESSION"');
     if (method !== 'get') options.push('-H "X-CSRF-Token: $CSRF_TOKEN"');
@@ -443,15 +434,8 @@ function buildParams(
     .map((p) => (p.$ref ? lookupParam(p.$ref, spec) ?? p : p))
     .filter((p): p is ParameterObject => Boolean(p?.name && p.in !== 'cookie'))
     .map((p) => {
-      const schema = p.schema ?? {};
-      return {
-        name: p.name!,
-        in: p.in ?? 'query',
-        required: Boolean(p.required) || p.in === 'path',
-        type: typeLabel(schema, spec),
-        description: p.description,
-        constraint: constraintOf(schema),
-      };
+      const { field } = fieldOf(p.name!, Boolean(p.required) || p.in === 'path', p.schema ?? {}, spec);
+      return { ...field, description: p.description ?? field.description, in: p.in ?? 'query' };
     });
 }
 
@@ -509,7 +493,8 @@ export function buildApiModel(spec: OpenApiSpec, examples: Record<string, unknow
       }
       const params = buildParams(item, op, spec);
       const auth = authOf(op, spec);
-      const shown = shownCurl(op);
+      const signed = auth === 'key' || auth === 'master';
+      const shown = shownCurl(op, signed ? KEY_IN[auth] : '');
 
       const endpoint: Endpoint = {
         id: op.operationId ?? `${method}-${path}`.replace(/[^\w]+/g, '-').replace(/^-|-$/g, ''),
@@ -523,7 +508,7 @@ export function buildApiModel(spec: OpenApiSpec, examples: Record<string, unknow
         bodySchemaName,
         bodyRequired: Boolean(op.requestBody?.required),
         // One that says a key where none is taken is no example.
-        curl: shown && (auth === 'key' || !shown.includes('Authorization')) ? shown : curlFor(method, path, params, auth, bodyType ? { type: bodyType, example: bodyExample } : undefined),
+        curl: shown && (signed || !shown.includes('Authorization')) ? shown : curlFor(method, path, params, auth, bodyType ? { type: bodyType, example: bodyExample } : undefined),
         responses: buildResponses(op, spec),
       };
 

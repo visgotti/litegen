@@ -3,7 +3,7 @@ use super::plan::{MakeReady, Plan, Reading};
 use super::*;
 use crate::api::middleware::validator::{image_extras, image_roles};
 use crate::providers::{ImageProvider, VendorJobSink};
-use crate::proxy::cache::BlobParts;
+use crate::proxy::cache::HitCheck;
 use crate::util::blocking::image_work;
 use crate::util::content::{memory_for, picture_memory};
 use ::image;
@@ -15,8 +15,6 @@ pub struct ImageCall<'a> {
     pub base: &'a BaseGenerationRequest,
     pub extras: &'a ImageExtras,
     pub materialized: &'a MaterializedRequest,
-    /// The request's multipart parts, by which the cache knows its references.
-    pub parts: &'a BlobParts,
     pub plan: &'a Plan<ImageGenerationRequest>,
     /// For a deployment that runs a row of its own.
     pub ready: &'a dyn MakeReady<ImageGenerationRequest, ReadyImage>,
@@ -118,39 +116,55 @@ impl VendorCall for SegmentCall<'_> {
 impl ProxyRouter {
     // ─── Image Generation ───────────────────────────────────────────────
 
-    /// Generate an image, as far as `policy` (the request's `Cache-Control`)
-    /// lets the cache act. A cached answer is served only when `hit_check`
-    /// lets it (the image handler's: its generation still has its row and its
+    /// Whether the cache may answer a request that goes by `plan` for nothing:
+    /// it is asked for the answer, and an answer of its own isn't charged.
+    pub fn may_be_free(&self, plan: &Plan<ImageGenerationRequest>, policy: CachePolicy) -> bool {
+        policy.lookup && !self.settings().cache.charge_hits && self.cache_for(plan.cache.as_ref()).0
+    }
+
+    /// Ask the cache for the answer to a request that goes by `plan`, `asked`,
+    /// as far as `policy` (the request's `Cache-Control`) lets it act. It is on
+    /// as the plan's route says, else as the gateway's settings say
+    /// (`docs/gateway-settings.md`). An answer is served only when `check` lets
+    /// it (the image handler's: its generation still has its row and its
     /// files); one it refuses is dropped from the cache, and a vendor answers.
-    ///
-    /// `tenant` scopes the cache, which every tenant of the process shares.
+    pub async fn look_in_cache(
+        &self,
+        plan: &Plan<ImageGenerationRequest>,
+        policy: CachePolicy,
+        asked: impl FnOnce() -> AnswerToCache + Send,
+        check: Option<&dyn HitCheck>,
+    ) -> Looked {
+        let (on, _) = self.cache_for(plan.cache.as_ref());
+        if !on || policy == CachePolicy::bypass() {
+            return Looked::default();
+        }
+        let asked = asked();
+        let answer = if policy.lookup { self.cache.get_answer(&asked, check).await } else { None };
+        let outcome = match &answer {
+            Some(_) => CacheOutcome::Hit,
+            None if policy.lookup => CacheOutcome::Miss,
+            None => CacheOutcome::Bypass,
+        };
+        Looked { outcome, answer, to_cache: policy.store.then_some(asked) }
+    }
+
+    /// Generate an image, unless the cache had it when it was `looked` in.
     #[tracing::instrument(
         // `creds` carries decrypted BYO provider secrets — see the note on
         // `generate_model3d_keeping`; an instrumented argument becomes a span attribute.
-        skip(self, call, creds, tenant, policy, hit_check),
+        skip(self, call, creds, looked),
         fields(model = %call.schema.id, provider = %call.schema.provider)
     )]
-    pub async fn generate_image_cached(
-        &self,
-        call: ImageCall<'_>,
-        creds: &OrgCredentials,
-        tenant: Option<&str>,
-        policy: CachePolicy,
-        hit_check: Option<&dyn crate::proxy::cache::HitCheck>,
-    ) -> Result<ImageAnswer, ProxyError> {
+    pub async fn generate_image_cached(&self, call: ImageCall<'_>, creds: &OrgCredentials, looked: Looked) -> Result<ImageAnswer, ProxyError> {
         let start = Instant::now();
-        let ImageCall { schema, base, extras, materialized, parts, plan, .. } = call;
+        let ImageCall { schema, extras, plan, .. } = call;
+        let Looked { outcome, answer, to_cache } = looked;
 
-        // 1. The cache: on for this model as its route says, else as the
-        //    gateway's settings say (`docs/gateway-settings.md`).
-        let (cache_on, _) = self.cache_for(plan.cache.as_ref());
-        let mut outcome = CacheOutcome::Bypass;
-        if cache_on && policy.lookup {
-            if let Some(cached) = self.cache.get_servable_image(tenant, &schema.id, base, extras, materialized, parts, hit_check).await {
-                info!(model = %schema.id, "Cache hit for image generation");
-                return Ok(ImageAnswer { response: cached, cache: CacheOutcome::Hit, images: Vec::new(), to_cache: None });
-            }
-            outcome = CacheOutcome::Miss;
+        // 1. The cache's answer.
+        if let Some(cached) = answer {
+            info!(model = %schema.id, "Cache hit for image generation");
+            return Ok(ImageAnswer { response: cached, cache: outcome, images: Vec::new(), to_cache: None });
         }
 
         // 2. A vendor.
@@ -178,10 +192,10 @@ impl ProxyRouter {
             provider: provider.clone(),
             usage: Some(self.usage(plan.chosen_usd() * produced)),
             id: format!("litegen-img-{}", uuid::Uuid::new_v4()),
+            files_kept_until: None,
             metadata: None,
         };
 
-        let to_cache = (cache_on && policy.store).then(|| AnswerToCache::new(tenant, &schema.id, base, extras, materialized, parts));
         info!(generation_id = %response.id, model = %schema.id, provider = %provider, latency_ms = latency_ms, "Image generation completed");
         Ok(ImageAnswer { response, cache: outcome, images, to_cache })
     }
@@ -200,8 +214,9 @@ impl ProxyRouter {
         tenant: Option<&str>,
     ) -> Result<ImageAnswer, ProxyError> {
         let plan = self.plan(schema, unit_price(schema, base, extras), |_| None).await;
-        let call = ImageCall { schema, base, extras, materialized, parts: &Default::default(), plan: &plan, ready: &NoRowsOfTheirOwn };
-        self.generate_image_cached(call, creds, tenant, CachePolicy::default(), None).await
+        let asked = || AnswerToCache::new(tenant, &schema.id, base, extras, materialized, &Default::default());
+        let looked = self.look_in_cache(&plan, CachePolicy::default(), asked, None).await;
+        self.generate_image_cached(ImageCall { schema, base, extras, materialized, plan: &plan, ready: &NoRowsOfTheirOwn }, creds, looked).await
     }
 
     /// Test only: [`Self::answer_to`], and its answer cached at once.
@@ -238,16 +253,15 @@ impl ProxyRouter {
     /// Promptable segmentation (PixelGenie L7): the vendor's masks, each made
     /// a black-and-white PNG the image's size with its measured box, best
     /// first; billed once per call.
-    #[tracing::instrument(skip(self, schema, input, app_creds), fields(model = %schema.id, provider = %schema.provider))]
+    #[tracing::instrument(skip(self, schema, input, creds), fields(model = %schema.id, provider = %schema.provider))]
     pub async fn segment_image(
         &self,
         schema: &ModelSchema,
         input: &crate::providers::SegmentationInput,
-        app_creds: Option<ProviderCredentials>,
+        creds: &OrgCredentials,
     ) -> Result<crate::types::ImageSegmentationResponse, ProxyError> {
         let plan = self.direct(schema, crate::capabilities::pricing::row_price_usd(schema));
-        let creds = OrgCredentials::of(&schema.provider, app_creds);
-        let served = self.dispatch(&SegmentCall { schema, input }, schema, &plan, &creds).await?;
+        let served = self.dispatch(&SegmentCall { schema, input }, schema, &plan, creds).await?;
         let (vendor_masks, width, height, max) = (served.answer, input.width, input.height, input.max_masks);
         let memory = picture_memory(vendor_masks.iter().map(|mask| &mask.bytes[..])).max(memory_for(width, height));
         let masks = image_work(memory, move || crate::proxy::segmentation::masks(vendor_masks, width, height, max))
@@ -292,6 +306,23 @@ impl<R: Send + Sync, Ready> MakeReady<R, Ready> for NoRowsOfTheirOwn {
 /// would only repeat. It made it, and bills it.
 fn unreadable(model: &str, provider: &str, message: String) -> ProxyError {
     failure(model, provider, Some(ProviderError::Lost { message, provider_error: None, unwell: false }), None, true)
+}
+
+/// What the cache said of an image request ([`ProxyRouter::look_in_cache`]). By
+/// default it wasn't asked, and keeps nothing.
+#[derive(Default)]
+pub struct Looked {
+    outcome: CacheOutcome,
+    answer: Option<ImageGenerationResponse>,
+    /// Where a fresh answer goes, if the cache may keep it.
+    to_cache: Option<AnswerToCache>,
+}
+
+impl Looked {
+    /// Whether the cache has the answer, so that no vendor is called for it.
+    pub fn is_hit(&self) -> bool {
+        self.answer.is_some()
+    }
 }
 
 /// What an image request got ([`ProxyRouter::generate_image_cached`]).

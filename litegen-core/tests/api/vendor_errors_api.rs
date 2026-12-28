@@ -193,7 +193,7 @@ async fn a_failed_video_submit_is_in_the_request_log() {
     let row = &rows[0];
     assert_eq!((row.status, row.media_type, row.model.as_str(), row.provider.as_str()), (litegen::types::GenerationStatus::Failed, litegen::types::MediaType::Video, "fal/ltx-2.3", "fal"), "{row:?}");
     assert!(row.error.as_deref().unwrap_or_default().contains("refused"), "{row:?}");
-    assert_eq!(db.get_stats_for_tenant(litegen::api::middleware::DEFAULT_ORG_ID, None, &[], 30).await.unwrap().failed_requests, 1);
+    assert_eq!(db.get_stats_for_tenant(litegen::api::middleware::DEFAULT_ORG_ID, None, None, &[], 30).await.unwrap().failed_requests, 1);
 }
 
 /// E7: the same for a 3D submit.

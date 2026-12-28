@@ -54,7 +54,7 @@ mod images;
 pub use images::*;
 
 use crate::access::present::FileOwner;
-use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery, SentBack};
 use axum::{
     extract::{Extension, Json, State},
     http::StatusCode,
@@ -88,6 +88,7 @@ pub fn create_router(state: Arc<AppState>) -> axum::Router {
 pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::hooks::HookSet>>) -> axum::Router {
     use axum::routing::{delete, get, patch, post, put};
     use axum::middleware;
+    use super::extract::known_names_only;
     use super::metrics::metrics_handler;
     use super::middleware::{address_limit, auth_middleware, check_any_scope, check_generation_principal, check_scope, csrf_middleware, Scope};
 
@@ -205,10 +206,12 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
             csrf_middleware,
         ));
 
-    // Read routes — require Scope::Read
+    // What the gateway was asked, and the figures over it: for `read` and, as
+    // the spend and the limits are, for `admin`.
     let read_routes = axum::Router::new()
         // The gateway's own vendor keys, checked: the deployment's to read
-        // (P1, code review 2026-11-11). `route_layer`, so it wraps this route only.
+        // (P1, code review 2026-11-11), and with `read` alone. `route_layer`,
+        // so it wraps this route only.
         .merge(
             axum::Router::new()
                 .route("/health", get(health_check))
@@ -219,7 +222,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/logs/{id}", get(get_log))
         .route("/v1/logs/{id}/artifact", get(get_log_artifact))
         .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
-            check_scope(Scope::Read, req, next).await
+            check_any_scope(&[Scope::Read, Scope::Admin], req, next).await
         }))
         // CSRF: no-ops for safe methods and Bearer/API-key auth; same layer as
         // the other route groups.
@@ -350,6 +353,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         // Where both send the browser back to. A proxy in front strips `/api`,
         // so `…/api/auth/redirect` arrives here as `/auth/redirect`.
         .route("/auth/redirect", get(oauth_redirect))
+        .layer(middleware::from_fn(known_names_only))
         .layer(middleware::from_fn(super::middleware::finish_changes));
 
     // Auth middleware only wraps routes that need authentication/authorization context.
@@ -381,16 +385,20 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
     // `post_call` inside, where the authenticated caller is known. Both run
     // only the hooks whose `routes:` name the group.
     let places = state.in_flight.clone();
-    let hooked = |group: crate::hooks::RouteGroup, routes: axum::Router<Arc<AppState>>| match hooks.clone() {
-        // The hooks themselves too: the file route asks `file_access`, and so
-        // does a request that names a stored generation as an input
-        // (SEC-FILEHOOK), whatever the hooks' `routes:`.
-        Some(hooks) => routes
-            .layer(Extension(hooks.clone()))
-            .layer(middleware::from_fn_with_state((hooks.clone(), group, places.clone()), crate::hooks::post_call_layer))
-            .layer(auth_layer.clone())
-            .layer(middleware::from_fn_with_state((hooks, group, places.clone()), crate::hooks::pre_call_layer)),
-        None => routes.layer(auth_layer.clone()),
+    let hooked = |group: crate::hooks::RouteGroup, routes: axum::Router<Arc<AppState>>| {
+        // Of a query, what the hooks leave: they may have names of their own there.
+        let routes = routes.layer(middleware::from_fn(known_names_only));
+        match hooks.clone() {
+            // The hooks themselves too: the file route asks `file_access`, and so
+            // does a request that names a stored generation as an input
+            // (SEC-FILEHOOK), whatever the hooks' `routes:`.
+            Some(hooks) => routes
+                .layer(Extension(hooks.clone()))
+                .layer(middleware::from_fn_with_state((hooks.clone(), group, places.clone()), crate::hooks::post_call_layer))
+                .layer(auth_layer.clone())
+                .layer(middleware::from_fn_with_state((hooks, group, places.clone()), crate::hooks::pre_call_layer)),
+            None => routes.layer(auth_layer.clone()),
+        }
     };
     let file_routes = hooked(crate::hooks::RouteGroup::Files, file_routes);
     let job_routes = hooked(crate::hooks::RouteGroup::Jobs, generation_read_route.merge(generation_change_routes));
@@ -433,6 +441,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .merge(admin_routes)
         .merge(auth_required_routes.layer(grant_scope()))
         .merge(management::routes(csrf_state.clone()).layer(grant_scope()))
+        .layer(middleware::from_fn(known_names_only))
         .layer(middleware::from_fn(super::middleware::finish_changes))
         // Within a list's turn, so no more are compressed at once than are made.
         .layer(middleware::from_fn(super::packed::reads))
@@ -473,16 +482,22 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .method_not_allowed_fallback(super::unrouted::wrong_method)
         .with_state(state.clone())
         .layer(middleware::from_fn(super::middleware::body::until_answered))
+        .layer(middleware::from_fn(super::addresses::without_nul))
         .layer(middleware::from_fn(answer_panics));
 
     // MCP (`/mcp`, `/admin/mcp`) replays every tool call through `api`, the
     // router above, so it gets the HTTP API's own checks.
     let answers = state.in_flight.answers().clone();
+    let keyless = super::keyless::Keyless::of(&state);
     let all = if state.router.config.mcp.enabled {
         let mcp = crate::mcp::router(state, api.clone());
-        api.merge(mcp.layer(middleware::from_fn(answer_panics)))
+        api.merge(mcp.layer(middleware::from_fn(super::addresses::without_nul)).layer(middleware::from_fn(answer_panics)))
     } else {
         api
+    };
+    let all = match keyless {
+        Some(keyless) => all.layer(middleware::from_fn_with_state(keyless, super::keyless::from_here_alone)),
+        None => all,
     };
     // The last thing done with an answer: it waits for its reader.
     all.layer(middleware::from_fn(move |req: axum::extract::Request, next: middleware::Next| {

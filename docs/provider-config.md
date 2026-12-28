@@ -61,13 +61,15 @@ one at once, and the key it came on is left alone for a while:
 - With every key in trouble, a request asks each of them once. If one is only
   busy, litegen then waits for it as it does for a vendor that is busy
   ([gateway-settings.md](gateway-settings.md#retries)).
-- An organization's own pool works the same way.
+- An organization's own pool works the same way. What it is told of a key that a
+  vendor turned down says which one that was: `The request ran on the key saved under
+  Providers (…a1b2)`.
 - With Redis, the replicas tell one another which keys are left alone
   ([scaling.md](scaling.md)).
 
 The row of a video, a 3D model or a late image records which key took it, the
-only one too, as `metadata.vendor_key`: a salted fingerprint, never the key. A restart and the
-other replicas read it there. If you take a key out of the pool while its jobs
+only one too, by a salted fingerprint, never the key. A restart and the
+other replicas read it there, and no answer has it. If you take a key out of the pool while its jobs
 run, litegen asks about them on the keys that are left, which finds a job only
 if one of them is of the same account. So leave an account's key in the pool
 until its jobs have finished. A job isn't failed because its vendor stops taking
@@ -149,9 +151,10 @@ an organization that brings its own.
 
 Where litegen sends the vendor's API calls: the vendor's own host by
 default, or a proxy or AI gateway (Cloudflare AI Gateway, Helicone, a
-corporate egress proxy). Every API call goes there: submits, polls,
-cancels and health checks. The key is never sent to a host the operator
-didn't configure:
+corporate egress proxy). Write it with its `https://` (or `http://`): one
+without stops the start, and a save with it is refused. Every API call goes
+there: submits, polls, cancels and health checks. The key is never sent to a
+host the operator didn't configure:
 
 - **fal** takes one `api_base` for its queue (video, 3D, FLUX 3 and 3.1 Image
   and the image models of other vendors it resells) and its sync host (its
@@ -410,6 +413,18 @@ its account can pay. With several `api_keys` one such key is enough, since it
 serves what the others can't; `keys` has what the vendor said of each, by its label
 or its last four characters, and whether litegen leaves it alone for now
 ([above](#api_key-api_keys)).
+
+A single-tenant gateway runs on one organization, and what that saves under Providers on
+the dashboard stands in front of the gateway's own key: its requests go out on it. So
+the report asks about that key too, in an entry of its own, whose `whose` is
+`organization` (`gateway` for the others) and whose `message` begins with `Saved
+under Providers`. No other organization's keys are in it, and none at all on a hosted
+gateway.
+
+Many a vendor takes a key that it is only asked about, whatever its account can
+pay (the table below). So what it said to a request counts too, for five minutes
+or until the next request on that key is served: that it refuses the key, or that
+the account has no credit. `message` says where that is known from.
 
 A vendor can take the key and make nothing all the same. So the report has two
 things more, which no check asks a vendor for:

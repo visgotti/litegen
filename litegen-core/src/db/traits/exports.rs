@@ -10,7 +10,8 @@ pub(crate) const EXPORT_BATCH_BYTES: usize = 64 * 1024;
 pub struct RowAfter {
     /// Its `created_at`, as the database writes and reads it.
     pub(crate) at: String,
-    pub(crate) id: String,
+    /// What tells it from the others of that moment (`db::listed::Dialect::IN_TURN`).
+    pub(crate) in_turn: String,
 }
 
 /// Where a batch of an export begins.

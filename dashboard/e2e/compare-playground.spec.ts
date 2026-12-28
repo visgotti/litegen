@@ -139,7 +139,7 @@ test('compare mode: a sub-cent quote and charge show every digit they have', asy
   await page.getByTestId('pg-model-filter').fill('mock');
   await page.getByTestId('pg-model-mock/visual-image-gen').locator('input').check();
   await page.getByTestId('pg-prompt').fill('a red fox');
-  await expect(page.getByTestId('pg-cost')).toHaveText('Est. cost: $0.00033', { timeout: 30_000 });
+  await expect(page.getByTestId('pg-cost')).toHaveText('Estimated cost: $0.00033', { timeout: 30_000 });
 
   await page.getByTestId('pg-view-results').click();
   await page.getByTestId('pg-generate').click();
@@ -201,7 +201,7 @@ test('single mode: where no model can be used yet, whoever runs the gateway turn
   await feature('Playground — nothing can be used yet: a provider key, or the free test models');
   const none = page.getByTestId('playground-none');
   await expect(none).toContainText('No model can be used yet');
-  await expect(none.getByRole('link', { name: 'Add a provider key' })).toHaveAttribute('href', '/gateway?tab=providers');
+  await expect(none.getByRole('link', { name: 'Add a provider’s key' })).toHaveAttribute('href', '/gateway?tab=providers');
   await page.getByTestId('playground-tests-on').click();
   await expect(none).toHaveCount(0);
   expect(sent).toEqual(['PATCH', { enabled: true }]);
@@ -357,7 +357,7 @@ test('single mode: a picture and a clip can be opened, saved and linked to', asy
   await page.getByTestId('playground-prompt').fill('a paper boat');
   const { answer } = await generateAndCapture(page, /^\/v1\/images\/generations$/);
   const [{ url, b64_json }] = answer.data as Array<{ url: string; b64_json: string }>;
-  await expect(page.getByTestId('playground-said'), 'what it cost, and how long it took').toHaveText(/^\$0\.00 · \d+(\.\d)? m?s$/);
+  await expect(page.getByTestId('playground-said'), 'what it cost, how long it took, and until when it is kept').toHaveText(/^\$0\.00 · \d+(\.\d)? m?s · kept until \w+ \d+(, \d{4})?$/);
   await expect(page.getByTestId('playground-image-open')).toHaveAttribute('href', url);
   await page.getByTestId('playground-image-copy').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url);

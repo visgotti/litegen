@@ -9,6 +9,8 @@ import {
   vscodeInstallLink,
 } from './connect-snippets';
 
+/** What the pages of docs/mcp/clients have in their entries: a LiteGen on the reader's own machine. */
+const HERE = { ai: 'http://127.0.0.1:4000/mcp', management: 'http://127.0.0.1:4000/admin/mcp' };
 const HOSTED = { ai: 'https://app.litegen.ai/api/mcp', management: 'https://app.litegen.ai/api/admin/mcp' };
 
 /** The fenced code blocks of a client page in docs/mcp/clients/, dedented (a block in a list is indented). */
@@ -56,7 +58,7 @@ describe('Connect AI tools snippets', () => {
   it('matches every client page in docs/mcp/clients exactly', () => {
     for (const { id, doc } of CLIENTS) {
       const blocks = codeBlocks(doc);
-      for (const snippet of snippets(HOSTED, id).filter(s => s.language !== 'text')) {
+      for (const snippet of snippets(HERE, id).filter(s => s.language !== 'text')) {
         expect(blocks, `${id}: ${snippet.label}`).toContain(snippet.code);
       }
     }

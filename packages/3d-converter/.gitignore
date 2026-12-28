@@ -2,6 +2,7 @@
 target/
 .tools/
 js/dist/
+js/*.tgz
 python/dist/
 .venv*/
 __pycache__/

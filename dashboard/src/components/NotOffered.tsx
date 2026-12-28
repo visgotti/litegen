@@ -1,42 +1,31 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useTenant } from '../context/tenant';
+import PageHead from './PageHead';
 import type { PageNeeds } from './permissions';
 
+type Missing = 'org' | 'account' | 'perm' | 'mode' | 'page';
+
+const TESTID: Record<Missing, string> = { perm: 'forbidden-403', org: 'needs-org', account: 'needs-account', mode: 'no-such-page', page: 'no-such-page' };
+
 /** In place of a page this sign-in can't use, reached by its address: what is missing, and what to do. */
-export default function NotOffered({ missing, perm, why }: { missing: 'org' | 'account' | 'perm' | 'mode' | 'page'; perm?: PageNeeds['perm']; why?: ReactNode }) {
+export default function NotOffered({ missing, perm, why }: { missing: Missing; perm?: PageNeeds['perm']; why?: ReactNode }) {
   const { who } = useTenant();
-  if (missing === 'perm') {
-    // What a role lacks says nothing to somebody who came with a key: a key has scopes.
-    const ofAKey = who?.kind === 'key' && !who.operator && (
-      <>This page takes more than your API key may do: its scopes are <code>{who.scopes.join(', ') || 'none'}</code>. Sign in with your account, or with another key.</>
-    );
-    return (
-      <div className="alert alert-error" data-testid="forbidden-403">
-        {ofAKey || (why ?? <>You need <code>{[perm].flat()[0]}</code> to open this page. Ask an owner or admin of your organization.</>)}
-      </div>
-    );
-  }
-  if (missing === 'org') {
-    return (
-      <div className="card" data-testid="needs-org">
-        <h2 className="page-title">This page shows an organization</h2>
-        <p className="mg-hint">The gateway&apos;s admin key acts in no organization. Sign out and sign in with an account to open one.</p>
-      </div>
-    );
-  }
-  if (missing === 'account') {
-    return (
-      <div className="card" data-testid="needs-account">
-        <h2 className="page-title">This page is for people</h2>
-        <p className="mg-hint">An API key has no account and names no organization. Sign out and sign in with an account to open it.</p>
-      </div>
-    );
-  }
+  // What a role lacks says nothing to somebody who came with a key: a key has scopes.
+  const ofAKey = who?.kind === 'key' && !who.operator && (
+    <>This page takes more than your API key may do: its scopes are <code>{who.scopes.join(', ') || 'none'}</code>. Sign in with your account, or with another key.</>
+  );
+  const says: Record<Missing, ReactNode> = {
+    perm: ofAKey || (why ?? <>You need <code>{[perm].flat()[0]}</code> to open this page. Ask an owner or admin of your organization.</>),
+    org: <>This page shows one organization, and the gateway’s master key acts in none. Sign out, and sign in with an account to open one.</>,
+    account: <>This page is a person’s, and an API key has no account. Sign out, and sign in with an account to open it.</>,
+    mode: <>A hosted gateway has no such page: each organization’s people are under Members.</>,
+    page: <>Nothing is at this address. <Link to="/">Back to the start</Link></>,
+  };
   return (
-    <div className="card" data-testid="no-such-page">
-      <h2 className="page-title">There is no page here</h2>
-      <p className="mg-hint"><Link to="/">Back to the start</Link></p>
-    </div>
+    <>
+      <PageHead />
+      <p className="notice" data-testid={TESTID[missing]}>{says[missing]}</p>
+    </>
   );
 }

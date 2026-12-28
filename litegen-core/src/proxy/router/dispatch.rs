@@ -153,7 +153,7 @@ impl ProxyRouter {
                 continue;
             }
             let mut own = None;
-            let mut ring = self.ring_of(provider, &row.id, creds.own.get(provider), call.bound_key()).await;
+            let mut ring = self.ring_of(provider, &row.id, creds, call.bound_key()).await;
             let mut attempt = 0;
 
             loop {
@@ -178,8 +178,8 @@ impl ProxyRouter {
                 // Every try is a request to the vendor, whichever key it goes
                 // out on, and counts as one.
                 if let Err(why) = self.within_rate(plan, deployment).await {
-                    if let Some((_, error)) = ring.told() {
-                        attempts.failed_on(gateways_key, provider, error, None);
+                    if let Some(told) = ring.told() {
+                        attempts.failed_on(told.on, provider, told.error, None);
                     } else if attempt == 0 {
                         said(&why);
                         attempts.passed_over(provider, why);
@@ -223,7 +223,7 @@ impl ProxyRouter {
                             counted(Outcome::TimedOut);
                             warn!(provider = %provider, makes = C::MAKES, timeout_s = deployment.timeout.as_secs(), "a vendor did not answer in time; it is not asked again");
                             let why = format!("it did not answer within {} s", deployment.timeout.as_secs());
-                            self.model_failed(provider, &row.id, &why).await;
+                            self.model_failed(provider, &row.id, LastFailure::NOT_IN_TIME, &why).await;
                         }
                         // Neither retried nor handed to the next deployment: the
                         // vendor may still run, and bill, a job nothing tracks.
@@ -247,23 +247,23 @@ impl ProxyRouter {
                     // The vendor made it, or may have, and bills it: nobody is
                     // sent it too.
                     self.record_failed(provider, &row.id, &error).await;
-                    return Err(failure(&asked.id, provider, Some(error), job, taken).on(gateways_key));
+                    return Err(failure(&asked.id, provider, Some(error), job, taken).on(ring.on(&key)));
                 }
-                let (passes, error) = if let Some(trouble) = trouble {
+                let (passes, error, on) = if let Some(trouble) = trouble {
                     if self.turned_down(&mut ring, &key, trouble, error).await {
                         continue;
                     }
                     // Every key was tried: this is what came of it.
-                    let Some((trouble, error)) = ring.told() else { continue 'next };
-                    (trouble.passes(), error)
+                    let Some(told) = ring.told() else { continue 'next };
+                    (told.trouble.passes(), told.error, told.on)
                 } else {
                     // What a key in order meets is the answer, whatever the others met.
                     let _ = ring.told();
                     self.record_failed(provider, &row.id, &error).await;
-                    (true, error)
+                    (true, error, ring.on(&key))
                 };
                 let again = passes && self.wait_to_retry(attempt, deployment.max_retries, &error, job.is_some()).await;
-                attempts.failed_on(gateways_key, provider, error, job);
+                attempts.failed_on(on, provider, error, job);
                 if !again {
                     continue 'next;
                 }
@@ -331,17 +331,18 @@ impl ProxyRouter {
         }
     }
 
-    /// One more failure in a row of `model` at `provider`; `why` is the last.
-    async fn model_failed(&self, provider: &str, model: &str, why: &str) {
-        if let Some(news) = self.failed_again(provider, Some(model), why).await {
+    /// One more failure in a row of `model` at `provider`: the `last`, and `why`.
+    async fn model_failed(&self, provider: &str, model: &str, last: LastFailure, why: &str) {
+        if let Some(news) = self.failed_again(provider, Some(model), last, why).await {
             self.tell(news);
         }
     }
 
     /// One more failure in a row of `model` at `provider`, or without one of
-    /// the gateway's own key there, whichever model it called; `why` is the last.
-    /// What there is to tell, if that opens its circuit.
-    pub(super) async fn failed_again(&self, provider: &str, model: Option<&str>, why: &str) -> Option<News> {
+    /// the gateway's own key there, whichever model it called: the `last`, and
+    /// `why`, in the vendor's words, which are for the log alone. What there is to
+    /// tell, if that opens its circuit.
+    pub(super) async fn failed_again(&self, provider: &str, model: Option<&str>, last: LastFailure, why: &str) -> Option<News> {
         let name = model.map_or_else(|| key_breaker(provider), |model| model_breaker(provider, model));
         let failures = self.circuit_breaker.record_failure(&name).await?;
         let for_seconds = self.settings().breaker.open_for.as_secs();
@@ -349,7 +350,7 @@ impl ProxyRouter {
             provider = %provider, model = model.unwrap_or("every one, on the gateway's own key"), failures, for_seconds, last_error = %why,
             "a circuit opens: the vendor is left alone for a while"
         );
-        Some(News::Failing { provider: provider.to_string(), model: model.map(str::to_string), failures, for_seconds, error: why.to_string() })
+        Some(News::Failing { provider: provider.to_string(), model: model.map(str::to_string), failures, for_seconds, last })
     }
 
     /// What is left alone now: a model at a provider, or without one every
@@ -370,7 +371,7 @@ impl ProxyRouter {
     /// unwell. What is wrong with a key is `turned_down`'s matter.
     pub(super) async fn record_failed(&self, provider: &str, model: &str, error: &ProviderError) {
         if error.says_the_deployment_is_unhealthy() {
-            self.model_failed(provider, model, &error.words()).await;
+            self.model_failed(provider, model, LastFailure::of(error), &error.words()).await;
         }
     }
 
@@ -405,7 +406,9 @@ impl ProxyRouter {
     /// What `request`, one for `asked`, costs, the markup included (3D doc
     /// §3G): on the deployment it would go to first if it were sent now, of
     /// those that take it and can serve this caller. One that a fallback
-    /// serves costs what the row it runs does.
+    /// serves costs what the row it runs does. Where all of them are left
+    /// alone for now, the first's: what it costs is asked for, not when it
+    /// can be made.
     pub(super) async fn quote<C: VendorCall>(
         &self,
         asked: &ModelSchema,
@@ -414,6 +417,7 @@ impl ProxyRouter {
         creds: &OrgCredentials,
     ) -> Result<CostEstimate, ProxyError> {
         let mut attempts = Attempts::default();
+        let mut quoted = None;
         for place in self.in_order(plan, &asked.id, false) {
             let deployment = &plan.deployments[place];
             let provider = &deployment.provider;
@@ -438,10 +442,16 @@ impl ProxyRouter {
                 attempts.failed(provider, refusal, None);
                 continue;
             }
-            plan.chosen.store(place, Ordering::SeqCst);
-            let breakdown = serde_json::json!({ "model": plan.chosen_row().unwrap_or(asked).id });
-            return Ok(crate::providers::build_cost_estimate(plan.chosen_usd(), self.cost_markup_percent(), CostSource::Estimated, Some(breakdown)));
+            if self.let_be(provider, &row.id, creds.get(provider).is_none()).await.is_some() || self.at_its_limit(plan, deployment).await.is_some() {
+                quoted = quoted.or(Some(place));
+                continue;
+            }
+            quoted = Some(place);
+            break;
         }
-        Err(attempts.into_error(&asked.id))
+        let Some(place) = quoted else { return Err(attempts.into_error(&asked.id)) };
+        plan.chosen.store(place, Ordering::SeqCst);
+        let breakdown = serde_json::json!({ "model": plan.chosen_row().unwrap_or(asked).id });
+        Ok(crate::providers::build_cost_estimate(plan.chosen_usd(), self.cost_markup_percent(), CostSource::Estimated, Some(breakdown)))
     }
 }

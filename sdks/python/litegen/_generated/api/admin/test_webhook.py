@@ -47,6 +47,14 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -70,7 +78,7 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, WebhookTestResult]]:
     r"""POST /v1/keys/{id}/test-webhook — Fire one synthetic webhook and return the result.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -101,7 +109,7 @@ def sync(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, WebhookTestResult]]:
     r"""POST /v1/keys/{id}/test-webhook — Fire one synthetic webhook and return the result.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -127,7 +135,7 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, WebhookTestResult]]:
     r"""POST /v1/keys/{id}/test-webhook — Fire one synthetic webhook and return the result.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -156,7 +164,7 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, WebhookTestResult]]:
     r"""POST /v1/keys/{id}/test-webhook — Fire one synthetic webhook and return the result.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/test-webhook -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:

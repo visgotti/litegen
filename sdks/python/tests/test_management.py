@@ -138,6 +138,7 @@ CASES: list[Case] = [
     (lambda c: c.limits.list(), "GET", "/v1/limits", {}, None),
     (lambda c: c.limits.list(entity_type="app", org_id="o2"), "GET", "/v1/limits", {"entity_type": "app", "org_id": "o2"}, None),
     (lambda c: c.limits.me(), "GET", "/v1/limits/me", {}, None),
+    (lambda c: c.limits.mine(), "GET", "/v1/limits/me", {}, None),
     (lambda c: c.limits.get_key("k1"), "GET", "/v1/keys/k1/limits", {}, None),
     (lambda c: c.limits.set_key("k1", LIMITS), "PUT", "/v1/keys/k1/limits", {}, LIMITS),
     (lambda c: c.limits.delete_key("k1"), "DELETE", "/v1/keys/k1/limits", {}, None),
@@ -233,6 +234,7 @@ CASES: list[Case] = [
     (lambda c: c.admin.settings.get(), "GET", "/v1/admin/settings", {}, None),
     # what the operator lets an organization use
     (lambda c: c.admin.org_limits.list_page(page=2, per_page=10), "GET", "/v1/admin/orgs/limits", {"page": "2", "per_page": "10"}, None),
+    (lambda c: c.admin.org_limits.list_page(q="Blue & Co"), "GET", "/v1/admin/orgs/limits", {"q": "Blue & Co", "page": "1", "per_page": "50"}, None),
     (lambda c: c.admin.org_limits.get("o/1"), "GET", "/v1/admin/orgs/o%2F1/limits", {}, None),
     (lambda c: c.admin.org_limits.set("o1", {"max_budget_usd": 0}), "PUT", "/v1/admin/orgs/o1/limits", {}, {"max_budget_usd": 0}),
     (lambda c: c.admin.org_limits.delete("o1"), "DELETE", "/v1/admin/orgs/o1/limits", {}, None),
@@ -412,6 +414,28 @@ async def test_async_list_methods_unwrap_data() -> None:
         async with AsyncLiteGenClient(api_key="k", base_url=BASE) as c:
             for fn in (c.limits.list, c.limits.me, c.end_users.list, c.admin.models.list, c.admin.providers.list):
                 assert await fn() == [{"id": "x"}]
+
+
+# A key with nothing but a quota of its own has no row: ``me`` alone read as if nothing limited it.
+ALLOWANCE = {
+    "data": [], "total": 0, "page": 1, "per_page": 500, "total_pages": 0,
+    "key": {"token_quota": 0.5, "tokens_used": 0.1, "rpm_limit": 30}, "models_restricted_by": ["org"],
+}
+
+
+def test_what_limits_the_caller_has_what_no_row_has() -> None:
+    with respx.mock(base_url=BASE) as mock, LiteGenClient(api_key="k", base_url=BASE) as c:
+        mock.get("/v1/limits/me").mock(return_value=httpx.Response(200, json=ALLOWANCE))
+        assert c.limits.me() == []
+        assert c.limits.mine() == ALLOWANCE
+
+
+async def test_async_what_limits_the_caller_has_what_no_row_has() -> None:
+    with respx.mock(base_url=BASE) as mock:
+        mock.get("/v1/limits/me").mock(return_value=httpx.Response(200, json=ALLOWANCE))
+        async with AsyncLiteGenClient(api_key="k", base_url=BASE) as c:
+            assert await c.limits.me() == []
+            assert await c.limits.mine() == ALLOWANCE
 
 
 INVITE = {

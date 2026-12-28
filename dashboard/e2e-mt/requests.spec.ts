@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { brokenImage, newMember, newOwner, sent, type Owner } from './support';
+import { answers, brokenImage, newMember, newOwner, sent, withApiKey, type Owner } from './support';
 
 // The request log (playwright.multitenant.config.ts): whose each request was,
 // the list narrowed to one key, person or customer, and one request in full.
@@ -138,4 +138,91 @@ test('whoever can make no request is told that, not shown an empty list of their
   } finally {
     await viewer.close();
   }
+});
+
+test('a Member’s key is told that it finds only that Member’s, on both lists; one that finds everybody’s is told nothing', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Whose Key Co');
+  await image(owner);
+  const member = await newMember(browser, owner, 'member');
+  try {
+    await member.call('POST', '/v1/images/generations', CUP);
+    const theirs = await member.call<{ key: string }>('POST', '/v1/keys', { name: 'script', scopes: 'generate,read' });
+    const app = await withApiKey(browser, theirs.key);
+    for (const [path, rows] of [['/logs', 'logs-row-'], ['/generations', 'gen-row-']]) {
+      await app.goto(path);
+      await expect(app.getByTestId('own-only-note'), path).toContainText('whoever this key belongs to');
+      await expect(app.locator(`[data-testid^="${rows}"]`), path).toHaveCount(1);
+    }
+    await app.context().close();
+    // One of the Owner's that only manages reads no generation, and everybody's requests all the same.
+    for (const [scopes, paths] of [['read', ['/logs', '/generations']], ['admin', ['/logs']]] as const) {
+      const all = await withApiKey(browser, (await newKey(owner, scopes, { scopes })).key);
+      for (const path of paths) {
+        await all.goto(path);
+        await expect(all.locator('[data-testid^="logs-row-"], [data-testid^="gen-row-"]'), `${scopes} ${path}`).toHaveCount(2);
+        await expect(all.getByTestId('own-only-note'), `${scopes} ${path}`).toHaveCount(0);
+      }
+      await all.context().close();
+    }
+  } finally {
+    await member.close();
+  }
+});
+
+test('a key that only manages opens a request, reads what the log has of it, and asks for nothing it may not read', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Manages Co');
+  const drawn = await image(owner, { model: 'mock/visual-image-gen', prompt: 'a kite' });
+  const clip = await owner.call<{ id: string }>('POST', '/v1/videos/generations', { model: 'mock/visual-video-gen', prompt: 'a slow tide' });
+  await expect.poll(async () => (await owner.call<{ status: string }>('GET', `/v1/generations/${clip.id}`)).status, { timeout: 20_000 }).toBe('completed');
+  const ops = await withApiKey(browser, (await newKey(owner, 'Ops', { scopes: 'admin' })).key);
+  const refused: string[] = [];
+  ops.on('response', r => { if (r.status() >= 400) refused.push(`${new URL(r.url()).pathname} ${r.status()}`); });
+  const answered = answers(ops);
+  await ops.goto(`/logs?log=${clip.id}`);
+  await expect(ops.getByTestId('trace-visual-elsewhere')).toContainText(/scope/);
+  await answered();
+  await expect(ops.locator('.notice-bad')).toHaveCount(0);
+  await ops.getByTestId('trace-tab-prompt').click();
+  await expect(ops.getByTestId('trace-prompt-text')).toHaveText('a slow tide');
+  // Of a picture the log has the address.
+  await ops.getByTestId('trace-tab-visual').click();
+  await ops.goto(`/logs?log=${drawn.id}`);
+  await expect.poll(() => ops.getByTestId('trace-visual-image').evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  await expect(ops.getByTestId('trace-visual-open')).toBeVisible();
+  await answered();
+  expect(refused).toEqual([]);
+  await ops.context().close();
+});
+
+test('a request of another application opens from a link and from the audit log, says whose it is, and can be made again', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Elsewhere Co');
+  const { id: second } = await owner.call<{ id: string }>('POST', `/v1/orgs/${owner.org}/apps`, { name: 'Storefront' });
+  const there = { 'x-litegen-app-id': second };
+  const { id } = await owner.call<{ id: string }>('POST', '/v1/images/generations', { model: 'mock/visual-image-gen', prompt: 'made elsewhere' }, there);
+  const seen = async () => {
+    for (const said of ['Storefront', owner.email, 'mock/visual-image-gen', 'completed']) await expect(page.getByTestId('trace-summary')).toContainText(said);
+    await expect(page.getByTestId('trace-panel').getByRole('alert')).toHaveCount(0);
+    await page.getByTestId('trace-tab-prompt').click();
+    await expect(page.getByTestId('trace-prompt-text')).toHaveText('made elsewhere');
+  };
+  await page.goto(`/logs?log=${id}`);
+  await seen();
+  await page.getByTestId('trace-playground').click();
+  await expect(page.getByTestId('playground-request')).toContainText(id);
+  await expect(page.getByTestId('playground-prompt')).toHaveValue('made elsewhere');
+  await expect(page.getByTestId('playground-request-error')).toHaveCount(0);
+
+  await owner.call('DELETE', `/v1/generations/${id}`, undefined, there);
+  await page.goto('/audit');
+  await page.locator('[data-testid^="audit-row-"]').filter({ hasText: 'generation' }).first().click();
+  await page.locator('[data-testid^="audit-detail-"]').locator(`a[href="/logs?log=${id}"]`).click();
+  await expect(page.getByTestId('trace-summary')).toContainText('Storefront');
+
+  // A key is held to its application, and what there is none of is still said.
+  const key = await withApiKey(browser, (await newKey(owner, 'web', { scopes: 'generate,read' })).key);
+  await key.goto(`/logs?log=${id}`);
+  await expect(key.getByTestId('trace-log-error')).toContainText('not found');
+  await key.context().close();
+  await page.goto('/logs?log=litegen-img-00000000-0000-0000-0000-00000000dead');
+  await expect(page.getByTestId('trace-log-error')).toContainText('not found');
 });

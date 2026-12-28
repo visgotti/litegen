@@ -48,6 +48,10 @@ def _parse_response(
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -68,7 +72,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Any, ErrorResponse]]:
     """DELETE /v1/users/{id} — Soft-delete (deactivate) a user (requires user:delete:any).
 
@@ -97,7 +101,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """DELETE /v1/users/{id} — Soft-delete (deactivate) a user (requires user:delete:any).
 
@@ -121,7 +125,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Any, ErrorResponse]]:
     """DELETE /v1/users/{id} — Soft-delete (deactivate) a user (requires user:delete:any).
 
@@ -148,7 +152,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """DELETE /v1/users/{id} — Soft-delete (deactivate) a user (requires user:delete:any).
 

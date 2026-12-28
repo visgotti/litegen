@@ -398,7 +398,7 @@ mod tests {
                 org_id: Some("o".into()),
                 app_id: None,
                 oauth_grant_id: None,
-                owner_user_id: None,
+                owner: None,
             });
             tokio::spawn(app.clone().oneshot(req))
         };

@@ -4,7 +4,8 @@
  * only components (react-refresh requires that for hot reload).
  */
 import type { ModelCapabilities, ModelInfo, ModelSchema, ProviderCatalogEntry } from '@litegen/sdk';
-import { formatCost } from '../money';
+import { calendarDay } from '../dates';
+import { charged, formatCost } from '../money';
 import { curl } from './code-samples';
 import { allShareOneJob, derivableValues, promptUsage, roleLabel } from '../playground/params';
 import { ENDPOINT, runKindOf } from '../playground/run';
@@ -87,8 +88,8 @@ export function catalogFacts(model: ModelInfo): Array<[string, string]> {
   add('Directions', c.directions?.join(', '));
   if (c.pixel_size != null) add('Pixel size', typeof c.pixel_size === 'object' ? JSON.stringify(c.pixel_size) : c.pixel_size);
   add('Extend output', c.extend_output);
-  if (model.deprecated_at) add('Deprecated', model.deprecated_at);
-  if (model.retires_at) add('Retires', `${model.retires_at}${model.replaced_by ? ` → ${model.replaced_by}` : ''}`);
+  if (model.deprecated_at) add('Deprecated', calendarDay(model.deprecated_at));
+  if (model.retires_at) add('Ends', `${calendarDay(model.retires_at)}${model.replaced_by ? `, then ${model.replaced_by}` : ''}`);
   return rows;
 }
 
@@ -106,7 +107,7 @@ export function neededSetting(model: ModelInfo, vendor: Pick<ProviderCatalogEntr
  */
 export function longPromptPrice(model: ModelInfo): string {
   const rule = model.pricing?.variable_pricing?.find(r => r.per_item === 'prompt_tokens_over_1000' && r.add_per_item_usd != null);
-  return rule?.add_per_item_usd != null ? `+ ${formatCost(rule.add_per_item_usd * 1e6)} per 1M tokens of the prompt past its first 1,000` : '';
+  return rule?.add_per_item_usd != null ? `+ ${formatCost(charged(rule.add_per_item_usd * 1e6, model.pricing?.markup_percent))} per 1M tokens of the prompt past its first 1,000` : '';
 }
 
 /** Labels for the capability flags a model reports as true, CAP_LABELS order. */
@@ -117,13 +118,19 @@ export function capabilityLabels(capabilities: Partial<ModelCapabilities>): stri
 
 type AnySpec = { kind?: string; [k: string]: unknown };
 
+/** How long something may be: `3 to 30 s`, `up to 15 s`, `at least 4 s`; '' where nobody says. */
+function secondsRange(min: unknown, max: unknown): string {
+  if (min != null && max != null) return `${String(min)} to ${String(max)} s`;
+  return max != null ? `up to ${String(max)} s` : min != null ? `at least ${String(min)} s` : '';
+}
+
 /** What the clip or mesh an operation works on must be: `mp4/mov · 3 to 30 s · up to 200 MB`. */
 export function sourceLimits(spec: AnySpec): string {
   const [min, max, bytes, faces] = [spec.min_duration_s, spec.max_duration_s, spec.max_bytes, spec.max_faces];
   const formats = listOf(spec.formats).join('/');
   return [
     formats && spec.kind === 'source_model' ? `${formats} (others are converted)` : formats,
-    min != null && max != null ? `${String(min)} to ${String(max)} s` : max != null ? `up to ${String(max)} s` : min != null ? `at least ${String(min)} s` : '',
+    secondsRange(min, max),
     typeof bytes === 'number' ? `up to ${(bytes / 1e6).toLocaleString('en-US', { maximumFractionDigits: 1 })} MB` : '',
     typeof faces === 'number' ? `up to ${faces.toLocaleString('en-US')} triangles` : '',
     spec.requires_skin === true ? 'rigged' : '',
@@ -156,7 +163,7 @@ export function describeSpec(spec: AnySpec): string {
     case 'expand':
       return `expand: pixels per side${spec.max_px != null ? `, up to ${String(spec.max_px)}` : ''}${spec.centered_only === true ? ' · centred only' : ''}`;
     case 'time_range':
-      return `time_range: start_s–end_s${spec.min_window_s != null ? ` · at least ${String(spec.min_window_s)} s` : ''}`;
+      return ['time_range: start_s–end_s', secondsRange(spec.min_window_s, spec.max_window_s)].filter(Boolean).join(' · ');
     case 'segmentation_prompts':
       return `segmentation_prompts: ${strs(spec.types).join(', ')} · up to ${String(spec.max_items ?? '')}`;
   }
@@ -190,7 +197,7 @@ export function describePrompt(schema: ModelSchema): string {
   const max = schema.prompt.max_length;
   const limit = typeof max === 'number' ? ` · up to ${max.toLocaleString()} characters` : '';
   switch (promptUsage(schema)) {
-    case 'unused': return 'Not used — this model generates from the input image';
+    case 'unused': return 'Not used: this model works from the input image';
     case 'optional': return `Optional when a reference image is attached${limit}`;
     default: return `Required${limit}`;
   }

@@ -163,6 +163,8 @@ fn sign(identity: &str, salt: &str) -> String {
 pub trait PoolEntry {
     /// What tells this key from the pool's others.
     fn identity(&self) -> Cow<'_, str>;
+    /// All of it: a pair's secret too.
+    fn whole(&self) -> Cow<'_, str>;
     /// How many turns in a row it takes.
     fn weight(&self) -> u32;
     /// Give it `more` turns.
@@ -174,6 +176,9 @@ pub trait PoolEntry {
 impl PoolEntry for ApiKeyEntry {
     fn identity(&self) -> Cow<'_, str> {
         Cow::Borrowed(&self.key)
+    }
+    fn whole(&self) -> Cow<'_, str> {
+        self.identity()
     }
     fn weight(&self) -> u32 {
         self.weight
@@ -192,6 +197,9 @@ impl PoolEntry for CredentialEntry {
     fn identity(&self) -> Cow<'_, str> {
         Cow::Owned(format!("{}\n{}", self.key_id, self.region.as_deref().unwrap_or_default()))
     }
+    fn whole(&self) -> Cow<'_, str> {
+        Cow::Owned(format!("{}\n{}", self.identity(), self.key_secret))
+    }
     fn weight(&self) -> u32 {
         self.weight
     }
@@ -209,15 +217,22 @@ impl PoolEntry for CredentialEntry {
 pub struct PoolKey {
     /// The same wherever the key is, and nothing of it ([`JobKey::mark`]).
     pub mark: String,
+    /// The same, and another one for a pair with the same id and another
+    /// secret: one of the two is mistyped, and what a vendor says of that is
+    /// no word on the other.
+    pub whole: String,
     /// Its label, else its last characters ([`key_hint`]).
     pub name: String,
+    /// Its last characters, for who isn't to know how its owner calls it.
+    pub ends: String,
 }
 
 impl PoolKey {
     fn of(entry: &impl PoolEntry) -> Self {
         let (label, key) = entry.shown();
         let label = label.map(str::trim).filter(|label| !label.is_empty()).map(str::to_string);
-        Self { mark: mark_of(&entry.identity()), name: label.or_else(|| key_hint(key)).unwrap_or_default() }
+        let ends = key_hint(key).unwrap_or_default();
+        Self { mark: mark_of(&entry.identity()), whole: mark_of(&entry.whole()), name: label.unwrap_or_else(|| ends.clone()), ends }
     }
 
     /// The keys that calls with `config` go out on, as its adapters' pools have

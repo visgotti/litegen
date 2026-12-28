@@ -33,8 +33,9 @@ protection: it fails unless every other job passed.
     OpenAPI shows): `sdks/scripts/regen-all.sh`, then
     `node apps/landing/scripts/sync-openapi.mjs`;
   - a `models/*.yaml` change: `node scripts/docs/providers.mjs` (the tables in the
-    README and docs/providers.md), `node apps/landing/scripts/sync-capabilities.mjs`
-    and `node apps/landing/scripts/sync-models.mjs`;
+    README and docs/providers.md) and, after `npm ci` in `apps/landing`,
+    `node apps/landing/scripts/sync-capabilities.mjs` and
+    `node apps/landing/scripts/sync-models.mjs`;
   - the converter's stub: `packages/3d-converter/python/scripts/build.sh`;
   - `docs/mcp/tools.md` (a Rust test checks it): from `litegen-core/`,
     `cargo run --example mcp_tools_doc > ../docs/mcp/tools.md`.
@@ -71,7 +72,7 @@ protection: it fails unless every other job passed.
 
 ```sh
 npm run check                 # the Node jobs, side by side: lint, types, unit tests, builds
-npm run check -- --rust       # and the server's clippy and tests, in your own target/
+npm run check -- --rust       # and clippy and the tests of the server and of the 3D library, in your own target folders
 npm run ci                    # which jobs there are
 npm run ci -- landing         # one of them
 npm run ci -- dashboard-e2e --matrix suite=access --binary litegen-core/target/debug/litegen

@@ -62,6 +62,17 @@ fn reads_one_file_by_detection() {
     assert_eq!(named.files()[0].name, "hero.glb");
 }
 
+/// A number is read as it stands in the file. Rounded a hair off, as a JSON reader may, a model changes a little each time it
+/// goes through the converter, and nobody can tell from two files whether they are the same.
+#[test]
+fn a_number_is_read_to_its_last_digit() {
+    let holds = |file: &[u8]| file.windows(19).any(|part| part == b"0.17364817766693036");
+    let file = one(&fixtures::textured(), Format::Glb);
+    assert!(holds(&file), "a node is turned by it");
+    let again = convert(Input::Bytes(&file), &ReadOptions::default(), &ConvertWriteOptions::new(Format::Glb)).unwrap();
+    assert!(holds(&again.files[0].data), "still, once it went through");
+}
+
 #[test]
 fn from_mismatch_is_format_mismatch() {
     let glb = one(&fixtures::cube(), Format::Glb);

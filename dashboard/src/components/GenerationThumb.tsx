@@ -11,8 +11,8 @@ import { assetsOf, previewOf } from './model3d-assets';
  * the reader may open the files litegen kept for it, so it is asked for one of a few kilobytes, not for all of it.
  */
 export default function GenerationThumb({ g, small }: { g: Generation; small?: boolean }) {
-  if (filesDeleted(g)) return <span className="mg-muted mg-small" data-testid={`gen-files-deleted-${g.id}`} title={filesDeleted(g)}>files deleted</span>;
-  const nothing = <span className="mg-muted">—</span>;
+  if (filesDeleted(g)) return <span className="muted small" data-testid={`gen-files-deleted-${g.id}`} title={filesDeleted(g)}>files deleted</span>;
+  const nothing = <span className="muted">—</span>;
   if (g.status !== 'completed') return nothing;
   if (g.media_type === 'video') return g.result_url ? <Glyph name="video"><Film size={20} aria-hidden /></Glyph> : nothing;
   const model = g.media_type === 'model3d';
@@ -40,7 +40,7 @@ function Small({ id, index, url }: { id: string; index: number; url: string }) {
     if (index < 0) return;
     const ctrl = new AbortController();
     let made = '';
-    client.requestBlob('GET', `/v1/generations/${encodeURIComponent(id)}/assets/${index}?thumbnail=true`, ctrl.signal).then(
+    client.generations.downloadThumbnail(id, index, ctrl.signal).then(
       blob => { if (!ctrl.signal.aborted) setSrc(made = URL.createObjectURL(blob)); },
       () => { if (!ctrl.signal.aborted) setWhole(true); },
     );
@@ -50,6 +50,6 @@ function Small({ id, index, url }: { id: string; index: number; url: string }) {
     };
   }, [id, index]);
   const testid = `gen-thumb-${id}`;
-  if (whole) return <Picture className="thumb" url={url} testid={testid} alt="" />;
+  if (whole) return <Picture small className="thumb" url={url} testid={testid} alt="" />;
   return <img className="thumb" src={src} alt="" data-testid={testid} />;
 }

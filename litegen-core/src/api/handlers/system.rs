@@ -1,11 +1,17 @@
 use super::*;
-use crate::api::errors::{missing_permission, retry_later};
+use crate::api::errors::retry_later;
+use crate::management::stored_keys;
 
 /// GET /health — Health check for all providers.
 ///
 /// Asks each vendor about each of the gateway's own keys, side by side, with a
-/// request that costs nothing, and reports what it answered. A vendor may take
-/// the key and make nothing all the same: `circuits` is what kept failing and is
+/// request that costs nothing, and reports what it answered. In single-tenant
+/// mode those that the deployment's own org saved under Providers count as the
+/// gateway's: its requests run on them, so they have an entry of their own
+/// (`whose`: `organization`). No other org's are asked about. Many a vendor
+/// takes a key that it is only asked about and makes nothing on it: so what it
+/// said to a request in the last minutes counts too, that it refuses the key or
+/// that the account has no credit. `circuits` is what kept failing and is
 /// left alone now, and each provider's `recent` how many of the last 15 minutes'
 /// requests failed. It reads the deployment's own state, so it takes the master
 /// key, or, in single-tenant mode, the `read` scope in the deployment's org.
@@ -13,7 +19,7 @@ use crate::api::errors::{missing_permission, retry_later};
     get,
     path = "/health",
     responses(
-        (status = 200, description = "Every provider answered healthy and nothing is left alone, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys", body = HealthResponse),
+        (status = 200, description = "Every provider answered healthy and nothing is left alone, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys, and in single-tenant mode another for the keys that the deployment's own org saved there (`whose`)", body = HealthResponse),
         (status = 403, description = "Provider health covers the gateway's own vendor keys, so it is the deployment's: the master key, or, in single-tenant mode, the `read` scope in the deployment's org", body = ErrorResponse),
         (status = 503, description = "`status: degraded`: at a provider no key of the gateway's can be used (it is refused, its account has no credit, or the vendor couldn't be asked), or something kept failing and is left alone (`circuits`). The same report as the 200, with what each vendor answered", body = HealthResponse),
     ),
@@ -24,13 +30,16 @@ pub async fn health_check(
 ) -> impl IntoResponse {
     let router = &state.router;
     let recent = tokio::time::timeout(PING_WAIT, state.db.recent_requests(RECENT_MINUTES));
-    let (mut providers, circuits, recent) = tokio::join!(router.registry.health_check_all(), router.open_circuits(), recent);
+    let asked = async {
+        let saved = tokio::time::timeout(PING_WAIT, stored_keys::of_the_operator(&state)).await.unwrap_or(Err(sqlx::Error::PoolTimedOut));
+        router.health(saved.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the vendor keys saved under Providers could not be read for the health report");
+            Vec::new()
+        })).await
+    };
+    let (mut providers, circuits, recent) = tokio::join!(asked, router.open_circuits(), recent);
     let recent = recent.unwrap_or(Err(sqlx::Error::PoolTimedOut)).map_err(|e| tracing::warn!(error = %e, "the request log could not be read for the health report")).ok();
     for provider in &mut providers {
-        let at_rest = router.gateways_keys_at_rest(&provider.provider).await;
-        for (key, rest) in provider.keys.iter_mut().zip(at_rest) {
-            key.left_alone = rest.map(|rest| KeyLeftAlone { why: rest.why, for_seconds: u64::try_from(rest.left.as_millis()).unwrap_or(u64::MAX).div_ceil(1000) });
-        }
         provider.recent = recent.as_ref().map(|recent| {
             let its_own = recent.iter().find(|of| of.provider == provider.provider && of.media_type == provider.modality.as_str());
             let count = |count: i64| u64::try_from(count).unwrap_or_default();
@@ -71,19 +80,21 @@ pub async fn liveness() -> impl IntoResponse {
 const PING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// GET /health/ready — Readiness probe.
-/// Returns 200 when the DB is reachable (the instance can accept requests).
+/// Returns 200 when the DB answers and, as far as one question to it tells,
+/// takes writes: nearly every request changes something, if only a budget.
 /// Provider availability is resolved per-request — globally configured creds OR
 /// org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
 /// called: the body lists the providers configured with the gateway's own
 /// keys, by name, and `GET /health` checks them.
-/// Returns 503 only when the DB doesn't answer within 5 s. No auth required.
-/// Live: `curl https://app.litegen.ai/api/health/ready`
+/// Returns 503 only when the DB doesn't answer within 5 s, or says that it
+/// takes no writes. No auth required.
+/// Live: `curl http://localhost:4000/health/ready`
 #[utoipa::path(
     get,
     path = "/health/ready",
     responses(
         (status = 200, description = "Service is ready: the database answered. No vendor is asked, so a slow vendor never fails readiness", body = ReadinessResponse),
-        (status = 503, description = "Send requests elsewhere: the database didn't answer (`not_ready`), or this replica was told to stop (`stopping`) and still serves for `server.drain_delay_secs`", body = ReadinessResponse),
+        (status = 503, description = "Send requests elsewhere: the database didn't answer or, a Postgres, takes no writes (`not_ready`), or this replica was told to stop (`stopping`) and still serves for `server.drain_delay_secs`", body = ReadinessResponse),
     ),
     tag = "System"
 )]
@@ -144,7 +155,7 @@ pub(crate) fn may_clear_cache(ctx: &crate::api::middleware::KeyContext, mode: cr
     path = "/v1/cache",
     responses(
         (status = 200, description = "Cache cleared", body = CacheClearedResponse),
-        (status = 403, description = "Forbidden (tenant principals cannot flush the global cache)", body = ErrorResponse),
+        (status = 403, description = "`forbidden`, `forbidden_permission`: the cache is every organization's, so this is for whoever runs the gateway", body = ErrorResponse),
         (status = 503, description = "`cache_clear_incomplete`: this replica's cache was emptied, but the shared cache in Redis could not be cleared, so the other replicas keep their answers; retry once Redis answers (`Retry-After` is set).", body = ErrorResponse),
     ),
     tag = "Admin"
@@ -154,7 +165,7 @@ pub async fn clear_cache(
     OptionalKeyContext(key_ctx): OptionalKeyContext,
 ) -> impl IntoResponse {
     if key_ctx.as_ref().is_some_and(|ctx| !may_clear_cache(ctx, state.mode)) {
-        return missing_permission("cache:clear");
+        return crate::api::handlers::management::not_the_operator(state.mode, crate::auth::permissions::Permission::CacheClear);
     }
     // Clear, then tell the other replicas to empty their local tiers (without
     // Redis the announcement does nothing, and there are no other replicas).
@@ -435,8 +446,9 @@ mod health_tests {
         assert_eq!(answers[1].1["status"], "degraded", "{}", answers[1].1);
         let mut answered: Vec<&str> = statuses.clone();
         answered.sort_unstable();
-        // The 401 is the sign-in's, before the handler: tests/api/access_api.rs asks every operation for it.
-        let its_own: Vec<&str> = documented.keys().map(String::as_str).filter(|status| *status != "401").collect();
+        // The 400 is the query's, the 401 the sign-in's and the 429 that of a key at its limit, all before the handler:
+        // tests/api/route_inventory_api.rs and access_api.rs ask every operation for them.
+        let its_own: Vec<&str> = documented.keys().map(String::as_str).filter(|status| !["400", "401", "429"].contains(status)).collect();
         assert_eq!(its_own, answered, "documented: {documented:?}");
         for (status, body) in &answers {
             let schema = documented[status]["content"]["application/json"]["schema"]["$ref"].as_str().unwrap_or_default();

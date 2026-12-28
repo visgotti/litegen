@@ -23,7 +23,7 @@ use crate::management::store::ManagementStore;
 use crate::management::types::*;
 use crate::shared::events::SharedEvent;
 use crate::types::ErrorResponse;
-use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery, SentBack};
 use crate::api::narrow::{self, said};
 
 fn admin(state: &AppState, ctx: Option<Extension<KeyContext>>) -> Result<(KeyContext, &dyn ManagementStore), Response> {
@@ -130,10 +130,12 @@ pub async fn get_model(State(state): State<Arc<AppState>>, ctx: Option<Extension
 fn parse_model(body: serde_json::Value) -> Result<ModelSchema, Response> {
     let mut m: ModelSchema = serde_json::from_value(body).map_err(|e| bad_request("invalid_model", &format!("invalid model schema: {e}")))?;
     // `GET /v1/models/{id}` serves `litegen_params`, which the server
-    // computes: a served schema posted back carries it, read and ignored as
-    // `status` is (dashboard-server review #2). The loader still refuses it
-    // in a catalog row, where it can only be a mistake.
+    // computes, and the gateway's markup: a served schema posted back carries
+    // them, read and ignored as `status` is (dashboard-server review #2). The
+    // loader still refuses them in a catalog row, where they can only be a
+    // mistake.
     m.litegen_params.clear();
+    m.pricing.markup_percent = None;
     Ok(m)
 }
 
@@ -246,12 +248,13 @@ pub async fn patch_model(
     State(state): State<Arc<AppState>>,
     ctx: Option<Extension<KeyContext>>,
     ApiPath(id): ApiPath<String>,
-    ApiJson(body): ApiJson<PatchModelStateRequest>,
+    ApiChange(body, sent_back): ApiChange<PatchModelStateRequest>,
 ) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
-    if model_view(&state, &id).is_none() {
+    let Some(now) = model_view(&state, &id) else {
         return not_found("model_not_found", &format!("model '{id}' not found"));
-    }
+    };
+    if let Err(r) = sent_back.still(serde_json::json!(now)) { return r; }
     if let Err(e) = store.set_model_state(&id, body.disabled).await {
         return internal(e);
     }
@@ -334,17 +337,16 @@ async fn known_or_stored(store: &dyn crate::management::store::ManagementStore, 
 )]
 pub async fn list_providers(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>) -> Response {
     let (_ctx, store) = admin_or_return!(state, ctx);
-    let mut names: Vec<String> = runtime::all_provider_names().into_iter().map(str::to_string).collect();
-    match store.list_provider_configs().await {
-        Ok(rows) => names.extend(rows.into_iter().map(|r| r.provider).filter(|n| !runtime::known_provider(n))),
+    let rows = match store.list_provider_configs().await {
+        Ok(rows) => rows,
         Err(e) => return internal(e),
-    }
+    };
+    let mut names: Vec<String> = runtime::all_provider_names().into_iter().map(str::to_string).collect();
+    names.extend(rows.iter().map(|row| row.provider.clone()).filter(|name| !runtime::known_provider(name)));
+    let mut stored: std::collections::HashMap<String, StoredProviderConfig> = rows.into_iter().map(|row| (row.provider.clone(), row)).collect();
     let mut data = Vec::new();
     for name in &names {
-        match runtime::provider_view(&state, store, name).await {
-            Ok(v) => data.push(v),
-            Err(e) => return internal(&e),
-        }
+        data.push(runtime::view_of_provider(&state, name, stored.remove(name)).await);
     }
     (StatusCode::OK, Json(ProviderConfigListResponse { data })).into_response()
 }
@@ -367,7 +369,7 @@ pub async fn get_provider(State(state): State<Arc<AppState>>, ctx: Option<Extens
     if let Err(r) = known_or_stored(store, &name).await { return r; }
     match runtime::provider_view(&state, store, &name).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => internal(&e),
+        Err(e) => internal(e),
     }
 }
 
@@ -420,6 +422,18 @@ fn audited_gateway_settings(settings: &GatewaySettings) -> Option<serde_json::Va
     serde_json::to_value(&kept).ok()
 }
 
+/// Refuses what is shown of provider `name` when it comes back with something else changed than its request changes: the names of its headers,
+/// say, unless it `sends_headers`. What follows from its settings and its keys, such as whether it is `active`, may be older, and so may what
+/// a release of litegen changes: the media it makes.
+async fn nothing_else_changed(state: &AppState, store: &dyn ManagementStore, name: &str, sent_back: &SentBack, sends_headers: bool) -> Result<(), Response> {
+    let ProviderConfigView { name, extra_header_names, .. } = runtime::provider_view(state, store, name).await.map_err(internal)?;
+    let mut now = serde_json::json!({ "name": name });
+    if !sends_headers {
+        now["extra_header_names"] = extra_header_names.into();
+    }
+    sent_back.still(now)
+}
+
 /// PUT /v1/admin/providers/{name} — Set a provider's keys, api_base, model
 /// mapping, headers, options or enabled flag at runtime. Secret fields left
 /// out keep their stored value (`api_key` and `api_keys` are one setting:
@@ -444,10 +458,11 @@ pub async fn put_provider(
     State(state): State<Arc<AppState>>,
     ctx: Option<Extension<KeyContext>>,
     ApiPath(name): ApiPath<String>,
-    ApiJson(body): ApiJson<PutProviderConfigRequest>,
+    ApiChange(body, sent_back): ApiChange<PutProviderConfigRequest>,
 ) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
     if let Err(r) = known_or_404(&name) { return r; }
+    if let Err(r) = nothing_else_changed(&state, store, &name, &sent_back, true).await { return r; }
     if let Err(r) = check_sent(body.settings.api_base.as_deref(), body.settings.extra_headers.as_ref()) { return r; }
     let incoming = keys_sent(body.api_key, body.api_keys, body.key_id, body.key_secret);
     let (existing, previous, stored) = match opened_row(&state, store, &name).await { Ok(o) => o, Err(r) => return r };
@@ -754,10 +769,11 @@ pub async fn patch_provider(
     State(state): State<Arc<AppState>>,
     ctx: Option<Extension<KeyContext>>,
     ApiPath(name): ApiPath<String>,
-    ApiJson(body): ApiJson<PatchProviderConfigRequest>,
+    ApiChange(body, sent_back): ApiChange<PatchProviderConfigRequest>,
 ) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
     if let Err(r) = known_or_404(&name) { return r; }
+    if let Err(r) = nothing_else_changed(&state, store, &name, &sent_back, body.extra_headers.is_some()).await { return r; }
     let sent = body.sent_settings();
     if let Err(r) = check_sent(sent.api_base.as_deref(), sent.extra_headers.as_ref()) { return r; }
     let (existing, previous, stored) = match opened_row(&state, store, &name).await { Ok(o) => o, Err(r) => return r };
@@ -871,8 +887,7 @@ fn meant_option_urls(sent: &mut serde_json::Value, in_force: Option<&serde_json:
 /// and extra headers litegen can send.
 fn check_sent(api_base: Option<&str>, headers: Option<&std::collections::HashMap<String, String>>) -> Result<(), Response> {
     if let Some(base) = api_base {
-        let ok = reqwest::Url::parse(base).map(|u| matches!(u.scheme(), "http" | "https")).unwrap_or(false);
-        if !ok {
+        if !crate::config::is_of_the_web(base) {
             return Err(bad_request("invalid_provider_config", "api_base must be an http(s) URL"));
         }
     }
@@ -973,9 +988,9 @@ async fn save_provider(
         Err(e) => tracing::warn!(provider = %name, error = %e, "could not read encrypt_provider_credentials after a provider save; its row stays as saved until the next save of the gateway settings"),
     }
     runtime::announce(state, SharedEvent::Reload).await;
-    runtime::apply_provider(state, store, name).await.map_err(|e| internal(&e))?;
+    runtime::apply_provider(state, store, name).await.map_err(internal)?;
     audit(state, ctx, None, "provider.configure", "provider", name, Change { before: audited_config(existing), after: audited_settings(settings) });
-    runtime::provider_view(state, store, name).await.map_err(|e| internal(&e))
+    runtime::provider_view(state, store, name).await.map_err(internal)
 }
 
 /// DELETE /v1/admin/providers/{name} — Drop the runtime config; the provider
@@ -1005,12 +1020,12 @@ pub async fn delete_provider(State(state): State<Arc<AppState>>, ctx: Option<Ext
     }
     runtime::announce(&state, SharedEvent::Reload).await;
     if let Err(e) = runtime::apply_provider(&state, store, &name).await {
-        return internal(&e);
+        return internal(e);
     }
     audit(&state, &ctx, None, "provider.reset", "provider", &name, Change { before, after: None });
     match runtime::provider_view(&state, store, &name).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
-        Err(e) => internal(&e),
+        Err(e) => internal(e),
     }
 }
 

@@ -1,5 +1,14 @@
 import datetime
-from typing import Any, Dict, List, Type, TypeVar, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Type,
+    TypeVar,
+    Union,
+    cast,
+)
 from uuid import UUID
 
 from attrs import define as _attrs_define
@@ -7,6 +16,10 @@ from attrs import field as _attrs_field
 from dateutil.parser import isoparse
 
 from ..types import UNSET, Unset
+
+if TYPE_CHECKING:
+    from ..models.entity_limits import EntityLimits
+
 
 T = TypeVar("T", bound="ApiKeyCreatedResponse")
 
@@ -20,17 +33,22 @@ class ApiKeyCreatedResponse:
         id (UUID):
         key (str): The secret, such as `sk_live_…`. Shown this once: litegen keeps only a hash
             of it.
+        limits (Union['EntityLimits', None]): The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent
+            of their budget. Null: none. What its
+            application, its organization and its owner may spend holds it too.
         name (str):
         prefix (str): How the secret begins, to tell the key by.
         public_id (str): Its public id, such as `pk_live_…`: no secret.
         scopes (str): What it may do, separated by commas, such as `generate,read`.
         rpm_limit (Union[None, Unset, int]): How many requests a minute it may make. Null: no limit.
-        token_quota (Union[None, Unset, float]): The most it may spend, in USD. Null: no limit.
+        token_quota (Union[None, Unset, float]): The most it may spend in its whole life, in USD, beside what `limits`
+            say. Null: no such cap.
     """
 
     created_at: datetime.datetime
     id: UUID
     key: str
+    limits: Union["EntityLimits", None]
     name: str
     prefix: str
     public_id: str
@@ -40,11 +58,19 @@ class ApiKeyCreatedResponse:
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        from ..models.entity_limits import EntityLimits
+
         created_at = self.created_at.isoformat()
 
         id = str(self.id)
 
         key = self.key
+
+        limits: Union[Dict[str, Any], None]
+        if isinstance(self.limits, EntityLimits):
+            limits = self.limits.to_dict()
+        else:
+            limits = self.limits
 
         name = self.name
 
@@ -73,6 +99,7 @@ class ApiKeyCreatedResponse:
                 "created_at": created_at,
                 "id": id,
                 "key": key,
+                "limits": limits,
                 "name": name,
                 "prefix": prefix,
                 "public_id": public_id,
@@ -88,12 +115,29 @@ class ApiKeyCreatedResponse:
 
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
+        from ..models.entity_limits import EntityLimits
+
         d = src_dict.copy()
         created_at = isoparse(d.pop("created_at"))
 
         id = UUID(d.pop("id"))
 
         key = d.pop("key")
+
+        def _parse_limits(data: object) -> Union["EntityLimits", None]:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                limits_type_1 = EntityLimits.from_dict(data)
+
+                return limits_type_1
+            except:  # noqa: E722
+                pass
+            return cast(Union["EntityLimits", None], data)
+
+        limits = _parse_limits(d.pop("limits"))
 
         name = d.pop("name")
 
@@ -125,6 +169,7 @@ class ApiKeyCreatedResponse:
             created_at=created_at,
             id=id,
             key=key,
+            limits=limits,
             name=name,
             prefix=prefix,
             public_id=public_id,

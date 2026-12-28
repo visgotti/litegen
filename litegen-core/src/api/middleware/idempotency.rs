@@ -6,7 +6,8 @@
 //! hours replay the first response byte for byte, and bill nothing:
 //!
 //! - same key, same request, finished → the stored response, with
-//!   `Idempotent-Replayed: true`;
+//!   `Idempotent-Replayed: true`. A picture in it that litegen keeps is read
+//!   from its file ([`InFiles`]), and one that was deleted since answers 410;
 //! - same key, same request, still running → 409 `idempotency_request_in_progress`;
 //! - same key, another request → 409 `idempotency_key_reused`.
 //!
@@ -35,6 +36,7 @@ use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 
 use super::body::{read_json, Multipart, UnreadableBody};
+use super::recorded::InFiles;
 use super::{AppState, KeyContext};
 use crate::api::errors::{error_with, retry_later, SHOULD_RETRY};
 use crate::db::{IdempotencyBegin, StoredResponse};
@@ -56,8 +58,8 @@ const MAX_KEY_LEN: usize = 255;
 /// request may be as large as the listing says (dashboard-server review #1).
 const MAX_BODY: usize = super::body::MAX_GENERATION_BODY;
 
-/// The largest response stored for replay (an image response carries its
-/// image inline when `b64_json` was asked for).
+/// The largest response stored for replay as it is: that of a request that
+/// kept nothing carries its images inline.
 const MAX_STORED_RESPONSE: usize = 64 * 1024 * 1024;
 
 fn refusal(status: StatusCode, code: &str, message: &str) -> Response {
@@ -182,9 +184,25 @@ pub async fn idempotency_middleware(State(state): State<Arc<AppState>>, req: Req
             // and running it unguarded is exactly the double bill the key is
             // there to stop.
             tracing::error!(error = %e, "idempotency record unavailable");
+            if crate::db::may_have_landed(&e) {
+                let_go_when_it_can(state.db.clone(), (scope, key, held_by));
+            }
             return retry_later(StatusCode::SERVICE_UNAVAILABLE, "idempotency_unavailable", "the Idempotency-Key record could not be read; retry shortly", 1);
         }
-        Ok(IdempotencyBegin::Replay(stored)) => {
+        Ok(IdempotencyBegin::Replay(mut stored)) => {
+            if stored.in_files {
+                // They are what litegen answers with, not files that somebody names: as many as there were once are read again.
+                stored.body = match InFiles::read(&stored.body, &state, &body.own_room()).await {
+                    Ok(answer) => answer,
+                    Err(mut why) => {
+                        // Gone for good is this key's answer from now on.
+                        if why.status() == StatusCode::GONE {
+                            why.headers_mut().insert(REPLAYED, HeaderValue::from_static("true"));
+                        }
+                        return why;
+                    }
+                };
+            }
             let mut resp = rebuild(stored);
             resp.headers_mut().insert(REPLAYED, HeaderValue::from_static("true"));
             return resp;
@@ -241,7 +259,7 @@ struct Held {
 /// releases its guards spawned never ran.
 async fn run_to_completion(fut: impl std::future::Future<Output = Response> + Send + 'static) -> Response {
     use tracing::Instrument;
-    match tokio::spawn(crate::shutdown::cut_at_stop(fut.instrument(tracing::Span::current()))).await {
+    match tokio::spawn(crate::shutdown::cut_at_stop(crate::api::requests::Name::at_hand().over(fut).instrument(tracing::Span::current()))).await {
         Ok(Some(resp)) => resp,
         // Its connection was closed when the grace ended; this answers a
         // caller still waiting in-process, if any.
@@ -260,19 +278,25 @@ async fn run_to_completion(fut: impl std::future::Future<Output = Response> + Se
 async fn settle(db: &Arc<dyn crate::db::DatabaseStore>, held: Held, resp: Response) -> Response {
     if resp.extensions().get::<VendorAttempted>().is_none() {
         if let Err(e) = db.idempotency_release_held(&held.scope, &held.key, &held.by).await {
-            tracing::warn!(error = %e, "failed to release an unspent idempotency key");
+            tracing::warn!(error = %e, "failed to release an unspent idempotency key; it is let go as soon as it can be");
+            let_go_when_it_can(db.clone(), (held.scope, held.key, held.by));
         }
         return resp;
     }
 
-    let (rparts, rbody) = resp.into_parts();
-    let rbytes = match axum::body::to_bytes(rbody, MAX_STORED_RESPONSE).await {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::error!(error = %e, "response too large to record for its Idempotency-Key");
-            // The JSON `internal_error` every other 500 has (FU-IDEM).
-            return crate::api::errors::error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "response too large to record");
-        }
+    let (mut rparts, rbody) = resp.into_parts();
+    let in_files = rparts.extensions.remove::<InFiles>().and_then(|recorded| serde_json::to_vec(&recorded).ok());
+    let (body, rbody, in_files) = match in_files {
+        // What is recorded of it is here, and small. The answer goes out as it is.
+        Some(recorded) => (recorded, rbody, true),
+        None => match axum::body::to_bytes(rbody, MAX_STORED_RESPONSE).await {
+            Ok(b) => (b.to_vec(), Body::from(b), false),
+            Err(e) => {
+                tracing::error!(error = %e, "response too large to record for its Idempotency-Key");
+                // The JSON `internal_error` every other 500 has (FU-IDEM).
+                return crate::api::errors::error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "response too large to record");
+            }
+        },
     };
     let stored = StoredResponse {
         status: rparts.status.as_u16(),
@@ -282,7 +306,8 @@ async fn settle(db: &Arc<dyn crate::db::DatabaseStore>, held: Held, resp: Respon
             .filter(|(k, _)| replayable_header(k.as_str()))
             .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string())))
             .collect(),
-        body: rbytes.to_vec(),
+        body,
+        in_files,
     };
     if let Err(e) = db.idempotency_complete_held(&held.scope, &held.key, &held.by, &stored).await {
         // The vendor was called and this response is the only record of it:
@@ -290,7 +315,17 @@ async fn settle(db: &Arc<dyn crate::db::DatabaseStore>, held: Held, resp: Respon
         tracing::warn!(error = %e, "failed to record a response under its Idempotency-Key; trying again while the key stays held");
         record_when_it_can(db.clone(), held, stored);
     }
-    Response::from_parts(rparts, Body::from(rbytes))
+    Response::from_parts(rparts, rbody)
+}
+
+/// Let go of a key that nothing was done under, `(scope, key, held by)`, as soon as that can be written. Until then whoever sends their
+/// request again is told that it still runs, which would go on until its lease lapses.
+fn let_go_when_it_can(db: Arc<dyn crate::db::DatabaseStore>, (scope, key, by): (String, String, String)) {
+    crate::shutdown::spawn_tracked(async move {
+        let not_yet = |e: &sqlx::Error| tracing::warn!(error = %e, "an unspent idempotency key can't be released just now");
+        let release = || db.idempotency_release_held(&scope, &key, &by);
+        _ = crate::db::until_it_stands(std::time::Duration::ZERO, |_| {}, not_yet, release).await;
+    });
 }
 
 /// Try again to record `response` under the key `held`, on a tracked task, by
@@ -302,10 +337,10 @@ async fn settle(db: &Arc<dyn crate::db::DatabaseStore>, held: Held, resp: Respon
 ///
 /// [`SETTLE_RETRY_DELAYS`]: crate::management::reservations::SETTLE_RETRY_DELAYS
 fn record_when_it_can(db: Arc<dyn crate::db::DatabaseStore>, held: Held, response: StoredResponse) {
-    use crate::management::reservations::SETTLE_RETRY_DELAYS as DELAYS;
+    use crate::management::reservations::{again_after, SETTLE_RETRY_DELAYS};
     crate::shutdown::spawn_tracked(async move {
-        for delay in DELAYS.iter().chain(std::iter::repeat(&DELAYS[DELAYS.len() - 1])) {
-            tokio::time::sleep(*delay).await;
+        for delay in again_after(&SETTLE_RETRY_DELAYS) {
+            tokio::time::sleep(delay).await;
             match db.idempotency_complete_held(&held.scope, &held.key, &held.by, &response).await {
                 Ok(()) => return,
                 Err(e) => tracing::warn!(error = %e, "a response still can't be recorded under its Idempotency-Key"),
@@ -389,7 +424,7 @@ mod tests {
 
     /// E12: the task a billed request runs in keeps the request's span, so its
     /// vendor calls still carry its `traceparent` (`inject_trace_headers`
-    /// reads `Span::current()`) and its logs stay in `TraceLayer`'s trace.
+    /// reads `Span::current()`) and its lines in the log stay in the request's trace.
     #[tokio::test]
     async fn a_billed_request_keeps_its_span_in_its_own_task() {
         use tracing::Instrument;
@@ -495,7 +530,7 @@ mod tests {
             org_id: Some(org.to_string()),
             app_id: Some("app".to_string()),
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         };
         let k = uuid::Uuid::new_v4();
         assert_ne!(scope_of(Some(&ctx("org-a", Some(k)))), scope_of(Some(&ctx("org-b", Some(k)))));

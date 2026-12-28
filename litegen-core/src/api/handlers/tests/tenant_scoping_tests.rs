@@ -35,7 +35,7 @@ fn make_app(id: &str, org_id: &str, slug: &str) -> Application {
     }
 }
 
-pub(in crate::api::handlers) async fn build_state(db: Arc<SqliteDatabase>, mode: Mode, master_key: Option<String>) -> Arc<AppState> {
+pub(in crate::api::handlers) async fn build_state(db: Arc<dyn crate::db::DatabaseStore>, mode: Mode, master_key: Option<String>) -> Arc<AppState> {
     let registry = Arc::new(ProviderRegistry::new());
     let config = Arc::new(AppConfig::default());
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));

@@ -2,7 +2,7 @@
 // and under Providers: which of them and in what order, what finds one, and how
 // its price reads. Kept free of React so that it is unit-tested.
 import type { ModelInfo } from '@litegen/sdk';
-import { formatCost } from '../money';
+import { charged, formatCost } from '../money';
 
 /** The provider of the test models: they cost nothing and reach no vendor. */
 export const TESTS = 'mock';
@@ -27,16 +27,29 @@ export function inOrder(models: readonly ModelInfo[]): ModelInfo[] {
   return [...models].sort((a, b) => RANK[availabilityOf(a)] - RANK[availabilityOf(b)] || a.id.localeCompare(b.id));
 }
 
+/** The model the documents use in their examples. */
+export const EXAMPLE_MODEL = 'openai/gpt-image-2.6-flare';
+
+/** Of the test models, the one that draws something to see. */
+const VISIBLE_TEST = 'mock/visual-image-gen';
+
 /**
- * The model the Playground starts with: a test model whose picture can be seen
- * and costs nothing, else the cheapest that draws from words alone. '' when none
- * can be used: starting on one that can't would be a first try that fails.
+ * The model one tries first, in the Playground and in the code there is to copy: one that makes a picture from words here,
+ * now. A provider's before a test model, whose picture has nothing of what was asked for; the documents' own before the
+ * cheapest. Undefined where none does.
  */
-export function firstChoice(models: readonly ModelInfo[]): string {
-  const usable = inOrder(models.filter(m => m.is_available));
+export function firstChoice(models: readonly ModelInfo[]): string | undefined {
   const price = (m: ModelInfo) => m.pricing?.base_cost_usd ?? Infinity;
-  const [cheapest] = usable.filter(m => m.media_type === 'image' && m.status === 'active' && m.capabilities.supports_text_to_image).sort((a, b) => price(a) - price(b));
-  return (usable.find(m => m.id === 'mock/visual-image-gen') ?? usable.find(m => m.provider === TESTS) ?? cheapest ?? usable[0])?.id ?? '';
+  const draw = models
+    .filter(m => m.is_available && m.status === 'active' && m.media_type === 'image' && m.capabilities.supports_text_to_image && m.capabilities.task === 'generate')
+    .sort((a, b) => price(a) - price(b));
+  const named = (id: string) => draw.find(m => m.id === id);
+  return (named(EXAMPLE_MODEL) ?? draw.find(m => m.provider !== TESTS) ?? named(VISIBLE_TEST) ?? draw[0])?.id;
+}
+
+/** What the Playground opens on: that, or any other that runs. '' where none does: starting on one that can't would be a first try that fails. */
+export function opensOn(models: readonly ModelInfo[]): string {
+  return firstChoice(models) ?? inOrder(models.filter(m => m.is_available))[0]?.id ?? '';
 }
 
 /** What people call what a model makes. */
@@ -71,13 +84,6 @@ export function byProvider(models: readonly ModelInfo[]): Array<{ provider: stri
   return [...groups].map(([provider, of]) => ({ provider, models: of }));
 }
 
-/**
- * What a video's price says of its length: what a second costs, where each
- * costs the same, and for how many the price is, where another number costs
- * something else. Neither where the length changes nothing.
- */
-type Pricing = NonNullable<ModelInfo['pricing']> & { usd_per_second?: number | null; default_seconds?: number | null };
-
 export interface Price {
   /** What to compare: `$0.246 / s`. */
   rate: string;
@@ -85,17 +91,25 @@ export interface Price {
   note: string;
 }
 
-/** A model's price with every parameter at its default, or null for one that has none. */
-export function priceOf({ media_type, pricing }: Pick<ModelInfo, 'media_type' | 'pricing'>): Price | null {
+type Priced = Pick<ModelInfo, 'media_type' | 'pricing'>;
+
+/** What a model costs here with every parameter at its default, the gateway's markup in it, as a quote and the bill have it; null for one that has no price. */
+export function priceOf({ media_type, pricing }: Priced): Price | null {
   if (!pricing) return null;
-  const { base_cost_usd: whole, usd_per_second: rate, default_seconds: seconds } = pricing as Pricing;
-  const forLength = seconds != null ? `${formatCost(whole)} for ${seconds} s` : '';
-  if (rate != null) return { rate: `${formatCost(rate)} / s`, note: forLength || 'of its source clip' };
+  const { base_cost_usd: whole, usd_per_second: rate, default_seconds: seconds, markup_percent: markup } = pricing;
+  const cost = (usd: number) => formatCost(charged(usd, markup));
+  const forLength = seconds != null ? `${cost(whole)} for ${seconds} s` : '';
+  if (rate != null) return { rate: `${cost(rate)} / s`, note: forLength || 'of its source clip' };
   if (forLength) return { rate: forLength, note: 'varies with the length' };
-  return { rate: `${formatCost(whole)} / ${media_type === 'video' ? 'clip' : 'request'}`, note: '' };
+  return { rate: `${cost(whole)} / ${media_type === 'video' ? 'clip' : 'request'}`, note: '' };
+}
+
+/** What its provider asks for the same, for whoever runs the gateway; '' where the gateway adds nothing to it. */
+export function providersPrice({ media_type, pricing }: Priced): string {
+  return pricing?.markup_percent ? priceOf({ media_type, pricing: { ...pricing, markup_percent: null } })!.rate : '';
 }
 
 /** The number to sort prices by: what a second costs where there is such a rate, else the whole. A model without a price comes last. */
 export function rateOf({ pricing }: Pick<ModelInfo, 'pricing'>): number {
-  return (pricing as Pricing | null | undefined)?.usd_per_second ?? pricing?.base_cost_usd ?? Infinity;
+  return pricing?.usd_per_second ?? pricing?.base_cost_usd ?? Infinity;
 }

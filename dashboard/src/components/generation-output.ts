@@ -5,6 +5,7 @@
  * components (react-refresh requires that for hot reload).
  */
 import type { Generation, RequestArtifact } from '@litegen/sdk';
+import { whenText } from '../dates';
 import { extensionOf, isBrowserImage } from './model3d-assets';
 
 /** How often a list or a panel asks again while a generation in it still runs. */
@@ -23,23 +24,25 @@ export function promptOf(g: Pick<Generation, 'metadata'>): string {
   return typeof request?.prompt === 'string' ? request.prompt : '';
 }
 
+/** Until when LiteGen keeps the files of `made`, a generation or the answer that brought it; undefined where they stay until somebody deletes them, and where it kept none. */
+export const keptUntil = (made: { files_kept_until?: string | null }): string | undefined => made.files_kept_until ?? undefined;
+
 /** That some of a deleted generation's files could not be, and whose they are to delete; '' when all went. */
 export function filesLeft(g: Generation): string {
   const n = g.files_left ?? 0;
   if (n === 0) return '';
   const [files, they, are] = n === 1 ? ['1 file', 'it', 'is'] : [`${n} files`, 'they', 'are'];
-  return `${files} could not be deleted: ${they} ${are} in a place litegen no longer uses, such as the application's former bucket, and ${are} yours to delete.`;
+  return `${files} could not be deleted: ${they} ${are} in a place LiteGen no longer uses, such as the application’s former bucket, and ${are} yours to delete.`;
 }
 
 /** That a generation's files are gone, when, why, and which are not; '' while they are kept. */
 export function filesDeleted(g: Generation): string {
   if (!g.files_deleted_at) return '';
-  const when = new Date(g.files_deleted_at).toLocaleString();
   const why = {
     retention: ', once the application had kept them as long as it does',
     local_store: ': nobody had set how long to keep them, and this gateway’s own disk does for so many days',
   }[g.files_deleted_reason ?? ''] ?? '';
-  return [`Its files were deleted on ${when}${why}.`, filesLeft(g)].filter(Boolean).join(' ');
+  return [`Its files were deleted on ${whenText(g.files_deleted_at)}${why}.`, filesLeft(g)].filter(Boolean).join(' ');
 }
 
 /** The answer to a deletion somebody asked for: throws what to say when some of the files are still there. */
@@ -82,7 +85,7 @@ export function artifactNote(artifact: RequestArtifact): { testId: string; text:
   if (artifact.output_kind === 'deleted') {
     return {
       testId: 'trace-visual-deleted',
-      text: 'Deleted: the files of this output were deleted, so litegen keeps no copy of it. The prompt and params stay.',
+      text: 'Deleted: the files of this output were deleted, so LiteGen keeps no copy of it. The prompt and params stay.',
     };
   }
   return null;
@@ -100,11 +103,11 @@ export function deleteTarget(logId: string, artifact: RequestArtifact | null): {
     const id = artifact.output_value;
     return {
       generationId: id,
-      confirm: `This request was served from the cache, from generation ${id}. That generation's files and prompt are deleted, `
+      confirm: `This request was served from the cache, from generation ${id}. That generation’s files and prompt are deleted, `
         + 'and the log entries of every request served from it. Billing records stay.',
     };
   }
-  return { generationId: logId, confirm: "This generation's files and its prompt are deleted for good. Its billing record stays." };
+  return { generationId: logId, confirm: "This generation’s files and its prompt are deleted for good. Its billing record stays." };
 }
 
 /**

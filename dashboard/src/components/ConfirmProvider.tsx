@@ -1,4 +1,5 @@
 import { useCallback, useId, useState, type ReactNode } from 'react';
+import Field from './Field';
 import Modal from './Modal';
 import { ConfirmContext, type Ask, type Question } from './confirm';
 
@@ -11,15 +12,14 @@ function ConfirmDialog({ question, onAnswer }: { question: Question; onAnswer: (
       <form onSubmit={e => { e.preventDefault(); if (agreed) onAnswer(true); }}>
         <div id={bodyId} className="modal-text">{question.body}</div>
         {question.typed && (
-          <label className="field">
-            <span className="field-label">Type <strong>{question.typed.trim()}</strong> to confirm</span>
+          <Field label={<>Type <strong>{question.typed.trim()}</strong> to confirm</>}>
             <input className="input" data-testid="confirm-typed" data-autofocus autoComplete="off" value={typed} onChange={e => setTyped(e.target.value)} />
-          </label>
+          </Field>
         )}
-        <div className="modal-actions">
+        <div className="form-actions">
           <button type="submit" className="btn btn-danger-solid" data-testid="confirm-ok" disabled={!agreed}>{question.action}</button>
           {/* The safe answer is the one the keyboard starts on. */}
-          <button type="button" className="btn btn-secondary" data-testid="confirm-cancel" data-autofocus={question.typed ? undefined : true}
+          <button type="button" className="btn" data-testid="confirm-cancel" data-autofocus={question.typed ? undefined : true}
             onClick={() => onAnswer(false)}>
             Cancel
           </button>

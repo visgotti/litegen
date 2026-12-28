@@ -1,8 +1,8 @@
 import { Suspense, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Outlet, Route, Routes, matchPath, useLocation } from 'react-router-dom';
 import {
-  Activity, BarChart3, Building2, Database, Film, Key, Layers, PieChart, Plug, PlugZap, ShieldAlert, SlidersHorizontal, Sparkles,
-  UserRound, Users as UsersIcon, Wallet, type LucideIcon,
+  Activity, BarChart3, Building2, Film, HeartPulse, Key, Layers, PieChart, Plug, PlugZap, ShieldAlert, SlidersHorizontal, Sparkles,
+  UserCog, UserRound, Users as UsersIcon, Wallet, type LucideIcon,
 } from 'lucide-react';
 import NoOrganization from './pages/NoOrganization';
 import ConfirmProvider from './components/ConfirmProvider';
@@ -13,6 +13,8 @@ import RequireAuth from './components/RequireAuth';
 import Sidebar, { type MenuEntry } from './components/Sidebar';
 import ToastContainer from './components/Toast';
 import UserMenu from './components/UserMenu';
+import When from './components/When';
+import { PageName } from './components/page-name';
 import { keepsAccount, missingFor, startOf, type PageNeeds } from './components/permissions';
 import { TenantProvider } from './context/TenantContext';
 import { useTenant } from './context/tenant';
@@ -50,10 +52,12 @@ const Gateway = lazyPage(() => import('./pages/Gateway'));
 interface Page extends PageNeeds {
   path: string;
   element: ReactNode;
-  /** What it is called: in the menu, and in the browser's tab. */
+  /** What it is called: in the menu, at its head, and in the browser's tab. */
   label: string;
   /** Beside its entry in the menu; a page without one has none there, and is reached another way. */
   icon?: LucideIcon;
+  /** The head its entry stands under: what one comes for. */
+  under?: 'Create' | 'Monitor' | 'Manage' | 'Operate';
   testid?: string;
   /** What to say to someone it is not for, when "you need this permission" says too little. */
   why?: ReactNode;
@@ -62,30 +66,33 @@ interface Page extends PageNeeds {
 /** Every page, in the menu's order, with what it needs of whoever opens it. */
 const PAGES: Page[] = [
   { path: '/', label: 'Overview', icon: BarChart3, element: <Overview />, needs: 'org', perm: 'org:read' },
-  // Logs and Spend need no organization: whoever runs a hosted gateway acts in none, and sees what every one of them uses.
-  { path: '/logs', label: 'Logs', icon: Activity, element: <Logs />, perm: 'org:read' },
-  { path: '/models', label: 'Models', icon: Layers, element: <Models /> },
-  // Not `/health`: that address is the API's own, where litegen serves both.
-  { path: '/status', label: 'Health', icon: Database, element: <Health /> },
-  { path: '/providers', label: 'Providers', icon: Plug, testid: 'nav-providers', element: <Providers />, needs: 'account', perm: 'provider_cred:write' },
-  { path: '/keys', label: 'API Keys', icon: Key, element: <Keys />, needs: 'org', perm: ['key:read:own', 'key:read:any'] },
-  { path: '/connect', label: 'Connect', icon: PlugZap, testid: 'nav-connect', element: <Connect />, needs: 'org' },
   {
-    path: '/playground', label: 'Playground', icon: Sparkles, element: <Playground />, needs: 'org', perm: 'generation:create',
+    path: '/playground', label: 'Playground', under: 'Create', icon: Sparkles, element: <Playground />, needs: 'org', perm: 'generation:create',
     why: 'Your role reads generations: making one, or asking what one would cost, takes a member’s role. The ones you may read are under Generations.',
   },
-  { path: '/generations', label: 'Generations', icon: Film, element: <Generations />, needs: 'org', perm: ['generation:read:own', 'generation:read:any'] },
-  { path: '/audit', label: 'Audit', icon: ShieldAlert, element: <Audit />, perm: 'audit:read' },
-  { path: '/organization', label: 'Organization', icon: Building2, testid: 'nav-organization', element: <Organization />, needs: 'account' },
-  { path: '/members', label: 'Members', icon: UsersIcon, testid: 'nav-members', element: <Members />, needs: 'account' },
-  { path: '/budgets', label: 'Budgets', icon: Wallet, testid: 'nav-budgets', element: <Budgets />, needs: 'org', perm: 'org:read' },
-  { path: '/spend', label: 'Spend', icon: PieChart, testid: 'nav-spend', element: <Spend />, perm: 'org:read' },
-  { path: '/end-users', label: 'End users', icon: UserRound, testid: 'nav-end-users', element: <EndUsers />, needs: 'org', perm: 'org:read' },
-  { path: '/gateway', label: 'Gateway', icon: SlidersHorizontal, testid: 'nav-gateway', element: <Gateway />, perm: 'system:config' },
+  { path: '/generations', label: 'Generations', under: 'Create', icon: Film, element: <Generations />, needs: 'org', perm: ['generation:read:own', 'generation:read:any'] },
+  {
+    path: '/models', label: 'Models', under: 'Create', icon: Layers, element: <Models />, models: true,
+    why: 'Which models there are takes an API key with the generate or read scope, or an account.',
+  },
+  { path: '/connect', label: 'Connect', under: 'Create', icon: PlugZap, testid: 'nav-connect', element: <Connect />, needs: 'org' },
+  // Logs and Spend need no organization: whoever runs a hosted gateway acts in none, and sees what every one of them uses.
+  { path: '/logs', label: 'Logs', under: 'Monitor', icon: Activity, element: <Logs />, perm: 'org:read' },
+  { path: '/spend', label: 'Spend', under: 'Monitor', icon: PieChart, testid: 'nav-spend', element: <Spend />, perm: 'org:read' },
+  // Not `/health`: that address is the API's own, where litegen serves both.
+  { path: '/status', label: 'Health', under: 'Monitor', icon: HeartPulse, element: <Health /> },
+  { path: '/audit', label: 'Audit', under: 'Monitor', icon: ShieldAlert, element: <Audit />, perm: 'audit:read' },
+  { path: '/keys', label: 'API keys', under: 'Manage', icon: Key, element: <Keys />, needs: 'org', perm: ['key:read:own', 'key:read:any'] },
+  { path: '/providers', label: 'Providers', under: 'Manage', icon: Plug, testid: 'nav-providers', element: <Providers />, needs: 'account', perm: 'provider_cred:write' },
+  { path: '/budgets', label: 'Budgets', under: 'Manage', icon: Wallet, testid: 'nav-budgets', element: <Budgets />, needs: 'org', perm: 'org:read' },
+  { path: '/end-users', label: 'End users', under: 'Manage', icon: UserRound, testid: 'nav-end-users', element: <EndUsers />, needs: 'org', perm: 'org:read' },
+  { path: '/members', label: 'Members', under: 'Manage', icon: UsersIcon, testid: 'nav-members', element: <Members />, needs: 'account' },
+  { path: '/organization', label: 'Organization', under: 'Manage', icon: Building2, testid: 'nav-organization', element: <Organization />, needs: 'account' },
+  { path: '/gateway', label: 'Gateway', under: 'Operate', icon: SlidersHorizontal, testid: 'nav-gateway', element: <Gateway />, perm: 'system:config' },
   // The deployment's own accounts. A hosted gateway has none of its own: each
   // organization's people are under Members.
   {
-    path: '/users', label: 'Users', icon: UsersIcon, element: <Users />, perm: 'user:read:any', mode: 'single_tenant',
+    path: '/users', label: 'Users', under: 'Operate', icon: UserCog, element: <Users />, perm: 'user:read:any', mode: 'single_tenant',
     why: 'The accounts of this gateway are managed by its Owner and Admins, signed in with their own account and acting in the gateway’s own organization, or with the master key.',
   },
   { path: '/account', label: 'Account', element: <Account />, needs: 'account' },
@@ -103,7 +110,7 @@ function Loaded({ children }: { children: ReactNode }) {
   );
 }
 
-/** What stands around every page: a way past the menu for the keyboard, the menu, and the bar above the page. */
+/** What stands around every page: a way past the menu for the keyboard, the menu, and the page's head. `title` is what the page is called. */
 function Frame({ pages, title, children }: { pages: MenuEntry[]; title: string; children: ReactNode }) {
   const main = usePageStart<HTMLElement>();
   const { who } = useTenant();
@@ -117,12 +124,12 @@ function Frame({ pages, title, children }: { pages: MenuEntry[]; title: string; 
         <UserMenu />
         <main ref={main} id="page" tabIndex={-1} aria-label={title || undefined}>
           {suspended && (
-            <p className="notice notice-bad page-notice" data-testid="org-suspended">
-              This organization has been suspended since {new Date(suspended.at).toLocaleString()}{suspended.reason ? `: ${suspended.reason.replace(/[.\s]+$/, '')}` : ''}. What
+            <p className="notice notice-bad" data-testid="org-suspended">
+              This organization is suspended since <When at={suspended.at} />{suspended.reason ? `: ${suspended.reason.replace(/[.\s]+$/, '')}` : ''}. What
               it has can be read, and nothing made or changed until whoever runs this gateway lets it go on.
             </p>
           )}
-          {children}
+          <PageName value={title}>{children}</PageName>
         </main>
       </div>
     </div>
@@ -138,7 +145,7 @@ function AppShell() {
   // deleted) can act nowhere: the page says what they can still do.
   if (who?.kind === 'person' && !who.org) {
     return (
-      <Frame pages={[]} title={matchPath('/account', pathname) ? 'Account' : 'No organization'}>
+      <Frame pages={[]} title={matchPath('/account', pathname) ? 'Account' : 'You are in no organization'}>
         <Loaded>
           <Routes>
             {keepsAccount(who, hosted) && <Route path="/account" element={<Account />} />}
@@ -151,8 +158,8 @@ function AppShell() {
 
   const offered = PAGES.filter(p => missingFor(p, who, hosted) === null);
   return (
-    <Frame pages={offered.filter(p => p.icon)} title={PAGES.find(p => matchPath(p.path, pathname))?.label ?? ''}>
-      <ErrorBanner error={appsError && `This organization's applications could not be read. ${appsError}`} testid="apps-load-error" onRetry={() => void refresh()} />
+    <Frame pages={offered.filter(p => p.icon)} title={PAGES.find(p => matchPath(p.path, pathname))?.label ?? 'No such page'}>
+      <ErrorBanner error={appsError && `This organization’s applications could not be read. ${appsError}`} testid="apps-load-error" onRetry={() => void refresh()} />
       {switching ? <div className="loading">Loading…</div> : (
         // One mount per organization and application: a switch starts every
         // page afresh, so nothing on it can belong to the one left behind.

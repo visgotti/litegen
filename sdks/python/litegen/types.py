@@ -92,8 +92,12 @@ class GenerationFilters(TypedDict, total=False):
     media_type: MediaType | None
     model: str | None
     key_id: str | None
+    user_id: str | None
+    """What this person made, signed in or with a key of theirs, by their account's id."""
     end_user: str | None
     """One of your customers (``end_user=`` of the call that made it)."""
+    tag: str | None
+    """Only what was made with this tag."""
     from_: str | None
     """The beginning: a day (``YYYY-MM-DD``) or a time (RFC 3339), included."""
     to: str | None

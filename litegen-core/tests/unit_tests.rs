@@ -514,6 +514,8 @@ mod tests {
             error: None,
             usage: None,
             created: 1_760_000_000,
+            files_kept_until: None,
+            files_deleted_at: None,
             metadata: None,
         };
         let v = serde_json::to_value(&pending).unwrap();

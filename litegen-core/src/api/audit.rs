@@ -30,7 +30,7 @@ impl Actor {
         let ctx = ctx.into();
         let key_id = ctx.and_then(|c| c.key_id).map(|id| id.to_string());
         let person = ctx.and_then(|c| c.user.as_ref());
-        let user_id = person.map(|u| u.user_id.clone()).or_else(|| ctx.and_then(|c| c.owner_user_id.clone()));
+        let user_id = ctx.and_then(KeyContext::person).map(|(id, _)| id.to_string());
         let label = person.map(|u| u.email.clone()).or_else(|| key_id.clone()).unwrap_or_else(|| "master-key".to_string());
         Self { key_id, user_id, label }
     }

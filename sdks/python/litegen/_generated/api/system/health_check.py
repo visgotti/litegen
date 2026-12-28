@@ -26,6 +26,10 @@ def _parse_response(
         response_200 = HealthResponse.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -34,6 +38,10 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = HealthResponse.from_dict(response.json())
 
@@ -62,8 +70,13 @@ def sync_detailed(
     """GET /health — Health check for all providers.
 
      Asks each vendor about each of the gateway's own keys, side by side, with a
-    request that costs nothing, and reports what it answered. A vendor may take
-    the key and make nothing all the same: `circuits` is what kept failing and is
+    request that costs nothing, and reports what it answered. In single-tenant
+    mode those that the deployment's own org saved under Providers count as the
+    gateway's: its requests run on them, so they have an entry of their own
+    (`whose`: `organization`). No other org's are asked about. Many a vendor
+    takes a key that it is only asked about and makes nothing on it: so what it
+    said to a request in the last minutes counts too, that it refuses the key or
+    that the account has no credit. `circuits` is what kept failing and is
     left alone now, and each provider's `recent` how many of the last 15 minutes'
     requests failed. It reads the deployment's own state, so it takes the master
     key, or, in single-tenant mode, the `read` scope in the deployment's org.
@@ -92,8 +105,13 @@ def sync(
     """GET /health — Health check for all providers.
 
      Asks each vendor about each of the gateway's own keys, side by side, with a
-    request that costs nothing, and reports what it answered. A vendor may take
-    the key and make nothing all the same: `circuits` is what kept failing and is
+    request that costs nothing, and reports what it answered. In single-tenant
+    mode those that the deployment's own org saved under Providers count as the
+    gateway's: its requests run on them, so they have an entry of their own
+    (`whose`: `organization`). No other org's are asked about. Many a vendor
+    takes a key that it is only asked about and makes nothing on it: so what it
+    said to a request in the last minutes counts too, that it refuses the key or
+    that the account has no credit. `circuits` is what kept failing and is
     left alone now, and each provider's `recent` how many of the last 15 minutes'
     requests failed. It reads the deployment's own state, so it takes the master
     key, or, in single-tenant mode, the `read` scope in the deployment's org.
@@ -118,8 +136,13 @@ async def asyncio_detailed(
     """GET /health — Health check for all providers.
 
      Asks each vendor about each of the gateway's own keys, side by side, with a
-    request that costs nothing, and reports what it answered. A vendor may take
-    the key and make nothing all the same: `circuits` is what kept failing and is
+    request that costs nothing, and reports what it answered. In single-tenant
+    mode those that the deployment's own org saved under Providers count as the
+    gateway's: its requests run on them, so they have an entry of their own
+    (`whose`: `organization`). No other org's are asked about. Many a vendor
+    takes a key that it is only asked about and makes nothing on it: so what it
+    said to a request in the last minutes counts too, that it refuses the key or
+    that the account has no credit. `circuits` is what kept failing and is
     left alone now, and each provider's `recent` how many of the last 15 minutes'
     requests failed. It reads the deployment's own state, so it takes the master
     key, or, in single-tenant mode, the `read` scope in the deployment's org.
@@ -146,8 +169,13 @@ async def asyncio(
     """GET /health — Health check for all providers.
 
      Asks each vendor about each of the gateway's own keys, side by side, with a
-    request that costs nothing, and reports what it answered. A vendor may take
-    the key and make nothing all the same: `circuits` is what kept failing and is
+    request that costs nothing, and reports what it answered. In single-tenant
+    mode those that the deployment's own org saved under Providers count as the
+    gateway's: its requests run on them, so they have an entry of their own
+    (`whose`: `organization`). No other org's are asked about. Many a vendor
+    takes a key that it is only asked about and makes nothing on it: so what it
+    said to a request in the last minutes counts too, that it refuses the key or
+    that the account has no credit. `circuits` is what kept failing and is
     left alone now, and each provider's `recent` how many of the last 15 minutes'
     requests failed. It reads the deployment's own state, so it takes the master
     key, or, in single-tenant mode, the `read` scope in the deployment's org.

@@ -142,6 +142,13 @@ pub struct ModelPricing {
     /// the quota reservation and the charge all come from them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variable_pricing: Vec<PriceRule>,
+    /// What the gateway adds to the vendor's price, in percent: a request is
+    /// quoted and charged its price times `1 + markup_percent / 100`. Absent
+    /// where nothing is added. `GET /v1/models/{id}` says it. It is a setting
+    /// of the gateway's, not of a model: a catalog row that has it is refused,
+    /// and the admin API reads and ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markup_percent: Option<f64>,
 }
 
 /// One pricing rule. When every `when` entry matches the request, its one

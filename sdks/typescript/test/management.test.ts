@@ -52,6 +52,8 @@ describe("what the operator lets each organization use", () => {
     const { client, last } = recordingClient({ data: [], total: 0, page: 1, per_page: 500, total_pages: 0 });
     await client.admin.orgLimits.listPage({ page: 2 });
     expect(last()).toEqual({ method: "GET", path: "/v1/admin/orgs/limits", query: { page: "2" }, body: undefined });
+    await client.admin.orgLimits.listPage({ q: "Blue & Co", page: 2 });
+    expect(last()).toEqual({ method: "GET", path: "/v1/admin/orgs/limits", query: { q: "Blue & Co", page: "2" }, body: undefined });
     await client.admin.orgLimits.listPage({ page: 3, perPage: 500 });
     expect(last().query).toEqual({ page: "3", per_page: "500" });
     expectTypeOf<OrgCapView["limits"]>().toMatchTypeOf<{ follows_default?: boolean } | null | undefined>();
@@ -110,6 +112,14 @@ describe("limits on keys, orgs, members and apps", () => {
     const { client, last } = recordingClient({ data: [{ entity_type: "key" }] });
     expect(await client.limits.me()).toEqual([{ entity_type: "key" }]);
     expect(last().path).toBe("/v1/limits/me");
+  });
+
+  // A key with nothing but a quota of its own has no row: `me` alone read as if nothing limited it.
+  it("limits.mine brings what no row has: the key's own quota and rate, and who restricts its models", async () => {
+    const all = { data: [], total: 0, page: 1, per_page: 500, total_pages: 0, key: { token_quota: 0.5, tokens_used: 0.1, rpm_limit: 30 }, models_restricted_by: ["org"] };
+    const { client, last } = recordingClient(all);
+    expect(await client.limits.mine()).toEqual(all);
+    expect(last()).toEqual({ method: "GET", path: "/v1/limits/me", query: {}, body: undefined });
   });
 });
 

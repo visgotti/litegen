@@ -28,10 +28,11 @@ export interface LaneCheck {
  * 400 ms; a call superseded by a newer body in its lane is aborted, and each
  * verdict is kept under its body's key, so the same body is not asked twice
  * and a late answer for an old body never shows for the current one. Empty
- * `items` stop checking (no model, a run in flight, segmentation): calls in
- * flight are aborted.
+ * `items` stop checking (no model, segmentation), and so does a run (`paused`):
+ * calls in flight are aborted. What was said of a body until then stays said, so
+ * that nothing on the page moves as the run begins.
  */
-export function useServerChecks(items: CheckItem[]): Record<string, LaneCheck> {
+export function useServerChecks(items: CheckItem[], paused: boolean): Record<string, LaneCheck> {
   const keyed = items.map(item => ({ ...item, key: checkKey(item.kind, JSON.stringify(item.body)) }));
   const [verdicts, setVerdicts] = useState<ReadonlyMap<string, Verdict>>(() => new Map());
   const [ledger] = useState(() => createCheckLedger((_key, _verdict, all) => setVerdicts(new Map(all))));
@@ -42,7 +43,7 @@ export function useServerChecks(items: CheckItem[]): Record<string, LaneCheck> {
 
   const asked = keyed.map(item => `${item.lane}=${item.key}`).join('|');
   useEffect(() => {
-    if (latest.current.length === 0) {
+    if (paused || latest.current.length === 0) {
       ledger.stop();
       return;
     }
@@ -53,7 +54,7 @@ export function useServerChecks(items: CheckItem[]): Record<string, LaneCheck> {
       }
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [asked, ledger]);
+  }, [asked, paused, ledger]);
 
   // Leaving the page stops whatever is still being asked.
   useEffect(() => () => ledger.stop(), [ledger]);

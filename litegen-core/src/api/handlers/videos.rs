@@ -1,5 +1,4 @@
 use super::*;
-use crate::api::errors::error;
 use crate::management::enforce::{admit, may_use, slots_of, Asked};
 use crate::proxy::router::{MakeReady, NotReady, Reading, ReadyVideo};
 
@@ -39,7 +38,7 @@ impl MakeReady<VideoGenerationRequest, ReadyVideo> for ForAnotherRow<'_> {
         (status = 502, description = "Provider error", body = ErrorResponse),
         (status = 409, description = "`idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set).", body = ErrorResponse),
         (status = 504, description = "`vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. Nor is it to be sent again: `retryable` is false, and so is the header `x-should-retry`, which OpenAI's SDKs obey.", body = ErrorResponse),
-        (status = 500, description = "`generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. A retry with the same `Idempotency-Key` gets this answer, not a second job.", body = ErrorResponse),
+        (status = 500, description = "`generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. With `status: processing` litegen can't record it just now and does as soon as it can: the job runs on, and `generation_id` names the generation that has it then. A retry with the same `Idempotency-Key` gets this answer, not a second job.", body = ErrorResponse),
         (status = 408, description = "`body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s).", body = ErrorResponse),
         (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values.", body = ErrorResponse),
         (status = 503, description = "`source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry.", body = ErrorResponse),
@@ -76,7 +75,7 @@ pub async fn generate_video(
     };
     // What its limits refuse is refused before anything it names is read.
     let keys = state.router.keys_over(&mut validated.plan, &validated.schema, &org_creds).await;
-    let asked = Asked { model_id: &validated.schema.id, costs: costs_something(&validated.schema, validated.plan.dearest().of_all()), keys };
+    let asked = Asked { model_id: &validated.schema.id, costs: Some(costs_something(&validated.schema, validated.plan.dearest().of_all())), keys };
     let admitted = match admit(&state, key_ctx.as_ref(), &attribution, asked).await {
         Ok(a) => a,
         Err(resp) => return resp,
@@ -188,19 +187,19 @@ pub async fn generate_video(
                 params: serde_json::to_value(&extras).ok(),
                 metadata,
             };
-            if let Err(err) = record_submitted(&state, key_ctx.as_ref(), job, limits).await {
-                tracing::error!(generation_id = %id, error = %err, "video row could not be written; failing the submit");
-                // Nothing will ever poll this job: let it go here, and stop it
-                // at the vendor (best effort), as the 3D path does.
-                if let Some((handle, vendor)) = state.router.take_video_job(&id).await {
-                    let key = crate::providers::JobKey::recorded(vendor_key.as_deref());
-                    tokio::spawn(async move {
-                        if let Err(e) = key.scope(vendor.cancel(&handle)).await {
-                            tracing::warn!(error = %e, "could not cancel an unrecorded video job at the vendor");
-                        }
-                    });
+            // Nothing would ever poll it: let it go here, and stop it at the
+            // vendor (best effort), as the 3D path does.
+            let let_go = {
+                let (router, id, key) = (state.router.clone(), id.clone(), crate::providers::JobKey::recorded(vendor_key.as_deref()));
+                async move {
+                    let Some((handle, vendor)) = router.take_video_job(&id).await else { return };
+                    if let Err(e) = key.scope(vendor.cancel(&handle)).await {
+                        tracing::warn!(generation_id = %id, error = %e, "could not cancel an unrecorded video job at the vendor");
+                    }
                 }
-                return generation_record_failed_response(&id, vendor_job.as_deref());
+            };
+            if let Err(why) = record_submitted(&state, key_ctx.as_ref(), job, limits, let_go).await {
+                return generation_record_failed_response(why, &id, vendor_job.as_deref());
             }
             let mut resp = (StatusCode::OK, Json(response)).into_response();
             resp.extensions_mut().insert(crate::api::middleware::idempotency::VendorAttempted);
@@ -237,8 +236,8 @@ pub async fn generate_video(
     responses(
         (status = 200, description = "Current status", body = VideoGenerationResponse),
         (status = 400, description = "`provider_not_configured`: the provider this job runs on has no key here any more", body = ErrorResponse),
-        (status = 403, description = "Forbidden (no active org, or read:own boundary)", body = ErrorResponse),
-        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: somebody else made it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization", body = ErrorResponse),
+        (status = 404, description = "`generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org`", body = ErrorResponse),
     ),
     tag = "Videos"
 )]
@@ -247,19 +246,15 @@ pub async fn get_video_status(
     OptionalKeyContext(key_ctx): OptionalKeyContext,
     ApiPath(id): ApiPath<String>,
 ) -> impl IntoResponse {
-    // Tenant scope: require an active org, and the job's row must belong to
-    // it (→ 404 otherwise). A job with no row answers 404 too (SEC-INMEM).
-    let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return no_active_org_response(),
-    };
+    if key_ctx.as_ref().is_none_or(|c| c.org_id.is_none()) {
+        return no_active_org_response();
+    }
     // Read once: a row that cannot be read is an error, never a pass to the
     // router's in-flight job, which may be another tenant's.
     let row = match state.db.get_generation(&id).await {
         Ok(row) => row.map(crate::types::Generation::while_it_is_asked_about),
         Err(e) => {
-            error!(generation_id = %id, error = %e, "could not read the video row");
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "the generation could not be read; retry shortly");
+            return internal_error_response(&format!("could not read the video {id}"), &e);
         }
     };
     // No row, no tenant to check: the job is no one's (SEC-INMEM). Both
@@ -268,18 +263,9 @@ pub async fn get_video_status(
     // deleted org or app. It answers as another org's does, and is let go.
     let Some(gen) = row.as_ref() else {
         state.router.forget_video_job(&id).await;
-        return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found");
+        return generation_not_found();
     };
-    if gen.org_id.as_deref() != Some(ctx_org) {
-        return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found");
-    }
-    // Read:own boundary (same as get_generation).
-    if let Err(resp) = authorize_generation_for_session(
-        &state, key_ctx.as_ref(), &id,
-        crate::auth::permissions::Permission::GenerationReadAny,
-        crate::auth::permissions::Permission::GenerationReadOwn,
-        "generation:read:own",
-    ).await {
+    if let Err(resp) = authorize_generation(&state, key_ctx.as_ref(), &FileOwner::of(gen), GenerationUse::Read).await {
         return resp;
     }
     // A terminal row is the decided outcome: answer from it. A cancel drops
@@ -402,6 +388,8 @@ fn video_response_from_row(gen: &crate::types::Generation) -> VideoGenerationRes
         created: gen.created_at.timestamp(),
         media: gen.metadata.as_ref().and_then(crate::types::VideoMedia::from_assets),
         segments: gen.metadata.as_ref().and_then(|m| serde_json::from_value(m.get("segments")?.clone()).ok()),
+        files_kept_until: gen.files_kept_until,
+        files_deleted_at: gen.files_deleted_at,
         metadata: gen.request_metadata(),
     }
 }

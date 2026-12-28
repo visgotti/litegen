@@ -5,7 +5,7 @@
 // three.js. `ModelPreview` is the full inspector around the same viewer.
 import { lazy, Suspense, type CSSProperties } from 'react';
 import type { ViewerBackground, ViewerLoadInfo } from '@litegen/3d-viewer';
-import { fetchStoredFile, useFileSrc } from '../file-src';
+import { useFileSrc, useStoredFileFetch } from '../file-src';
 import ViewerBoundary from './ViewerBoundary';
 import ViewerLink from './ViewerLink';
 
@@ -28,9 +28,10 @@ export interface ModelViewerProps {
 export default function ModelViewer({ src, poster, format, testId, ...rest }: ModelViewerProps) {
   // The poster is an <img>: a private app's file route reaches it as a
   // blob: URL fetched with the dashboard's credentials. The mesh is fetched
-  // by the viewer itself, through the same client (fetchStoredFile).
+  // by the viewer itself, through the same client.
   const posterSrc = useFileSrc(poster);
-  const loading = <span data-testid={testId ? `${testId}-loading` : undefined} style={{ color: '#8b949e' }}>loading viewer…</span>;
+  const fetchStoredFile = useStoredFileFetch();
+  const loading = <span data-testid={testId ? `${testId}-loading` : undefined} className="muted">Loading the viewer…</span>;
   return (
     // A viewer that can't load (its chunk gone after a deploy) leaves the
     // mesh downloadable and the dashboard up.

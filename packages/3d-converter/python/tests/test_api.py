@@ -392,6 +392,6 @@ def test_every_literal_alias_matches_the_stub() -> None:
         if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and isinstance(n.value, ast.Subscript) and ast.unparse(n.value.value) == "typing.Literal":
             elts = n.value.slice.elts if isinstance(n.value.slice, ast.Tuple) else [n.value.slice]
             stub[n.target.id] = tuple(e.value for e in elts if isinstance(e, ast.Constant))
-    assert len(stub) == 20, sorted(stub)
+    assert len(stub) == 21, sorted(stub)
     for name, values in stub.items():
         assert typing.get_args(getattr(l3d, name)) == values, name

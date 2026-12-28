@@ -33,9 +33,9 @@ pub use key_trouble::KeyTrouble;
 /// `tracing-opentelemetry` bridge.  Falls back to the raw OTel thread-local
 /// context (used in tests that attach a context directly).
 pub fn inject_trace_headers(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    // Resolve the active OTel context: first check the tracing span (for
-    // in-flight request spans created by TraceLayer), then fall back to the
-    // raw OTel thread-local (for tests and standalone callers).
+    // Resolve the active OTel context: first check the tracing span (each
+    // request is handled in one), then fall back to the raw OTel thread-local
+    // (for tests and standalone callers).
     let ctx = {
         use tracing_opentelemetry::OpenTelemetrySpanExt;
         use opentelemetry::trace::TraceContextExt;

@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::Mode;
+use crate::db::{until_it_stands, SoFar};
 use std::time::Duration;
 
 /// The request as its generation row records it (PixelGenie L2): enough to
@@ -105,19 +106,35 @@ pub(in crate::api::handlers) struct SubmittedJob<'a> {
     pub(in crate::api::handlers) metadata: serde_json::Value,
 }
 
+/// How long a submit waits for its job's row. A database that starts anew, or whose place another takes, is there again by then.
+const A_SUBMIT_WAITS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
+
+/// Why a job has no row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::api::handlers) enum Unrecorded {
+    /// It can't be written just now. It will be as soon as it can, and the job then goes on as any other: nothing of it was undone.
+    NotYet,
+    /// It can't be written, as the log says. Its vendor was asked to stop it, and nobody is charged.
+    Never,
+}
+
 /// Record a job a vendor has taken, and settle what its request reserved: the
 /// one way a video, a 3D job and a late image are recorded.
 ///
 /// - Its generation row and its request-log row are written whole, in one
 ///   transaction ([`DatabaseStore::record_job`]), before the caller learns the
 ///   id, which it may ask about at once.
-/// - The reservations are then settled to its cost. A job that couldn't be
-///   recorded can't be followed, so its caller is told it failed: it is charged
-///   nothing, and its log row says `generation_record_failed`, at $0.
+/// - They may stand though the database says nothing of it, and while it can't
+///   be written they will later: the vendor has the job, and bills it. So they
+///   are tried until they stand ([`until_it_stands`]), which the caller waits
+///   for a while, and nothing is undone meanwhile.
+/// - The reservations are then settled to its cost. A job that can't be
+///   recorded (its app was deleted) can't be followed, so its caller is told it
+///   failed: it is charged nothing, its log row says `generation_record_failed`,
+///   at $0, and `let_go` asks its vendor to stop it.
 ///
-/// It runs to its end on a task a stop waits for: the vendor has the job, and
-/// bills it, whether or not the caller is still there. `Err` says, for the log,
-/// why there is no row; the caller of this then lets the job go.
+/// It runs to its end on a task a stop waits for, whether or not the caller is
+/// still there.
 ///
 /// [`DatabaseStore::record_job`]: crate::db::DatabaseStore::record_job
 pub(in crate::api::handlers) async fn record_submitted(
@@ -125,7 +142,8 @@ pub(in crate::api::handlers) async fn record_submitted(
     key_ctx: Option<&KeyContext>,
     job: SubmittedJob<'_>,
     mut limits: crate::management::enforce::LimitGuard,
-) -> Result<(), String> {
+    let_go: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), Unrecorded> {
     use crate::db::{JobStart, LoggedRequest, NewJob};
     use crate::management::enforce::Charge;
     let attributed = limits.attribution();
@@ -163,25 +181,35 @@ pub(in crate::api::handlers) async fn record_submitted(
     crate::api::requests::made(job.id);
     let (media_type, vendor_job, cost, latency_ms) = (job.media_type, job.vendor_job.map(str::to_string), job.cost, job.latency_ms);
     let callers = job.base.metadata.clone();
+    let (told, so_far) = tokio::sync::oneshot::channel();
     let written = crate::shutdown::spawn_tracked({
-        let state = state.clone();
+        let (state, key_ctx) = (state.clone(), key_ctx.cloned());
         async move {
             let db = &state.db;
-            let recorded = db
-                .record_job(&NewJob {
-                    id: &id,
-                    attributed: &attributed,
-                    model: &model,
-                    provider: &provider,
-                    media_type,
-                    provider_job_id: vendor_job.as_deref(),
-                    cost_usd: cost,
-                    org_id: org_id.as_deref(),
-                    app_id: app_id.as_deref(),
-                    metadata: &metadata,
-                    start: JobStart::Submitted { latency_ms, metadata: callers.as_ref() },
-                })
-                .await;
+            let row = NewJob {
+                id: &id,
+                attributed: &attributed,
+                model: &model,
+                provider: &provider,
+                media_type,
+                provider_job_id: vendor_job.as_deref(),
+                cost_usd: cost,
+                org_id: org_id.as_deref(),
+                app_id: app_id.as_deref(),
+                metadata: &metadata,
+                start: JobStart::Submitted { latency_ms, metadata: callers.as_ref() },
+            };
+            let tell = |so_far| {
+                if so_far == SoFar::NotYet {
+                    limits.give_up_its_slots();
+                }
+                // Nobody waits for it any more where the caller has gone.
+                _ = told.send(so_far);
+            };
+            let not_yet = |e: &sqlx::Error| {
+                tracing::warn!(generation_id = %id, model, provider, vendor_job_id = vendor_job, cost_usd = cost, error = %e, "a vendor has taken a job that can't be recorded just now; it is tried again until it is")
+            };
+            let recorded = until_it_stands(A_SUBMIT_WAITS, tell, not_yet, || db.record_job(&row)).await;
             limits.settle(&state, if recorded.is_ok() { charge } else { charge.undelivered() }).await;
             if recorded.is_err() {
                 let took = Duration::from_millis(latency_ms.max(0) as u64);
@@ -205,25 +233,68 @@ pub(in crate::api::handlers) async fn record_submitted(
                     tracing::warn!(generation_id = %id, error = %e, "failed to log a request whose job could not be recorded");
                 }
             }
-            if let Err(e) = db.insert_request_artifact(&artifact).await {
-                tracing::warn!(generation_id = %id, error = %e, "failed to store a request's artifact");
-            }
-            recorded
+            _ = describe_what_was_made(db.clone(), artifact).await;
+            // Its org or app deleted while the job was submitted: the rows it wrote go
+            // too, and a job nothing can poll fails as an unrecorded one does.
+            let vanished = crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&**db, key_ctx.as_ref(), &id, Some(&id), &[]).await;
+            let why = match recorded {
+                Err(e) => e.to_string(),
+                Ok(()) if vanished => "its org or app was deleted while the job was submitted".to_string(),
+                Ok(()) => return Ok(()),
+            };
+            tracing::error!(generation_id = %id, media_type, error = %why, "a job has no row: its submit fails, and the vendor is asked to stop it");
+            tokio::spawn(let_go);
+            Err(Unrecorded::Never)
         }
     });
-    let failure = match written.await {
-        Ok(Ok(())) => None,
-        Ok(Err(e)) => Some(e.to_string()),
-        Err(e) => Some(e.to_string()),
-    };
-    // Its org or app deleted while the job was submitted: the rows it wrote go
-    // too, and a job nothing can poll fails as an unrecorded one does.
-    let vanished = crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx, job.id, Some(job.id), &[]).await;
-    match failure {
-        Some(why) => Err(why),
-        None if vanished => Err("its org or app was deleted while the job was submitted".to_string()),
-        None => Ok(()),
+    if so_far.await == Ok(SoFar::NotYet) {
+        return Err(Unrecorded::NotYet);
     }
+    written.await.unwrap_or_else(|e| {
+        tracing::error!(error = %e, "recording a job stopped");
+        Err(Unrecorded::Never)
+    })
+}
+
+/// Log `request`, whose sender has what was made of it and pays for it, whatever the database says. It has to be there, since the
+/// reports of what was spent are read from the log. `tried` is told once it was tried for the first time: the answer waits for
+/// that, and no longer.
+pub(in crate::api::handlers) async fn log_what_was_made(
+    db: &dyn crate::db::DatabaseStore,
+    key_ctx: Option<&KeyContext>,
+    request: &crate::db::LoggedRequest<'_>,
+    tried: tokio::sync::oneshot::Sender<()>,
+) {
+    let (id, cost_usd) = (request.id, request.cost_usd);
+    let mut late = false;
+    let tell = |so_far| {
+        late = so_far == SoFar::NotYet;
+        // Nobody waits for it any more where the caller has gone.
+        _ = tried.send(());
+    };
+    let not_yet = |e: &sqlx::Error| tracing::warn!(request_id = %id, cost_usd, error = %e, "a request that was made can't be logged just now; it is tried again until it is");
+    match until_it_stands(Duration::ZERO, tell, not_yet, || db.log(request)).await {
+        // Its org or app may have been deleted since the request looked.
+        Ok(()) if late => _ = crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(db, key_ctx, id, None, &[]).await,
+        Ok(()) => {}
+        Err(e) => tracing::error!(request_id = %id, cost_usd, error = %e, "a request that was made can't be logged: the reports of what was spent lack it"),
+    }
+}
+
+/// Store `artifact`, what the log keeps of a request that something was made of, in the same way. What this gives back hears when it
+/// was tried for the first time. An image that is nowhere but in it would stay in memory until it is stored, so that is tried once.
+pub(in crate::api::handlers) fn describe_what_was_made(db: Arc<dyn crate::db::DatabaseStore>, artifact: RequestArtifact) -> tokio::sync::oneshot::Receiver<()> {
+    let (tried, described) = tokio::sync::oneshot::channel();
+    crate::shutdown::spawn_tracked(async move {
+        let id = &artifact.request_id;
+        let not_yet = |e: &sqlx::Error| tracing::warn!(request_id = %id, error = %e, "what the log keeps of a request can't be stored just now; it is tried again until it is");
+        let store = || db.insert_request_artifact(&artifact);
+        let stored = if artifact.output_kind == "b64" { store().await } else { until_it_stands(Duration::ZERO, |_| _ = tried.send(()), not_yet, store).await };
+        if let Err(e) = stored {
+            tracing::warn!(request_id = %id, error = %e, "what the log keeps of a request could not be stored");
+        }
+    });
+    described
 }
 
 /// A generation that failed before anything was made (E7): what its
@@ -342,13 +413,21 @@ pub(crate) async fn log_failed_generation(state: &AppState, key_ctx: Option<&Key
 
 /// 500 for a submit the vendor accepted but whose row litegen could not write
 /// (L2): answering with an id nothing can poll would hand the caller a job it
-/// can neither follow nor resume. Marked as having reached the vendor, so a
-/// retry with the same `Idempotency-Key` gets this answer back instead of a
-/// second billed job.
-pub(in crate::api::handlers) fn generation_record_failed_response(id: &str, vendor_job_id: Option<&str>) -> axum::response::Response {
+/// can neither follow nor resume. Where the row will still be written, the
+/// answer says so, and names the generation it is for. Marked as having reached
+/// the vendor, so a retry with the same `Idempotency-Key` gets this answer back
+/// instead of a second billed job.
+pub(in crate::api::handlers) fn generation_record_failed_response(why: Unrecorded, id: &str, vendor_job_id: Option<&str>) -> axum::response::Response {
     // The cause (a database error) is in the server log, never the body.
-    let message = format!("the vendor accepted the job, but litegen could not record generation {id}");
-    let fields = serde_json::json!({ "vendor_job_id": vendor_job_id, "retryable": false });
+    let mut fields = serde_json::json!({ "vendor_job_id": vendor_job_id, "retryable": false });
+    let message = match why {
+        Unrecorded::Never => format!("the vendor accepted the job, but litegen could not record generation {id}"),
+        Unrecorded::NotYet => {
+            fields["generation_id"] = id.into();
+            fields["status"] = "processing".into();
+            format!("the vendor accepted the job, and litegen can't record it just now: it does as soon as it can, and GET /v1/generations/{id} has it from then on")
+        }
+    };
     let mut resp = crate::api::errors::error_with(StatusCode::INTERNAL_SERVER_ERROR, "generation_record_failed", &message, fields);
     resp.extensions_mut().insert(crate::api::middleware::idempotency::VendorAttempted);
     resp
@@ -455,5 +534,106 @@ mod failed_row_tests {
         assert_eq!(row.provider, "fal", "the row names the model's provider, not the deployment that failed");
         let (row, _) = row_for(&ProxyError::Internal("x".into())).await;
         assert_eq!(row.provider, "mock", "an error that names no deployment keeps the model's provider");
+    }
+}
+
+#[cfg(test)]
+mod made_while_the_database_was_away_tests {
+    use super::*;
+    use crate::db::prelude::*;
+    use crate::db::sqlite::SqliteDatabase;
+    use tower::ServiceExt as _;
+
+    /// litegen with the mock vendor over a database whose disk is full.
+    struct Full {
+        app: axum::Router,
+        db: Arc<SqliteDatabase>,
+    }
+
+    impl Full {
+        async fn litegen() -> Self {
+            let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+            let state = crate::api::handlers::tests::tenant_scoping_tests::build_state(db.clone(), crate::config::Mode::SingleTenant, None).await;
+            let mut config = crate::config::AppConfig::default();
+            config.providers.insert("mock".into(), serde_json::from_value(serde_json::json!({ "enabled": true })).unwrap());
+            state.router.registry.init_from_config(&config).await;
+            let full = Self { app: crate::api::create_router(state), db };
+            let (pages,): (i64,) = sqlx::query_as("PRAGMA page_count").fetch_one(full.db.pool()).await.unwrap();
+            full.room(pages).await;
+            // What is left in the last pages of the log and of the generations is taken first.
+            while full.db.log_request(&Uuid::new_v4().to_string(), "m", "p", "completed", "image", 0.0, 1, None, None, None, None).await.is_ok() {}
+            while full.db.insert_generation(&Uuid::new_v4().to_string(), None, "m", "p", "image", None, 0.0, None, None).await.is_ok() {}
+            full
+        }
+
+        async fn room(&self, pages: i64) {
+            sqlx::query(&format!("PRAGMA max_page_count = {pages}")).execute(self.db.pool()).await.unwrap();
+        }
+
+        async fn ask(&self, method: &str, uri: &str, body: Option<serde_json::Value>) -> (StatusCode, serde_json::Value) {
+            let body = body.map_or_else(axum::body::Body::empty, |body| axum::body::Body::from(body.to_string()));
+            let request = axum::http::Request::builder().method(method).uri(uri).header("content-type", "application/json").body(body).unwrap();
+            let answer = self.app.clone().oneshot(request).await.unwrap();
+            let status = answer.status();
+            let said = axum::body::to_bytes(answer.into_body(), 16 << 20).await.unwrap();
+            (status, serde_json::from_slice(&said).unwrap_or_default())
+        }
+
+        /// What the log has of requests for `model`.
+        async fn logged(&self, model: &str) -> Vec<(String, f64)> {
+            let rows = self.db.get_request_logs(1, 10_000).await.unwrap().0;
+            rows.into_iter().filter(|row| row.model == model).map(|row| (row.status.to_string(), row.cost_usd)).collect()
+        }
+
+        /// What `found` finds, once it does.
+        async fn once<T>(found: impl AsyncFn() -> Option<T>) -> T {
+            for _ in 0..100 {
+                if let Some(found) = found().await {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("it never came");
+        }
+    }
+
+    /// A picture that is made while the disk is full is handed over all the same, and paid for. Its row in the log, which the
+    /// reports of what was spent are read from, was tried once and then gone for good. It is there as soon as there is room. So
+    /// is the picture's own, and with it the picture: that was deleted again, and its caller had nothing but what the answer held.
+    #[tokio::test]
+    async fn a_picture_made_meanwhile_is_kept_and_logged_as_soon_as_it_can_be() {
+        let full = Full::litegen().await;
+        let picture = serde_json::json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" });
+        let (status, answer) = full.ask("POST", "/v1/images/generations", Some(picture)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let id = answer["id"].as_str().unwrap();
+        let shown = &answer["data"][0];
+        assert!(shown["url"].is_string() && shown["b64_json"].is_string(), "the link it asked for, and the picture while that leads nowhere yet: {shown}");
+        assert!(full.db.get_generation(id).await.unwrap().is_none() && full.logged("mock/priced-image").await.is_empty(), "there is no room");
+
+        full.room(1 << 30).await;
+        let row = Full::once(async || full.db.get_generation(id).await.unwrap()).await;
+        assert_eq!((row.status, row.cost_usd), (crate::types::GenerationStatus::Completed, 0.1));
+        let logged = Full::once(async || Some(full.logged("mock/priced-image").await).filter(|rows| !rows.is_empty())).await;
+        assert_eq!(logged, [("completed".to_string(), 0.1)]);
+        let (file, said) = full.ask("GET", &format!("/v1/generations/{id}/assets/0"), None).await;
+        assert_eq!(file, StatusCode::OK, "{said}");
+    }
+
+    /// A clip's vendor has taken the job by the time that it is written down. While that couldn't be, the caller was told that it
+    /// failed, and the vendor to stop. Now whoever asked waits a little, and has it.
+    #[tokio::test]
+    async fn a_job_is_written_down_as_soon_as_it_can_be() {
+        let full = Full::litegen().await;
+        let clip = serde_json::json!({ "model": "mock/held-video", "prompt": "a fox runs" });
+        let there_is_room = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            full.room(1 << 30).await;
+        };
+        let ((status, answer), ()) = tokio::join!(full.ask("POST", "/v1/videos/generations", Some(clip)), there_is_room);
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let row = full.db.get_generation(answer["id"].as_str().unwrap()).await.unwrap().expect("its row, before anybody hears its id");
+        assert_eq!((row.status, row.cost_usd), (crate::types::GenerationStatus::Pending, 0.25));
+        assert_eq!(full.logged("mock/held-video").await, [("pending".to_string(), 0.25)]);
     }
 }

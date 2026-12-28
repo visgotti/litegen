@@ -95,6 +95,7 @@ __all__ = [
     "InviteRequest",
     "InviteResponse",
     "KeyActiveResponse",
+    "KeyAllowance",
     "KeyHealth",
     "KeyIdentity",
     "KeyLeftAlone",
@@ -102,6 +103,7 @@ __all__ = [
     "KeyTrouble",
     "KeyVerdict",
     "KeyframeTiming",
+    "KeysOf",
     "LatencyPercentiles",
     "LayoutBox",
     "LayoutItem",
@@ -451,6 +453,12 @@ class PriceRule(TypedDict):
 class CapabilityModelPricing(TypedDict):
     base_cost_usd: float
     """The vendor's price for the model's default request."""
+    markup_percent: NotRequired[float | None]
+    """What the gateway adds to the vendor's price, in percent: a request is
+    quoted and charged its price times ``1 + markup_percent / 100``. Absent
+    where nothing is added. ``GET /v1/models/{id}`` says it. It is a setting of
+    the gateway's, not of a model: a catalog row that has it is refused, and the
+    admin API reads and ignores it."""
     variable_pricing: NotRequired[list[PriceRule]]
     """How the price follows the request: rules applied in order to a running
     price that starts at ``base_cost_usd``. The quote, the quota reservation and
@@ -742,6 +750,74 @@ class AnimationRequest(TypedDict):
     """Text-to-motion, where the model offers it."""
 
 
+EntityType = Literal["key", "org", "org_cap", "app", "member", "end_user"]
+"""Whose limits a row holds. ``org_cap`` is what the gateway's operator lets an
+organization use: its people can read it, and only the operator can change it
+(``/v1/admin/orgs/{id}/limits``). Its budget counts only what runs on the
+gateway's own vendor keys."""
+
+
+class EntityLimits(TypedDict):
+    """Budget and access limits for one key, org, app, org member or end user,
+    or what the gateway's operator lets an org use (``org_cap``).
+
+    ``spend_usd`` is the spend inside the current budget window. With a
+    ``budget_duration`` the window resets (spend back to 0) at
+    ``budget_reset_at``; without one the budget is a lifetime cap."""
+
+    entity_type: EntityType
+    entity_id: str
+    """Its id: an end user's is the name that the requests give it."""
+    spend_usd: float
+    """Spend inside the current window, including in-flight reservations."""
+    created_at: str
+    updated_at: str
+    allowed_models: NotRequired[list[str] | None]
+    """Model ids this principal may generate with. None = no restriction."""
+    budget_duration: NotRequired[str | None]
+    """Window length: ``30s``, ``30m``, ``12h``, ``30d``, ``1w`` or ``1mo``.
+    None = never resets."""
+    budget_reset_at: NotRequired[str | None]
+    """When the current window ends and ``spend_usd`` resets."""
+    entity_name: NotRequired[str | None]
+    """In a list, whom this row holds, by name: the key's, the application's or
+    the organization's, the member's e-mail address, or the end user's alias, or
+    else its id. Absent where there is nobody by that id any more, and where the
+    caller may not read the name."""
+    follows_default: NotRequired[bool]
+    """Whether nobody set these limits: the budget is the gateway's default for
+    an organization (``org_cap``) or an end user, and changes with it, while the
+    spend stays. Setting limits of its own ends that."""
+    hard_budget_alerted_at: NotRequired[str | None]
+    """When the hard budget was found spent in the current window, if it was."""
+    left_out: NotRequired[list[str]]
+    """In a list, what isn't in this row, or not all of it, because it is large
+    (these limits by themselves have it): ``metadata`` over 16 KiB, or for which
+    a page of 4 MiB had no room, a ``budget_duration`` over 256 characters,
+    which is cut, or ``allowed_models`` over 64 KiB, which then reads ``[]``.
+    Absent when nothing was left out."""
+    max_budget_usd: NotRequired[float | None]
+    """Hard cap in USD for the current window. Requests that would exceed it are
+    refused with 402 ``budget_exceeded``. Once it is used up, or has too little
+    left for a request, a ``budget.hard_limit_reached`` audit entry says so and
+    the gateway's alert webhook is told, once per window. A request that costs
+    more than all of it is refused without. None = unlimited."""
+    max_parallel_requests: NotRequired[int | None]
+    """Concurrent in-flight generation cap. None = unlimited."""
+    metadata: NotRequired[Any]
+    """Free-form JSON object for the caller's own bookkeeping."""
+    org_id: NotRequired[str | None]
+    """Owning org (None only for keys minted with no tenant)."""
+    rpm_limit: NotRequired[int | None]
+    """Requests-per-minute cap. None = unlimited."""
+    soft_budget_alerted_at: NotRequired[str | None]
+    """When the soft budget was crossed in the current window, if it was."""
+    soft_budget_usd: NotRequired[float | None]
+    """Alert threshold in USD. Crossing it records a
+    ``budget.soft_limit_reached`` audit entry and fires the gateway's alert
+    webhook once per window."""
+
+
 class ApiKeyCreatedResponse(TypedDict):
     """Response for ``POST /v1/keys``."""
 
@@ -757,10 +833,15 @@ class ApiKeyCreatedResponse(TypedDict):
     created_at: str
     scopes: str
     """What it may do, separated by commas, such as ``generate,read``."""
+    limits: EntityLimits | None
+    """The limits set for it (``PUT /v1/keys/{id}/limits``), and what it has
+    spent of their budget. Null: none. What its application, its organization
+    and its owner may spend holds it too."""
     rpm_limit: NotRequired[int | None]
     """How many requests a minute it may make. Null: no limit."""
     token_quota: NotRequired[float | None]
-    """The most it may spend, in USD. Null: no limit."""
+    """The most it may spend in its whole life, in USD, beside what ``limits``
+    say. Null: no such cap."""
 
 
 KeyStatus = Literal["active", "blocked", "expired", "revoked"]
@@ -783,13 +864,18 @@ class ApiKeyDetail(TypedDict):
     """What it has spent since it was made, in USD."""
     scopes: str
     """What it may do, separated by commas, such as ``generate,read``."""
+    limits: EntityLimits | None
+    """The limits set for it (``PUT /v1/keys/{id}/limits``), and what it has
+    spent of their budget. Null: none. What its application, its organization
+    and its owner may spend holds it too."""
     expires_at: NotRequired[str | None]
     revoked_at: NotRequired[str | None]
     """When the key was revoked, which nothing undoes; ``None`` while it isn't."""
     rpm_limit: NotRequired[int | None]
     """How many requests a minute it may make. Null: no limit."""
     token_quota: NotRequired[float | None]
-    """The most it may spend, in USD. Null: no limit."""
+    """The most it may spend in its whole life, in USD, beside what ``limits``
+    say. Null: no such cap."""
     webhook_url: NotRequired[str | None]
     """Where litegen reports its finished jobs. Null: nowhere."""
 
@@ -820,6 +906,10 @@ class ApiKeyInfo(TypedDict):
     """What it has spent since it was made, in USD."""
     scopes: str
     """What it may do, separated by commas, such as ``generate,read``."""
+    limits: EntityLimits | None
+    """The limits set for it (``PUT /v1/keys/{id}/limits``), and what it has
+    spent of their budget. Null: none. What its application, its organization
+    and its owner may spend holds it too."""
     owner: ApiKeyOwner | None
     """Null for a key that belongs to its organization: one made with the master
     key."""
@@ -841,7 +931,8 @@ class ApiKeyInfo(TypedDict):
     rpm_limit: NotRequired[int | None]
     """How many requests a minute it may make. Null: no limit."""
     token_quota: NotRequired[float | None]
-    """The most it may spend, in USD. Null: no limit."""
+    """The most it may spend in its whole life, in USD, beside what ``limits``
+    say. Null: no such cap."""
     webhook_url: NotRequired[str | None]
     """Where litegen reports its finished jobs. Null: nowhere."""
 
@@ -1164,6 +1255,14 @@ class Generation(TypedDict):
     ``litegen.yaml``. ``local_store``: nobody set one, and litegen's own disk
     had kept them for its days (``local_store_days`` in the app's access
     settings)."""
+    files_kept_until: NotRequired[str | None]
+    """Until when litegen keeps this generation's files: the first of its hourly
+    sweeps after that deletes them. That is the ``retention_days`` after
+    ``created_at`` that somebody set for the app or the gateway, or in
+    ``litegen.yaml``, or where nobody did, the days litegen's own disk keeps a
+    file (``local_store_days`` in the app's access settings). Absent where they
+    stay until somebody deletes them, where litegen kept none, and once they are
+    gone (``files_deleted_at``)."""
     files_left: NotRequired[int | None]
     """How many of its kept files litegen couldn't delete with the rest, because
     no store it uses now holds them: they are in a bucket the app has given up,
@@ -1175,10 +1274,14 @@ class Generation(TypedDict):
     ``metadata.request`` (what was asked for) over 16 KiB, all of ``metadata``
     when the rest of it is over 32 KiB, or ``error_message``, ``result_url`` or
     ``provider_job_id`` over 16 KiB. Or it found no room on a page, which brings
-    4 MiB of them. ``GET /v1/generations/{id}`` has it. Absent when nothing was
-    left out."""
+    4 MiB of them. Without ``metadata`` nobody can tell which files were kept,
+    so ``files_kept_until`` is left out with it. ``GET /v1/generations/{id}``
+    has it all. Absent when nothing was left out."""
     metadata: NotRequired[Any]
-    """Arbitrary JSON metadata."""
+    """What was asked for and what was made, as JSON: ``request``, with your own
+    labels in its ``metadata``; ``end_user``, whom it was for; ``source``, the
+    mesh it was made from; a clip's ``segments``; ``keep_outputs``, false where
+    litegen kept no copy; and ``assets``, its files."""
     org_id: NotRequired[str | None]
     """Owning tenant (organization). None for pre-tenancy / untenanted rows."""
     provider_job_id: NotRequired[str | None]
@@ -1292,13 +1395,17 @@ class CreateApiKeyRequest(TypedDict):
     scopes: NotRequired[list[Literal["generate", "read", "admin"]] | str]
     """What the key may do: ``["generate", "read"]``, or as text,
     ``generate,read``, which it is when left out. ``generate``: create
-    generations, quote costs, and read the model catalog and every generation of
+    generations, quote costs, and read the model catalog and the generations of
     the key's app, prompts included, so a ``generate`` key is an AI-only key.
     ``read``: read the catalog, generations, request logs, stats, spend, limits
-    and end users. ``admin``: manage keys, budgets, end users and settings. A
-    key gets only scopes its creator may grant."""
+    and end users. ``admin``: manage keys, budgets, end users and settings, and
+    read the request logs, stats, spend and limits. A key gets only scopes its
+    creator may grant, and reads what its creator may: made by a Member, their
+    own generations and requests alone."""
     token_quota: NotRequired[float | None]
-    """USD budget cap; None = unlimited."""
+    """The most the key may spend in its whole life, in USD: once it has, it
+    stops for good. For a budget that starts again, each month say, use
+    ``limits``. Left out, there is no such cap."""
     webhook_url: NotRequired[str | None]
     """Webhook URL for async callbacks; ``""`` or none sets no webhook."""
 
@@ -1432,73 +1539,6 @@ class EndUser(TypedDict):
     metadata: NotRequired[Any]
 
 
-EntityType = Literal["key", "org", "org_cap", "app", "member", "end_user"]
-"""Whose limits a row holds. ``org_cap`` is what the gateway's operator lets an
-organization use: its people can read it, and only the operator can change it
-(``/v1/admin/orgs/{id}/limits``). Its budget counts only what runs on the
-gateway's own vendor keys."""
-
-
-class EntityLimits(TypedDict):
-    """Budget and access limits for one key, org, app, org member or end user,
-    or what the gateway's operator lets an org use (``org_cap``).
-
-    ``spend_usd`` is the spend inside the current budget window. With a
-    ``budget_duration`` the window resets (spend back to 0) at
-    ``budget_reset_at``; without one the budget is a lifetime cap."""
-
-    entity_type: EntityType
-    entity_id: str
-    """Its id: an end user's is the name that the requests give it."""
-    spend_usd: float
-    """Spend inside the current window, including in-flight reservations."""
-    created_at: str
-    updated_at: str
-    allowed_models: NotRequired[list[str] | None]
-    """Model ids this principal may generate with. None = no restriction."""
-    budget_duration: NotRequired[str | None]
-    """Window length: ``30s``, ``30m``, ``12h``, ``30d``, ``1w`` or ``1mo``.
-    None = never resets."""
-    budget_reset_at: NotRequired[str | None]
-    """When the current window ends and ``spend_usd`` resets."""
-    entity_name: NotRequired[str | None]
-    """In a list, whom this row holds, by name: the key's, the application's or
-    the organization's, the member's e-mail address, or the end user's alias, or
-    else its id. Absent where there is nobody by that id any more, and where the
-    caller may not read the name."""
-    follows_default: NotRequired[bool]
-    """Whether nobody set these limits: the budget is the gateway's default for
-    an organization (``org_cap``) or an end user, and changes with it, while the
-    spend stays. Setting limits of its own ends that."""
-    hard_budget_alerted_at: NotRequired[str | None]
-    """When the hard budget was found spent in the current window, if it was."""
-    left_out: NotRequired[list[str]]
-    """In a list, what isn't in this row, or not all of it, because it is large
-    (these limits by themselves have it): ``metadata`` over 16 KiB, or for which
-    a page of 4 MiB had no room, a ``budget_duration`` over 256 characters,
-    which is cut, or ``allowed_models`` over 64 KiB, which then reads ``[]``.
-    Absent when nothing was left out."""
-    max_budget_usd: NotRequired[float | None]
-    """Hard cap in USD for the current window. Requests that would exceed it are
-    refused with 402 ``budget_exceeded``. The first one records a
-    ``budget.hard_limit_reached`` audit entry and fires the gateway's alert
-    webhook, once per window. None = unlimited."""
-    max_parallel_requests: NotRequired[int | None]
-    """Concurrent in-flight generation cap. None = unlimited."""
-    metadata: NotRequired[Any]
-    """Free-form JSON object for the caller's own bookkeeping."""
-    org_id: NotRequired[str | None]
-    """Owning org (None only for keys minted with no tenant)."""
-    rpm_limit: NotRequired[int | None]
-    """Requests-per-minute cap. None = unlimited."""
-    soft_budget_alerted_at: NotRequired[str | None]
-    """When the soft budget was crossed in the current window, if it was."""
-    soft_budget_usd: NotRequired[float | None]
-    """Alert threshold in USD. Crossing it records a
-    ``budget.soft_limit_reached`` audit entry and fires the gateway's alert
-    webhook once per window."""
-
-
 class EndUserView(EndUser):
     """End user plus its limits, as returned by the end-user endpoints."""
 
@@ -1539,7 +1579,8 @@ class ErrorDetail(TypedDict):
     /v1/logs/{id}``), to quote when asking why. With ``status: processing``, on
     an image's ``vendor_timeout``, the vendor still runs the job, and litegen
     delivers it to this generation when it finishes (``GET
-    /v1/generations/{id}``, the key's webhook; docs/async-images.md)."""
+    /v1/generations/{id}``, the key's webhook; docs/async-images.md). So it does
+    on ``generation_record_failed``, once it could record the job."""
     model: NotRequired[str | None]
     """The model the rejected request named. Validation errors only."""
     param: NotRequired[str | None]
@@ -1651,7 +1692,7 @@ class GatewaySettings(TypedDict):
     Overrides ``circuit_breaker.threshold``."""
     cost_markup_percent: NotRequired[float | None]
     """Percent added on top of provider cost when billing. Overrides the config
-    value."""
+    value. Whoever lists the models reads it there, beside each one's price."""
     default_end_user_budget_duration: NotRequired[str | None]
     """Window for that default end-user budget, such as ``30d``. ``None``: it
     never resets. A PUT that leaves it out keeps it. It goes with an amount: a
@@ -1753,9 +1794,9 @@ class GatewaySettingsView(TypedDict):
 
 class GenerationAsset(TypedDict):
     """One stored file of a generation of any kind, as ``GET
-    /v1/generations/{id}/assets`` lists it. litegen keeps every result for at
-    least 7 days; ``GET /v1/generations/{id}/assets/{index}`` streams it with a
-    litegen key alone, whatever the vendor's own URL did."""
+    /v1/generations/{id}/assets`` lists it, with how long litegen keeps it
+    (``files_kept_until``). ``GET /v1/generations/{id}/assets/{index}`` streams
+    it with a litegen key alone, whatever the vendor's own URL did."""
 
     index: int
     """Position in the list; the ``{index}`` that streams this file."""
@@ -1792,6 +1833,18 @@ class GenerationAssetList(TypedDict):
 
     generation_id: str
     data: list[GenerationAsset]
+    files_deleted_at: NotRequired[str | None]
+    """When litegen deleted the files, so that no link to one opens any more
+    (``files_deleted_reason`` in ``GET /v1/generations/{id}`` says why). Absent
+    while they are kept."""
+    files_kept_until: NotRequired[str | None]
+    """Until when litegen keeps the files: it deletes them after that. Absent
+    where they stay until somebody deletes them, where it kept none, and once
+    they are gone."""
+
+
+KeysOf = Literal["organization", "gateway"]
+"""Whose vendor keys an entry of ``GET /health`` is about."""
 
 
 MediaType = Literal["image", "video", "model3d"]
@@ -1816,12 +1869,13 @@ class KeyLeftAlone(TypedDict):
 
 
 class KeyHealth(TypedDict):
-    """One of the gateway's keys at a provider, in ``GET /health``."""
+    """One of an entry's keys, in ``GET /health``."""
 
     name: str
     """Its label, or ``…`` and its last four characters."""
     key: KeyVerdict
-    """What the vendor said about it."""
+    """What the vendor said about it, when it was asked or, refusing it, to a
+    request in the last minutes."""
     no_credit: bool
     """The vendor takes it, and its account can't pay."""
     message: str
@@ -1843,21 +1897,26 @@ class RecentRequests(TypedDict):
 
 class ProviderHealth(TypedDict):
     provider: str
+    whose: KeysOf
+    """Whose keys this entry is about. Where there are both, there is an entry
+    for each, the ``organization``'s first."""
     modality: MediaType
     """What this entry checked: ``image``, ``video`` or ``model3d``. A provider
-    that serves several has one entry for each."""
+    that serves several has an entry for each."""
     healthy: bool
-    """Whether the vendor takes a key of the gateway's, on an account that can
-    pay. It says nothing of any one model: see ``circuits`` and ``recent``."""
+    """Whether the vendor takes one of these keys, on an account that can pay.
+    It says nothing of any one model: see ``circuits`` and ``recent``."""
     key: KeyVerdict
-    """What the vendor said about the key, of several the best. ``unknown``: it
+    """What the vendor said about the key, of several the best: when it was
+    asked, or, refusing it, to a request in the last minutes. ``unknown``: it
     couldn't be asked, or didn't say (an outage, a timeout, a proxy that doesn't
     route the check), so the key may well be good."""
     no_credit: bool
     """The vendor takes the key, and its account can't pay: nothing is made on
-    it until somebody tops it up."""
+    it until somebody tops it up. The vendor says so when it is asked, or said
+    so to a request in the last minutes."""
     keys: list[KeyHealth]
-    """Each of the gateway's keys at the provider."""
+    """Each of these keys at the provider."""
     recent: RecentRequests | None
     """What came of the last minutes' requests that this provider was to serve
     in this modality. Null when the request log can't be read."""
@@ -1980,7 +2039,7 @@ class LayoutItem(TypedDict):
     clips to them."""
 
     box: LayoutBox
-    """Where on the canvas."""
+    """Where on the canvas, in fractions of it: 0 to 1, from its top left."""
     kind: LayoutKind
     """What it holds: an ``object``, or ``text`` to render. The model says which
     it lays out (``layout_kinds``)."""
@@ -2135,7 +2194,8 @@ class ImageResult(TypedDict):
     """Index in the batch."""
     b64_json: NotRequired[str | None]
     """The image itself, base64-encoded: always with ``response_format:
-    b64_json``, and with ``url`` too when litegen has no object storage."""
+    b64_json``, and with ``url`` too when litegen has no object storage, or
+    couldn't record the image yet: the URL works as soon as it has."""
     content_type: NotRequired[str]
     """Content type of the image (e.g. "image/png")."""
     direction: NotRequired[str | None]
@@ -2184,6 +2244,10 @@ class ImageGenerationResponse(TypedDict):
     """The provider that handled the request."""
     id: str
     """Unique request ID for tracking."""
+    files_kept_until: NotRequired[str | None]
+    """Until when litegen keeps the files: it deletes them after that. Absent
+    where they stay until somebody deletes them, where it kept none, and once
+    they are gone."""
     metadata: NotRequired[dict[str, str] | None]
     """The request's ``metadata``, as sent."""
     usage: NotRequired[UsageInfo | None]
@@ -2210,6 +2274,14 @@ class ImageGenerationState(TypedDict):
     """Unix seconds when it was asked for."""
     error: NotRequired[str | None]
     """Why it failed, when it did."""
+    files_deleted_at: NotRequired[str | None]
+    """When litegen deleted the files, so that no link to one opens any more
+    (``files_deleted_reason`` in ``GET /v1/generations/{id}`` says why). Absent
+    while they are kept."""
+    files_kept_until: NotRequired[str | None]
+    """Until when litegen keeps the files: it deletes them after that. Absent
+    where they stay until somebody deletes them, where it kept none, and once
+    they are gone."""
     metadata: NotRequired[dict[str, str] | None]
     """The request's ``metadata``, as sent."""
     usage: NotRequired[UsageInfo | None]
@@ -2425,6 +2497,17 @@ class KeyActiveResponse(TypedDict):
     is_active: bool
 
 
+class KeyAllowance(TypedDict):
+    """What a key was given itself, beside the limits set for it."""
+
+    tokens_used: float
+    """What it has spent, in USD, and what its running requests may come to."""
+    rpm_limit: NotRequired[int | None]
+    """Requests a minute. Null: any number."""
+    token_quota: NotRequired[float | None]
+    """What it may spend in all its life, in USD. Null: any amount."""
+
+
 class WhereItActs(TypedDict):
     """An organization or an application, and what it is called."""
 
@@ -2450,7 +2533,9 @@ class KeyIdentity(TypedDict):
     permissions: list[str]
     """What it may do, in the words ``GET /v1/auth/me`` has for a person:
     ``org:read`` for the logs, the spend and the limits, ``generation:create``,
-    ``key:write:any``… What only a signed-in person may do isn't among them."""
+    ``key:write:any``… Without ``generation:read:any`` it finds only the
+    requests and generations of whoever it belongs to. What only a signed-in
+    person may do isn't among them."""
     operator: bool
     """Whether it runs the gateway (``/v1/admin/…``): the master key does, and
     in single-tenant mode a key of the deployment's organization with ``admin``."""
@@ -2473,7 +2558,8 @@ class LatencyPercentiles(TypedDict):
 
 class LimitsListResponse(TypedDict):
     """Response for ``GET /v1/limits`` (a page, newest first) and ``GET
-    /v1/limits/me`` (every row that applies to the caller, on one page)."""
+    /v1/limits/me`` (every row that applies to the caller, on one page, and what
+    limits it beside them)."""
 
     data: list[EntityLimits]
     total: int
@@ -2481,6 +2567,14 @@ class LimitsListResponse(TypedDict):
     page: int
     per_page: int
     total_pages: int
+    key: NotRequired[KeyAllowance | None]
+    """``GET /v1/limits/me`` alone: what the key that asks was given itself.
+    Absent for anybody else, the master key included."""
+    models_restricted_by: NotRequired[list[EntityType] | None]
+    """``GET /v1/limits/me`` alone: who lets the caller generate with some
+    models only, beside the ``allowed_models`` of a row: ``org``, ``app`` or
+    both. Empty when neither does. ``GET /v1/models`` lists the models that are
+    left."""
 
 
 class LinksRevoked(TypedDict):
@@ -3084,6 +3178,14 @@ class Model3dGenerationResponse(TypedDict):
     """Why the generation failed, when it did. Vendor failures carry the
     vendor's message, with its machine-readable type in parentheses when it sent
     one."""
+    files_deleted_at: NotRequired[str | None]
+    """When litegen deleted the files, so that no link to one opens any more
+    (``files_deleted_reason`` in ``GET /v1/generations/{id}`` says why). Absent
+    while they are kept."""
+    files_kept_until: NotRequired[str | None]
+    """Until when litegen keeps the files: it deletes them after that. Absent
+    where they stay until somebody deletes them, where it kept none, and once
+    they are gone."""
     metadata: NotRequired[dict[str, str] | None]
     """The request's ``metadata``, as sent."""
     usage: NotRequired[UsageInfo | None]
@@ -3246,6 +3348,10 @@ class ModelPricing(TypedDict):
     """How many seconds of video ``base_cost_usd`` is for: what a request that
     names no length gets. Absent where every length costs the same, and on an
     edit that is as long as its source."""
+    markup_percent: NotRequired[float | None]
+    """What the gateway adds to its vendors' prices, which the others here are,
+    in percent: a request is quoted and charged its price times ``1 +
+    markup_percent / 100``. Absent where nothing is added."""
     usd_per_second: NotRequired[float | None]
     """A video model that costs so much a second: what a second costs, at the
     model's defaults, so that ``usd_per_second`` times ``default_seconds`` is
@@ -4238,7 +4344,7 @@ class PutProviderConfigRequest(ProviderSettings):
 
 class ReadinessChecks(TypedDict):
     db: bool
-    """Whether the database answers."""
+    """Whether the database answers, and a Postgres takes writes."""
     providers: list[str]
     """The providers configured with the gateway's own keys, by name, each once.
     Readiness doesn't call them; ``GET /health`` checks each one."""
@@ -4248,8 +4354,8 @@ class ReadinessResponse(TypedDict):
     """Response for ``GET /health/ready``."""
 
     status: str
-    """"ready"; "not_ready" when the database doesn't answer; or "stopping" once
-    this replica was told to stop."""
+    """"ready"; "not_ready" when the database doesn't answer, or takes no
+    writes; or "stopping" once this replica was told to stop."""
     checks: ReadinessChecks
 
 
@@ -4334,11 +4440,16 @@ class RotatedKeyResponse(TypedDict):
     name: str
     scopes: str
     """CSV of scopes carried over from the rotated key."""
+    limits: EntityLimits | None
+    """The limits set for it (``PUT /v1/keys/{id}/limits``), and what it has
+    spent of their budget. Null: none. What its application, its organization
+    and its owner may spend holds it too."""
     expires_at: NotRequired[str | None]
     rpm_limit: NotRequired[int | None]
     """How many requests a minute it may make, as before. Null: no limit."""
     token_quota: NotRequired[float | None]
-    """The most it may spend, in USD, as before. Null: no limit."""
+    """The most it may spend in its whole life, in USD, as before. Null: no such
+    cap."""
     webhook_url: NotRequired[str | None]
     """Where litegen reports its finished jobs, as before. Null: nowhere."""
 
@@ -4482,7 +4593,7 @@ class SpendLogEntry(TypedDict):
     error: str | None
     """Why it failed, at most 2 KB of it: ``GET /v1/logs/{id}`` has it all. Null
     for a request that didn't, and for one whose log the caller may not read: a
-    Member and a Viewer read their own."""
+    Member, a Viewer and a key that acts for one read their own."""
     cache_hit: bool
     """Whether this request was answered from the cache (an image's
     ``X-Litegen-Cache: hit``): the hit has a row of its own, at what it was
@@ -4519,12 +4630,25 @@ class SpendReportRow(TypedDict):
     requests: int
     failed_requests: int
     cost_usd: float
+    deleted: NotRequired[bool]
+    """Whether these are the requests of applications that have been deleted, in
+    a report by what nobody knows of those any more: ``hour``, ``app``, ``key``,
+    ``user``, ``end_user`` or ``tag``. ``group`` is null then. What such
+    requests add up to stays, by day, model, provider, medium and status, and a
+    report by one of those has them in its rows. Absent on every other row."""
     group: NotRequired[str | None]
     """The group value: an hour's start (``2026-10-01T14:00:00Z``) or a day
     (``2026-10-01``), both in UTC, a model id, a key id, and so on. Null for the
     requests that have none: by ``key``, those made signed in or with the master
     key; by ``user``, those of the master key and of keys that belong to their
     organization; by ``end_user``, those that named none."""
+    org_id: NotRequired[str | None]
+    """Whose it is, in a report over every organization by ``app``, ``key``,
+    ``user`` or ``end_user``: the organization's id. Two organizations may have
+    an end user of the same id, and then each has a row. Absent in any other
+    report."""
+    org_name: NotRequired[str | None]
+    """That organization's name. Absent once it is gone."""
 
 
 SpendReportResponse = TypedDict("SpendReportResponse", {
@@ -4600,7 +4724,12 @@ class UpdateApiKeyRequest(TypedDict):
     same values and the same check as on create (an unknown scope is a 400, one
     the caller may not grant a 403)."""
     token_quota: NotRequired[float | None]
-    """USD budget cap; ``None`` removes it (no cap)."""
+    """The most it may spend in its whole life, in USD: once it has, it stops
+    for good. ``None`` takes that off. A budget that starts again, each month
+    say, is in its limits (``PUT /v1/keys/{id}/limits``). What somebody else set
+    of your own key, here and in ``rpm_limit``, ``expires_at`` and ``scopes``,
+    you can only tighten (``403 limited_by_another``), unless you may write
+    every key."""
     webhook_url: NotRequired[str | None]
     """The key's webhook URL, held to the same address rules as on create;
     ``None`` or ``""`` removes it (the key then shows ``webhook_url: null``)."""
@@ -4812,6 +4941,14 @@ class VideoGenerationResponse(TypedDict):
     """Unix timestamp."""
     error: NotRequired[str | None]
     """Error message if failed."""
+    files_deleted_at: NotRequired[str | None]
+    """When litegen deleted the files, so that no link to one opens any more
+    (``files_deleted_reason`` in ``GET /v1/generations/{id}`` says why). Absent
+    while they are kept."""
+    files_kept_until: NotRequired[str | None]
+    """Until when litegen keeps the files: it deletes them after that. Absent
+    where they stay until somebody deletes them, where it kept none, and once
+    they are gone."""
     media: NotRequired[VideoMedia | None]
     """What came back, read from the finished video."""
     metadata: NotRequired[dict[str, str] | None]

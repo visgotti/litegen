@@ -501,17 +501,18 @@ impl FalProvider {
     }
 
     /// Queue `endpoint`. fal has the request once it names a `request_id`: that
-    /// is recorded with its queue URLs, so the router never sends it again, and
-    /// `poll_job` can ask about it later.
+    /// is recorded with its endpoint and the queue URLs fal gave, so the router
+    /// never sends it again, and `poll_job` can ask about it later. The URLs it
+    /// is asked at aren't recorded: a proxy's hold the operator's `api_base`,
+    /// with the user name and password in it.
     ///
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue> (2026-12-23) — Verbatim:
     ///   "The submit response includes the `request_id` and convenience URLs for tracking the request"
     async fn queue(&self, endpoint: &str, body: Value, vendor_job: &crate::providers::VendorJobSink) -> Result<QueueJob, ProviderError> {
         let taken = self.post(&format!("{}/{endpoint}", self.queue_base()), body).await?.json_unless(fal_refusal)?;
         let id = job_id(&taken, "/request_id", "fal")?;
-        let job = self.queue_job(endpoint, &id, &taken);
-        vendor_job.record_resumable(id, json!({ "status_url": job.status_url, "response_url": job.response_url }));
-        Ok(job)
+        vendor_job.record_resumable(&id, json!({ "endpoint": endpoint, "status_url": taken["status_url"], "response_url": taken["response_url"] }));
+        Ok(self.queue_job(endpoint, &id, &taken))
     }
 
     /// Queue `endpoint` for `model`, and wait for the image it makes.
@@ -868,8 +869,9 @@ impl ImageProvider for FalProvider {
 
     /// One look at a queued request, read as `generate` reads it.
     async fn poll_job(&self, model: &str, job: &str, resume: Option<&Value>) -> Result<ImageJobPoll, ProviderError> {
-        // Without its recorded URLs, they are rebuilt from the row's endpoint.
-        let endpoint = self.wire(model, self.resolve_endpoint(model).unwrap_or_default());
+        // An older record names no endpoint: then it is the row's.
+        let sent_to = resume.and_then(|noted| noted["endpoint"].as_str());
+        let endpoint = sent_to.unwrap_or_else(|| self.wire(model, self.resolve_endpoint(model).unwrap_or_default()));
         let job = self.queue_job(endpoint, job, resume.unwrap_or(&Value::Null));
         super::look_again(self.look(&job), |answer| self.answer_image(model, answer)).await
     }

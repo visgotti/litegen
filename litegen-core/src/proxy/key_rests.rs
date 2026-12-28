@@ -1,6 +1,7 @@
 //! Vendor keys that are left alone for a while. What one request met on a key of a provider's pool, the next ones needn't
 //! meet too: they go out on another, as long as there is one that doesn't rest. A key alone in its pool, or with the others
-//! at rest as well, is asked all the same.
+//! at rest as well, is asked all the same. What it met is written down for the health report too: a vendor takes many a key
+//! that it is only asked about, whatever its account can pay.
 //!
 //! That is not the circuit breaker's matter ([`super::circuit_breaker`]), which keeps requests from a model, or from a
 //! provider, that nothing can be had from.
@@ -11,13 +12,18 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
-use crate::providers::KeyTrouble;
+use crate::providers::{KeyTrouble, PoolKey};
 
 /// A key at rest: for what, and how long yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rest {
     pub why: KeyTrouble,
     pub left: Duration,
+}
+
+/// The name that `key` of `provider`'s rests under, for every model there.
+pub fn name_of(provider: &str, key: &PoolKey) -> String {
+    format!("{provider}#{}", key.whole)
 }
 
 /// Where the keys that rest are written down, each under a name its caller gives it: never the key itself.

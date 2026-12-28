@@ -23,7 +23,7 @@ T = TypeVar("T", bound="KeyHealth")
 
 @_attrs_define
 class KeyHealth:
-    """One of the gateway's keys at a provider, in `GET /health`.
+    """One of an entry's keys, in `GET /health`.
 
     Attributes:
         key (KeyVerdict): What a vendor said about a key.

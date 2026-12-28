@@ -14,14 +14,14 @@ use crate::api::errors::{error, internal, missing_permission};
 use crate::api::handlers::auth_password::{password_disabled_resp, password_error};
 use crate::api::handlers::orgs::{audit_revoked_invitations, changed_meanwhile, may_act_on, OrgSummary, Revoker, JUDGED_AT_MOST};
 use crate::api::middleware::address_limit::Visitor;
-use crate::api::middleware::{is_platform_admin, person_holds, person_required, AppState, KeyContext, DEFAULT_ORG_ID};
+use crate::api::middleware::{is_platform_admin, person_holds, person_or_master_key_required, person_required, AppState, KeyContext, DEFAULT_ORG_ID};
 use crate::auth::password_check::check_password;
 use crate::auth::permissions::Permission;
 use crate::auth::tokens::generate_session_token;
 use crate::config::Mode;
 use crate::db::{Accepted, AccountChange};
 use crate::types::{Invitation, Role, User};
-use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
 use crate::api::pagination::{rows_of, RowsQuery, MOST_ROWS};
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -51,8 +51,16 @@ fn authorize_global_user_admin(
     if may_manage_users(state, ctx, perm) {
         return Ok(());
     }
+    if ctx.user.is_none() {
+        return Err(person_or_master_key_required());
+    }
     match state.mode {
-        Mode::Hosted => Err(missing_permission("platform_admin")),
+        // No role has it here: whoever signs up is the Owner of an organization of their own.
+        Mode::Hosted => Err(error(
+            StatusCode::FORBIDDEN,
+            "forbidden_permission",
+            "The accounts are the gateway operator's, and take the master key. Your own organization's people are its members (/v1/orgs/{id}/members)",
+        )),
         Mode::SingleTenant => Err(missing_permission(perm.as_str())),
     }
 }
@@ -247,6 +255,9 @@ pub async fn invite_user(
     };
     // A person by their role where they act; the master key, which holds
     // none, as the superuser (single-tenant: in the default org).
+    if !is_platform_admin(&ctx) && ctx.user.is_none() {
+        return person_or_master_key_required();
+    }
     if !(is_platform_admin(&ctx) || ctx.permissions.contains(&Permission::InvitationSend)) {
         return missing_permission("invitation:send");
     }
@@ -673,17 +684,12 @@ pub async fn patch_user(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
     ApiPath(id): ApiPath<String>,
-    ApiJson(body): ApiJson<PatchUserRequest>,
+    ApiChange(body, sent_back): ApiChange<PatchUserRequest>,
 ) -> Response {
     if let Err(resp) = authorize_global_user_admin(&state, &ctx, Permission::UserWriteAny) {
         return resp;
     }
 
-    // Ownership moves only through transfer-owner, as invitations and org
-    // members have it: never by PATCH, whoever the target is.
-    if body.role == Some(Role::Owner) {
-        return error(StatusCode::BAD_REQUEST, "cannot_assign_owner", "Cannot assign the Owner role via PATCH. Use transfer-owner.");
-    }
     let email = match body.email.as_deref().map(crate::auth::email::account_email).transpose() {
         Ok(email) => email,
         Err(why) => return error(StatusCode::BAD_REQUEST, "invalid_email", why),
@@ -693,11 +699,23 @@ pub async fn patch_user(
             Ok(found) => found,
             Err(resp) => return resp,
         };
+        if let Err(resp) = sent_back.still(json!({ "id": account.id })) {
+            return resp;
+        }
+        // The role that a row shows comes back with whatever else is changed in
+        // it, and is no change, where it is the one they hold in the default
+        // org too ([`is_deployment_owner`]).
+        let new_role = body.role.filter(|role| *role != account.role || membership.is_some_and(|theirs| theirs != *role));
+        // Ownership moves only through transfer-owner, as invitations and org
+        // members have it: never by PATCH, whoever the target is.
+        if new_role == Some(Role::Owner) {
+            return error(StatusCode::BAD_REQUEST, "cannot_assign_owner", "Cannot assign the Owner role via PATCH. Use transfer-owner.");
+        }
         // An account with no role in the default org is judged by its own
         // account role, which `/v1/auth/me`, `/v1/users` and hooks report.
         let current = membership.unwrap_or(account.role);
         if is_deployment_owner(state.mode, &account, membership) {
-            if body.role.is_some() {
+            if new_role.is_some() {
                 return error(StatusCode::BAD_REQUEST, "cannot_change_owner_role", "Cannot change the Owner's role via PATCH. Use transfer-owner.");
             }
             if body.is_active == Some(false) {
@@ -724,7 +742,7 @@ pub async fn patch_user(
             }
         }
         // A person moves only a role below their own, to one below their own.
-        if let (Some(role), Mode::SingleTenant) = (body.role, state.mode) {
+        if let (Some(role), Mode::SingleTenant) = (new_role, state.mode) {
             match may_act_on(&state, &ctx, DEFAULT_ORG_ID, &[current, role]).await {
                 Ok(true) => {}
                 Ok(false) => {
@@ -742,7 +760,7 @@ pub async fn patch_user(
         // org, and the invitations either takes with it. A failure changes
         // none of it, so the PATCH can be sent again whole.
         let judged = (state.mode == Mode::SingleTenant).then_some((DEFAULT_ORG_ID, membership));
-        let change = AccountChange { role: body.role, is_active: body.is_active, password_hash: None, email };
+        let change = AccountChange { role: new_role, is_active: body.is_active, password_hash: None, email };
         let (updated, revoked) = match state.db.update_account(&id, change, judged).await {
             Ok(Some(done)) => done,
             Ok(None) => return error(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
@@ -753,7 +771,7 @@ pub async fn patch_user(
         let why = if body.is_active == Some(false) { "inviter_deactivated" } else { "inviter_role_changed" };
         audit_revoked_invitations(&state, Revoker::Principal(&ctx), &revoked, Some(why)).await;
         let mut after = json!({ "role": updated.role.as_str(), "is_active": updated.is_active });
-        if body.role.is_some() {
+        if new_role.is_some() {
             after["previous_role"] = json!(current.as_str());
         }
         if email.is_some() {
@@ -979,7 +997,7 @@ pub async fn issue_password_reset(
     // Only the master key and signed-in people can hold the right; a key
     // never does.
     if !is_platform_admin(&ctx) && ctx.user.is_none() {
-        return missing_permission("user:write:any");
+        return person_or_master_key_required();
     }
     let (target, membership) = match account_and_role(&state, &id).await {
         Ok(found) => found,
@@ -2340,7 +2358,7 @@ mod tests {
             org_id: Some(org_a.clone()),
             app_id: None,
             oauth_grant_id: Some("grant-acme".into()),
-            owner_user_id: None,
+            owner: None,
         };
         let app = crate::api::handlers::create_router(build_state_hosted(db.clone()).await).layer(middleware::from_fn(
             move |mut req: axum::extract::Request, next: middleware::Next| {

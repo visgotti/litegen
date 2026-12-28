@@ -9,9 +9,11 @@ Every error answer has one shape:
 - **`code`** says what went wrong. Match on it: a code keeps its meaning.
 - **`message`** is for a person. Its words can change.
 - **`param`**, where there is one, names the field, as a path (`reference_images[0].role`).
-- **`type`** is a family of codes, kept for clients that match on it.
-- **`retryable`** says whether to send the same request again, on every 429, 503 and failed generation. It is `false` wherever a vendor may
-  have made what was asked for, and bills it, as after a `vendor_timeout`. Where litegen knows when, `Retry-After` says so.
+- **`type`** is the family of a code: `quota_exceeded` for every 402, `forbidden` for a 403, `rate_limit_error` for a 429. Until 23 December 2026
+  it repeated the code.
+- **`retryable`** says whether to send the same request again, on every 429, on every failed generation, and on a 503 that turned a request away
+  before anything was done. It is `false` wherever a vendor may have made what was asked for, and bills it, as after a `vendor_timeout`. Where
+  litegen knows when, `Retry-After` says so.
 - **The header `x-should-retry`**, `true` or `false`, says the same and is on every error. OpenAI's SDKs obey it: without it they send a 408,
   a 409, a 429 and any 5xx again by themselves.
 - **`generation_id`**, on a generation that failed, is its id in the request log (`GET /v1/logs/{id}`).
@@ -29,18 +31,20 @@ This page lists every code, with the status it comes with. A test holds it to th
 | `unknown_route` | 404 | litegen has no such address. The message names the one that was probably meant. |
 | `method_not_allowed` | 405 | The address takes other methods. The `Allow` header names them. |
 | `malformed_request` | 400, 422 | The request isn't what this route takes. 400: the body isn't JSON, or the path or query can't be read. 422: a field of the body is missing or of the wrong type (400 on the generation routes). |
-| `unknown_field` | 400 | A management request holds a field this route doesn't have. The message lists the ones it takes. |
+| `unknown_field` | 400 | The query has a parameter this route doesn't take, or the body of a management request a field it doesn't have. The message lists the ones it takes. An answer of a `GET` may be sent back whole, with changes: this then names what was changed in it that the request doesn't set ([management-api.md](management-api.md#limits-and-budgets)). |
 | `unsupported_media_type` | 415 | The body isn't sent as JSON, with `Content-Type: application/json`. |
-| `nul_character` | 400 | A text holds the character U+0000, which can't be stored. |
+| `nul_character` | 400 | A text, or the address (`%00`), holds the character U+0000, which can't be stored. |
 | `too_many_values` | 413 | The JSON holds more values than litegen reads in one request (50,000). |
 | `malformed_multipart` | 400 | The form can't be read. |
 | `body_unreadable` | 400 | The connection broke while the body arrived. |
 | `body_timeout` | 408 | The body took too long to arrive. |
 | `body_too_large` | 413 | The body is over this route's limit, which the message names. |
+| `forbidden_origin` | 403 | A web page sent this that may not call litegen: at the MCP endpoints, and everywhere at a server without a master key. The message, or [the MCP page](mcp/troubleshooting.md), says where to name it. |
+| `forbidden_host` | 403 | The request came to a server without a master key, under a name that isn't the server's. The message says how it learns its name. |
 | `rate_limit_exceeded` | 429 | A limit on requests a minute: the key's, or one that covers it. Or the one on asking vendors about an organization's stored keys. |
 | `rate_limit_unverifiable` | 503 | Redis, which counts the requests, didn't answer, and this deployment refuses what it can't count. |
 | `server_at_capacity` | 503 | litegen has as much in hand as it takes at once. |
-| `service_unavailable` | 503 | Something litegen needs, its database or Redis, didn't answer. Nothing was done: ask again after `Retry-After`. |
+| `service_unavailable` | 503 | Something litegen needs, its database or Redis, can't be used just now. Ask again after `Retry-After`. If that was a change (a `POST`, a `PATCH`), it may have been made before the database went: `x-should-retry` is `false` then, so look first. |
 | `internal_error` | 500 | A fault of litegen's own. The server's log has the cause. |
 | `not_implemented` | 501 | This deployment's database has no room for budgets, end users or stored settings. |
 
@@ -52,7 +56,9 @@ it again with the same one):
 | `idempotency_key_invalid` | 400 | The key isn't 1 to 255 visible ASCII characters. |
 | `idempotency_key_reused` | 409 | The key came with a different request before. Send a new one. |
 | `idempotency_request_in_progress` | 409 | The first request with this key is still running. Ask again shortly (`Retry-After`). |
-| `idempotency_unavailable` | 503 | The key's record couldn't be read, so nothing ran. |
+| `idempotency_unavailable` | 503 | The key's record couldn't be read, or the file of the image it was answered with, so nothing ran. |
+
+A key that was answered with an image says 410 `files_deleted` once that image is deleted. Send a new key to have another made.
 
 ## A generation, before anything runs
 
@@ -73,7 +79,7 @@ None of these reaches a vendor or costs anything.
 | `param_unsupported` | 400 | The model doesn't take this parameter: the message lists those it does, and says how to find a model that takes it. Or the request has no such field: where another API has it by that name, the message says where it goes here. With `strict: false` it is dropped and named in `X-Litegen-Dropped-Params`. |
 | `param_enum_mismatch` | 400 | The value isn't one the model takes. The message lists them. |
 | `param_out_of_range` | 400 | The number, size or count is outside the model's bounds. The message gives them. |
-| `param_invalid` | 400 | The value has the wrong form. A `data:` URI sent as a URL that holds no file in base64 is one: the message says what to send. |
+| `param_invalid` | 400 | The value has the wrong form. The path of a file on your computer is one, where its address or its base64 goes: send the file as an [upload](uploads.md). So is a `data:` URI sent as a URL that holds no file in base64. The message says what to send. |
 | `param_too_long`, `param_too_many` | 400 | The text or the list is longer than the model takes. A segmentation's text prompt has at most 4,000 characters, a reference's URL 8,192, and `extra` 64 KiB as JSON. On any other route: a text is longer than its field may be, a name of over 256 characters, say, or free JSON is larger (`metadata`: 16 KiB). The message says how much it may have. |
 | `param_repeated` | 400 | A query parameter is given twice. |
 | `param_conflict` | 400 | Two parameters exclude each other. |
@@ -127,7 +133,7 @@ Limits and money:
 
 | Code | Status | What it means |
 |---|---|---|
-| `quota_exceeded` | 402 | The key's quota doesn't cover the request. The message says what that needs and what is left. |
+| `quota_exceeded` | 402 | The key's quota doesn't cover the request. The message says what that needs and what is left. A quota is for the key's whole life and never starts again, as a budget by the month does. |
 | `budget_exceeded` | 402 | A budget the request counts against doesn't cover it. The message says whose, what the request needs, what is left and when it starts again. If it is the gateway's for your organization, a vendor key of your organization's own gets around it. |
 | `model_not_allowed` | 403 | The organization, the application, a limit or the gateway doesn't allow the model. A quote answers this too. |
 | `end_user_blocked` | 403 | The end user is blocked. |
@@ -142,16 +148,16 @@ Limits and money:
 | `provider_error` | 400, 502 | litegen got no result out of the vendor, or out of any on the route. The message says why, and `retryable` whether to try again. |
 | `circuit_open` | 503 | The model keeps failing at its vendor, or the vendor keeps refusing the gateway's key, so litegen is leaving it alone for a moment. |
 | `route_rate_limited` | 503 | Every deployment of the model's route has been sent as many requests as it may this minute. |
-| `vendor_rejected` | 400, 424 | The vendor refused the request (400), or the account litegen called it on (424): the key is wrong, there is no credit left, or it may not use the model. `provider_error` holds what the vendor said. On a hosted gateway, what it said of the gateway's own account is for the operator, and a customer reads that the account can't be used. |
+| `vendor_rejected` | 400, 424 | The vendor refused the request (400), or the account litegen called it on (424): the key is wrong, there is no credit left, or it may not use the model. `provider_error` holds what the vendor said. If it was a key that your organization saved, the message says so, with its last four characters, or its label on a gateway that is your organization's own: `The request ran on the key saved under Providers (…a1b2)`. On a hosted gateway, what the vendor said of the gateway's own account is for the operator, and a customer reads that the account can't be used. |
 | `vendor_error` | 502, 429 | The vendor failed, or takes no more requests for now (429, with `Retry-After` where the vendor gave one). `provider_error` holds what it said. |
 | `vendor_timeout` | 504 | The vendor took too long, and may still make it. With `status: processing`, the job runs on and is delivered to the generation `generation_id` names. Sent again, it may be billed twice. |
-| `generation_record_failed` | 500 | The vendor took the job and litegen couldn't record it. `vendor_job_id` names it. |
+| `generation_record_failed` | 500 | The vendor took the job and litegen couldn't record it. `vendor_job_id` names it. With `status: processing` it runs on, and litegen records it as soon as its database can be written: the generation `generation_id` names has it then. Sent again, it is made and billed twice. |
 
 ## Generations and their files
 
 | Code | Status | What it means |
 |---|---|---|
-| `generation_not_found`, `asset_not_found` | 404 | You have no such generation, or it has no such file. |
+| `generation_not_found`, `asset_not_found` | 404 | You have no such generation, or it has no such file. A request that failed at once made none: the `generation_id` in its answer is a line of the [request log](management-api.md#spend) (`GET /v1/logs/{id}`). A key has [its own application's](management-api.md#whose-requests-a-key-reads). |
 | `log_not_found`, `artifact_not_found`, `audit_entry_not_found` | 404 | Your log has no such request or entry, or nothing more was kept of it. |
 | `generation_finished` | 409 | It has ended, so there is nothing to cancel. |
 | `generation_running` | 409 | It hasn't finished, so its files can't be deleted. |
@@ -194,17 +200,18 @@ Uploads:
 | `authentication_error` | 401 | The key or the sign-in is missing, wrong, expired or revoked. |
 | `sign_in_ended` | 401 | The sign-in ended while the request ran. |
 | `not_authenticated` | 401 | Nobody is signed in, and the route answers a person. |
-| `session_required` | 403 | The route answers a signed-in person, and an API key asked. The key is good. |
+| `session_required` | 403 | An API key asked, and the route is for a signed-in person, or for the master key as well where the message says so. The key is good, and no scope would open the route. |
 | `key_required` | 403 | The route answers an API key about itself, and a signed-in person asked. |
 | `invalid_credentials` | 401 | The email or the password is wrong. |
 | `password_login_unavailable` | 401 | The account has no password: it signs in with GitHub or Google. |
 | `locked_out` | 429 | Too many wrong passwords. |
 | `rate_limited` | 429 | Too many attempts from this address. |
 | `sign_in_busy` | 503 | Too many people are signing in at this moment. |
-| `forbidden_permission` | 403 | Your role, or the key's scopes, lacks the permission the message names. |
+| `forbidden_permission` | 403 | Your role, that of whoever your key belongs to, or the key's scopes lack the permission the message names. One that ends in `:any` is for what somebody else made or has: you may do it with your own. |
 | `forbidden_scope` | 403 | The key, or the app you signed in to, wasn't given the scope this call needs. |
 | `forbidden` | 403 | Not yours to do, whatever your role: another organization's, for one. |
 | `no_active_org` | 403 | The caller belongs to no organization, or named none. |
+| `no_active_app` | 403 | The caller's organization has no application, and a key belongs to one. The message says how to make one. |
 | `org_suspended` | 403 | The gateway's operator has suspended the organization; the message says why, if they did. It reads and downloads what it has, and makes and changes nothing until they resume it. |
 | `csrf_error` | 403 | The browser's request lacks its token. The dashboard sends it again by itself. |
 
@@ -269,6 +276,7 @@ Signing in with GitHub or Google, or connecting one to your account, ends on a p
 | `key_not_found` | 404 | No such key in your organization. |
 | `key_revoked` | 409 | A revoked key never works again. Make a new one. |
 | `blocked_by_another` | 403 | Somebody else blocked your key, so you can't unblock it yourself. The organization's Owner or an Admin can. |
+| `limited_by_another` | 403 | Somebody else set this limit of your key, so you can only tighten it yourself. The organization's Owner or an Admin can loosen it. |
 | `invalid_request_error` | 400 | An unknown scope. |
 | `invalid_limits` | 400 | A limit litegen can't hold to, such as 0 requests a minute. Or limits for an organization or an end user that don't say what of the budget (`max_budget_usd`, a number or `null`) while the gateway has a default one. |
 | `limits_not_found`, `end_user_not_found` | 404 | No limits are set there, or the organization has no such end user. |
@@ -316,7 +324,6 @@ Importing vendor keys from a file:
 
 | Code | Status | What it means |
 |---|---|---|
-| `forbidden_origin` | 403 | The page calling isn't one the deployment allows. |
 | `unknown_toolset` | 400 | The address asks for a set of tools that doesn't exist. |
 | `invalid_token` | 401 | The app's token is wrong, expired or revoked. |
 | `payload_too_large` | 413 | The message is over MCP's 16 MiB. |

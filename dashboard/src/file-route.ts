@@ -1,7 +1,7 @@
 // litegen's file route, `…/v1/generations/{id}/assets/{index}`: the URL an app
 // in `private` mode hands out for every stored file (docs/storage-access.md).
 // It wants the caller's credentials, which an <img> or <video> cannot send when
-// they are an API key; see `useFileSrc`, and `fetchStoredFile` for the 3D viewer.
+// they are an API key; see `useFileSrc`, and `useStoredFileFetch` for the 3D viewer.
 const FILE_ROUTE = /^https?:\/\/[^/?#]+(?:\/[^?#]*)?\/v1\/generations\/([^/?#]+)\/assets\/(\d+)(?:#.*)?$/;
 
 /** The generation and index a file-route URL names, or `null` for any other URL. */

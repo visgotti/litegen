@@ -105,7 +105,7 @@ fn main() -> anyhow::Result<()> {
     config.startup_warnings.extend(dot_env.warnings);
 
     // What `#[tokio::main]` built, now that the environment is settled.
-    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(config))
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(serve(config, dot_env.file))
 }
 
 /// Exit on a config that did not load, naming what the file declares that a
@@ -133,8 +133,9 @@ fn refuse_to_start(file: Option<&config::ConfigFile>, env: &HashMap<String, Stri
     std::process::exit(1)
 }
 
-/// Run litegen with `config` until a stop signal has drained it.
-async fn serve(mut config: config::AppConfig) -> anyhow::Result<()> {
+/// Run litegen with `config` until a stop signal has drained it. `dot_env` is
+/// the `.env` file that was read, if there was one.
+async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf>) -> anyhow::Result<()> {
     // What the operator left unset fits the machine.
     let fitted = config.fit_to(litegen::util::machine::memory());
     if let Some(bytes) = fitted.heavy_work {
@@ -168,6 +169,9 @@ async fn serve(mut config: config::AppConfig) -> anyhow::Result<()> {
     for warning in &config.startup_warnings {
         tracing::warn!("{warning}");
     }
+    if let Some(file) = &dot_env {
+        info!("variables from {}", file.display());
+    }
     // Which config file was read, so that choice is never silent.
     match &config.config_file {
         Some(path) => info!("config file: {}", path.display()),
@@ -183,6 +187,11 @@ async fn serve(mut config: config::AppConfig) -> anyhow::Result<()> {
     let allow_no_auth = std::env::var("LITEGEN__ALLOW_NO_AUTH").is_ok_and(|v| v.trim().eq_ignore_ascii_case("true"));
     match config.startup_security_check() {
         config::StartupSecurityCheck::Ok => {}
+        config::StartupSecurityCheck::PrintedMasterKey { reach } => refuse(format!(
+            "refusing to start. LITEGEN__MASTER_KEY is a key that LiteGen's own documents have printed, so anybody may \
+             know it, and the public could reach this server: {reach}. Set it to the output of `openssl rand -hex 32`, and \
+             give whatever used the old one the new one."
+        )),
         config::StartupSecurityCheck::OpenToThisMachine => tracing::warn!(
             "SECURITY: no LITEGEN__MASTER_KEY is set, so litegen asks no one for a key and every request has full admin \
              rights. That is for use on this machine alone: set a master key before anything, a reverse proxy on this \
@@ -439,6 +448,10 @@ async fn serve(mut config: config::AppConfig) -> anyhow::Result<()> {
         }
         Err(e) => tracing::warn!(error = %e, "could not check the organizations' own vendor keys"),
     }
+    match litegen::api::handlers::orgs::keys_that_cannot_be_opened(&*db, &config).await {
+        Ok(said) => said.iter().for_each(|said| tracing::error!("{said}")),
+        Err(e) => tracing::warn!(error = %e, "could not check whether the organizations' own vendor keys can be opened"),
+    }
     // Hosted: versions before 2026-11-15 filed the master key's gateway and
     // account entries under the default org, whose Owners and Admins read
     // them. Each start moves what is left of them to no org, the master key's
@@ -487,6 +500,19 @@ async fn serve(mut config: config::AppConfig) -> anyhow::Result<()> {
     if config.image_storage.backend != "s3" {
         litegen::proxy::storage::check_local_dir_writable(&config.image_storage.local_dir()).unwrap_or_else(|e| refuse(e));
     }
+
+    // A bucket is asked once, beside the start: one that is away for the moment
+    // comes back, and litegen can work meanwhile.
+    let store = router.model3d_store.clone();
+    tokio::spawn(async move {
+        if let Err(refusal) = store.is_there().await {
+            tracing::warn!(
+                "results can't be kept until this is put right: {}. Look at LITEGEN_S3_BUCKET, LITEGEN_S3_REGION, LITEGEN_S3_ENDPOINT_URL and the bucket's \
+                 key (docs/configuration.md). Meanwhile pictures are answered and can't be fetched again, and finished videos and 3D models wait",
+                refusal.in_full()
+            );
+        }
+    });
 
     // A kept video waits on disk between its download and the store (review
     // 2026-11-11, P4): under the asset directory, in S3 mode too (the Docker

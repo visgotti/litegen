@@ -51,13 +51,15 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[ReadinessResponse]:
     """GET /health/ready — Readiness probe.
-    Returns 200 when the DB is reachable (the instance can accept requests).
+    Returns 200 when the DB answers and, as far as one question to it tells,
+    takes writes: nearly every request changes something, if only a budget.
     Provider availability is resolved per-request — globally configured creds OR
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
-    Live: `curl https://app.litegen.ai/api/health/ready`
+    Returns 503 only when the DB doesn't answer within 5 s, or says that it
+    takes no writes. No auth required.
+    Live: `curl http://localhost:4000/health/ready`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -81,13 +83,15 @@ def sync(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[ReadinessResponse]:
     """GET /health/ready — Readiness probe.
-    Returns 200 when the DB is reachable (the instance can accept requests).
+    Returns 200 when the DB answers and, as far as one question to it tells,
+    takes writes: nearly every request changes something, if only a budget.
     Provider availability is resolved per-request — globally configured creds OR
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
-    Live: `curl https://app.litegen.ai/api/health/ready`
+    Returns 503 only when the DB doesn't answer within 5 s, or says that it
+    takes no writes. No auth required.
+    Live: `curl http://localhost:4000/health/ready`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -107,13 +111,15 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[ReadinessResponse]:
     """GET /health/ready — Readiness probe.
-    Returns 200 when the DB is reachable (the instance can accept requests).
+    Returns 200 when the DB answers and, as far as one question to it tells,
+    takes writes: nearly every request changes something, if only a budget.
     Provider availability is resolved per-request — globally configured creds OR
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
-    Live: `curl https://app.litegen.ai/api/health/ready`
+    Returns 503 only when the DB doesn't answer within 5 s, or says that it
+    takes no writes. No auth required.
+    Live: `curl http://localhost:4000/health/ready`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -135,13 +141,15 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[ReadinessResponse]:
     """GET /health/ready — Readiness probe.
-    Returns 200 when the DB is reachable (the instance can accept requests).
+    Returns 200 when the DB answers and, as far as one question to it tells,
+    takes writes: nearly every request changes something, if only a budget.
     Provider availability is resolved per-request — globally configured creds OR
     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
     called: the body lists the providers configured with the gateway's own
     keys, by name, and `GET /health` checks them.
-    Returns 503 only when the DB doesn't answer within 5 s. No auth required.
-    Live: `curl https://app.litegen.ai/api/health/ready`
+    Returns 503 only when the DB doesn't answer within 5 s, or says that it
+    takes no writes. No auth required.
+    Live: `curl http://localhost:4000/health/ready`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

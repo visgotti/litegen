@@ -13,8 +13,8 @@ models:
   # finish_reason that is not null ("Filter reason: prompt", "Filter reason:
   # output image", "Filter reason: input image", "Inference error") is a refusal.
   # These rows bill to the customer's AWS account, and are the last Stability
-  # image models litegen carries: Stability AI retired its own API on 2026-12-10
-  # (tests/fixtures/retired-models.yaml), and Bedrock serves its own copies.
+  # image models litegen carries: Stability AI retired its own API on 2026-12-10,
+  # and Bedrock serves its own copies.
   #
   # All three are Legacy since 2026-11-09 and shut down on 2027-05-09, each:
   # "**Legacy date:** November 9, 2026", "**EOL date:** May 9, 2027". AWS names

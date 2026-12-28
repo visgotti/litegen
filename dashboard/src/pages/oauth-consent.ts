@@ -21,7 +21,7 @@ export interface ScopeRow {
 }
 
 const SCOPE_DESCRIPTIONS: Record<string, string> = {
-  'ai:generate': "Generate images, video and 3D models (spends this org's budget)",
+  'ai:generate': "Generate images, video and 3D models (spends this organization’s budget)",
   'ai:read': 'See models, and every generation you can see, prompts included',
   'admin:read': 'See keys, budgets, spend, logs and members',
   'admin:write': 'Change keys, budgets, end users, members and settings',

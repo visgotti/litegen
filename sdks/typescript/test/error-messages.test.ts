@@ -42,3 +42,23 @@ describe("an error's message is never empty", () => {
     expect([err.message, err.type, err.code]).toEqual(["no such key", "not_found", "key_not_found"]);
   });
 });
+
+describe("a proxy that gave up before litegen did", () => {
+  const thrownBy = async (res: Response, call: (c: LiteGenClient) => PromiseLike<unknown>) =>
+    (await Promise.resolve(call(new LiteGenClient({ fetch: async () => res, maxRetries: 0 }))).catch((e: unknown) => e)) as LiteGenAPIError;
+  const picture = (c: LiteGenClient) => c.images.generate({ model: "m", prompt: "x" });
+
+  it.each([502, 504, 524])("may have passed on what is billed, which is said: %i", async (status) => {
+    const page = () => answer(status, "<html><h1>Gave up</h1></html>", "text/html");
+    const err = await thrownBy(page(), picture);
+    expect(err).toMatchObject({ status, code: String(status) });
+    expect(err.message).toBe(`HTTP ${status}. If the request arrived, it may still be made there, and billed: its row is in \`logs.list()\`.`);
+    expect((await thrownBy(page(), (c) => c.keys.get("k1"))).message).toBe(`HTTP ${status}`);
+  });
+
+  it("isn't litegen itself, which says what became of the request, nor one that passes nothing on", async () => {
+    const own = answer(504, '{"error":{"message":"fal did not answer in time","type":"vendor_error","code":"vendor_timeout"}}', "application/json");
+    expect((await thrownBy(own, picture)).message).toBe("fal did not answer in time");
+    expect((await thrownBy(answer(503, "", "text/plain"), picture)).message).toBe("HTTP 503");
+  });
+});

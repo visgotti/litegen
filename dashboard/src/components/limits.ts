@@ -4,7 +4,7 @@
 import type { EntityLimits, LimitsInput } from '@litegen/sdk';
 import { statusOf } from '../errors';
 import { numberIn, wholeIn } from '../numbers';
-import type { ListedLimits } from '../reads';
+import { shortId } from './requests';
 
 /** Budget windows offered in the editor, in LiteLLM's duration format. */
 export const DURATION_OPTIONS: { value: string; label: string }[] = [
@@ -60,9 +60,9 @@ export function limitsFromForm(f: LimitsForm, metadata?: unknown): LimitsInput |
   const soft = numberIn(f.softBudget, 'Soft budget', { min: 0 });
   if (typeof soft === 'string') return soft;
   if (max !== null && soft !== null && soft > max) return 'Soft budget must not exceed the max budget';
-  const rpm = wholeIn(f.rpm, 'RPM limit', { min: 1 });
+  const rpm = wholeIn(f.rpm, 'Requests / minute', { min: 1 });
   if (typeof rpm === 'string') return rpm;
-  const parallel = wholeIn(f.maxParallel, 'Max parallel requests', { min: 1 });
+  const parallel = wholeIn(f.maxParallel, 'Requests at once', { min: 1 });
   if (typeof parallel === 'string') return parallel;
   return {
     max_budget_usd: max,
@@ -87,6 +87,15 @@ export function allowedLabel(models: string[] | null | undefined): string {
   if (!models) return 'all models';
   if (models.length === 0) return 'no model';
   return models.length === 1 ? '1 model' : `${models.length} models`;
+}
+
+/** What a limits row holds one to beside its budget: `60 requests a minute · 4 at once · 2 models`; '' for nothing. */
+export function heldTo({ rpm_limit: rpm, max_parallel_requests: parallel, allowed_models: models }: Pick<EntityLimits, 'rpm_limit' | 'max_parallel_requests' | 'allowed_models'>): string {
+  return [
+    rpm != null && `${rpm.toLocaleString()} request${rpm === 1 ? '' : 's'} a minute`,
+    parallel != null && `${parallel.toLocaleString()} at once`,
+    models && allowedLabel(models),
+  ].filter(Boolean).join(' · ');
 }
 
 /** Which models an allowlist names, in a sentence: the first few of many. */
@@ -115,27 +124,12 @@ export function durationLabel(d: string | null | undefined): string {
   return DURATION_OPTIONS.find(o => o.value === d)?.label ?? d;
 }
 
-/** "resets in 3d 4h" style countdown; '' for a lifetime budget. */
-export function resetsIn(resetAt: string | null | undefined, now: Date = new Date()): string {
-  if (!resetAt) return '';
-  const ms = new Date(resetAt).getTime() - now.getTime();
-  if (!Number.isFinite(ms)) return '';
-  if (ms <= 0) return 'resets now';
-  const mins = Math.floor(ms / 60_000);
-  const d = Math.floor(mins / 1440);
-  const h = Math.floor((mins % 1440) / 60);
-  const m = mins % 60;
-  if (d > 0) return `resets in ${d}d ${h}h`;
-  if (h > 0) return `resets in ${h}h ${m}m`;
-  return `resets in ${Math.max(m, 1)}m`;
-}
-
-/** Whom a row of the all-limits table holds: by the name the server has for them, else by id. */
-export function entityLabel({ entity_type, entity_id, entity_name }: Pick<ListedLimits, 'entity_type' | 'entity_id' | 'entity_name'>): string {
+/** Whom a row of the all-limits table holds: by the name the server has for them, else by id. The key of somebody else has none for the reader. */
+export function entityLabel({ entity_type, entity_id, entity_name }: Pick<EntityLimits, 'entity_type' | 'entity_id' | 'entity_name'>): string {
   if (entity_type === 'org_cap') return 'set by its operator';
   const id = entity_type === 'member' || entity_type === 'end_user' ? entity_id.slice(entity_id.indexOf(':') + 1) : entity_id;
   if (entity_type === 'end_user' && entity_name && entity_name !== id) return `${id} (${entity_name})`;
-  return entity_name ?? id;
+  return entity_name ?? (entity_type === 'key' ? `key ${shortId(id)}` : id);
 }
 
 /** Treat a 404 as "no limits set"; rethrow anything else. */

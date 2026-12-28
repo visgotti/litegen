@@ -8,13 +8,27 @@ macro_rules! request_log_store {
         impl RequestLogStore for $store {
             async fn log(&self, request: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
                 let tags = request.attributed.map_or(&[][..], |whose| &whose.tags);
-                if tags.is_empty() {
-                    return Self::insert_logged_request(self.pool(), request).await;
+                let written = async {
+                    if tags.is_empty() {
+                        return Self::insert_logged_request(self.pool(), request).await;
+                    }
+                    let mut tx = self.pool().begin().await?;
+                    Self::insert_logged_request(&mut *tx, request).await?;
+                    Self::insert_tags(&mut *tx, request.id, tags).await?;
+                    tx.commit().await
+                };
+                match written.await {
+                    // SQLite takes the row, and `forget_request_rows` adds it up.
+                    Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => match self.add_up_one(request).await {
+                        // In the sums nobody can tell it from the others, so asked for again it might be counted twice.
+                        Err(e) if crate::db::may_have_landed(&e) => {
+                            tracing::warn!(request_id = request.id, cost_usd = request.cost_usd, error = %e, "nobody knows whether a request of a deleted application was added to the sums, so the reports may lack it");
+                            Ok(())
+                        }
+                        added => added,
+                    },
+                    written => written,
                 }
-                let mut tx = self.pool().begin().await?;
-                Self::insert_logged_request(&mut *tx, request).await?;
-                Self::insert_tags(&mut *tx, request.id, tags).await?;
-                tx.commit().await
             }
 
             async fn update_request_log_status(

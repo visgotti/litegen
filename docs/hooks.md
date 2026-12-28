@@ -179,7 +179,7 @@ one to go to and `post_call` doesn't run for it.
 |---|---|
 | `method` | `"POST"`, `"GET"` |
 | `path` | `"/v1/images/generations"` |
-| `query` | the raw query string, `""` if none |
+| `query` | the raw query string, `""` if none. Once the hooks are done with it, a name the route doesn't take is refused ([what is refused](api.md#what-is-refused)), so take out one that is your own, or begin it with `_` |
 | `headers` | lowercase names to values; a repeated header's values are joined with `", "`; a value with anything but visible ASCII in it (`José`, say) is left out, and kept on the request |
 | `body` | the JSON body, or a multipart call's `request` part, exactly what litegen goes on to run; `null` where the body isn't shown. A multipart body that can't be read, or JSON with more than 50,000 values or U+0000 in it, is refused before any hook runs ([gateway-settings.md](gateway-settings.md#server-limits-set-at-startup)) |
 | `files` | a multipart call's other parts: `{name, filename, content_type, size}` (never their bytes) |

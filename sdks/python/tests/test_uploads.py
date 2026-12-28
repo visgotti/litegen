@@ -56,6 +56,14 @@ def test_send_makes_a_link_and_puts_the_raw_file_on_it(tmp_path, as_path):
 
 
 @respx.mock
+@pytest.mark.parametrize("file", [bytearray(b"\x89PNG"), memoryview(b"\x89PNG")], ids=["bytearray", "memoryview"])
+def test_bytes_may_come_in_any_of_their_types(file):
+    made, took = _server()
+    assert LiteGenClient(api_key="sk_test", base_url=BASE).uploads.send(file) == UPLOAD
+    _check(made, took, b"\x89PNG")
+
+
+@respx.mock
 def test_create_and_put_are_the_two_steps_apart():
     made, took = _server()
     client = LiteGenClient(api_key="sk_test", base_url=BASE)

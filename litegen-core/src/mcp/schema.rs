@@ -60,7 +60,7 @@ pub enum BodyPlan {
 }
 
 /// The billed tools: they also take the end-user and spend-tag headers.
-const BILLED: [&str; 4] = ["generate_image", "segment_image", "generate_video", "generate_3d_model"];
+pub const BILLED: [&str; 4] = ["generate_image", "segment_image", "generate_video", "generate_3d_model"];
 /// The tool that waits for what it makes, for as long as it is told.
 pub const GENERATE_IMAGE: &str = "generate_image";
 /// The longest it is told to: a script may have ten minutes.

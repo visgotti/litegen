@@ -14,7 +14,7 @@ import { useMemo, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Check, Copy, Download, UserRound } from 'lucide-react';
 import spec from '../../public/openapi.json';
-import { buildApiModel, type Endpoint, type Field, type OpenApiSpec } from '@/lib/openapi';
+import { buildApiModel, type Endpoint, type Field, type OpenApiSpec, type Param } from '@/lib/openapi';
 import { REQUEST_EXAMPLES } from '@/lib/request-examples';
 import { endpointText, finder } from '@/lib/search';
 import { ApiLine, ApiText } from './ApiText';
@@ -28,6 +28,9 @@ const IDS: ReadonlySet<string> = new Set(MODEL.groups.flatMap((g) => g.endpoints
 /** What each operation can be found by, as `finder` compares it. */
 const TEXTS = new Map(MODEL.groups.flatMap((g) => g.endpoints.map((e) => [e.id, endpointText(e, g)])));
 type Translate = ReturnType<typeof useTranslations>;
+
+/** What says whom an operation answers, by its name among the page's texts. */
+const TAKES: Record<Endpoint['auth'], string> = { key: 'authKey', master: 'authMaster', session: 'authSession', none: 'authNone' };
 
 const METHOD_CLASS: Record<string, string> = {
   get: styles.get,
@@ -59,15 +62,16 @@ function Need({ required, t }: { required: boolean; t: Translate }) {
   return <span className={required ? styles.req : styles.opt}>{t(required ? 'required' : 'optional')}</span>;
 }
 
-/** Recursive schema field list — name · type · constraints · description. */
-function FieldList({ fields, t, depth = 0 }: { fields: Field[]; t: Translate; depth?: number }) {
+/** The fields of a body, each with those inside it, or the parameters beside one: name · type · constraints · description · values. */
+function FieldList({ fields, t, depth = 0 }: { fields: (Field | Param)[]; t: Translate; depth?: number }) {
   return (
     <ul className={styles.fields} style={depth ? { marginLeft: 14 } : undefined}>
       {fields.map((f) => (
-        <li key={f.name} className={styles.field}>
+        <li key={'in' in f ? `${f.in}-${f.name}` : f.name} className={styles.field}>
           <div className={styles.fieldHead}>
             <code className={styles.fieldName}>{f.name}</code>
             <span className={styles.fieldType}>{f.type}</span>
+            {'in' in f && <span className={styles.in}>{f.in}</span>}
             <Need required={f.required} t={t} />
             {f.default !== undefined && <span className={styles.fieldMeta}>{t('defaultEq', { v: f.default })}</span>}
             {f.constraint && <span className={styles.fieldMeta}>{f.constraint}</span>}
@@ -123,7 +127,7 @@ function EndpointRow({ ep, t, open, onToggle }: { ep: Endpoint; t: Translate; op
         <div className={styles.detail}>
           <div className={styles.detailHead}>
             <p className={styles.auth}>
-              <ApiLine text={t(ep.auth === 'session' ? 'authSession' : ep.auth === 'none' ? 'authNone' : 'authKey')} />
+              <ApiLine text={t(TAKES[ep.auth])} />
             </p>
             <RowLink id={ep.id} />
           </div>
@@ -137,20 +141,7 @@ function EndpointRow({ ep, t, open, onToggle }: { ep: Endpoint; t: Translate; op
           {ep.params.length > 0 && (
             <section className={styles.block}>
               <h4 className={styles.blockTitle}>{t('parameters')}</h4>
-              <ul className={styles.fields}>
-                {ep.params.map((p) => (
-                  <li key={`${p.in}-${p.name}`} className={styles.field}>
-                    <div className={styles.fieldHead}>
-                      <code className={styles.fieldName}>{p.name}</code>
-                      <span className={styles.fieldType}>{p.type}</span>
-                      <span className={styles.in}>{p.in}</span>
-                      <Need required={p.required} t={t} />
-                      {p.constraint && <span className={styles.fieldMeta}>{p.constraint}</span>}
-                    </div>
-                    {p.description && <ApiText className={styles.fieldDesc} text={p.description} />}
-                  </li>
-                ))}
-              </ul>
+              <FieldList fields={ep.params} t={t} />
             </section>
           )}
 

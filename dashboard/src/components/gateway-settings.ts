@@ -4,6 +4,7 @@
 // rule between two settings (`retry_max_backoff_ms` at least
 // `retry_backoff_ms`) is the server's to say, in its 400.
 import type { GatewaySettingLimits, GatewaySettings, GatewaySettingsView } from '@litegen/sdk';
+import { lengthText } from '../dates';
 import { formatCost } from '../money';
 import { numberIn, wholeIn } from '../numbers';
 import { accessBody, accessFormOf, type AccessForm } from './access';
@@ -40,15 +41,15 @@ export function runtimeBody(
 ): { body?: Required<{ [K in keyof RuntimeFields]: RuntimeFields[K] }>; error?: string } {
   const l = limits ?? {};
   const checks = {
-    cache_ttl_seconds: wholeIn(f.cacheTtl, 'Cache TTL (seconds)', l.cache_ttl_seconds),
-    cache_max_items: wholeIn(f.cacheMaxItems, 'Cache size', l.cache_max_items),
-    cache_max_bytes: wholeIn(f.cacheMaxBytes, 'Cache memory (bytes)', l.cache_max_bytes),
+    cache_ttl_seconds: wholeIn(f.cacheTtl, 'Answers kept for (seconds)', l.cache_ttl_seconds),
+    cache_max_items: wholeIn(f.cacheMaxItems, 'Answers at most', l.cache_max_items),
+    cache_max_bytes: wholeIn(f.cacheMaxBytes, 'Memory, each replica (bytes)', l.cache_max_bytes),
     retry_max_retries: wholeIn(f.retries, 'Retries', l.retry_max_retries),
-    retry_backoff_ms: wholeIn(f.backoffMs, 'First backoff (ms)', l.retry_backoff_ms),
-    retry_max_backoff_ms: wholeIn(f.maxBackoffMs, 'Longest backoff (ms)', l.retry_max_backoff_ms),
-    vendor_timeout_seconds: wholeIn(f.vendorTimeout, 'Vendor timeout (seconds)', l.vendor_timeout_seconds),
-    circuit_breaker_threshold: wholeIn(f.breakerThreshold, 'Breaker threshold', l.circuit_breaker_threshold),
-    circuit_breaker_open_for_seconds: wholeIn(f.breakerOpenFor, 'Breaker open time (seconds)', l.circuit_breaker_open_for_seconds),
+    retry_backoff_ms: wholeIn(f.backoffMs, 'First wait (ms)', l.retry_backoff_ms),
+    retry_max_backoff_ms: wholeIn(f.maxBackoffMs, 'Longest wait (ms)', l.retry_max_backoff_ms),
+    vendor_timeout_seconds: wholeIn(f.vendorTimeout, 'Provider timeout (seconds)', l.vendor_timeout_seconds),
+    circuit_breaker_threshold: wholeIn(f.breakerThreshold, 'Failures in a row', l.circuit_breaker_threshold),
+    circuit_breaker_open_for_seconds: wholeIn(f.breakerOpenFor, 'Left alone for (seconds)', l.circuit_breaker_open_for_seconds),
   };
   for (const v of Object.values(checks)) {
     if (typeof v === 'string') return { error: v };
@@ -99,8 +100,8 @@ export function defaultBudget(b: { max_budget_usd: number; budget_duration?: str
 
 /** The cache in force, as the server serves it, and what it holds now. */
 export function cacheSummary(c: GatewaySettingsView['effective_cache'], entries: number): string {
-  return `${c.enabled ? 'on' : 'off'} · answers kept ${c.ttl_seconds} s · up to ${c.max_items} in ${mib(c.max_bytes)}`
-    + ` · hits ${c.charge_hits ? 'charged' : 'free'} · ${entries} cached now`;
+  return `${c.enabled ? 'on' : 'off'} · answers kept ${lengthText(c.ttl_seconds)} · up to ${c.max_items.toLocaleString('en-US')} in ${mib(c.max_bytes)}`
+    + ` · hits ${c.charge_hits ? 'charged' : 'free'} · ${entries.toLocaleString('en-US')} cached now`;
 }
 
 /** The form for what the gateway stores. */
@@ -161,9 +162,9 @@ export function settingsFormOf(s: Partial<GatewaySettings>): SettingsForm {
 export function settingsUpdate(form: SettingsForm, stored: Partial<GatewaySettings>, limits?: Partial<GatewaySettingLimits>): { body?: Partial<GatewaySettings>; error?: string } {
   const markup = numberIn(form.markup, 'Cost markup', limits?.cost_markup_percent);
   if (typeof markup === 'string') return { error: markup };
-  const budget = numberIn(form.endUserBudget, 'Default end-user budget', { min: 0 });
+  const budget = numberIn(form.endUserBudget, 'The budget of an end user', { min: 0 });
   if (typeof budget === 'string') return { error: budget };
-  const orgBudget = numberIn(form.orgBudget, 'Budget of an organization without limits', { min: 0 });
+  const orgBudget = numberIn(form.orgBudget, 'The budget of an organization', { min: 0 });
   if (typeof orgBudget === 'string') return { error: orgBudget };
   const files = accessBody(form.access, { ttl: limits?.storage_access_signed_url_ttl_seconds, retentionDays: limits?.storage_access_retention_days });
   if (!files.body) return { error: files.error };

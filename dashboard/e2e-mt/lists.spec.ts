@@ -35,7 +35,7 @@ test('Logs and Audit show only the dates asked for', async ({ page }) => {
   // The fields are local time, so what is asked for names the zone.
   expect(new URL((await asked).url()).searchParams.get('from')).toBe(new Date(`${day(-9)}T00:00`).toISOString());
   await expect(created).toHaveCount(0);
-  await expect(page.getByText('No audit log entries')).toBeVisible();
+  await expect(page.getByTestId('audit-empty')).toContainText('No entries match');
 });
 
 test('every status and any action can be asked for', async ({ page }) => {
@@ -114,6 +114,29 @@ test("a Member sees their own Playground work, and is told whose it is", async (
   }
   await page.goto('/generations');
   await expect(page.getByTestId('own-only-note'), 'an Owner sees everyone’s').toHaveCount(0);
+});
+
+test('what is typed right after Clear stays, however slow the list is to follow', async ({ page }) => {
+  await newOwner(page, 'Quick Hands Co');
+  await page.goto('/generations?tag=autumn');
+  const tag = page.getByTestId('gen-filter-tag');
+  await expect(tag).toHaveValue('autumn');
+  // In one breath: the page has not drawn itself by the new address yet.
+  await page.evaluate(() => {
+    const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    at('gen-filter-clear').click();
+    const field = at('gen-filter-tag') as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'spring');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page).toHaveURL(/\/generations$/);
+  await expect(tag).toHaveValue('spring');
+  await page.getByTestId('gen-filter-apply').click();
+  await expect(page).toHaveURL(/\/generations\?tag=spring$/);
+  await expect(page.locator('.empty')).toContainText('No generations match these filters');
+  // Back, and the field follows the address again.
+  await page.goBack();
+  await expect(tag).toHaveValue('');
 });
 
 test('a private app’s results show on Generations, and open and download', async ({ page }) => {

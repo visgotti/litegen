@@ -50,6 +50,10 @@ def _parse_response(
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -71,7 +75,7 @@ def sync_detailed(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
     naming yourself.
@@ -104,7 +108,7 @@ def sync(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
     naming yourself.
@@ -132,7 +136,7 @@ async def asyncio_detailed(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
     naming yourself.
@@ -163,7 +167,7 @@ async def asyncio(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/members/{user_id} — Remove a member (requires member:remove), or leave, by
     naming yourself.

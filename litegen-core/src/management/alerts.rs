@@ -12,11 +12,11 @@
 use std::sync::{Arc, Weak};
 
 use serde_json::{json, Value};
-use sha2::{Digest as _, Sha256};
 
 use super::types::{EntityLimits, EntityType};
 use crate::access::present::Presenting;
 use crate::api::middleware::AppState;
+use crate::config::Mode;
 use crate::db::{DatabaseStore, OutboxAlert, OutboxDelivery};
 use crate::providers::KeyTrouble;
 use crate::proxy::router::{News, Operator, ProxyRouter};
@@ -35,7 +35,7 @@ pub(crate) async fn tell(presenting: Presenting, event: &str, org_id: Option<&st
 /// id the others would have to give theirs too.
 async fn tell_hourly(presenting: Presenting, event: &str, subject: &str, org_id: Option<&str>, says: &str, facts: Value) {
     let hour = chrono::Utc::now().timestamp() / 3600;
-    let id = uuid::Uuid::from_slice(&Sha256::digest(format!("{event}\n{subject}\n{hour}"))[..16]).unwrap_or_default();
+    let id = crate::util::uuid_of(&format!("{event}\n{subject}\n{hour}"));
     raise_alert(presenting, org_id, alert(event, says, facts), Some(format!("whd-{id}"))).await;
 }
 
@@ -57,7 +57,7 @@ pub struct ToTheOperator {
     router: Weak<ProxyRouter>,
     db: Arc<dyn DatabaseStore>,
     secrets_key: Option<[u8; 32]>,
-    mode: crate::config::Mode,
+    mode: Mode,
 }
 
 impl ToTheOperator {
@@ -70,8 +70,9 @@ impl Operator for ToTheOperator {
     fn hears(&self, news: News) {
         let Some(router) = self.router.upgrade().filter(|router| alert_url(router).is_some()) else { return };
         let presenting = Presenting { router, db: self.db.clone(), secrets_key: self.secrets_key, mode: self.mode };
+        let request = crate::api::requests::id();
         crate::shutdown::spawn_tracked(async move {
-            let Telling { event, subject, says, facts } = telling(news);
+            let Telling { event, subject, says, facts } = telling(news, request.as_deref());
             tell_hourly(presenting, event, &subject, None, &says, facts).await;
         });
     }
@@ -85,33 +86,44 @@ struct Telling {
     facts: Value,
 }
 
-fn telling(news: News) -> Telling {
+/// `news`, which the `request` of this id brought, where it is known.
+fn telling(news: News, request: Option<&str>) -> Telling {
     let at = chrono::Utc::now();
     // A vendor's words, short enough to be read beside ours.
     let short = |error: &str| crate::api::errors::repeated(error, 500).trim_end_matches('.').to_string();
     match news {
-        News::KeyTrouble { provider, key, trouble, model, error } => {
+        News::KeyTrouble { provider, key, saved, trouble, model, error } => {
             let error = short(&error);
             let otherwise = "unless the provider has another key that can serve them";
-            let (event, says) = match (trouble, &model) {
-                (KeyTrouble::NoCredit, _) => {
-                    ("vendor.no_credit", format!("the gateway's account at {provider}, key {key}, can't pay ({error}). Requests there fail until it is topped up, {otherwise}."))
-                }
-                (_, Some(model)) => ("vendor.key_refused", format!("{provider} doesn't let the gateway's key {key} use {model} ({error}). Requests for it fail, {otherwise}.")),
-                (_, None) => ("vendor.key_refused", format!("{provider} refuses the gateway's key {key} ({error}). Requests there fail until it is replaced, {otherwise}.")),
+            // The dashboard has a page for each, and the key is mended where it is.
+            let (whose, account) = if saved {
+                (format!("the key {key} saved under Providers"), format!("the account at {provider} of the key {key} saved under Providers"))
+            } else {
+                (format!("the gateway's key {key}"), format!("the gateway's account at {provider}, key {key},"))
             };
-            let subject = format!("{provider}\n{key}\n{}", model.as_deref().unwrap_or_default());
+            let (event, says) = match (trouble, &model) {
+                (KeyTrouble::NoCredit, _) => ("vendor.no_credit", format!("{account} can't pay ({error}). Requests there fail until it is topped up, {otherwise}.")),
+                (_, Some(model)) => ("vendor.key_refused", format!("{provider} doesn't let {whose} use {model} ({error}). Requests for it fail, {otherwise}.")),
+                (_, None) => ("vendor.key_refused", format!("{provider} refuses {whose} ({error}). Requests there fail until it is replaced, {otherwise}.")),
+            };
+            let subject = format!("{provider}\n{whose}\n{}", model.as_deref().unwrap_or_default());
             Telling { event, subject, says, facts: json!({ "provider": provider, "key": key, "model": model, "error": error, "at": at }) }
         }
-        News::Failing { provider, model, failures, for_seconds, error } => {
-            let error = short(&error);
+        News::Failing { provider, model, failures, for_seconds, last } => {
             let what = match &model {
                 Some(model) => format!("{model} keeps failing at {provider}"),
                 None => format!("{provider} takes no more requests on the gateway's own key for now"),
             };
-            let says = format!("{what}: {failures} requests in a row, the last with: {error}. litegen leaves it alone for {for_seconds} s, and then tries it again.");
+            let answer = last.status.map_or("no answer".to_string(), |status| format!("HTTP {status}"));
+            let why = request.map(|id| format!(" What the vendor said is in the log, under the request {id}.")).unwrap_or_default();
+            let says = format!(
+                "{what}: {failures} requests in a row, the last with {answer} ({}). litegen leaves it alone for {for_seconds} s, and then tries it again.{why}",
+                last.code
+            );
             let subject = format!("{provider}\n{}", model.as_deref().unwrap_or_default());
-            let facts = json!({ "provider": provider, "model": model, "failures": failures, "for_seconds": for_seconds, "error": error, "at": at });
+            let facts = json!({
+                "provider": provider, "model": model, "failures": failures, "for_seconds": for_seconds, "status": last.status, "code": last.code, "request_id": request, "at": at,
+            });
             Telling { event: "vendor.failing", subject, says, facts }
         }
         News::StoreFailing { error } => {
@@ -135,11 +147,7 @@ pub(crate) async fn webhook_given_up(presenting: Presenting, delivery: &OutboxDe
         Ok(id) => db.get_api_key(&id).await.ok().flatten().map(|key| key.name),
         Err(_) => None,
     };
-    let org = match &delivery.org_id {
-        Some(id) => db.get_organization(id).await.ok().flatten().map(|org| format!(" of the organization '{}'", org.name)),
-        None => None,
-    };
-    let (key, org) = (key.as_deref().unwrap_or(&delivery.key_id), org.unwrap_or_default());
+    let (key, org) = (key.as_deref().unwrap_or(&delivery.key_id), of_the_organization(&*db, delivery.org_id.as_deref()).await);
     let tries = if attempts == 1 { "1 attempt".to_string() } else { format!("{attempts} attempts") };
     let says = format!(
         "the key '{key}'{org} gets no webhook for the job {}: {host} {why}, after {tries}, and it isn't sent again. What the job made can still be fetched.",
@@ -183,8 +191,8 @@ pub(super) fn dollars(usd: f64) -> String {
 
 /// What a budget of `limits` has come to, of which the principal has spent `spend`. `hard`: the one that refuses, else
 /// the one that only alerts.
-pub(super) async fn budget_reached(db: &dyn DatabaseStore, limits: &EntityLimits, hard: bool, spend: f64) -> String {
-    let who = named(db, limits).await;
+pub(super) async fn budget_reached(db: &dyn DatabaseStore, mode: Mode, limits: &EntityLimits, hard: bool, spend: f64) -> String {
+    let who = named(db, mode, limits).await;
     let again = limits.budget_reset_at.map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string());
     let spent = dollars(spend);
     if !hard {
@@ -199,12 +207,13 @@ pub(super) async fn budget_reached(db: &dyn DatabaseStore, limits: &EntityLimits
         EntityType::OrgCap => format!("used {spent} of the {} it may use of the gateway's vendor keys", dollars(max)),
         _ => format!("spent {spent} of its {} budget", dollars(max)),
     };
-    let now = if spend >= max { "its requests are now refused" } else { "requests that cost more than is left are now refused" };
+    let now = if super::budget::reached(spend, max) { "its requests are now refused" } else { "requests that cost more than is left are now refused" };
     format!("{who} has {of}; {now}{until}.")
 }
 
-/// Whose `limits` they are, as people know it: by its name, where it still has one.
-async fn named(db: &dyn DatabaseStore, limits: &EntityLimits) -> String {
+/// Whose `limits` they are, as people know it: by its name, where it still has one. Where many organizations are served
+/// each has an application 'Default', so there it is said whose.
+async fn named(db: &dyn DatabaseStore, mode: Mode, limits: &EntityLimits) -> String {
     let id = limits.entity_id.as_str();
     // A member's and an end user's row has the organization's id before its own.
     let org = limits.org_id.as_deref().unwrap_or_default();
@@ -222,7 +231,17 @@ async fn named(db: &dyn DatabaseStore, limits: &EntityLimits) -> String {
         EntityType::Member => ("member", db.get_user_by_id(own).await.ok().flatten().map(|user| user.email)),
         EntityType::EndUser => ("end user", None),
     };
-    format!("the {what} '{}'", name.as_deref().unwrap_or(own))
+    let whose = match (mode, limits.entity_type) {
+        (Mode::SingleTenant, _) | (_, EntityType::Org | EntityType::OrgCap) => String::new(),
+        (Mode::Hosted, EntityType::Key | EntityType::App | EntityType::Member | EntityType::EndUser) => of_the_organization(db, limits.org_id.as_deref()).await,
+    };
+    format!("the {what} '{}'{whose}", name.as_deref().unwrap_or(own))
+}
+
+/// " of the organization '…'", where there is still one of this id.
+async fn of_the_organization(db: &dyn DatabaseStore, id: Option<&str>) -> String {
+    let Some(id) = id else { return String::new() };
+    db.get_organization(id).await.ok().flatten().map(|org| format!(" of the organization '{}'", org.name)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -242,29 +261,43 @@ mod tests {
     /// Each piece of news in a sentence that says whose matter it is and what follows, with the same told a program.
     #[test]
     fn what_the_router_finds_out_is_told_in_a_sentence() {
-        let key = |trouble, model: Option<&str>| News::KeyTrouble {
+        let key_of = |saved, trouble, model: Option<&str>| News::KeyTrouble {
             provider: "openai".into(),
             key: "…7x9z".into(),
+            saved,
             trouble,
             model: model.map(str::to_string),
             error: "OpenAI answered HTTP 401: Incorrect API key provided.".into(),
         };
-        let failing = |model: Option<&str>| News::Failing { provider: "fal".into(), model: model.map(str::to_string), failures: 5, for_seconds: 30, error: "overloaded.".into() };
+        let key = |trouble, model| key_of(false, trouble, model);
+        let saved = |trouble, model| key_of(true, trouble, model);
+        let failing = |model: Option<&str>, status: Option<u16>| {
+            let last = crate::proxy::router::LastFailure { status, code: if status.is_some() { "vendor_error" } else { "vendor_timeout" } };
+            News::Failing { provider: "fal".into(), model: model.map(str::to_string), failures: 5, for_seconds: 30, last }
+        };
         for (news, event, says) in [
             (key(KeyTrouble::Refused, None), "vendor.key_refused", "openai refuses the gateway's key …7x9z (OpenAI answered HTTP 401: Incorrect API key provided). Requests there fail until it is replaced"),
             (key(KeyTrouble::NoCredit, None), "vendor.no_credit", "the gateway's account at openai, key …7x9z, can't pay (OpenAI answered"),
             (key(KeyTrouble::NotAllowed, Some("openai/gpt-image-2")), "vendor.key_refused", "openai doesn't let the gateway's key …7x9z use openai/gpt-image-2 ("),
-            (failing(Some("fal/flux-dev")), "vendor.failing", "fal/flux-dev keeps failing at fal: 5 requests in a row, the last with: overloaded. litegen leaves it alone for 30 s"),
-            (failing(None), "vendor.failing", "fal takes no more requests on the gateway's own key for now: 5 requests in a row"),
+            (saved(KeyTrouble::Refused, None), "vendor.key_refused", "openai refuses the key …7x9z saved under Providers (OpenAI answered HTTP 401: Incorrect API key provided). Requests there fail until it is replaced"),
+            (saved(KeyTrouble::NoCredit, None), "vendor.no_credit", "the account at openai of the key …7x9z saved under Providers can't pay (OpenAI answered"),
+            (saved(KeyTrouble::NotAllowed, Some("openai/gpt-image-2")), "vendor.key_refused", "openai doesn't let the key …7x9z saved under Providers use openai/gpt-image-2 ("),
+            (failing(Some("fal/flux-dev"), None), "vendor.failing", "fal/flux-dev keeps failing at fal: 5 requests in a row, the last with no answer (vendor_timeout). litegen leaves it alone for 30 s, and then tries it again. What the vendor said is in the log, under the request req-1."),
+            (failing(None, Some(429)), "vendor.failing", "fal takes no more requests on the gateway's own key for now: 5 requests in a row, the last with HTTP 429 (vendor_error)."),
             (News::StoreFailing { error: "the disk is full".into() }, "storage.failing", "litegen's own store takes no files (the disk is full). Until it does, results can't be kept"),
         ] {
-            let told = telling(news);
+            let told = telling(news, Some("req-1"));
             assert_eq!(told.event, event);
             assert!(told.says.starts_with(says), "{}", told.says);
-            assert!(told.facts["error"].is_string() && told.facts["at"].is_string(), "{}", told.facts);
+            // Of a model that fails, how it does, since the vendor's words may be a customer's.
+            let failing = event == "vendor.failing";
+            assert_eq!((told.facts["error"].is_string(), told.facts["code"].is_string(), told.facts["request_id"] == "req-1"), (!failing, failing, failing), "{}", told.facts);
+            assert!(told.facts["at"].is_string(), "{}", told.facts);
         }
-        let subjects = [key(KeyTrouble::Refused, None), key(KeyTrouble::NotAllowed, Some("a")), key(KeyTrouble::NotAllowed, Some("b"))].map(|news| telling(news).subject);
-        assert!(subjects[0] != subjects[1] && subjects[1] != subjects[2], "each is told of by itself: {subjects:?}");
+        // Whoever calls both of their keys "main" hears of the gateway's too, once the saved one is out of the way.
+        let subjects = [key(KeyTrouble::Refused, None), key(KeyTrouble::NotAllowed, Some("a")), key(KeyTrouble::NotAllowed, Some("b")), saved(KeyTrouble::Refused, None)];
+        let subjects = subjects.map(|news| telling(news, None).subject);
+        assert_eq!(std::collections::HashSet::from(subjects.clone()).len(), 4, "each is told of by itself: {subjects:?}");
     }
 
     #[test]
@@ -288,16 +321,19 @@ mod tests {
             }))
             .unwrap()
         };
-        for (limits, hard, spend, says) in [
-            (limits(EntityType::Org, org, Some(50.0), Some(40.0), Some(at)), false, 41.0,
+        let single = Mode::SingleTenant;
+        for (mode, limits, hard, spend, says) in [
+            (single, limits(EntityType::Org, org, Some(50.0), Some(40.0), Some(at)), false, 41.0,
              format!("the organization '{name}' has spent $41.00 and reached its alert threshold of $40.00. Its budget is $50.00. It starts again on 2027-01-01 00:00 UTC.")),
-            (limits(EntityType::OrgCap, org, Some(50.0), None, Some(at)), true, 50.0,
+            (Mode::Hosted, limits(EntityType::OrgCap, org, Some(50.0), None, Some(at)), true, 50.0,
              format!("the organization '{name}' has used $50.00 of the $50.00 it may use of the gateway's vendor keys; its requests are now refused until it starts again on 2027-01-01 00:00 UTC.")),
-            (limits(EntityType::EndUser, &format!("{org}:ann@example.com"), Some(2.0), None, None), true, 1.5,
+            (single, limits(EntityType::EndUser, &format!("{org}:ann@example.com"), Some(2.0), None, None), true, 1.5,
              "the end user 'ann@example.com' has spent $1.50 of its $2.00 budget; requests that cost more than is left are now refused.".to_string()),
-            (limits(EntityType::Key, "gone", Some(0.0), None, None), true, 0.0, "the key 'gone' has spent $0.00 of its $0.00 budget; its requests are now refused.".to_string()),
+            (Mode::Hosted, limits(EntityType::EndUser, &format!("{org}:42"), Some(2.0), None, None), true, 2.0,
+             format!("the end user '42' of the organization '{name}' has spent $2.00 of its $2.00 budget; its requests are now refused.")),
+            (single, limits(EntityType::Key, "gone", Some(0.0), None, None), true, 0.0, "the key 'gone' has spent $0.00 of its $0.00 budget; its requests are now refused.".to_string()),
         ] {
-            assert_eq!(budget_reached(&db, &limits, hard, spend).await, says);
+            assert_eq!(budget_reached(&db, mode, &limits, hard, spend).await, says);
         }
     }
 }

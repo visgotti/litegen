@@ -181,7 +181,7 @@ async fn a_key_whose_making_key_is_gone_is_refused() {
         org_id: Some(crate::api::middleware::DEFAULT_ORG_ID.to_string()),
         app_id: Some(crate::api::middleware::DEFAULT_APP_ID.to_string()),
         oauth_grant_id: None,
-        owner_user_id: None,
+        owner: None,
     };
     let request = CreateApiKeyRequest {
         name: "child".into(),

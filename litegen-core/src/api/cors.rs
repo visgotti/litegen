@@ -31,9 +31,25 @@ pub fn exposed_response_headers() -> Vec<HeaderName> {
 /// The browser origins the deployment allows: `LITEGEN_CORS_ORIGINS` (CSV)
 /// when set, else `cors.allowed_origins`. `"*"` in the list means any origin.
 pub fn configured_origins(config: &CorsConfig, origins_override: Option<&str>) -> Vec<String> {
-    match origins_override.filter(|s| !s.is_empty()) {
-        Some(csv) => csv.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
-        None => config.allowed_origins.clone(),
+    let listed: Vec<&str> = match origins_override.filter(|s| !s.is_empty()) {
+        Some(csv) => csv.split(',').collect(),
+        None => config.allowed_origins.iter().map(String::as_str).collect(),
+    };
+    listed.into_iter().map(as_sent).filter(|origin| !origin.is_empty()).collect()
+}
+
+/// `origin` as a browser sends it: in small letters, and without the slash that
+/// one copied from the address bar ends with.
+pub(crate) fn as_sent(origin: &str) -> String {
+    origin.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// Whether a browser may send `origin`: the scheme and the host, and nothing
+/// behind them.
+fn is_an_origin(origin: &str) -> bool {
+    match origin.split_once("://") {
+        Some((_, host)) => !host.is_empty() && !host.contains(['/', '?', '#', '@', '*']),
+        None => matches!(origin, "*" | "null"),
     }
 }
 
@@ -53,6 +69,12 @@ pub fn layer(config: &CorsConfig, origins_override: Option<&str>) -> CorsLayer {
         .allow_headers(AllowHeaders::mirror_request())
         .expose_headers(exposed_response_headers());
     let wildcard = origins.iter().any(|o| o == "*");
+    for origin in origins.iter().filter(|origin| !is_an_origin(origin)) {
+        tracing::warn!(
+            "cors.allowed_origins (LITEGEN_CORS_ORIGINS) has {origin}, which lets no page in: a browser sends the scheme and the host with nothing behind them, \
+             such as https://app.example.com, and each host is named by itself"
+        );
+    }
     let layer = if wildcard {
         layer.allow_origin(Any)
     } else {
@@ -93,6 +115,18 @@ mod tests {
             .get(name)
             .map(|v| v.to_str().unwrap().split(',').map(|s| s.trim().to_ascii_lowercase()).collect())
             .unwrap_or_default()
+    }
+
+    /// Copied from the browser's address bar an origin has a slash at its end, and a site writes its name with capitals. The
+    /// browser's own has neither, and so nobody was let in.
+    #[tokio::test]
+    async fn an_origin_with_a_slash_or_capitals_is_the_one_meant() {
+        for (written, by_variable) in [(format!("{ORIGIN}/"), None), ("https://App.Example".into(), None), (String::new(), Some(format!(" {ORIGIN}/ ,https://b.example")))] {
+            let config = CorsConfig { allowed_origins: vec![written], allow_credentials: false };
+            let app = axum::Router::new().route("/v1/x", axum::routing::get(|| async { "ok" })).layer(layer(&config, by_variable.as_deref()));
+            let resp = app.oneshot(Request::get("/v1/x").header("origin", ORIGIN).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(listed(&resp, "access-control-allow-origin"), [ORIGIN], "{by_variable:?}");
+        }
     }
 
     #[tokio::test]

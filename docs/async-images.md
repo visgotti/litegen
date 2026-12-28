@@ -40,9 +40,8 @@ it when it finishes.
   ([storage-access.md](storage-access.md)).
 - The vendor asked is the one that took the job. On a model route that is the
   deployment's vendor, which need not be the model's own: the generation's
-  `provider` names it. The poller asks with the key the job ran on, which
-  `metadata.vendor_account` records: `org:{org_id}` for the org's own key for
-  that vendor, `platform` for the gateway's. Of a pool of keys, it is the one
+  `provider` names it. The poller asks with the key the job ran on: the org's
+  own key for that vendor, or the gateway's. Of a pool of keys, it is the one
   that took the job ([provider-config.md](provider-config.md#api_key-api_keys)).
 - On a model route, the deployment's `timeout_seconds` is the time limit, and
   the job is delivered later only when that deployment's vendor runs jobs.
@@ -88,8 +87,10 @@ naming what was honoured. Ask for it by its id, or wait for the key's webhook.
 - An image is there by its URL, never inline, whatever `response_format` the
   request asked for. `GET /v1/generations/{id}/assets/{index}` hands out the file
   to a litegen key.
+- `files_kept_until` says how long litegen keeps the image. Absent, it stays
+  until somebody deletes it ([how long files stay](storage-access.md#retention-and-deleting)).
 - One that kept nothing (`keep_outputs: false`), or whose files were deleted
-  since, has an empty `data`.
+  since (`files_deleted_at` says when), has an empty `data`.
 - A poll every two seconds is plenty: litegen itself asks the vendor every five.
 - It takes the `generate` scope, as `GET /v1/videos/{id}` and
   `GET /v1/models3d/{id}` do. `GET /v1/generations/{id}` has the whole record,
@@ -123,7 +124,8 @@ counts, as without the header.
 The MCP tool `generate_image` asks with `wait=45`, or with the seconds its
 `timeout_seconds` says, because many MCP clients give a call up after 60 seconds
 ([docs/mcp](mcp/README.md)). A `202` reaches the agent as the job with a note to
-call `wait_for_generation`, which answers with the image.
+call `wait_for_generation`, which answers with the image. So does the same call
+again under its `idempotency_key`, once the image is there.
 
 ## Billing
 

@@ -180,3 +180,28 @@ async fn an_invitation_says_to_what_and_from_whom() {
     })
     .await;
 }
+
+/// Whoever changes their password shuts out everybody who had a way into the account. A link that sets another was one of them.
+#[tokio::test]
+async fn a_new_password_ends_the_reset_link_that_was_made_before_it() {
+    const NEW: &str = "another-long-password-2";
+    for mode in [Mode::Hosted, Mode::SingleTenant] {
+        on_each_database(mode, |_| {}, async |g| {
+            let owner = g.sign_up("owner@example.com").await;
+            let ann = g.invited(&owner, RIGHT, "member").await;
+            let link = async || g.person(&owner, "POST", &format!("/v1/users/{}/password-reset", ann.id), None).await.ok()["token"].as_str().unwrap().to_string();
+            let opened = async |token: String| g.send("POST", "/v1/auth/password-reset/confirm", Some(json!({ "token": token, "new_password": "a-third-long-password-3" })), &[]).await;
+
+            let before = link().await;
+            g.person(&ann, "PATCH", "/v1/account", Some(json!({ "current_password": PASSWORD, "new_password": NEW }))).await.ok();
+            assert_eq!(opened(before).await.said(), (400, "invalid_token"));
+            assert_eq!(g.log_in(RIGHT, NEW).await.status, 200, "the password they chose is the one that works");
+
+            // One made since is as good as any.
+            let after = link().await;
+            assert_eq!(opened(after).await.status, 204);
+            assert_eq!(g.log_in(RIGHT, "a-third-long-password-3").await.status, 200);
+        })
+        .await;
+    }
+}

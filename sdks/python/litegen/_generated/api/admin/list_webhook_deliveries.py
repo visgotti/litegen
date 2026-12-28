@@ -45,6 +45,10 @@ def _parse_response(
         response_200 = PaginatedResponseWebhookDelivery.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -57,6 +61,10 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -86,7 +94,7 @@ def sync_detailed(
     per_page: Union[Unset, int] = 50,
 ) -> Response[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
+    Live: `curl http://localhost:4000/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -123,7 +131,7 @@ def sync(
     per_page: Union[Unset, int] = 50,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
+    Live: `curl http://localhost:4000/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -155,7 +163,7 @@ async def asyncio_detailed(
     per_page: Union[Unset, int] = 50,
 ) -> Response[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
+    Live: `curl http://localhost:4000/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -190,7 +198,7 @@ async def asyncio(
     per_page: Union[Unset, int] = 50,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseWebhookDelivery]]:
     r"""GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
+    Live: `curl http://localhost:4000/v1/keys/{id}/webhook-deliveries -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:

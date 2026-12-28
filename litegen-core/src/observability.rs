@@ -1,5 +1,6 @@
 //! The log, and the export of traces over OTLP (docs/monitoring.md).
 
+use std::borrow::Cow;
 use std::io::IsTerminal as _;
 
 use opentelemetry::KeyValue;
@@ -12,6 +13,37 @@ use opentelemetry_sdk::{
 };
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter, Layer as _};
+
+/// Where the plain log goes: an event a line, and nothing else on one. An event holds what callers and vendors said, as they said
+/// it, and a line break in that began a line which looked like litegen's own.
+struct ALineAnEvent;
+
+impl std::io::Write for ALineAnEvent {
+    /// `event` is all of one: that is how they are handed over.
+    fn write(&mut self, event: &[u8]) -> std::io::Result<usize> {
+        std::io::stdout().write_all(on_one_line(&String::from_utf8_lossy(event)).as_bytes())?;
+        Ok(event.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::stdout().flush()
+    }
+}
+
+/// `event` with whatever would break its line written out: `\n`, `\r`, `\u{85}`.
+fn on_one_line(event: &str) -> Cow<'_, str> {
+    let breaks = |c: char| (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}');
+    let (text, end) = event.strip_suffix('\n').map_or((event, ""), |text| (text, "\n"));
+    if !text.contains(breaks) {
+        return event.into();
+    }
+    let mut line = String::with_capacity(event.len() + 16);
+    for c in text.chars() {
+        if breaks(c) { line.extend(c.escape_default()) } else { line.push(c) }
+    }
+    line.push_str(end);
+    line.into()
+}
 
 /// What each trace says of the litegen it is from. The standard variables have the last word: with `OTEL_SERVICE_NAME` or
 /// `OTEL_RESOURCE_ATTRIBUTES`, two deployments that send to one collector are told apart.
@@ -76,11 +108,9 @@ fn traced() -> Targets {
     Targets::new().with_default(LevelFilter::WARN).with_target("litegen", LevelFilter::INFO).with_target(crate::api::requests::PROBES, LevelFilter::OFF)
 }
 
-/// What the log says: `RUST_LOG`, or `level` when that is unset, blank or no
-/// filter (one with nothing in it would log nothing).
-fn log_filter(level: &str) -> EnvFilter {
-    let named = std::env::var(EnvFilter::DEFAULT_ENV).ok().filter(|filter| !filter.trim().is_empty() && EnvFilter::try_new(filter).is_ok());
-    let text = named.as_deref().unwrap_or(level);
+/// What the log says: `text`, which is `observability.log_level`. (`RUST_LOG` is
+/// a source of that setting, and held to what it takes: `config::load`.)
+fn log_filter(text: &str) -> EnvFilter {
     // Postgres tells every start which triggers weren't there to be dropped, in words that read like errors, and the MCP
     // library three times of every call that it began and ended.
     let quiet = |text: &str| EnvFilter::new(format!("sqlx::postgres::notice=warn,rmcp=warn,{text}"));
@@ -106,7 +136,7 @@ pub fn init_tracing(level: &str, json: bool) -> Result<Traces, String> {
     } else if std::io::stdout().is_terminal() {
         log.pretty().boxed()
     } else {
-        log.with_ansi(false).boxed()
+        log.with_ansi(false).with_writer(|| ALineAnEvent).boxed()
     };
     tracing_subscriber::registry().with(traces).with(log.with_filter(log_filter(level))).init();
     Ok(Traces(provider))
@@ -115,6 +145,14 @@ pub fn init_tracing(level: &str, json: bool) -> Result<Traces, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_is_a_line_whatever_was_said_in_it() {
+        assert_eq!(on_one_line("said a\n2026 ERROR b\r\n\u{1b}[31m\u{85}\u{2028}c\n"), "said a\\n2026 ERROR b\\r\\n\\u{1b}[31m\\u{85}\\u{2028}c\n");
+        for whole in ["model=a/b error=Zoë said \"no\"\n", "a\tb\n", "no end", ""] {
+            assert!(matches!(on_one_line(whole), Cow::Borrowed(same) if same == whole), "{whole:?}");
+        }
+    }
 
     /// A collector's address that can't be used stops the start with its
     /// variable named; it was a panic.

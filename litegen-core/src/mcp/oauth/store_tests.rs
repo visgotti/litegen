@@ -455,7 +455,7 @@ async fn purge_drops_grants_of_deleted_orgs_and_apps(db: &dyn DatabaseStore) {
     let orphaned_token = token(&org_deleted.id, TokenKind::Refresh, base);
     s.insert_token(&orphaned_token).await.unwrap();
     assert!(db.delete_organization(&gone_org, None).await.unwrap());
-    assert!(db.delete_application(&gone_app).await.unwrap());
+    assert!(db.delete_application(&gone_app).await.unwrap().is_some());
 
     s.purge_expired(base).await.unwrap();
     assert!(s.get_grant(&live.id).await.unwrap().is_some());

@@ -110,6 +110,10 @@ def _parse_response(
         response_429 = ErrorResponse.from_dict(response.json())
 
         return response_429
+    if response.status_code == 500:
+        response_500 = ErrorResponse.from_dict(response.json())
+
+        return response_500
     if response.status_code == 502:
         response_502 = ErrorResponse.from_dict(response.json())
 

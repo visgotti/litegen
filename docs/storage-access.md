@@ -79,7 +79,7 @@ request log. You need no bucket and no disk for outputs.
     that takes only URLs: at an unguessable address, for an hour, and then
     deleted from litegen's store (its S3 bucket too).
   - An `Idempotency-Key` request stores its answer for the 24-hour replay,
-    inline images included.
+    inline images included, since there is no file to read them from.
 - **A client that hangs up** doesn't stop its request: it runs to its end
   and is charged if it succeeds. A synchronous image made while keeping
   nothing is then lost, since only the answer carried it.
@@ -138,18 +138,25 @@ request log. You need no bucket and no disk for outputs.
 
 ## Who may open a file: the owner scope
 
-An API key that may read reads every generation of its org
-(`GET /v1/generations/{id}`). So does a person who holds
-`generation:read:any`; one who holds only `generation:read:own`, a Member or a
-Viewer, reads those they made, signed in or with a key they own. **Opening a
-generation's files** through litegen also follows the owner scope:
+A person who holds `generation:read:any`, an Owner or an Admin, reads every
+generation of their org (`GET /v1/generations/{id}`); one who holds only
+`generation:read:own`, a Member or a Viewer, those they made, signed in or with a
+key they own. An API key reads those of its app, as far as the person it acts for
+may: a Member's key, what that Member made
+([whose requests a key reads](management-api.md#whose-requests-a-key-reads)).
+**Opening a generation's files** through litegen also follows the owner scope, and
+so do cancelling and deleting it with a key:
 
 | owner scope | API keys that may open a file |
 |---|---|
 | `key` (default) | only the key that made it |
 | `app` | any key of the same app |
-| `org` | any key of the same org |
+| `org` | any key of the same org. It reads the app's generations by their ids then, though its lists stay its own app's |
 
+- **No key reaches past its person:** whatever the scope, a Member's key opens,
+  cancels and deletes only what that Member made. Somebody else's is a 403
+  `forbidden_permission`.
+- **Another app's generation** is a 404 to a key, unless the scope is `org`.
 - **Always allowed:** a signed-in person, who may open the files of every
   generation they may read, and the master key of a single-tenant deployment.
   A hosted one's acts in no organization, so it opens nobody's.
@@ -247,8 +254,18 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
   longer on that disk:
   - set a `retention_days`, 0 for until they are deleted (and watch the disk); or
   - raise what the disk does by itself: `image_storage.retention_days`, or
-    `LITEGEN_ASSET_RETENTION_DAYS` (7 days at least); or
+    `LITEGEN_ASSET_RETENTION_DAYS` (7 to 36500 days); or
   - give litegen, or the app, a bucket.
+- **Every answer says until when.** `files_kept_until` is on the generation, its
+  row in `GET /v1/generations`, its webhook, and every other answer about it: `GET
+  /v1/images/{id}`, `/v1/videos/{id}`, `/v1/models3d/{id}`, the list of its files,
+  and the answer that brings a picture in the first place. It is the time these
+  days are over, whoever set them, and the first sweep after it deletes the files. Set
+  another time, and the files that are there follow it, and so does what the answers
+  say from then on. It is absent where files stay until somebody deletes them, where
+  litegen kept none, and once they are gone. The dashboard has it under each result:
+  "kept until Jan 3". Only a request sent again with its `Idempotency-Key` brings the first
+  answer to the letter, with the time as it was then.
 - **How the sweep works:**
   - Every replica sweeps hourly, deleting each file from the store that holds
     it: the app's bucket or litegen's. Ages are judged on the database's
@@ -270,7 +287,9 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
     hold up the others: the row is tried again at the end of its pass if that
     pass is still deleting, or else by a later sweep.
   - The record stays. `files_deleted_at` and `files_deleted_reason` appear on
-    the generation, and the file route answers 410 `files_deleted`. The reason
+    the generation, `files_deleted_at` on every other answer about it (`GET
+    /v1/images/{id}`, `/v1/videos/{id}`, `/v1/models3d/{id}`, the list of its
+    files), and the file route answers 410 `files_deleted`. The reason
     is `retention`, or `local_store` where litegen's own disk let the files go
     for want of a retention.
   - **A file litegen can't reach isn't called deleted.** `files_left` on the
@@ -310,12 +329,11 @@ curl -X PUT http://localhost:4000/v1/apps/$APP_ID/access \
     artifacts carry the same prompt and params. Their log rows (billing
     records) stay. On the dashboard, "Delete files" on a hit's trace deletes
     the generation it was served.
-  - **Not covered: `Idempotency-Key` replays.** A request sent with an
-    `Idempotency-Key` stores its whole answer (inline images included), and
-    the same key and request within 24 hours replays it, even after the
-    generation was deleted. A stored answer is never replayed once it is 24
-    hours old, and is deleted then (by the next request that carries an
-    `Idempotency-Key`).
+  - **`Idempotency-Key` replays** don't bring an image back. The key's record
+    names the file, and once that is deleted the same key and request answer
+    410 `files_deleted`. Only of a request that kept nothing does the record
+    hold the images themselves, for a day
+    ([how to be rid of those](RUNBOOK.md#a-deleted-images-copies)).
 - **The image cache never serves a deleted generation**, whichever way its
   files went. A hit is checked against its generation first: once the files
   are deleted, the cached answer is dropped and the same request goes to the

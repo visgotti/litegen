@@ -223,6 +223,43 @@ async fn a_budget_with_a_new_window_starts_with_nothing_spent() {
     assert_eq!(fresh["spend_usd"], 0.0, "{fresh}");
 }
 
+/// A budget of a month that was set on the 31st starts again on the last day of a shorter month, and on the 31st after it. It
+/// stayed on the 28th from the first February on.
+#[tokio::test]
+async fn a_months_budget_keeps_the_day_it_was_set_on() {
+    use chrono::{Datelike, Duration, Utc};
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}?mode=rwc", dir.path().join("litegen.db").display());
+    let db = Arc::new(SqliteDatabase::connect(&url).await.unwrap());
+    let side = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let app = harness::app_over_with(db.clone(), dir.path(), |_| {}, Some(MASTER), Mode::SingleTenant).await;
+    // Its window ran out at `day`: when the one that runs now ends, as it is shown and as the next request finds it.
+    let ended = async |(id, secret): &(String, String), day: &str| {
+        let ran_out = format!("UPDATE entity_limits SET budget_reset_at = '{day}T09:00:00+00:00' WHERE entity_id = '{id}'");
+        sqlx::query(&ran_out).execute(&side).await.unwrap();
+        let shown = async || send(&app, "GET", &format!("/v1/keys/{id}/limits"), MASTER, None, &[]).await.1["budget_reset_at"].as_str().expect("its end").parse::<chrono::DateTime<Utc>>().unwrap();
+        let ends = shown().await;
+        assert_eq!(send(&app, "POST", "/v1/images/generations", secret, Some(json!({ "model": "mock/image-gen", "prompt": "x" })), &[]).await.0, StatusCode::OK);
+        assert_eq!(shown().await, ends);
+        assert!(ends > Utc::now() && ends < Utc::now() + Duration::days(32), "{ends}");
+        ends
+    };
+    let set = async |name: &str| key(&app, name, json!({ "limits": { "max_budget_usd": 5, "budget_duration": "1mo" } })).await;
+    let last_of_its_month = |day: chrono::DateTime<Utc>| (day + Duration::days(1)).month() != day.month();
+
+    let late = set("of the 31st").await;
+    for day in ["2026-01-31", "2026-02-28", "2026-04-30"] {
+        let ends = ended(&late, day).await;
+        assert!(last_of_its_month(ends), "from {day} on: {ends}");
+    }
+    for (day, months) in [(1, ["2026-01", "2026-02"]), (15, ["2026-02", "2026-04"]), (28, ["2026-01", "2026-04"])] {
+        let early = set("earlier").await;
+        for month in months {
+            assert_eq!(ended(&early, &format!("{month}-{day:02}")).await.day(), day, "{month}-{day:02}");
+        }
+    }
+}
+
 /// The budget alert webhook hears of a hard budget too, once per
 /// window. Only the soft one was ever sent.
 #[tokio::test]
@@ -442,10 +479,10 @@ async fn a_refusal_for_money_says_what_is_needed_and_what_is_left() {
     assert_eq!(s, StatusCode::OK, "{b}");
     let (s, b) = send(&app, "POST", "/v1/videos/generations", &secret, clip(), &[]).await;
     assert_eq!((s, &b["error"]["code"]), (StatusCode::PAYMENT_REQUIRED, &json!("quota_exceeded")));
-    assert_eq!(b["error"]["message"], "this request needs $0.50, and the API key has $0.25 left of its quota of $0.75");
+    assert_eq!(b["error"]["message"], "this request needs $0.50, and the API key has $0.25 left of its quota of $0.75. A quota is for the key's whole life and doesn't start again: for so much a month, set a budget");
     send(&app, "PATCH", &format!("/v1/keys/{id}"), MASTER, Some(json!({ "token_quota": 0.5 })), &[]).await;
     let (_, b) = send(&app, "POST", "/v1/videos/generations", &secret, clip(), &[]).await;
-    assert_eq!(b["error"]["message"], "the API key's quota of $0.50 is used up");
+    assert_eq!(b["error"]["message"], "the API key's quota of $0.50 is used up. A quota is for the key's whole life and doesn't start again: for so much a month, set a budget");
 
     let (id, secret) = key(&app, "windowed", json!({ "limits": { "max_budget_usd": 0.75, "budget_duration": "1d" } })).await;
     let (s, b) = send(&app, "POST", "/v1/videos/generations", &secret, clip(), &[]).await;
@@ -461,4 +498,34 @@ async fn a_refusal_for_money_says_what_is_needed_and_what_is_left() {
     send(&app, "PUT", &format!("/v1/orgs/{org}/limits"), MASTER, Some(json!({ "max_budget_usd": 0 })), &[]).await;
     let (_, b) = send(&app, "POST", "/v1/videos/generations", &secret, clip(), &[]).await;
     assert_eq!(b["error"]["message"], "the organization's budget of $0.00 is used up");
+}
+
+/// "What limits me here?" A key has a quota and a rate of its own, and its organization or application may allow some models
+/// only. None of that is a row of limits, and the answer had no word of it.
+#[tokio::test]
+async fn a_key_reads_everything_that_limits_it() {
+    use litegen::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
+    let (app, _db) = gateway().await;
+    let mine = async |secret: &str| send(&app, "GET", "/v1/limits/me", secret, None, &[]).await.1;
+    let (_, free) = key(&app, "free", json!({})).await;
+    let nothing = mine(&free).await;
+    assert_eq!((&nothing["total"], &nothing["models_restricted_by"]), (&json!(0), &json!([])), "{nothing}");
+    assert_eq!(nothing["key"], json!({ "token_quota": null, "tokens_used": 0.0, "rpm_limit": null }), "{nothing}");
+
+    let (id, held) = key(&app, "held", json!({ "token_quota": 6, "rpm_limit": 30 })).await;
+    assert_eq!(send(&app, "POST", "/v1/videos/generations", &held, Some(json!({ "model": PAID, "prompt": "a wave" })), &[]).await.0, StatusCode::OK);
+    assert_eq!(send(&app, "PUT", &format!("/v1/keys/{id}/limits"), MASTER, Some(json!({ "max_budget_usd": 5 })), &[]).await.0, StatusCode::OK);
+    let some = json!({ "mode": "select", "models": ["mock/image-gen", PAID] });
+    for (whose, by) in [(format!("/v1/apps/{DEFAULT_APP_ID}"), json!(["app"])), (format!("/v1/orgs/{DEFAULT_ORG_ID}"), json!(["org", "app"]))] {
+        let (s, set) = send(&app, "PUT", &format!("{whose}/allowed-models"), MASTER, Some(some.clone()), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{set}");
+        let told = mine(&held).await;
+        assert_eq!(told["models_restricted_by"], by, "{told}");
+        assert_eq!(told["key"], json!({ "token_quota": 6.0, "tokens_used": 0.5, "rpm_limit": 30 }), "{told}");
+        assert_eq!((&told["total"], &told["data"][0]["max_budget_usd"]), (&json!(1), &json!(5.0)), "the rows are beside it: {told}");
+    }
+    // The master key is no key with a quota, and a list of limits is not about its reader.
+    assert!(mine(MASTER).await.get("key").is_none());
+    let (_, list) = send(&app, "GET", "/v1/limits", MASTER, None, &[]).await;
+    assert!(list.get("key").is_none() && list.get("models_restricted_by").is_none(), "{list}");
 }

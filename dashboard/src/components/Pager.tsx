@@ -10,9 +10,9 @@ export default function Pager({ page, pages, total, onPage, testid }: {
   if (pages <= 1 && page <= 1) return null;
   return (
     <div className="pagination">
-      <button type="button" className="btn btn-secondary" data-testid={`${testid}-prev`} disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
-      <span className="pagination-info" data-testid={`${testid}-info`}>Page {page} of {Math.max(pages, 1)}{total ? ` (${total})` : ''}</span>
-      <button type="button" className="btn btn-secondary" data-testid={`${testid}-next`} disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</button>
+      <button type="button" className="btn" data-repeats data-testid={`${testid}-prev`} disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
+      <span data-testid={`${testid}-info`}>Page {page} of {Math.max(pages, 1)}{total ? ` (${total})` : ''}</span>
+      <button type="button" className="btn" data-repeats data-testid={`${testid}-next`} disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</button>
     </div>
   );
 }

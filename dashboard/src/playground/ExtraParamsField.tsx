@@ -43,12 +43,11 @@ export default function ExtraParamsField({ extras, values, totalSelected, onChan
   if (extras.length === 0) return null;
   const setCount = extras.filter(e => (values[e.key] ?? '').trim() !== '').length;
   return (
-    <details className="pg-extras" data-testid="pg-extras" open={setCount > 0 || undefined}>
+    <details className="nested" data-testid="pg-extras" open={setCount > 0 || undefined}>
       <summary data-testid="pg-extras-toggle">
-        Provider passthrough <code>extra</code>
-        <span className="pg-param-applies">{setCount ? `${setCount} set` : `${extras.length} available`}</span>
+        Provider passthrough <code>extra</code> · {setCount ? `${setCount} set` : `${extras.length} available`}
       </summary>
-      <p className="pg-param-description">
+      <p className="hint">
         Sent verbatim to the provider. A typed field goes as its type; for any other, a value that parses as JSON
         (<code>512</code>, <code>true</code>, <code>{'{"a":1}'}</code>) is sent as JSON, anything else as text.
         {docsUrl && (
@@ -58,6 +57,7 @@ export default function ExtraParamsField({ extras, values, totalSelected, onChan
           </>
         )}
       </p>
+      <div className="form-stack">
       {extras.map(e => {
         const tid = `pg-extra-${e.key}`;
         const spec = e.spec as unknown as AnySpec | undefined;
@@ -101,18 +101,17 @@ export default function ExtraParamsField({ extras, values, totalSelected, onChan
           );
         }
         return (
-          <div key={e.key} className="pg-param-row">
-            <div className="pg-param-head">
-              <label className="pg-param-label" htmlFor={`${tid}-input`}><code>{e.key}</code></label>
-              {applies && <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>}
+          <div key={e.key} className="field">
+            <div className="field-head">
+              <label className="field-label" htmlFor={`${tid}-input`}><code>{e.key}</code></label>
+              {applies && <span data-testid={`${tid}-applies`}>{applies}</span>}
             </div>
             {control}
-            {sent !== undefined && (
-              <span className="pg-param-description" data-testid={`${tid}-parsed`}>sends {sendsAs(sent)}</span>
-            )}
+            {sent !== undefined && <span data-testid={`${tid}-parsed`}>sends {sendsAs(sent)}</span>}
           </div>
         );
       })}
+      </div>
     </details>
   );
 }

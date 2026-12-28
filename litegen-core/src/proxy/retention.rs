@@ -27,12 +27,16 @@
 //! unless set, which keeps it): artifacts after `logs.artifact_retention_days`
 //! (or else `logs.retention_days`), and log rows, with their spend tags,
 //! after `logs.retention_days`. Generation rows are never its to delete.
+//!
+//! Last it deletes what an `Idempotency-Key` was answered, once its day is over
+//! ([`purge_answered_keys`]).
 
 use std::sync::Arc;
 
 use tracing::{info, warn};
 
 use crate::access::present::Presenting;
+use crate::access::{AccessPolicy, Keeping};
 use crate::db::LET_GO_BY_THE_DISK;
 use crate::proxy::storage::{self, ImageStorage, Past, ResultFolders};
 use crate::store::{locate, KeptFile};
@@ -143,27 +147,52 @@ pub async fn delete_generation_files(stores: &FileStores, id: &str, files: &[Kep
     Ok(done)
 }
 
+/// Until when litegen keeps `files`, those of generation `id` that was made at `made`: the first sweep after it deletes them.
+/// `keeping` is what holds for its app, and `own` litegen's own store. `None` where they stay until somebody deletes them, and
+/// where there are none.
+pub async fn kept_until(keeping: Keeping, own: &dyn ImageStorage, id: &str, made: chrono::DateTime<chrono::Utc>, files: &[KeptFile]) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::SubsecRound;
+    let days = match keeping {
+        Keeping::UntilDeleted => return None,
+        Keeping::Days(days) => days,
+        // [`sweep_own_disk`] takes what is there, wherever its row says it was put.
+        Keeping::DaysOnOurDisk(days) => {
+            for file in files {
+                locate(&[own], id, file).await.ok().flatten()?;
+            }
+            days
+        }
+    };
+    (!files.is_empty()).then(|| made.trunc_subsecs(0) + chrono::Duration::days(i64::from(days)))
+}
+
+/// What holds for the apps that say nothing of their files themselves.
+fn gateways_policy(presenting: &Presenting) -> AccessPolicy {
+    crate::access::effective(&presenting.router.config.storage_access, &presenting.router.overrides().gateway, None)
+}
+
 /// A sweep's passes, in the order they take turns: each app with a retention
 /// of its own, then the gateway's retention for every other app (`None`). A
-/// retention of 0 keeps files, so it has no pass. `None` when the apps can't
-/// be listed.
+/// retention of 0 keeps files, so it has no pass, and what litegen's own disk
+/// lets go by itself is [`sweep_own_disk`]'s. `None` when the apps can't be
+/// listed.
 async fn retention_passes(presenting: &Presenting) -> Option<Vec<(Option<String>, u32)>> {
-    let config = &presenting.router.config.storage_access;
-    let gateway = presenting.router.overrides().gateway;
-    let mut passes: Vec<(Option<String>, u32)> = match presenting.db.apps_with_retention().await {
-        Ok(apps) => apps
-            .into_iter()
-            .filter(|(_, days)| crate::access::retention_in_range(*days))
-            .map(|(app, days)| (Some(app), days as u32))
-            .collect(),
+    let gateways = gateways_policy(presenting);
+    let pass = |app: Option<String>, retention_days: Option<u32>| match (AccessPolicy { retention_days, ..gateways }).keeping(&presenting.router.config.image_storage) {
+        Keeping::Days(days) => Some((app, days)),
+        Keeping::DaysOnOurDisk(_) | Keeping::UntilDeleted => None,
+    };
+    let apps = match presenting.db.apps_with_retention().await {
+        Ok(apps) => apps,
         Err(e) => {
             warn!(error = %e, "retention sweep: could not list apps with a retention of their own");
             return None;
         }
     };
+    let apps = apps.into_iter().filter(|(_, days)| crate::access::retention_in_range(*days));
+    let mut passes: Vec<(Option<String>, u32)> = apps.filter_map(|(app, days)| pass(Some(app), Some(days as u32))).collect();
     // Every app without a retention of its own follows the gateway's.
-    passes.push((None, crate::access::effective(config, &gateway, None).retention_days.unwrap_or(0)));
-    passes.retain(|(_, days)| *days != 0);
+    passes.extend(pass(None, gateways.retention_days));
     Some(passes)
 }
 
@@ -240,9 +269,10 @@ async fn sweep_pass(
 /// time for. `None` where the gateway has a retention, which holds on that disk
 /// too, and where litegen keeps files in a bucket.
 pub fn own_disk_days(presenting: &Presenting) -> Option<u32> {
-    let config = &presenting.router.config;
-    let policy = crate::access::effective(&config.storage_access, &presenting.router.overrides().gateway, None);
-    crate::access::AccessSettings::of(policy, &config.image_storage).local_store_days
+    match gateways_policy(presenting).keeping(&presenting.router.config.image_storage) {
+        Keeping::DaysOnOurDisk(days) => Some(days),
+        Keeping::Days(_) | Keeping::UntilDeleted => None,
+    }
 }
 
 /// Why and when `gen`'s files were deleted, to go on after "its files"; `None`
@@ -336,6 +366,9 @@ pub async fn sweep_until_done(
     let started = tokio::time::Instant::now();
     let mut report = sweep_passes(presenting, now, limit, started, budget).await;
     report += sweep_own_disk(presenting, now, limit, started, budget).await;
+    if started.elapsed() >= budget {
+        info!(minutes = budget.as_secs() / 60, "retention sweep: a round's time is up, and there may be more files to delete: the next one goes on");
+    }
     report
 }
 
@@ -514,7 +547,32 @@ pub async fn retention_round(presenting: &Presenting) -> SweepReport {
     let days = presenting.router.config.webhooks.log_retention_days;
     purge_webhook_log(&*presenting.db, days, WEBHOOK_LOG_BATCH, RETENTION_BUDGET).await;
     purge_request_log(&*presenting.db, &presenting.router.config.logs, now, REQUEST_LOG_BATCH, RETENTION_BUDGET).await;
+    purge_answered_keys(&*presenting.db, RETENTION_BUDGET).await;
     report
+}
+
+/// How many answers to `Idempotency-Key`s one batch deletes. One of a request
+/// that kept nothing holds its pictures, megabytes of them.
+const KEYS_A_BATCH: u32 = 100;
+
+/// Delete what `Idempotency-Key`s were answered, once their day is over and
+/// nobody gets it again. A batch at a time until one isn't full or `budget` is
+/// spent, with [`SINGLE_WRITER_PAUSE`] between batches on SQLite.
+async fn purge_answered_keys(db: &dyn crate::db::DatabaseStore, budget: std::time::Duration) {
+    let started = tokio::time::Instant::now();
+    loop {
+        match db.purge_idempotency_keys(KEYS_A_BATCH).await {
+            Ok(done) if done >= u64::from(KEYS_A_BATCH) && started.elapsed() < budget => {}
+            Ok(_) => return,
+            Err(e) => {
+                warn!(error = %e, "could not delete what Idempotency-Keys were answered over a day ago; the next round tries again");
+                return;
+            }
+        }
+        if db.single_writer() {
+            tokio::time::sleep(SINGLE_WRITER_PAUSE).await;
+        }
+    }
 }
 
 /// Delete the webhook log past `days` (`webhooks.log_retention_days`):
@@ -569,15 +627,16 @@ pub async fn purge_webhook_log(
 pub struct RequestLogBatch {
     /// Request log rows, each with its spend tags.
     pub logs: u32,
-    /// Artifacts.
+    /// Artifacts, or ten times as many as go at once while pictures
+    /// themselves are among them (`db::rows::delete_artifacts`).
     pub artifacts: u32,
 }
 
-/// The request log's batches in the hourly round: 5000 log rows, as the
-/// webhook log's, but 100 artifacts. An artifact can hold 2 MiB of output,
-/// and on SQLite a batch holds the database's one writer while it runs, so
-/// a batch of artifacts frees at most 200 MiB.
-pub const REQUEST_LOG_BATCH: RequestLogBatch = RequestLogBatch { logs: 5000, artifacts: 100 };
+/// The request log's batches in the hourly round, and in the delete of an app
+/// or an org on SQLite. There a batch holds the database's one writer while it
+/// runs, and with 5000 log rows, each in several indexes, some pictures waited
+/// for seconds. These take a tenth of a second.
+pub const REQUEST_LOG_BATCH: RequestLogBatch = RequestLogBatch { logs: 1000, artifacts: 1000 };
 
 /// How long the request log's and the webhook log's purges wait after a
 /// batch that leaves more to do, on a database that takes one writer at a
@@ -628,7 +687,7 @@ pub async fn purge_request_log(
             match db.purge_request_artifacts(before, batch.artifacts).await {
                 Ok(n) => {
                     total.artifacts += n;
-                    more |= full(n, batch.artifacts);
+                    more |= crate::db::more_artifacts(n, batch.artifacts);
                 }
                 Err(e) => {
                     warn!(error = %e, "retention sweep: could not delete the request log's artifacts past their retention; the next round tries again");

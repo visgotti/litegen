@@ -75,7 +75,7 @@ impl ApiKeyStore for Asked {
         Ok(None)
     }
 
-    async fn update_api_key(&self, _: &Uuid, _: &UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> {
+    async fn update_api_key(&self, _: &Uuid, _: &UpdateApiKeyRequest, _: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
         Ok(None)
     }
 
@@ -138,7 +138,7 @@ async fn a_generation_is_read_whole_once_and_last() {
         org_id: Some("o".into()),
         app_id: Some("a".into()),
         oauth_grant_id: None,
-        owner_user_id: None,
+        owner: None,
     };
     let answer = get_generation(State(state), OptionalKeyContext(Some(caller)), ApiPath("g".to_string())).await.into_response();
     assert_eq!(answer.status(), StatusCode::OK);

@@ -26,7 +26,7 @@ export function KeyLink({ provider, children, button, onStay }: {
   const to = useKeyPage()(provider);
   const { pathname } = useLocation();
   if (!to) return <>An owner or admin of the organization can add it.</>;
-  return <Link to={to} className={button ? 'btn btn-primary' : 'text-link'} onClick={to.split('?')[0] === pathname ? onStay : undefined}>{children}</Link>;
+  return <Link to={to} className={button ? 'btn btn-primary' : ''} onClick={to.split('?')[0] === pathname ? onStay : undefined}>{children}</Link>;
 }
 
 /** That a model can't be used here yet, what is missing, and the way to it. Nothing for one that can. */

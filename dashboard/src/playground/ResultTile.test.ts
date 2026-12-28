@@ -5,7 +5,8 @@ import type { ResultTileState } from './types';
 
 // The tiles reach the shared SDK client (whose module body reads
 // localStorage) through the file-route hook; a plain URL never calls it.
-vi.mock('../sdk-client', () => ({ client: {} }));
+vi.mock('../sdk-client', () => ({ client: {}, API_BASE: 'http://localhost:4000' }));
+vi.stubGlobal('window', { location: new URL('http://localhost:4000/playground') });
 const { default: ResultTile } = await import('./ResultTile');
 
 const drawn = (tile: Partial<ResultTileState>) => renderToStaticMarkup(createElement(ResultTile, {
@@ -31,9 +32,13 @@ describe('a Compare tile', () => {
     expect(metaOf(drawn({ url: 'https://cdn.example/fox.png', request: { model: 'fal/m', prompt: 'a fox', seed: 8 } }))).toBe('seed 8');
   });
 
+  it('says until when its files are kept, where they are deleted some day', () => {
+    expect(metaOf(drawn({ url: 'https://cdn.example/fox.png', costUsd: 0, keptUntil: '2020-01-03T10:00:00Z' }))).toBe('$0.00 kept until Jan 3, 2020');
+  });
+
   it('plays a clip, and shows how far one is that is still being made', () => {
     expect(drawn({ mediaType: 'video', url: 'https://cdn.example/fox.mp4' })).toMatch(/<video[^>]* src="https:\/\/cdn\.example\/fox\.mp4"/);
-    expect(drawn({ mediaType: 'video', status: 'polling', progress: 40 })).toContain('generating… 40%');
+    expect(drawn({ mediaType: 'video', status: 'polling', progress: 40 })).toContain('Generating… 40%');
   });
 
   it('opens large once there is something to see, and says so where a finished answer held nothing', () => {

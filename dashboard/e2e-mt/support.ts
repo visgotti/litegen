@@ -12,6 +12,13 @@ export const DASHBOARD = 'http://127.0.0.1:5274';
 export const MASTER_KEY = 'mt-master-key';
 export const PW = 'super-secret-password-123';
 export const rand = () => Math.random().toString(36).slice(2, 10);
+/** A day as the pages write it: "Dec 27", with its year where that is another one than this. */
+export const dayText = (at: Date, timeZone?: string) => (
+  at.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone, ...(at.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }));
+
+/** An hour as the pages write it: "Dec 27, 9:00 AM". */
+export const hourText = (at: Date, timeZone?: string) => (
+  at.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone, ...(at.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }));
 
 export type Call = <T = unknown>(method: string, path: string, data?: unknown, headers?: Record<string, string>) => Promise<T>;
 
@@ -43,7 +50,7 @@ export async function newOwner(page: Page, orgName: string): Promise<Owner> {
   return { email, org: me.active_org, app: me.active_app, call };
 }
 
-/** Open a key's own panel on the API Keys page: what one does with it is there. */
+/** Open a key's own panel on the API keys page: what one does with it is there. */
 export async function openKey(page: Page, id: string) {
   await page.getByTestId(`key-open-${id}`).click();
   await expect(page.getByTestId('key-panel')).toBeVisible();
@@ -97,6 +104,23 @@ export function sent(page: Page, methods: string[], path: RegExp): string[] {
     if (methods.includes(r.method()) && path.test(pathname)) seen.push(`${r.method()} ${pathname}`);
   });
   return seen;
+}
+
+/** A press of the mouse on the middle of `at`: the `nth` of one series, as the browser counts a double click. */
+export async function press(page: Page, at: Locator, nth = 1) {
+  const { x, y, width, height } = (await at.boundingBox())!;
+  await page.mouse.move(x + width / 2, y + height / 2);
+  await page.mouse.down({ clickCount: nth });
+  await page.mouse.up({ clickCount: nth });
+}
+
+/** A double click as a person makes one: its second press comes a moment later, on whatever stands there by then. */
+export async function doubleClick(page: Page, at: Locator) {
+  await at.scrollIntoViewIfNeeded();
+  await press(page, at);
+  await page.waitForTimeout(150);
+  await page.mouse.down({ clickCount: 2 });
+  await page.mouse.up({ clickCount: 2 });
 }
 
 /** The one dialog that asks before something irreversible. */

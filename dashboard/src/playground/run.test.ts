@@ -79,6 +79,44 @@ describe('one job', () => {
     expect(cancel.mock.calls.map(c => c[0])).toEqual(['job']);
   });
 
+  it('says what came of its cancel, by what the server answered', async () => {
+    const refused = (status: number, message: string) => Object.assign(new Error(message), { status });
+    for (const [answers, said] of [
+      [async () => ({ vendor_cancelled: true }), /^cancelled$/],
+      [async () => { throw refused(409, 'its result is being fetched'); }, /^It had ended before the cancel arrived.+ Generations\.$/],
+      [async () => { throw new TypeError('Failed to fetch'); }, /^The connection to LiteGen was lost\. The 3D model is still being made and billed/],
+    ] as const) {
+      const { api, cancel } = fake();
+      cancel.mockImplementation(answers);
+      const [ctrl, heard] = [new AbortController(), [] as string[]];
+      const failed = expect(runOne(api, 'model3d', {}, { signal: ctrl.signal, onCancelled: s => heard.push(s) })).rejects.toThrow('aborted');
+      await settled();
+      ctrl.abort(CANCELLED);
+      await failed;
+      await settled();
+      expect(heard).toEqual([expect.stringMatching(said)]);
+    }
+  });
+
+  it('says so too of one that the server refused while its cancel waited, or never answered', async () => {
+    const failed = (status: number, message: string) => Object.assign(new Error(message), { status });
+    for (const [why, said] of [
+      [failed(402, 'a budget is used up'), /^cancelled$/],
+      [new TypeError('Failed to fetch'), /still being made and billed/],
+      // The vendor has it already, and it is made and billed: from LiteGen while its database is away, and from a proxy that gave up.
+      [failed(500, "the vendor accepted the job, and litegen can't record it just now: it does as soon as it can"), /^the vendor accepted the job, .+ as soon as it can$/],
+      [failed(504, 'HTTP 504. It may still be made there, and billed: its row is in `logs.list()`.'), /may be made, and billed, all the same: look under Generations/],
+    ] as const) {
+      const { api } = fake();
+      (api.videos as { generate: unknown }).generate = () => ({ submitted: Promise.reject(why), droppedParams: new Promise(() => {}) });
+      const [ctrl, heard] = [new AbortController(), [] as string[]];
+      const ended = expect(runOne(api, 'video', {}, { signal: ctrl.signal, onCancelled: s => heard.push(s) })).rejects.toBe(why);
+      ctrl.abort(CANCELLED);
+      await ended;
+      expect(heard).toEqual([expect.stringMatching(said)]);
+    }
+  });
+
   it('is left alone once it has finished, and a refused cancel is nobody’s error', async () => {
     const done = fake();
     const ctrl = new AbortController();
@@ -97,6 +135,18 @@ describe('one job', () => {
     await raced;
     await settled(); // an unhandled rejection would fail this run
     expect(late.cancel).toHaveBeenCalledOnce();
+  });
+
+  it('that is lost sight of goes on, and that is said: made again it would be billed twice', async () => {
+    const lost = async (kind: 'video' | 'model3d', why: Error) => {
+      const { api } = fake();
+      // eslint-disable-next-line require-yield -- the poll that never comes to an update
+      const poll = async function* () { throw why; };
+      Object.assign(api, { videos: { ...api.videos, poll }, models3d: { ...api.models3d, poll } });
+      return runOne(api, kind, {}, { signal: new AbortController().signal }).then(() => '', (e: Error) => e.message);
+    };
+    expect(await lost('video', new TypeError('Failed to fetch'))).toBe('The connection to LiteGen was lost. The clip is still being made and billed: it will be listed under Generations.');
+    expect(await lost('model3d', Object.assign(new Error('the database is away'), { status: 503 }))).toBe('the database is away. The 3D model is still being made and billed: it will be listed under Generations.');
   });
 
   it('that failed, or completed with nothing to show, says so', async () => {
@@ -125,6 +175,7 @@ describe('what a tile shows of a finished answer', () => {
     expect(resultOf('image', { data: [{ url: 'https://x/a.png?sig=1', expires_at: until }] }).expires_at).toBe(until);
     const assets = [{ kind: 'preview', url: 'https://x/p.png', format: 'png' }, { kind: 'mesh', url: 'https://x/m.glb', format: 'glb' }];
     expect(resultOf('model3d', { id: 'g3', assets, usage })).toEqual({ id: 'g3', assets, url: 'https://x/m.glb', costUsd: 0.123 });
+    for (const kind of ['image', 'video', 'model3d'] as const) expect(resultOf(kind, { id: 'g4', files_kept_until: until }).keptUntil, `${kind}: what the server deletes by itself`).toBe(until);
   });
 
   it('is nothing of what the answer left out', () => {
@@ -136,7 +187,8 @@ describe('what is said of a cancelled run', () => {
   it('is that an image or a segmentation is made to its end all the same, and where it will be; a job is over', () => {
     expect(cancelledText('image')).toMatch(/still being made and billed.+ Generations/);
     expect(cancelledText('segment')).toMatch(/still being made and billed.+ Logs/);
-    expect([cancelledText('video'), cancelledText('model3d')]).toEqual(['cancelled', 'cancelled']);
+    // What came of a job's cancel is said once the server has answered it.
+    expect([cancelledText('video'), cancelledText('model3d')]).toEqual(['Cancelling…', 'Cancelling…']);
   });
 });
 

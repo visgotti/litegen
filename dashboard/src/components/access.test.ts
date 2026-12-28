@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { accessBody, accessFormOf, describeAccess, type AccessForm, type EffectiveAccess } from './access';
+import type { AccessSettings } from '@litegen/sdk';
+import { accessBody, accessFormOf, describeAccess, type AccessForm } from './access';
 
 /** Every field left on "use the next layer". */
 const BLANK: AccessForm = { mode: '', ownerScope: '', ttl: '', keepOutputs: '', retentionDays: '', signedLinks: '' };
@@ -57,12 +58,12 @@ describe('accessFormOf', () => {
 });
 
 describe('describeAccess', () => {
-  const s = (over: Partial<EffectiveAccess>): EffectiveAccess => ({ mode: 'public', owner_scope: 'key', signed_url_ttl_seconds: 3600, ...KEPT, ...over });
+  const s = (over: Partial<AccessSettings>): AccessSettings => ({ mode: 'public', owner_scope: 'key', signed_url_ttl_seconds: 3600, ...KEPT, ...over });
 
   it('says how links work and who may open them', () => {
     expect(describeAccess(s({}))).toBe('public links · file route open to the key that made the file');
-    expect(describeAccess(s({ mode: 'signed', owner_scope: 'app', signed_url_ttl_seconds: 600 }))).toBe('signed links for 10 min · open to any key of the app');
-    expect(describeAccess(s({ mode: 'signed', owner_scope: 'org', signed_url_ttl_seconds: 604800 }))).toBe('signed links for 7 days · open to any key of the org');
+    expect(describeAccess(s({ mode: 'signed', owner_scope: 'app', signed_url_ttl_seconds: 600 }))).toBe('signed links for 10 min · open to any key of the application');
+    expect(describeAccess(s({ mode: 'signed', owner_scope: 'org', signed_url_ttl_seconds: 604800 }))).toBe('signed links for 7 days · open to any key of the organization');
     expect(describeAccess(s({ mode: 'signed', signed_url_ttl_seconds: 90 }))).toBe('signed links for 90 s · open to the key that made the file');
     expect(describeAccess(s({ mode: 'private' }))).toBe('private: the file route only · open to the key that made the file');
   });
@@ -71,7 +72,7 @@ describe('describeAccess', () => {
     expect(describeAccess(s({ keep_outputs: false }))).toBe('keeps nothing · public links · file route open to the key that made the file');
     expect(describeAccess(s({ retention_days: 30 }))).toBe('public links · file route open to the key that made the file · deleted after 30 days');
     expect(describeAccess(s({ retention_days: 1 }))).toMatch(/deleted after 1 day$/);
-    expect(describeAccess(s({ mode: 'signed', signed_links: 'litegen' }))).toBe('signed links by litegen for 1 h · open to the key that made the file');
+    expect(describeAccess(s({ mode: 'signed', signed_links: 'litegen' }))).toBe('signed links by LiteGen for 1 h · open to the key that made the file');
   });
 
   it('says how long the gateway’s own disk keeps what nobody set a time for', () => {

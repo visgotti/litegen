@@ -8,10 +8,10 @@
 //! [`guarded`]: a panic is logged with its text, and the loop goes on to its
 //! next round.
 //!
-//! A round that hangs stops its loop as well. Nothing on litegen's side ends a
-//! call to a Postgres that has gone silent (a failover, a firewall that drops
-//! the connection without a word), for a quarter of an hour or for good, while
-//! requests on new connections are answered and all looks well. So a loop's
+//! A round that hangs stops its loop as well. Each statement to a Postgres that
+//! has gone silent has its end (`db::postgres`), and a round of many of them
+//! has as many, while requests on new connections are answered and all looks
+//! well. So a loop's
 //! round runs under [`Loop::round`], which gives it up in the end, and
 //! [`LAST_ROUND`] says when each loop last finished one. What a round starts
 //! on a task of its own (a job's poll, a webhook's attempt) runs [`within`] a

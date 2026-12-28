@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{resolve_policy, AccessMode, AccessPolicy, OwnerScope, SignedLinks};
+use super::{resolve_policy, AccessMode, AccessPolicy, Keeping, OwnerScope, SignedLinks};
 use crate::access::signing::LinkSigner;
 use crate::api::middleware::{AppState, KeyContext};
 use crate::db::DatabaseStore;
 use crate::proxy::router::ProxyRouter;
 use crate::proxy::storage::ImageStorage;
+use crate::store::{kept_files, KeptFile};
 use crate::types::{Generation, GenerationAsset, Model3dGenerationResponse, VideoGenerationResponse};
 
 /// Who made a stored file: its generation, and that generation's key, app and org.
@@ -103,22 +104,26 @@ impl Presenting {
         self.presenter_cached(owner, viewer, &mut PresenterCache::default()).await
     }
 
+    /// What `app_id` says of its files, read once across the calls that share
+    /// `cache`.
+    pub async fn policy_cached(&self, app_id: Option<&str>, cache: &mut PresenterCache) -> AccessPolicy {
+        self.resolved(app_id, &mut cache.apps).await.policy
+    }
+
+    async fn resolved<'c>(&self, app_id: Option<&str>, apps: &'c mut std::collections::HashMap<Option<String>, AppPresenting>) -> &'c mut AppPresenting {
+        match apps.entry(app_id.map(str::to_string)) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let policy = resolve_policy(&*self.db, &self.router.config.storage_access, &self.router.overrides().gateway, app_id).await;
+                v.insert(AppPresenting { policy, stores: None })
+            }
+        }
+    }
+
     /// [`presenter`](Self::presenter), with each app's policy and stores
     /// resolved once across the calls that share `cache` (a page of rows).
     pub async fn presenter_cached(&self, owner: &FileOwner, viewer: Viewer<'_>, cache: &mut PresenterCache) -> Presenter {
-        let entry = match cache.apps.entry(owner.app_id.clone()) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(v) => {
-                let policy = resolve_policy(
-                    &*self.db,
-                    &self.router.config.storage_access,
-                    &self.router.overrides().gateway,
-                    owner.app_id.as_deref(),
-                )
-                .await;
-                v.insert(AppPresenting { policy, stores: None })
-            }
-        };
+        let entry = self.resolved(owner.app_id.as_deref(), &mut cache.apps).await;
         let policy = entry.policy;
         let in_scope = match viewer {
             Viewer::Owner => true,
@@ -137,6 +142,7 @@ impl Presenting {
         };
         Presenter {
             policy,
+            keeping: policy.keeping(&self.router.config.image_storage),
             in_scope,
             stores,
             own: self.router.model3d_store.clone(),
@@ -190,9 +196,10 @@ struct AppPresenting {
     stores: Option<Vec<Arc<dyn ImageStorage>>>,
 }
 
-/// Turns the URLs one generation's files were stored at into the ones handed out.
+/// Turns the URLs one generation's files were stored at into the ones handed out, and says until when the files are there.
 pub struct Presenter {
     policy: AccessPolicy,
+    keeping: Keeping,
     in_scope: bool,
     stores: Vec<Arc<dyn ImageStorage>>,
     /// litegen's own store.
@@ -219,6 +226,25 @@ impl Presenter {
         let expires = now + chrono::Duration::from_std(self.policy.ttl).unwrap_or_else(|_| chrono::Duration::hours(1));
         let query = self.signer.file_route_query(&self.generation_id, index, now.timestamp_millis(), expires.timestamp());
         (format!("{}/v1/generations/{}/assets/{index}/signed?{query}", self.base_url, self.generation_id), expires)
+    }
+
+    /// [`kept_until`](crate::proxy::retention::kept_until), of this generation's `files`.
+    async fn kept_until(&self, made: DateTime<Utc>, files: &[KeptFile]) -> Option<DateTime<Utc>> {
+        crate::proxy::retention::kept_until(self.keeping, &*self.own, &self.generation_id, made, files).await
+    }
+
+    /// The same of the files that an answer names by the URLs they were stored at. It has the second its generation was `made` in.
+    async fn kept_until_at<'u>(&self, made: i64, urls: impl Iterator<Item = &'u String>) -> Option<DateTime<Utc>> {
+        let files: Vec<KeptFile> = urls.map(|url| KeptFile { url: url.clone(), place: None }).collect();
+        self.kept_until(DateTime::from_timestamp(made, 0)?, &files).await
+    }
+
+    /// The same of the files that the row `gen` names, once its job has ended and while they are there.
+    pub async fn row_kept_until(&self, gen: &Generation) -> Option<DateTime<Utc>> {
+        if !gen.status.is_terminal() || gen.files_deleted_at.is_some() {
+            return None;
+        }
+        self.kept_until(gen.created_at, &kept_files(gen.result_url.as_deref(), gen.metadata.as_ref())).await
     }
 
     /// The address the file stored at `stored` has now, when it is in
@@ -271,9 +297,19 @@ impl Presenter {
     }
 
     /// A generation row as handed out: `metadata.assets[].url` (with
-    /// `expires_at` on signed links) and `result_url`. Each file's index is
-    /// its position in what `GET /v1/generations/{id}/assets` lists.
+    /// `expires_at` on signed links) and `result_url`, and until when the files
+    /// are kept. Each file's index is its position in what
+    /// `GET /v1/generations/{id}/assets` lists.
     pub async fn present_row(&self, gen: &mut Generation) {
+        // Which files were kept stands in the metadata, and a list leaves out what is large.
+        if gen.left_out.iter().any(|name| name == "metadata") {
+            if self.keeping != Keeping::UntilDeleted && gen.status.is_terminal() && gen.files_deleted_at.is_none() {
+                gen.left_out.push("files_kept_until".into());
+                gen.left_out.sort_unstable();
+            }
+        } else {
+            gen.files_kept_until = self.row_kept_until(gen).await;
+        }
         let served = crate::api::handlers::generation_assets(gen);
         let index_of = |url: &str| served.iter().position(|a| a.url == url);
         if let Some(assets) = gen.metadata.as_mut().and_then(|m| m.get_mut("assets")).and_then(|a| a.as_array_mut()) {
@@ -294,8 +330,12 @@ impl Presenter {
         }
     }
 
-    /// A 3D answer's assets as handed out; each one's index is its position.
+    /// A 3D answer's assets as handed out, and until when they are kept; each
+    /// one's index is its position.
     pub async fn present_3d(&self, resp: &mut Model3dGenerationResponse) {
+        if resp.files_deleted_at.is_none() {
+            resp.files_kept_until = self.kept_until_at(resp.created, resp.assets.iter().filter(|a| a.kept).map(|a| &a.url)).await;
+        }
         for (i, asset) in resp.assets.iter_mut().enumerate() {
             let (url, expires) = self.url(Some(i), &asset.url).await;
             asset.url = url;
@@ -312,11 +352,14 @@ impl Presenter {
         }
     }
 
-    /// A video answer's `video_url` as handed out. A video generation keeps
-    /// one file, its video: the file at `index` among `assets`, when it is
-    /// listed there, else the first.
+    /// A video answer's `video_url` as handed out, and until when the video is
+    /// kept. A video generation keeps one file, its video: the file at `index`
+    /// among `assets`, when it is listed there, else the first.
     pub async fn present_video(&self, resp: &mut VideoGenerationResponse, assets: &[GenerationAsset]) {
         let Some(stored) = resp.video_url.clone() else { return };
+        if resp.files_deleted_at.is_none() {
+            resp.files_kept_until = self.kept_until_at(resp.created, assets.iter().filter(|a| a.kept).map(|a| &a.url)).await;
+        }
         let index = assets.iter().position(|a| a.url == stored).unwrap_or(0);
         let (url, expires) = self.url(Some(index), &stored).await;
         resp.video_url = Some(url);
@@ -342,7 +385,7 @@ mod tests {
             org_id: org.map(str::to_string),
             app_id: app.map(str::to_string),
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }
     }
 
@@ -385,6 +428,7 @@ mod tests {
 
     fn presenter(mode: AccessMode) -> Presenter {
         Presenter {
+            keeping: Keeping::DaysOnOurDisk(7),
             policy: AccessPolicy {
                 mode,
                 owner_scope: OwnerScope::Key,
@@ -427,6 +471,7 @@ mod tests {
             ]})),
             org_id: None,
             app_id: None,
+            files_kept_until: None,
             files_deleted_at: None,
             files_deleted_reason: None,
             files_left: None,
@@ -437,6 +482,31 @@ mod tests {
         assert_eq!(assets[0]["url"], "https://gw.example/v1/generations/g1/assets/0");
         assert_eq!(assets[1]["url"], "https://gw.example/v1/generations/g1/assets/1");
         assert_eq!(gen.result_url.as_deref(), Some("https://gw.example/v1/generations/g1/assets/1"));
+    }
+
+    /// A list leaves out metadata that is large, and with it which files were kept. Its row says that it can't tell, and doesn't
+    /// read as if they stayed for good.
+    #[tokio::test]
+    async fn a_row_without_its_metadata_says_that_it_cannot_tell_until_when() {
+        let kept = |left_out: &[&str]| Generation {
+            result_url: Some("http://old.example/v1/models3d/assets/litegen/3d/g1/model.glb".into()),
+            left_out: left_out.iter().map(|name| name.to_string()).collect(),
+            ..serde_json::from_value(serde_json::json!({
+                "id": "g1", "model": "m", "provider": "p", "media_type": "model3d", "status": "completed", "progress": 100, "cost_usd": 0.0, "created_at": "2026-12-27T10:00:00.5Z",
+            }))
+            .unwrap()
+        };
+        let presented = async |keeping: Keeping, mut gen: Generation| {
+            Presenter { keeping, ..presenter(AccessMode::Public) }.present_row(&mut gen).await;
+            (gen.files_kept_until.map(|at| at.to_rfc3339()), gen.left_out)
+        };
+        let until = |at: &str| Some(at.to_string());
+        assert_eq!(presented(Keeping::DaysOnOurDisk(7), kept(&[])).await, (until("2027-01-03T10:00:00+00:00"), vec![]), "it is on our own disk by its address");
+        assert_eq!(presented(Keeping::Days(30), kept(&["error_message"])).await, (until("2027-01-26T10:00:00+00:00"), vec!["error_message".to_string()]));
+        assert_eq!(presented(Keeping::DaysOnOurDisk(7), kept(&["metadata"])).await, (None, vec!["files_kept_until".to_string(), "metadata".to_string()]));
+        assert_eq!(presented(Keeping::UntilDeleted, kept(&["metadata"])).await, (None, vec!["metadata".to_string()]), "nothing deletes them");
+        let running = Generation { status: GenerationStatus::Processing, ..kept(&["metadata"]) };
+        assert_eq!(presented(Keeping::Days(30), running).await, (None, vec!["metadata".to_string()]));
     }
 
     #[tokio::test]

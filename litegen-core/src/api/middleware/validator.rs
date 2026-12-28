@@ -795,9 +795,11 @@ pub fn validate_model3d(
             if src.value.trim().is_empty() {
                 return Err(ValidationError::new("source_model_required", "source_model.value is empty", Some("source_model")));
             }
-            if src.kind != SourceKind::Base64 {
-                check_file_name(&src.value, "source_model.value")?;
-            }
+            match src.kind {
+                SourceKind::Base64 => check_base64(&src.value, "source_model.value"),
+                SourceKind::Url => check_url(&src.value, "source_model.value"),
+                _ => check_file_name(&src.value, "source_model.value"),
+            }?;
         }
         (Some(_), _) => {
             if strict {
@@ -994,6 +996,52 @@ fn check_file_name(name: &str, param: &str) -> Result<(), ValidationError> {
         return Err(refusals::too_long(param, format!("{len} characters"), MAX_FILE_NAME_CHARS));
     }
     Ok(())
+}
+
+/// How a file on the caller's own computer gets here, for whoever names it by
+/// its path.
+const BY_UPLOAD: &str = r#"A file on your own computer goes through POST /v1/uploads: name what that answers as {"type": "upload", "value": "<its id>"}"#;
+
+/// Refuses `value`, sent as a URL in the field `param`, where it is none, or
+/// longer than one may be. Mostly it is the path of a file on the caller's
+/// computer, `~/photo.png`, and a vendor that fetches its images itself would get
+/// that.
+fn check_url(value: &str, param: &str) -> Result<(), ValidationError> {
+    check_file_name(value, param)?;
+    if is_an_address(value) {
+        return Ok(());
+    }
+    let message = format!("{param} is no address that can be fetched: a URL begins with https:// or http://. {BY_UPLOAD}");
+    Err(ValidationError::new("param_invalid", message, Some(param)))
+}
+
+/// Whether `url` is an address, and not the path of a file. litegen fetches
+/// `http` and `https` alone, and says so of any other; but a vendor that fetches
+/// its images itself may have its own for what was uploaded there, as Runway has
+/// `runway://…`.
+///
+/// @see <https://docs.dev.runwayml.com/assets/uploads/> (2026-12-27)
+pub(crate) fn is_an_address(url: &str) -> bool {
+    // A drive's letter reads as a scheme: `C:/photo.png`.
+    reqwest::Url::parse(url).is_ok_and(|url| url.scheme().len() > 1 && url.scheme() != "file")
+}
+
+/// Refuses `value`, sent as base64 in the field `param`, where it is the path
+/// or the address of a file instead.
+fn check_base64(value: &str, param: &str) -> Result<(), ValidationError> {
+    if !names_a_file(value) {
+        return Ok(());
+    }
+    let message = format!("{param} is where a file is, and not the file in base64. {BY_UPLOAD}. A public URL goes as `type` `url`");
+    Err(ValidationError::new("param_invalid", message, Some(param)))
+}
+
+/// Whether `text` says where a file is, in place of being one in base64: it has
+/// what a path or a URL has and base64 hasn't. A slash is in both, and the
+/// base64 of a JPEG begins with one.
+pub(crate) fn names_a_file(text: &str) -> bool {
+    const LONGEST_PATH: usize = 4096;
+    text.len() <= LONGEST_PATH && !text.starts_with("data:") && text.contains(['.', '~', ':', '\\'])
 }
 
 /// The longest text prompt of a segmentation. It costs what its row says
@@ -1644,9 +1692,11 @@ fn check_video_operation(
                     return Err(ValidationError::new("param_enum_mismatch", message, Some("source_video")));
                 }
             }
-            if src.kind != SourceKind::Base64 {
-                check_file_name(&src.value, "source_video.value")?;
-            }
+            match src.kind {
+                SourceKind::Base64 => check_base64(&src.value, "source_video.value"),
+                SourceKind::Url => check_url(&src.value, "source_video.value"),
+                _ => check_file_name(&src.value, "source_video.value"),
+            }?;
         }
         (Some(_), _) => {
             if strict {
@@ -1949,8 +1999,13 @@ fn check_refs(
         return Ok(());
     };
 
-    for (i, r) in refs.iter().enumerate().filter(|(_, r)| r.kind != crate::types::RefImageKind::Base64) {
-        check_file_name(&r.value, &format!("reference_images[{i}].value"))?;
+    for (i, r) in refs.iter().enumerate() {
+        let param = format!("reference_images[{i}].value");
+        match r.kind {
+            RefImageKind::Base64 => check_base64(&r.value, &param),
+            RefImageKind::Url => check_url(&r.value, &param),
+            _ => check_file_name(&r.value, &param),
+        }?;
     }
 
     if (refs.len() as u32) > ri.max_total {

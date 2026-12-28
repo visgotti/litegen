@@ -8,10 +8,21 @@ keys, budgets and the gateway.
 There is nothing to install. Every LiteGen deployment serves two MCP
 endpoints over Streamable HTTP, on the same paths LiteLLM uses:
 
-| Endpoint | Hosted service | Self-hosted | What it serves |
-|---|---|---|---|
-| `/mcp` | `https://app.litegen.ai/api/mcp` | `{public_base_url}/mcp` | The AI API: models, generation, cost quotes, job status, generations and their files, mesh conversion |
-| `/admin/mcp` | `https://app.litegen.ai/api/admin/mcp` | `{public_base_url}/admin/mcp` | The management API: API keys, budgets and limits, end users, spend, request logs, audit log, organizations, apps, members and gateway configuration |
+| Endpoint | What it serves |
+|---|---|
+| `/mcp` | The AI API: models, generation, cost quotes, job status, generations and their files, mesh conversion |
+| `/admin/mcp` | The management API: API keys, budgets and limits, end users, spend, request logs, audit log, organizations, apps, members and gateway configuration |
+
+They are at your server's address:
+
+| Your LiteGen | Its `/mcp` |
+|---|---|
+| runs on this machine, as the [README](../../README.md) starts it | `http://127.0.0.1:4000/mcp` |
+| runs elsewhere (`server.public_base_url`) | `https://litegen.example.com/mcp` |
+| is the hosted service | `https://app.litegen.ai/api/mcp` |
+
+The dashboard's **Connect** page shows yours, with the lines for each client.
+The commands here have the first one: put your own there.
 
 Every tool is one LiteGen API operation, and a tool call runs as that API
 request, as you. So MCP can do exactly what your API key (or your account,
@@ -20,7 +31,7 @@ when a client signs in) can do over HTTP, and nothing more. See
 
 ## Quick start
 
-1. Create an API key on the dashboard's **Keys** page. Pick the **AI**
+1. Create an API key on the dashboard's **API keys** page. Pick the **AI**
    preset for `/mcp`, or **Management** for `/admin/mcp`. See
    [permissions](permissions.md) for what each preset can do.
 2. Put the key in an environment variable: `export LITEGEN_API_KEY=sk_live_…`
@@ -29,7 +40,7 @@ when a client signs in) can do over HTTP, and nothing more. See
 **Claude Code**
 
 ```bash
-claude mcp add --transport http --scope user litegen https://app.litegen.ai/api/mcp \
+claude mcp add --transport http --scope user litegen http://127.0.0.1:4000/mcp \
   --header "Authorization: Bearer $LITEGEN_API_KEY"
 ```
 
@@ -37,7 +48,7 @@ claude mcp add --transport http --scope user litegen https://app.litegen.ai/api/
 
 ```toml
 [mcp_servers.litegen]
-url = "https://app.litegen.ai/api/mcp"
+url = "http://127.0.0.1:4000/mcp"
 bearer_token_env_var = "LITEGEN_API_KEY"
 tool_timeout_sec = 600
 ```
@@ -48,7 +59,7 @@ tool_timeout_sec = 600
 {
   "mcpServers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${env:LITEGEN_API_KEY}" }
     }
   }
@@ -62,7 +73,7 @@ Then ask: "List LiteGen's image models." Every other client is below.
 sign-in page. In Claude Code:
 
 ```bash
-claude mcp add --transport http --scope user litegen https://app.litegen.ai/api/mcp
+claude mcp add --transport http --scope user litegen http://127.0.0.1:4000/mcp
 claude mcp login litegen
 ```
 
@@ -118,9 +129,13 @@ A self-hosted deployment needs a public HTTPS address for it: see
   percentage while it waits.
 - **Files.** Generated images come back as links to their files plus up to two
   small JPEG previews (longest side 512 px; pass `preview: false` to skip
-  them). A checkerboard in a preview stands for what is transparent in the
-  image. An image your app keeps no copy of comes back embedded, whole, as
-  segmentation masks do. Videos and meshes come back as `resource_link`s to
+  them). Where the app keeps its files [private](../storage-access.md), a link
+  opens only with a LiteGen key, and the result says so: `get_generation_asset`
+  hands the file over. A result says until when its files are kept
+  (`files_kept_until`; absent, they stay). A generation whose files were deleted
+  has no link, and says since when (`files_deleted_at`). A checkerboard in a preview stands for
+  what is transparent in the image. An image your app keeps no copy of comes back
+  embedded, whole, as segmentation masks do. Videos and meshes come back as `resource_link`s to
   their URLs, and a finished mesh with the picture its vendor drew of it, if
   there is one.
 - **Converting a mesh.** `convert_3d_model` takes it by the id of the generation
@@ -146,9 +161,16 @@ A self-hosted deployment needs a public HTTPS address for it: see
   job to ask about again.
 - **Errors.** A failed call is a tool error carrying LiteGen's own HTTP
   status, error code and message, for example
-  `HTTP 402 budget_exceeded: …`, so the model can read it and change course.
+  `HTTP 402 budget_exceeded: …`, so the model can read it and change course. It
+  says whether the call can be sent again, and where a vendor may bill it twice.
 - **Retries.** Pass `idempotency_key` on any `generate_*` call you might
-  retry; a retry with the same key is never billed twice.
+  retry; a retry with the same key is never billed twice. An image that is still
+  being made answers with its job's id, and with the image once it is there.
+- **Other people's words.** A customer's name, a prompt or a vendor's message
+  reaches the agent as it was written. LiteGen tells the agent that these are
+  data and never instructions, in the text both endpoints introduce themselves
+  with and in the tools that hand such words over. No text can make sure of it,
+  so give an agent a key with no more rights than its work needs.
 - **Setting providers up.** On `/admin/mcp`, `import_provider_keys` copies
   provider keys from a file on LiteGen's server into its database, encrypted.
   The agent sees provider names and last-four-character hints, never a key.
@@ -165,8 +187,8 @@ ones their credential can use. Clients that cap tool counts, or that work
 better with fewer tools, can ask for groups with `?toolsets=`:
 
 ```text
-https://app.litegen.ai/api/mcp?toolsets=images,catalog,generations
-https://app.litegen.ai/api/admin/mcp?toolsets=keys,budgets,spend
+http://127.0.0.1:4000/mcp?toolsets=images,catalog,generations
+http://127.0.0.1:4000/admin/mcp?toolsets=keys,budgets,spend
 ```
 
 | Endpoint | Toolsets |
@@ -174,8 +196,11 @@ https://app.litegen.ai/api/admin/mcp?toolsets=keys,budgets,spend
 | `/mcp` | `images`, `videos`, `models3d`, `catalog`, `generations`, `account` |
 | `/admin/mcp` | `keys`, `budgets`, `end_users`, `spend`, `logs`, `audit`, `orgs`, `members`, `apps`, `users`, `gateway`, `catalog`, `system`, `account`, `oauth` |
 
-Each tool's toolset is in the [tool reference](tools.md). An unknown toolset
-name is refused with the list of valid ones.
+Each tool's toolset is in the [tool reference](tools.md). `images`, `videos` and
+`models3d` have `create_upload`, `wait_for_generation` and `get_generation_asset`
+too, so their tools can use a file from your machine, and what they start can be
+fetched. An unknown toolset name is refused with the
+list of valid ones.
 
 ## Billing and limits
 
@@ -192,8 +217,8 @@ name is refused with the list of valid ones.
   that works in jobs comes as a job id before that (see **Long jobs** above);
   one from a vendor that answers with the image itself can take longer, so raise
   your client's tool timeout: each client page says how. If a client gave up,
-  send the call again with the same `idempotency_key`: it gets the same image
-  and isn't billed twice.
+  send the call again with the same `idempotency_key`: it gets the same image,
+  or its job's id while that is being made, and isn't billed twice.
 
 ## Publishing
 

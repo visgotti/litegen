@@ -138,6 +138,21 @@ async fn unknown_toolset_is_400() {
     assert!(body["error"]["message"].as_str().unwrap().contains("'nope'"), "{body}");
 }
 
+/// With `?toolset=keys` an agent had every tool there is, and whoever wrote it meant to give it a few.
+#[tokio::test]
+async fn a_misspelt_toolsets_is_refused_and_opens_nothing() {
+    let (app, _db, _dir) = mcp_support::app(|_| {}).await;
+    for path in ["/mcp?toolset=images", "/admin/mcp?toolset=keys", "/admin/mcp?toolsets=keys&tool=create_api_key"] {
+        let rpc = Mcp::new(&app, path).rpc("tools/list", json!({})).await;
+        assert_eq!(rpc.status, StatusCode::BAD_REQUEST, "{path}: {}", rpc.body);
+        let body: serde_json::Value = serde_json::from_str(&rpc.body).unwrap();
+        assert_eq!(body["error"]["code"], "unknown_field", "{path}: {body}");
+        assert!(body["error"]["message"].as_str().unwrap().ends_with("It takes: toolsets"), "{path}: {body}");
+    }
+    let few = Mcp::new(&app, "/admin/mcp?toolsets=keys&_=1766812345").tool_names().await;
+    assert!(few.contains(&"create_api_key".to_string()) && few.len() < 30, "{few:?}");
+}
+
 // ─── Task 5: tools/list per credential ────────────────────────────────────────
 
 /// How many tools of the AI endpoint a key can see: all but those of a person.
@@ -191,7 +206,7 @@ async fn admin_key_lists_key_tools() {
 async fn toolsets_filter() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
     let names = Mcp::new(&app, "/mcp?toolsets=images").tool_names().await;
-    assert_eq!(names, vec!["estimate_image_cost", "generate_image", "segment_image"]);
+    assert_eq!(names, vec!["create_upload", "get_generation_asset", "estimate_image_cost", "generate_image", "segment_image", "wait_for_generation"]);
 }
 
 #[tokio::test]
@@ -1913,7 +1928,7 @@ async fn list_generations_is_a_short_list_to_find_one_in() {
     let all = mcp.call("list_generations", json!({})).await;
     let rows = all["structuredContent"]["data"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{all}");
-    let kept = ["id", "status", "media_type", "model", "created_at", "cost_usd", "prompt", "error", "result_url", "progress"];
+    let kept = ["id", "status", "media_type", "model", "created_at", "cost_usd", "prompt", "error", "result_url", "files_kept_until", "progress"];
     for row in rows {
         let extra: Vec<&String> = row.as_object().unwrap().keys().filter(|k| !kept.contains(&k.as_str())).collect();
         assert!(extra.is_empty(), "{extra:?} belongs to get_generation");
@@ -1924,6 +1939,7 @@ async fn list_generations_is_a_short_list_to_find_one_in() {
     assert!(prompt.starts_with("a knight in a very dark wood") && prompt.chars().count() <= 200 && prompt.ends_with('…'), "{prompt}");
     assert_eq!((&image["status"], &image["media_type"], &image["model"]), (&json!("completed"), &json!("image"), &json!("mock/visual-image-gen")));
     assert!(image["result_url"].is_string() && image["created_at"].is_string() && image["cost_usd"].is_number(), "{image}");
+    assert!(image["files_kept_until"].is_string(), "how long the link works: {image}");
     let broken = rows.iter().find(|r| r["status"] == "failed").unwrap();
     assert!(broken["error"].as_str().is_some_and(|e| !e.is_empty()) && broken["prompt"] == "a broken fox", "{broken}");
     assert!(all["structuredContent"]["_compact"].as_str().unwrap().contains("get_generation"), "{all}");
@@ -2043,4 +2059,298 @@ async fn an_agent_that_nothing_limits_is_told_so() {
     Mcp::new(&app, "/admin/mcp").bearer(&admin).call("set_key_limits", json!({ "id": id, "max_budget_usd": 5 })).await;
     let held = mcp.call("get_my_limits", json!({})).await;
     assert!(held["structuredContent"].get("_notes").is_none() && held["structuredContent"]["data"][0]["max_budget_usd"] == 5.0, "{held}");
+}
+
+// ─── In their own letters ─────────────────────────────────────────────────────
+
+/// "failed to parse header value" was the answer for a customer called Zoë.
+#[tokio::test]
+async fn an_agent_names_customers_and_tags_in_their_own_letters() {
+    let (app, _db, _dir) = mcp_support::app(|_| {}).await;
+    let mcp = Mcp::new(&app, "/mcp");
+    let ask = |more: serde_json::Value| with(&json!({ "model": "mock/visual-image-gen", "prompt": "a cube", "preview": false }), &more);
+    for (end_user, tag) in [("Zoë", "frühling"), ("春", "夏")] {
+        let made = mcp.call("generate_image", ask(json!({ "end_user": end_user, "tags": [tag] }))).await;
+        assert!(!is_error(&made), "{made}");
+        let spent = Mcp::new(&app, "/admin/mcp").call("list_spend_logs", json!({ "end_user": end_user })).await;
+        let logged = spent["structuredContent"]["data"].as_array().unwrap();
+        assert_eq!(logged.len(), 1, "{spent}");
+        assert!(logged[0]["end_user"] == end_user && logged[0]["tags"].as_array().unwrap().contains(&json!(tag)), "{spent}");
+    }
+    let refused = mcp.call("generate_image", ask(json!({ "idempotency_key": "schlüssel" }))).await;
+    let said = text_of(&refused);
+    assert!(is_error(&refused) && said.contains("idempotency_key must be 1 to 255 visible ASCII characters"), "{said}");
+    let long = mcp.call("generate_image", ask(json!({ "end_user": "x".repeat(300) }))).await;
+    assert!(is_error(&long) && text_of(&long).contains("end_user") && !text_of(&long).contains("x-litegen"), "by the argument, not the header: {}", text_of(&long));
+}
+
+// ─── What a job made can be fetched ───────────────────────────────────────────
+
+/// A slow image is paid for, and comes as a job's id. With `?toolsets=images,catalog`, which LiteGen's own pages name, the tool
+/// that has the image was unknown. So was the one that takes the picture to edit from the user's computer.
+#[tokio::test]
+async fn each_group_that_starts_jobs_has_the_tools_around_one() {
+    let (app, _db, _dir) = mcp_support::app(|_| {}).await;
+    let of = async |groups: &str| Mcp::new(&app, &format!("/mcp?toolsets={groups}")).tool_names().await;
+    for group in ["images", "videos", "models3d", "generations"] {
+        let names = of(group).await;
+        for tool in ["create_upload", "wait_for_generation", "get_generation_asset"] {
+            assert_eq!(names.iter().filter(|name| *name == tool).count(), 1, "{group} has {tool}: {names:?}");
+        }
+    }
+    assert!(!of("catalog,account").await.iter().any(|name| name == "wait_for_generation"), "nothing starts a job there");
+    assert_eq!(of("images,videos,generations").await.iter().filter(|name| *name == "wait_for_generation").count(), 1, "once, however many have it");
+}
+
+/// The answer to an `idempotency_key` is kept for a day: "still being made", long after the image was there. Asked again, the
+/// call has the image, as LiteGen's pages promise, or says that the job failed.
+#[tokio::test]
+async fn a_slow_image_asked_for_again_is_there_once_it_is_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+    let (app, state) = harness::app_and_state_over(db, dir.path()).await;
+    let mcp = Mcp::new(&app, "/mcp?toolsets=images,catalog");
+    let ask = |prompt: &str, key: &str| json!({ "model": "mock/visual-image-gen", "prompt": prompt, "timeout_seconds": 1, "idempotency_key": key });
+    let (good, bad) = (ask("a lighthouse job_ms=2500", "once"), ask("a harbour job_ms=2500 job_fails", "twice"));
+    let mut ids = Vec::new();
+    for asked in [&good, &bad] {
+        let slow = mcp.call("generate_image", asked.clone()).await;
+        ids.push(slow["structuredContent"]["id"].as_str().unwrap_or_else(|| panic!("{slow}")).to_string());
+        let again = mcp.call("generate_image", asked.clone()).await;
+        assert!(notes_of(&again).contains("wait_for_generation") && notes_of(&again).contains(&ids[ids.len() - 1]), "it is being made: {again}");
+    }
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    litegen::proxy::poller::poll_once_presenting(&state.db, &state.router.registry, state.secrets_key, state.mode, &state.router.model3d_store, None).await;
+
+    let done = mcp.call("generate_image", good).await;
+    assert!(!is_error(&done), "{done}");
+    let (data, notes) = (&done["structuredContent"], notes_of(&done));
+    assert_eq!((&data["id"], &data["status"]), (&json!(ids[0]), &json!("completed")), "{done}");
+    assert!(data["data"][0]["url"].is_string() && data["usage"]["cost_usd"].is_number(), "as the call itself answers: {done}");
+    assert_eq!((blocks(&done, "image").len(), blocks(&done, "resource_link").len()), (1, 1), "{done}");
+    assert!(notes.contains("nothing new was billed") && !notes.contains("still being made"), "{notes}");
+
+    let failed = mcp.call("generate_image", bad).await;
+    let (data, notes) = (&failed["structuredContent"], notes_of(&failed));
+    assert_eq!((&data["id"], &data["status"]), (&json!(ids[1]), &json!("failed")), "{failed}");
+    assert!(data["error"].as_str().is_some_and(|why| why.contains("mock job failed")), "{failed}");
+    assert!(notes.contains("idempotency_key") && !notes.contains("still being made"), "a new one tries again: {notes}");
+}
+
+// ─── One call, one request ────────────────────────────────────────────────────
+
+/// "Each tool call counts as one request", whatever LiteGen reads to answer it. An image took two of a key's requests a minute;
+/// where the second was the one refused, the whole file came beside its link, eight million characters of it.
+#[tokio::test]
+async fn a_tool_call_takes_one_of_a_keys_requests() {
+    let (app, _db, _dir) = mcp_support::secured_app(Mode::SingleTenant).await;
+    let key = async |scopes: &str, rpm: u32| mcp_support::create_key_from(&app, json!({ "name": format!("{rpm} a minute"), "scopes": scopes, "rpm_limit": rpm })).await.1;
+    let refused = |result: &serde_json::Value| is_error(result) && text_of(result).contains("rate_limit_exceeded");
+
+    let painter = key("generate", 3).await;
+    let mcp = Mcp::new(&app, "/mcp").bearer(&painter);
+    for n in 1..=3 {
+        let made = mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": format!("cube {n}") })).await;
+        assert!(!is_error(&made), "image {n} of 3: {made}");
+        assert!(made["structuredContent"]["data"][0]["url"].is_string() && embedded(&made).is_empty(), "image {n} is linked, and not in the answer too");
+    }
+    assert!(refused(&mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "cube 4" })).await), "the limit holds");
+
+    // What a call names by its id is read for that call.
+    let maker = key("generate", 4).await;
+    let mcp = Mcp::new(&app, "/mcp").bearer(&maker);
+    let image = mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a red cube", "preview": false })).await;
+    let masks = json!({ "model": "mock/segment-image", "image_generation_id": image["structuredContent"]["id"], "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 64, "h": 64 }] });
+    let cut = mcp.call("segment_image", masks).await;
+    assert!(!is_error(&cut), "the second of four: {cut}");
+    let mesh = mcp.call("generate_3d_model", json!({ "model": "mock/mesh-3d", "prompt": "a fox" })).await;
+    let mesh = mesh["structuredContent"]["id"].as_str().unwrap_or_else(|| panic!("the third: {mesh}")).to_string();
+    assert_eq!(mcp.call("wait_for_generation", json!({ "id": mesh })).await["structuredContent"]["status"], "completed");
+    let fbx = mcp.call("convert_3d_model", json!({ "source_generation_id": mesh, "to": "fbx" })).await;
+    assert!(!is_error(&fbx), "the fourth: {fbx}");
+    let over = mcp.call("convert_3d_model", json!({ "source_generation_id": mesh, "to": "fbx" })).await;
+    assert!(is_error(&over) && text_of(&over).contains("429"), "nothing is read for a call that is over the limit: {over}");
+
+    // A tool that replaces reads what is there first.
+    let manager = key("read,admin", 2).await;
+    let (id, _) = mcp_support::create_key_with_id(&app, "generate").await;
+    let admin = Mcp::new(&app, "/admin/mcp").bearer(&manager);
+    for budget in [1, 2] {
+        let set = admin.call("set_key_limits", json!({ "id": id, "max_budget_usd": budget })).await;
+        assert!(!is_error(&set), "{budget} of 2: {set}");
+    }
+    assert!(refused(&admin.call("set_key_limits", json!({ "id": id, "max_budget_usd": 3 })).await));
+
+    // A key may ask ten times as often how a job is doing. That covers what is read beside it, and nothing that is made:
+    // here the answer about a job is sent as if it were the picture to cut out of.
+    let asker = key("generate", 1).await;
+    let mcp = Mcp::new(&app, "/mcp").bearer(&asker);
+    let base = image["structuredContent"]["data"][0]["url"].as_str().and_then(|url| url.split("/v1/").next()).unwrap_or_else(|| panic!("{image}"));
+    let odd = json!({ "model": "mock/segment-image", "image_url": format!("{base}/v1/generations/{mesh}"), "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 9, "h": 9 }] });
+    let first = mcp.call("segment_image", odd.clone()).await;
+    assert!(is_error(&first) && !refused(&first), "it is no picture: {first}");
+    let second = mcp.call("segment_image", odd).await;
+    assert!(refused(&second), "one a minute: {second}");
+}
+
+/// The pictures shown beside a job's state are read for the question that they answer.
+#[tokio::test]
+async fn the_pictures_of_an_answer_take_no_request_of_their_own() {
+    let (app, _db, _dir) = mcp_support::secured_app_with(Mode::SingleTenant, |c| c.storage_access.mode = litegen::access::AccessMode::Private).await;
+    let (_, key) = mcp_support::create_key_from(&app, json!({ "name": "2 a minute", "scopes": "generate", "rpm_limit": 2 })).await;
+    let mcp = Mcp::new(&app, "/mcp").bearer(&key);
+    let image = mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a red cube" })).await;
+    let id = image["structuredContent"]["id"].as_str().unwrap_or_else(|| panic!("{image}"));
+    for tool in ["get_generation", "wait_for_generation", "get_generation"] {
+        let shown = mcp.call(tool, json!({ "id": id })).await;
+        assert_eq!((is_error(&shown), blocks(&shown, "image").len()), (false, 1), "{tool}: {shown}");
+    }
+    let second = mcp.call("list_models", json!({ "media_type": "video" })).await;
+    assert!(!is_error(&second), "the second of two: {second}");
+}
+
+// ─── Where a failure is ───────────────────────────────────────────────────────
+
+/// "Why did my last one fail?" was answered with "nothing failed", minutes after: what fails at once is no generation, and only
+/// in the request log. Whoever looks for it among the generations is told so.
+#[tokio::test]
+async fn what_failed_at_once_is_looked_for_in_the_request_log() {
+    let (app, _db, _dir) = mcp_support::secured_app(Mode::SingleTenant).await;
+    let mine = mcp_support::create_key(&app, "generate").await;
+    let mcp = Mcp::new(&app, "/mcp").bearer(&mine);
+    let failed = mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a cube job_ms=50 job_fails" })).await;
+    assert!(is_error(&failed), "{failed}");
+    let id = failed["structuredContent"]["error"]["generation_id"].as_str().unwrap_or_else(|| panic!("{failed}")).to_string();
+    let names_the_log = |said: &str| said.contains("list_request_logs") && said.contains("/admin/mcp") && said.contains("read");
+    for asked in [json!({ "status": "failed" }), json!({})] {
+        let listed = mcp.call("list_generations", asked.clone()).await;
+        assert!(listed["structuredContent"]["data"].as_array().unwrap().is_empty() && names_the_log(&notes_of(&listed)), "{asked}: {listed}");
+    }
+    for tool in ["get_generation", "wait_for_generation", "list_generation_assets"] {
+        let gone = mcp.call(tool, json!({ "id": id })).await;
+        assert!(is_error(&gone) && text_of(&gone).contains("get_request_log") && text_of(&gone).contains("/admin/mcp"), "{tool}: {gone}");
+        let nobodys = mcp.call(tool, json!({ "id": "litegen-img-nobodys" })).await;
+        assert_eq!(text_of(&gone), text_of(&nobodys), "{tool}: that there was such a request isn't said");
+    }
+    let reader = mcp_support::create_key(&app, "read").await;
+    let log = Mcp::new(&app, "/admin/mcp").bearer(&reader);
+    let line = log.call("get_request_log", json!({ "id": id })).await;
+    assert!(line["structuredContent"]["error"].as_str().is_some_and(|why| why.contains("mock job failed")), "there it is: {line}");
+
+    // What LiteGen refuses itself is in neither, and nobody is sent looking for it.
+    let refused = mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a cube", "size": "3x3" })).await;
+    assert!(is_error(&refused) && refused["structuredContent"]["error"].get("generation_id").is_none(), "{refused}");
+    assert_eq!(log.call("list_request_logs", json!({})).await["structuredContent"]["total"], 1);
+    let said = notes_of(&mcp.call("list_generations", json!({ "status": "failed" })).await);
+    assert!(said.contains("refused itself") && said.contains("in neither"), "{said}");
+
+    a_picture(&mcp).await;
+    let some = mcp.call("list_generations", json!({})).await;
+    assert!(some["structuredContent"].get("_notes").is_none(), "nobody asked for a failure: {some}");
+    let failures = mcp.call("list_generations", json!({ "status": "failed" })).await;
+    assert!(names_the_log(&notes_of(&failures)), "{failures}");
+}
+
+// ─── What holds the caller ────────────────────────────────────────────────────
+
+/// "Nothing limits you here" was the answer for a key with a quota, a rate and one model to use.
+#[tokio::test]
+async fn an_agent_reads_everything_that_limits_it() {
+    use litegen::api::middleware::DEFAULT_APP_ID;
+    let (app, _db, _dir) = mcp_support::secured_app(Mode::SingleTenant).await;
+    let limits = async |key: &str| Mcp::new(&app, "/mcp").bearer(key).call("get_my_limits", json!({})).await;
+    let (_, held) = mcp_support::create_key_from(&app, json!({ "name": "held", "scopes": "generate", "token_quota": 6, "rpm_limit": 30 })).await;
+    let tools = Mcp::new(&app, "/mcp").bearer(&held).tools().await;
+    let described = tools.iter().find(|tool| tool["name"] == "get_my_limits").and_then(|tool| tool["description"].as_str()).unwrap_or_default();
+    assert!(described.contains("USD"), "`token_quota` counts no tokens: {described}");
+    let told = limits(&held).await;
+    assert!(told["structuredContent"].get("_notes").is_none(), "{told}");
+    assert_eq!((&told["structuredContent"]["key"]["token_quota"], &told["structuredContent"]["key"]["rpm_limit"]), (&json!(6.0), &json!(30)), "{told}");
+
+    let (_, free) = mcp_support::create_key_with_id(&app, "generate").await;
+    assert!(notes_of(&limits(&free).await).contains("Nothing limits you"), "whoever has no limit is told so still");
+    let set = Mcp::new(&app, "/admin/mcp").bearer(mcp_support::MASTER_KEY).call("set_app_allowed_models", json!({ "app_id": DEFAULT_APP_ID, "mode": "select", "models": ["mock/image-gen"] })).await;
+    assert!(!is_error(&set), "{set}");
+    let told = limits(&free).await;
+    assert_eq!(told["structuredContent"]["models_restricted_by"], json!(["app"]), "{told}");
+    assert!(notes_of(&told).contains("list_models") && !notes_of(&told).contains("Nothing limits"), "{told}");
+}
+
+// ─── Files that are gone, or that ask who opens them ──────────────────────────
+
+/// A deleted file was handed out as if it were there: its link opens nothing.
+#[tokio::test]
+async fn a_file_that_is_gone_is_no_link() {
+    let (app, _db, _dir) = mcp_support::app(|_| {}).await;
+    let mcp = Mcp::new(&app, "/mcp");
+    let picture = a_picture(&mcp).await;
+    let mesh = mcp.call("generate_3d_model", json!({ "model": "mock/mesh-3d", "prompt": "a fox" })).await["structuredContent"]["id"].as_str().unwrap().to_string();
+    let clip = mcp.call("generate_video", json!({ "model": "mock/visual-video-gen", "prompt": "waves" })).await["structuredContent"]["id"].as_str().unwrap().to_string();
+    for (id, status_tool) in [(picture, None), (mesh, Some("get_3d_model_status")), (clip, Some("get_video_status"))] {
+        assert_eq!(mcp.call("wait_for_generation", json!({ "id": id })).await["structuredContent"]["status"], "completed", "{id}");
+        let tools = ["get_generation", "wait_for_generation", "list_generation_assets"].into_iter().chain(status_tool);
+        let tools: Vec<&str> = tools.collect();
+        for tool in &tools {
+            assert!(!blocks(&mcp.call(tool, json!({ "id": id })).await, "resource_link").is_empty(), "{tool} {id}: it is there");
+        }
+        assert!(!is_error(&mcp.call("delete_generation", json!({ "id": id })).await));
+        for tool in &tools {
+            let gone = mcp.call(tool, json!({ "id": id })).await;
+            assert!(blocks(&gone, "resource_link").is_empty() && blocks(&gone, "image").is_empty(), "{tool} {id}: {gone}");
+            assert!(gone["structuredContent"]["files_deleted_at"].is_string() && notes_of(&gone).contains("deleted"), "{tool} {id}: {gone}");
+        }
+        let listed = mcp.call("list_generations", json!({})).await;
+        let line = listed["structuredContent"]["data"].as_array().unwrap().iter().find(|line| line["id"] == id.as_str()).unwrap().clone();
+        assert!(line.get("result_url").is_none() && line["files_deleted_at"].is_string() && line["files_deleted_reason"] == "deleted", "{line}");
+    }
+}
+
+/// Where an app keeps its files private, a link answers whoever may read the file and nobody else. The agent is told, and how
+/// it gets the file: somebody who signed in has no key at all.
+#[tokio::test]
+async fn a_link_that_asks_for_a_key_says_so() {
+    use litegen::access::AccessMode;
+    for (mode, asks) in [(AccessMode::Private, true), (AccessMode::Signed, false), (AccessMode::Public, false)] {
+        let (app, _db, _dir) = mcp_support::app(|c| c.storage_access.mode = mode).await;
+        let mcp = Mcp::new(&app, "/mcp");
+        let made = mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a cube" })).await;
+        let id = made["structuredContent"]["id"].as_str().unwrap().to_string();
+        let mut answers = vec![("generate_image", made)];
+        for (tool, args) in [("get_generation", json!({ "id": id })), ("wait_for_generation", json!({ "id": id })), ("list_generation_assets", json!({ "id": id })), ("list_generations", json!({}))] {
+            answers.push((tool, mcp.call(tool, args).await));
+        }
+        for (tool, answer) in answers {
+            let said = if answer["structuredContent"].get("_notes").is_some() { notes_of(&answer) } else { String::new() };
+            assert_eq!(said.contains("key") && said.contains("get_generation_asset"), asks, "{mode:?}, {tool}: {answer}");
+        }
+        let file = mcp.call("get_generation_asset", json!({ "id": id, "index": 0, "preview": false })).await;
+        assert_eq!(embedded(&file).len(), 1, "{mode:?}: as the note says: {file}");
+    }
+}
+
+// ─── A file on the user's computer ────────────────────────────────────────────
+
+/// "relative URL without a base" was the answer to "use ~/Desktop/photo.png", with no word of `create_upload`.
+#[tokio::test]
+async fn a_path_on_the_users_computer_is_answered_with_create_upload() {
+    let (app, _db, _dir) = mcp_support::app(|_| {}).await;
+    let mcp = Mcp::new(&app, "/mcp");
+    let image = |kind: &str, value: &str| ("generate_image", json!({ "model": "mock/base64-refs-image", "prompt": "at night", "reference_images": [{ "type": kind, "value": value, "role": "init" }] }));
+    for (tool, args) in [
+        image("url", "~/Desktop/photo.png"),
+        image("url", "file:///Users/me/photo.png"),
+        image("base64", "/Users/me/photo.png"),
+        ("generate_video", json!({ "model": "mock/extend-video", "prompt": "on", "source_video": { "type": "url", "value": "/Users/me/clip.gif", "format": "gif" } })),
+        ("generate_3d_model", json!({ "model": "mock/rig-3d", "source_model": { "type": "url", "value": r"C:\me\fox.glb", "format": "glb" } })),
+        ("segment_image", json!({ "model": "mock/segment-image", "image_url": "~/photo.png", "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 8, "h": 8 }] })),
+        ("convert_3d_model", json!({ "source_url": "/Users/me/fox.glb", "to": "obj" })),
+        ("convert_3d_model", json!({ "data_base64": "/Users/me/fox.glb", "to": "obj" })),
+    ] {
+        let refused = mcp.call(tool, args.clone()).await;
+        let said = text_of(&refused);
+        assert!(is_error(&refused) && said.contains("create_upload") && !said.contains("/v1/uploads"), "{tool} {args}: {said}");
+    }
+    let (tool, args) = image("file", "/Users/me/photo.png");
+    let said = text_of(&mcp.call(tool, args).await);
+    assert!(said.contains("`upload`") && !said.contains("blob"), "of the kinds there are here: {said}");
 }

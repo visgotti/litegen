@@ -6,7 +6,12 @@ extension and the Codex app read the same file, `~/.codex/config.toml`.
 ## Before you start
 
 - Codex installed.
-- A LiteGen API key from the dashboard's **Keys** page, with the **AI**
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page, with the **AI**
   preset for `/mcp`. The management tools at `/admin/mcp` need a second key
   with the **Management** preset. See [permissions](../permissions.md).
 - The key in the environment Codex runs in:
@@ -21,7 +26,7 @@ Add this to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.litegen]
-url = "https://app.litegen.ai/api/mcp"
+url = "http://127.0.0.1:4000/mcp"
 bearer_token_env_var = "LITEGEN_API_KEY"
 tool_timeout_sec = 600
 default_tools_approval_mode = "writes"
@@ -39,21 +44,17 @@ Or add the server from the command line, then add `tool_timeout_sec` to the
 entry it writes:
 
 ```bash
-codex mcp add litegen --url https://app.litegen.ai/api/mcp --bearer-token-env-var LITEGEN_API_KEY
+codex mcp add litegen --url http://127.0.0.1:4000/mcp --bearer-token-env-var LITEGEN_API_KEY
 ```
 
 In the IDE extension, restart the extension after editing the file; the
 gear menu's **MCP servers** lists LiteGen.
 
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
-
 ## Add the admin endpoint
 
 ```toml
 [mcp_servers.litegen-admin]
-url = "https://app.litegen.ai/api/admin/mcp"
+url = "http://127.0.0.1:4000/admin/mcp"
 bearer_token_env_var = "LITEGEN_ADMIN_KEY"
 default_tools_approval_mode = "writes"
 ```
@@ -67,10 +68,10 @@ Codex's side with `enabled_tools` and `disabled_tools`:
 
 ```toml
 [mcp_servers.litegen]
-url = "https://app.litegen.ai/api/mcp?toolsets=images,catalog,generations"
+url = "http://127.0.0.1:4000/mcp?toolsets=images,catalog,generations"
 bearer_token_env_var = "LITEGEN_API_KEY"
 tool_timeout_sec = 600
-# or: enabled_tools = ["list_models", "get_model", "estimate_image_cost", "generate_image"]
+# or: enabled_tools = ["list_models", "get_model", "estimate_image_cost", "generate_image", "wait_for_generation"]
 ```
 
 ## Long jobs
@@ -90,8 +91,8 @@ codex mcp list
 ```
 
 ```text
-Name     Url                             Bearer Token Env Var  Status   Auth
-litegen  https://app.litegen.ai/api/mcp  LITEGEN_API_KEY       enabled  Bearer token
+Name     Url                        Bearer Token Env Var  Status   Auth
+litegen  http://127.0.0.1:4000/mcp  LITEGEN_API_KEY       enabled  Bearer token
 ```
 
 `codex mcp list` shows the configuration; it does not connect. Start
@@ -104,7 +105,7 @@ Instead of a key, Codex can sign in with your LiteGen account. Add the
 server with no token, then log in:
 
 ```bash
-codex mcp add litegen --url https://app.litegen.ai/api/mcp
+codex mcp add litegen --url http://127.0.0.1:4000/mcp
 codex mcp login litegen
 ```
 

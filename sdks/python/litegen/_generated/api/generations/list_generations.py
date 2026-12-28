@@ -20,7 +20,9 @@ def _get_kwargs(
     media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
     model: Union[Unset, str] = UNSET,
     key_id: Union[Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
     end_user: Union[Unset, str] = UNSET,
+    tag: Union[Unset, str] = UNSET,
     from_: Union[Unset, str] = UNSET,
     to: Union[Unset, str] = UNSET,
     org_id: Union[Unset, str] = UNSET,
@@ -47,7 +49,11 @@ def _get_kwargs(
 
     params["key_id"] = key_id
 
+    params["user_id"] = user_id
+
     params["end_user"] = end_user
+
+    params["tag"] = tag
 
     params["from"] = from_
 
@@ -85,6 +91,10 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -115,17 +125,20 @@ def sync_detailed(
     media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
     model: Union[Unset, str] = UNSET,
     key_id: Union[Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
     end_user: Union[Unset, str] = UNSET,
+    tag: Union[Unset, str] = UNSET,
     from_: Union[Unset, str] = UNSET,
     to: Union[Unset, str] = UNSET,
     org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[ErrorResponse, PaginatedResponseGeneration]]:
     r"""GET /v1/generations — Paginated list of generations. A person who may read
     only their own (a Member or a Viewer) finds those they made, signed in or
-    with an API key they own. What is large isn't in a list: a row whose request
-    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
-    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
-    \"Authorization: Bearer sk_live_...\"`
+    with an API key they own, and so does such a key. What is large isn't in a
+    list: a row whose request is over 16 KiB says so in `left_out`, and `GET
+    /v1/generations/{id}` has it.
+    Live: `curl \"http://localhost:4000/v1/generations?status=failed&per_page=50\" -H \"Authorization:
+    Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.
@@ -134,7 +147,9 @@ def sync_detailed(
         media_type (Union[Unset, ListGenerationsMediaType]):
         model (Union[Unset, str]):
         key_id (Union[Unset, str]):
+        user_id (Union[Unset, str]):
         end_user (Union[Unset, str]):
+        tag (Union[Unset, str]):
         from_ (Union[Unset, str]):
         to (Union[Unset, str]):
         org_id (Union[Unset, str]):
@@ -154,7 +169,9 @@ def sync_detailed(
         media_type=media_type,
         model=model,
         key_id=key_id,
+        user_id=user_id,
         end_user=end_user,
+        tag=tag,
         from_=from_,
         to=to,
         org_id=org_id,
@@ -176,17 +193,20 @@ def sync(
     media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
     model: Union[Unset, str] = UNSET,
     key_id: Union[Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
     end_user: Union[Unset, str] = UNSET,
+    tag: Union[Unset, str] = UNSET,
     from_: Union[Unset, str] = UNSET,
     to: Union[Unset, str] = UNSET,
     org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseGeneration]]:
     r"""GET /v1/generations — Paginated list of generations. A person who may read
     only their own (a Member or a Viewer) finds those they made, signed in or
-    with an API key they own. What is large isn't in a list: a row whose request
-    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
-    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
-    \"Authorization: Bearer sk_live_...\"`
+    with an API key they own, and so does such a key. What is large isn't in a
+    list: a row whose request is over 16 KiB says so in `left_out`, and `GET
+    /v1/generations/{id}` has it.
+    Live: `curl \"http://localhost:4000/v1/generations?status=failed&per_page=50\" -H \"Authorization:
+    Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.
@@ -195,7 +215,9 @@ def sync(
         media_type (Union[Unset, ListGenerationsMediaType]):
         model (Union[Unset, str]):
         key_id (Union[Unset, str]):
+        user_id (Union[Unset, str]):
         end_user (Union[Unset, str]):
+        tag (Union[Unset, str]):
         from_ (Union[Unset, str]):
         to (Union[Unset, str]):
         org_id (Union[Unset, str]):
@@ -216,7 +238,9 @@ def sync(
         media_type=media_type,
         model=model,
         key_id=key_id,
+        user_id=user_id,
         end_user=end_user,
+        tag=tag,
         from_=from_,
         to=to,
         org_id=org_id,
@@ -232,17 +256,20 @@ async def asyncio_detailed(
     media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
     model: Union[Unset, str] = UNSET,
     key_id: Union[Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
     end_user: Union[Unset, str] = UNSET,
+    tag: Union[Unset, str] = UNSET,
     from_: Union[Unset, str] = UNSET,
     to: Union[Unset, str] = UNSET,
     org_id: Union[Unset, str] = UNSET,
 ) -> Response[Union[ErrorResponse, PaginatedResponseGeneration]]:
     r"""GET /v1/generations — Paginated list of generations. A person who may read
     only their own (a Member or a Viewer) finds those they made, signed in or
-    with an API key they own. What is large isn't in a list: a row whose request
-    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
-    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
-    \"Authorization: Bearer sk_live_...\"`
+    with an API key they own, and so does such a key. What is large isn't in a
+    list: a row whose request is over 16 KiB says so in `left_out`, and `GET
+    /v1/generations/{id}` has it.
+    Live: `curl \"http://localhost:4000/v1/generations?status=failed&per_page=50\" -H \"Authorization:
+    Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.
@@ -251,7 +278,9 @@ async def asyncio_detailed(
         media_type (Union[Unset, ListGenerationsMediaType]):
         model (Union[Unset, str]):
         key_id (Union[Unset, str]):
+        user_id (Union[Unset, str]):
         end_user (Union[Unset, str]):
+        tag (Union[Unset, str]):
         from_ (Union[Unset, str]):
         to (Union[Unset, str]):
         org_id (Union[Unset, str]):
@@ -271,7 +300,9 @@ async def asyncio_detailed(
         media_type=media_type,
         model=model,
         key_id=key_id,
+        user_id=user_id,
         end_user=end_user,
+        tag=tag,
         from_=from_,
         to=to,
         org_id=org_id,
@@ -291,17 +322,20 @@ async def asyncio(
     media_type: Union[Unset, ListGenerationsMediaType] = UNSET,
     model: Union[Unset, str] = UNSET,
     key_id: Union[Unset, str] = UNSET,
+    user_id: Union[Unset, str] = UNSET,
     end_user: Union[Unset, str] = UNSET,
+    tag: Union[Unset, str] = UNSET,
     from_: Union[Unset, str] = UNSET,
     to: Union[Unset, str] = UNSET,
     org_id: Union[Unset, str] = UNSET,
 ) -> Optional[Union[ErrorResponse, PaginatedResponseGeneration]]:
     r"""GET /v1/generations — Paginated list of generations. A person who may read
     only their own (a Member or a Viewer) finds those they made, signed in or
-    with an API key they own. What is large isn't in a list: a row whose request
-    is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
-    Live: `curl \"https://app.litegen.ai/api/v1/generations?status=failed&per_page=50\" -H
-    \"Authorization: Bearer sk_live_...\"`
+    with an API key they own, and so does such a key. What is large isn't in a
+    list: a row whose request is over 16 KiB says so in `left_out`, and `GET
+    /v1/generations/{id}` has it.
+    Live: `curl \"http://localhost:4000/v1/generations?status=failed&per_page=50\" -H \"Authorization:
+    Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.
@@ -310,7 +344,9 @@ async def asyncio(
         media_type (Union[Unset, ListGenerationsMediaType]):
         model (Union[Unset, str]):
         key_id (Union[Unset, str]):
+        user_id (Union[Unset, str]):
         end_user (Union[Unset, str]):
+        tag (Union[Unset, str]):
         from_ (Union[Unset, str]):
         to (Union[Unset, str]):
         org_id (Union[Unset, str]):
@@ -332,7 +368,9 @@ async def asyncio(
             media_type=media_type,
             model=model,
             key_id=key_id,
+            user_id=user_id,
             end_user=end_user,
+            tag=tag,
             from_=from_,
             to=to,
             org_id=org_id,

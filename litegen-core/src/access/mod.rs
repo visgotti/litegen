@@ -157,6 +157,30 @@ pub struct AccessPolicy {
     pub signed_links: SignedLinks,
 }
 
+/// How long kept files stay ([`AccessPolicy::keeping`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keeping {
+    /// So many days, in whichever store: somebody set a time.
+    Days(u32),
+    /// So many days on litegen's own disk, which lets go of what nobody set a time for, and in a bucket until somebody
+    /// deletes them.
+    DaysOnOurDisk(u32),
+    /// Until somebody deletes them.
+    UntilDeleted,
+}
+
+impl AccessPolicy {
+    /// How long files under this policy stay where litegen keeps its own as `storage` says. The sweep that deletes them asks this
+    /// (`proxy::retention`), and so does every answer that says until when they are there.
+    pub fn keeping(&self, storage: &ImageStorageConfig) -> Keeping {
+        match (self.retention_days, storage.local_store_days()) {
+            (Some(0), _) | (None, None) => Keeping::UntilDeleted,
+            (Some(days), _) => Keeping::Days(days),
+            (None, Some(days)) => Keeping::DaysOnOurDisk(days),
+        }
+    }
+}
+
 /// The policy from the three layers. A stored value litegen does not know
 /// (written by another version, or by hand) falls through to the next layer
 /// rather than failing the request.
@@ -260,7 +284,10 @@ impl AccessSettings {
             signed_url_ttl_seconds: p.ttl.as_secs() as u32,
             keep_outputs: p.keep_outputs,
             retention_days: p.retention_days.unwrap_or(0),
-            local_store_days: storage.local_store_days().filter(|_| p.retention_days.is_none()),
+            local_store_days: match p.keeping(storage) {
+                Keeping::DaysOnOurDisk(days) => Some(days),
+                Keeping::Days(_) | Keeping::UntilDeleted => None,
+            },
             signed_links: p.signed_links,
         }
     }

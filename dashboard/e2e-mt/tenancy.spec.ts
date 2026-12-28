@@ -61,7 +61,7 @@ test('Audit, Logs, Generations and Keys follow a switch, and a new key’s secre
   await expect(page.getByTestId(`gen-row-${made.id}`)).toHaveCount(0);
 
   await switchTo(page, owner.org);
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.getByTestId(`key-row-${key.id}`)).toBeVisible();
   await page.getByTestId('new-key-name').fill('shown once');
   await page.getByTestId('create-key-btn').click();

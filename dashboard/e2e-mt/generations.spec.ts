@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { newOwner, withApiKey, type Owner } from './support';
+import { dayText, newMember, newOwner, withApiKey, type Owner } from './support';
 
 // Generations (playwright.multitenant.config.ts): each found by what was asked
 // for, the list narrowed, and small pictures that are small to fetch too.
@@ -69,17 +69,21 @@ test('the picture in a row is asked for small', async ({ page }) => {
   const owner = await newOwner(page, 'Small Co');
   const { id } = await owner.call<{ id: string }>('POST', '/v1/images/generations', { model: 'mock/visual-image-gen', prompt: 'a kite' });
   const { data: [row] } = await owner.call<{ data: Array<{ result_url: string }> }>('GET', '/v1/generations');
+  // The page asks for it at its own address, whatever the link begins with.
+  const file = new URL(row.result_url).pathname.split('/').at(-1)!;
   const [small, whole] = [[] as string[], [] as string[]];
   page.on('request', r => {
     const { pathname, search } = new URL(r.url());
     if (pathname.endsWith(`/v1/generations/${id}/assets/0`)) small.push(search);
-    if (r.url() === row.result_url) whole.push(r.url());
+    if (pathname.endsWith(`/${file}`)) whole.push(r.url());
   });
   await page.goto('/generations');
   await expect.poll(() => page.getByTestId(`gen-thumb-${id}`).evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
   expect(small).toEqual(['?thumbnail=true']);
   expect(await page.getByTestId(`gen-thumb-${id}`).evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeLessThanOrEqual(96);
   expect(whole, 'the whole picture waits until it is opened').toEqual([]);
+  await page.getByTestId(`gen-expand-${id}`).click();
+  await expect.poll(() => whole.length).toBe(1);
 });
 
 test('a key that may only generate finds what its application made, and is refused nothing on the page', async ({ page, browser }) => {
@@ -92,7 +96,120 @@ test('a key that may only generate finds what its application made, and is refus
   await app.goto('/generations');
   await expect(app.getByTestId(`gen-row-${id}`)).toBeVisible();
   await app.waitForLoadState('networkidle');
-  await expect(app.locator('.alert-error')).toHaveCount(0);
+  await expect(app.locator('.notice-bad')).toHaveCount(0);
   expect(refused).toEqual([]);
   await app.context().close();
+});
+
+test('the list is narrowed to one person’s and to a tag, as the log is, and both stand in the address', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Persons Co');
+  const member = await newMember(browser, owner, 'member');
+  try {
+    const theirs = (await member.call<{ id: string }>('POST', '/v1/images/generations', { model: 'mock/image-gen', prompt: 'a heron' }, { 'x-litegen-tags': 'spring' })).id;
+    const mine = (await owner.call<{ id: string }>('POST', '/v1/images/generations', { model: 'mock/image-gen', prompt: 'a kite' })).id;
+    const rows = page.locator('[data-testid^="gen-row-"]');
+    await page.goto('/generations');
+    await expect(rows).toHaveCount(2);
+    await page.getByTestId('gen-filter-user_id').selectOption({ label: member.email });
+    await page.getByTestId('gen-filter-apply').click();
+    await expect(rows).toHaveCount(1);
+    await expect(page.getByTestId(`gen-row-${theirs}`)).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`user_id=${member.id}`));
+    await page.getByTestId('gen-filter-clear').click();
+    await page.getByTestId('gen-filter-user_id').selectOption({ label: owner.email });
+    await page.getByTestId('gen-filter-apply').click();
+    await expect(page.getByTestId(`gen-row-${mine}`)).toBeVisible();
+    await expect(rows).toHaveCount(1);
+    await page.getByTestId('gen-filter-clear').click();
+    await page.getByTestId('gen-filter-tag').fill('spring');
+    await page.getByTestId('gen-filter-apply').click();
+    await expect(rows).toHaveCount(1);
+    await page.reload();
+    await expect(page.getByTestId('gen-filter-tag')).toHaveValue('spring');
+    await expect(page.getByTestId(`gen-row-${theirs}`)).toBeVisible();
+
+    // A Member finds only their own: there is nobody to choose.
+    await member.page.goto('/generations');
+    await expect(member.page.getByTestId('gen-filter-tag')).toBeVisible();
+    await expect(member.page.getByTestId('gen-filter-user_id')).toHaveCount(0);
+  } finally {
+    await member.close();
+  }
+});
+
+test('a result says until when its files are kept, in the Playground, under Generations and in the log, and nothing where they stay', async ({ page }) => {
+  const owner = await newOwner(page, 'Kept Co');
+  const until = async (id: string) => (await owner.call<{ files_kept_until?: string }>('GET', `/v1/generations/${id}`)).files_kept_until;
+  // Nobody has said how long: this gateway's own disk does.
+  await page.goto('/playground?model=mock/mesh-3d');
+  await page.getByTestId('playground-prompt').fill('a cube');
+  await page.getByTestId('playground-generate').click();
+  await expect(page.getByTestId('playground-said')).toContainText(/ · kept until \w+ \d+/, { timeout: 60_000 });
+  const { data: [mesh] } = await owner.call<{ data: Array<{ id: string }> }>('GET', '/v1/generations');
+  await expect(page.getByTestId('playground-said')).toContainText(`kept until ${dayText(new Date((await until(mesh.id))!))}`);
+  await page.getByTestId('pg-mode-compare').click();
+  await page.getByTestId('pg-model-mock/image-gen').locator('input').check();
+  await page.getByTestId('pg-generate').click();
+  await expect(page.getByTestId('pg-tile-mock/image-gen')).toContainText(/kept until \w+ \d+/, { timeout: 60_000 });
+  await page.getByTestId('pg-tile-open-mock/image-gen').click();
+  await expect(page.getByTestId('large-result')).toContainText(/kept until \w+ \d+/);
+
+  // The application says it now, of what was made before too.
+  const keep = (retention_days: number) => owner.call('PUT', `/v1/apps/${owner.app}/access`, { retention_days });
+  await keep(3);
+  const { id } = await owner.call<{ id: string }>('POST', '/v1/images/generations', { model: 'mock/image-gen', prompt: 'a kite' });
+  const said = `kept until ${dayText(new Date((await until(id))!))}`;
+  await page.goto('/generations');
+  for (const of of [id, mesh.id]) {
+    await page.getByTestId(`gen-expand-${of}`).click();
+    await expect(page.getByTestId(`gen-detail-${of}`)).toContainText(said);
+  }
+  const inTheLog = async () => {
+    await page.goto(`/logs?log=${id}`);
+    await page.getByTestId('trace-tab-visual').click();
+    await expect(page.getByTestId('trace-visual-download')).toBeVisible();
+  };
+  await inTheLog();
+  await expect(page.getByTestId('trace-panel')).toContainText(said);
+
+  await keep(0);
+  await page.goto('/generations');
+  await page.getByTestId(`gen-expand-${id}`).click();
+  await expect(page.getByTestId(`gen-media-${id}-download`)).toBeVisible();
+  await expect(page.getByTestId(`gen-detail-${id}`)).not.toContainText('kept until');
+  await inTheLog();
+  await expect(page.getByTestId('trace-panel')).not.toContainText('kept until');
+});
+
+test('a picture that a key may not open is no torn one: the page says whose it is to open', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Private Pictures Co');
+  await owner.call('PUT', `/v1/apps/${owner.app}/access`, { mode: 'private' });
+  const maker = await owner.call<{ key: string }>('POST', '/v1/keys', { name: 'maker', scopes: 'generate,read' });
+  const other = await owner.call<{ key: string }>('POST', '/v1/keys', { name: 'other', scopes: 'generate,read' });
+  const made = await page.request.post('/v1/images/generations', { headers: { authorization: `Bearer ${maker.key}` }, data: { model: 'mock/visual-image-gen', prompt: 'a kite' } });
+  const { id } = (await made.json()) as { id: string };
+  const app = await withApiKey(browser, other.key);
+  /** Pictures the browser could not draw. */
+  const torn = () => app.locator('main img, dialog img').evaluateAll(all => (all as HTMLImageElement[]).filter(img => img.src !== '' && img.complete && img.naturalWidth === 0).map(img => img.dataset.testid));
+  await app.goto('/generations');
+  await expect(app.getByTestId(`gen-row-${id}`)).toContainText('a kite');
+  await expect(app.getByTestId(`gen-row-${id}`).locator('td').first()).toHaveText('▶private');
+  await app.getByTestId(`gen-expand-${id}`).click();
+  await expect(app.getByTestId(`gen-detail-${id}`)).toContainText('belongs to another key');
+  await app.waitForLoadState('networkidle');
+  expect(await torn()).toEqual([]);
+  await app.goto(`/logs?log=${id}`);
+  await expect(app.getByTestId('trace-panel')).toContainText('belongs to another key');
+  await app.waitForLoadState('networkidle');
+  expect(await torn()).toEqual([]);
+  await app.context().close();
+
+  // For the key that made it, and for a person, the picture is there.
+  const own = await withApiKey(browser, maker.key);
+  for (const p of [own, page]) {
+    await p.goto('/generations');
+    await p.getByTestId(`gen-expand-${id}`).click();
+    await expect.poll(() => p.getByTestId(`gen-media-${id}`).evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true);
+  }
+  await own.context().close();
 });

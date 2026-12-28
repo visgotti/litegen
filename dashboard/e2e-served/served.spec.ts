@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -37,9 +38,8 @@ test('every page opens by its address, and within its own policy', async ({ page
   expect(said).toEqual([]);
 });
 
-test('a picture, a clip and a 3D model show under the policy', async ({ page, request }) => {
-  const said = troubles(page);
-  await withTheKey(page);
+/** A picture, a clip and a 3D model, made and finished: their ids. */
+async function oneOfEach(request: APIRequestContext): Promise<string[]> {
   const headers = { authorization: `Bearer ${MASTER_KEY}` };
   const made: string[] = [];
   for (const [route, model] of [['images', 'mock/visual-image-gen'], ['videos', 'mock/visual-video-gen'], ['models3d', 'mock/mesh-3d']]) {
@@ -50,15 +50,58 @@ test('a picture, a clip and a 3D model show under the policy', async ({ page, re
   for (const id of made) {
     await expect.poll(async () => ((await (await request.get(`/v1/generations/${id}`, { headers })).json()) as { status: string }).status, { timeout: 60_000 }).toBe('completed');
   }
+  return made;
+}
+
+/** Whether an image has come, all of it. */
+const drawn = (image: Locator, message: string) => expect.poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { message }).toBeGreaterThan(100);
+
+test('a picture, a clip and a 3D model show under the policy', async ({ page, request }) => {
+  const said = troubles(page);
+  await withTheKey(page);
+  const made = await oneOfEach(request);
   await page.goto('/generations');
   for (const id of made) await page.getByTestId(`gen-row-${id}`).getByRole('button').first().click();
   // The mock's clip is an animated GIF, which an <img> plays.
-  for (const id of made.slice(0, 2)) {
-    const shown = page.getByTestId(`gen-detail-${id}`).locator('img').first();
-    await expect.poll(() => shown.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { message: id }).toBeGreaterThan(100);
-  }
-  await expect(page.locator('.gen-detail-row canvas').first(), 'the 3D viewer draws').toBeVisible({ timeout: 30_000 });
+  for (const id of made.slice(0, 2)) await drawn(page.getByTestId(`gen-detail-${id}`).locator('img').first(), id);
+  await expect(page.locator('.opened canvas').first(), 'the 3D viewer draws').toBeVisible({ timeout: 30_000 });
   expect(said).toEqual([]);
+});
+
+test('opened at another address than the gateway names, the pages have its files all the same', async ({ page, request }) => {
+  await withTheKey(page);
+  // It names localhost. A page at another name of the same computer may not read what is there.
+  await page.goto('http://127.0.0.1:5299/playground?model=mock/mesh-3d');
+  await page.getByTestId('playground-prompt').fill('a cube');
+  await page.getByTestId('playground-generate').click();
+  await expect(page.getByTestId('playground-mesh-viewer')).toHaveAttribute('data-state', 'loaded', { timeout: 60_000 });
+
+  // From another computer: localhost is that one there, and nothing is found at it.
+  const [picture, clip, mesh] = await oneOfEach(request);
+  await page.route(u => u.host === 'localhost:5299', route => route.abort());
+  await page.goto('http://10.1.2.3:5299/generations');
+  for (const id of [picture, clip, mesh]) await page.getByTestId(`gen-row-${id}`).getByRole('button').first().click();
+  for (const id of [picture, clip]) await drawn(page.getByTestId(`gen-media-${id}`), id);
+  await expect(page.getByTestId(`gen-media-${mesh}`)).toHaveAttribute('data-state', 'loaded', { timeout: 60_000 });
+  const saving = page.waitForEvent('download');
+  await page.getByTestId(`gen-media-${mesh}-asset-0-download`).click();
+  const saved = await saving;
+  expect(saved.suggestedFilename()).toBe('mesh.glb');
+  expect(readFileSync(await saved.path()).subarray(0, 4).toString('latin1'), 'the mesh itself').toBe('glTF');
+  // A link to open, or to hand on, is one that leads there from here too.
+  const file = /^http:\/\/10\.1\.2\.3:5299\/v1\/models3d\/assets\/.+\.png$/;
+  await expect(page.getByTestId(`gen-media-${picture}-open`)).toHaveAttribute('href', file);
+  await page.getByTestId(`gen-media-${picture}-copy`).click();
+  await page.getByTestId('gen-filter-end_user').click();
+  await page.keyboard.press('ControlOrMeta+V');
+  await expect(page.getByTestId('gen-filter-end_user')).toHaveValue(file);
+  // And the API's own link, given as a reference: its small picture.
+  const { result_url } = (await (await request.get(`/v1/generations/${picture}`, { headers: { authorization: `Bearer ${MASTER_KEY}` } })).json()) as { result_url: string };
+  expect(result_url).toMatch(/^http:\/\/localhost:5299\//);
+  await page.goto('http://10.1.2.3:5299/playground?model=mock/region-image');
+  await page.getByTestId('pg-ref-init-url').fill(result_url);
+  await page.getByTestId('pg-ref-init-add-url').click();
+  await drawn(page.getByTestId('pg-ref-init-item-0').locator('img'), 'the reference');
 });
 
 test('a gateway nobody has an account on asks for the first one, its Owner’s, and that sign-in lasts over plain HTTP', async ({ page }) => {
@@ -123,7 +166,7 @@ test('the test models are turned off and on with a press, for everybody', async 
   expect(await make()).toBeGreaterThanOrEqual(400);
   // As on a new gateway that nobody gave a key: the first request has nothing to run on, and the way to something is beside it.
   await page.goto('/connect');
-  await expect(page.getByTestId('sample-no-model')).toContainText('its vendor');
+  await expect(page.getByTestId('sample-no-model')).toContainText('its provider');
   await page.getByTestId('sample-tests-on').click();
   await expect(page.getByTestId('sample-no-model')).toHaveCount(0);
   await expect(page.getByTestId('sample-code')).toContainText('mock/visual-image-gen');
@@ -173,6 +216,14 @@ test('a vendor’s key is shown to the vendor when it is saved, the gateway’s 
     await page.getByTestId('provider-key-save-bfl').click();
     await expect(page.getByTestId('provider-verdict-bfl')).toContainText('Not authenticated');
     await expect(page.getByTestId('provider-status-bfl')).toHaveText('key refused');
+    // Health tells of both, and Gateway of its own alone.
+    await page.goto('/status');
+    const pictures = page.getByRole('row').filter({ has: page.getByText('bfl', { exact: true }) }).filter({ has: page.getByText('image', { exact: true }) });
+    await expect(pictures).toHaveCount(2);
+    await expect(pictures.filter({ hasText: 'Saved under Providers' })).toContainText('key refused');
+    await expect(pictures.filter({ hasNotText: 'Saved under Providers' })).toContainText('no credit');
+    await page.goto('/gateway?tab=providers');
+    await expect(page.getByTestId('gateway-provider-status-bfl')).toHaveText('no credit');
     expect(asked.filter(a => a !== 'GET /v1/credits'), 'nothing that could cost').toEqual([]);
   } finally {
     vendor.close();
@@ -206,6 +257,64 @@ test('what is to be copied is copied from a page that came over plain HTTP, in a
   await page.getByTestId('new-key-name').click();
   await page.keyboard.press('ControlOrMeta+V');
   await expect(page.getByTestId('new-key-name')).toHaveValue(link);
+});
+
+test('a link to hand to somebody opens for them, or says that it opens on this computer only', async ({ page }) => {
+  await withTheKey(page);
+  const invite = async () => {
+    await page.goto('/users');
+    await page.getByTestId('users-invite-btn').click();
+    await page.getByTestId('invite-email').fill(`designer-${Date.now()}@example.com`);
+    await page.getByTestId('invite-send').click();
+  };
+  const reset = async () => {
+    await page.goto('/users');
+    await page.getByTestId('user-reset-password-owner@example.com').click();
+  };
+  const links = [['invite', invite, /^\/invite\/\w+$/], ['reset', reset, /^\/reset-password\/\w+$/]] as const;
+  // This gateway names localhost, and is open there.
+  for (const [tid, make, path] of links) {
+    await make();
+    await expect(page.getByTestId(`${tid}-link`)).toHaveValue(/^http:\/\/localhost:5299\//);
+    expect(new URL(await page.getByTestId(`${tid}-link`).inputValue()).pathname).toMatch(path);
+    await expect(page.getByTestId(`${tid}-only-here`)).toContainText('this computer only');
+    await expect(page.getByTestId(`${tid}-only-here`)).toContainText('LITEGEN__SERVER__PUBLIC_BASE_URL');
+  }
+  // One that knows the address others use, still open at localhost, as beside a proxy with the certificate.
+  await page.route(u => /^\/v1\/users(\/[^/]+\/password-reset)?$/.test(u.pathname), async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replaceAll('http://localhost:5299', 'https://litegen.example.com') });
+  });
+  for (const [tid, make, path] of links) {
+    await make();
+    await expect(page.getByTestId(`${tid}-link`)).toHaveValue(/^https:\/\/litegen\.example\.com\//);
+    expect(new URL(await page.getByTestId(`${tid}-link`).inputValue()).pathname).toMatch(path);
+    await expect(page.getByTestId(`${tid}-only-here`)).toHaveCount(0);
+  }
+});
+
+test('whoever is alone on their gateway and forgot the password gets back in as the page says', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByTestId('login-forgot-link').click();
+  const way = page.getByTestId('forgot-master-key');
+  await expect(way).toContainText('LITEGEN__MASTER_KEY');
+  await expect(way).toContainText('Use an API key');
+  await page.getByTestId('forgot-back').click();
+  await page.getByRole('button', { name: 'Use an API key' }).click();
+  await page.getByTestId('login-key').fill(MASTER_KEY);
+  await page.getByTestId('login-key-submit').click();
+  await page.getByRole('link', { name: 'Users', exact: true }).click();
+  await page.getByTestId('user-reset-password-owner@example.com').click();
+  await page.goto(await page.getByTestId('reset-link').inputValue());
+  await page.getByTestId('reset-password').fill(PASSWORD);
+  await page.getByTestId('reset-confirm-password').fill(PASSWORD);
+  await page.getByTestId('reset-submit').click();
+  await expect(page.getByTestId('login-notice')).toContainText('Password changed');
+  await page.getByTestId('login-email').fill('owner@example.com');
+  await page.getByTestId('login-password').fill(PASSWORD);
+  await page.getByTestId('login-submit').click();
+  await expect(page.getByTestId('user-menu-role')).toContainText(/owner/i);
 });
 
 test('a gateway that names an address nobody else reaches is told on Overview and Connect, and the code there works', async ({ page }) => {

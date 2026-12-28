@@ -11,13 +11,14 @@ The request had no usable credentials.
   literal `${LITEGEN_API_KEY}` when the variable is unset; Codex reads the
   variable named in `bearer_token_env_var` from its own environment, so an
   IDE launched from the dock may not see a variable exported in your shell.
-- The key may be revoked, expired or blocked. Check the Keys page.
+- The key may be revoked, expired or blocked. Check the **API keys** page.
 - With no header at all, a client that supports OAuth offers to sign in
   instead; see [OAuth](#oauth).
 
 **402 with `quota_exceeded` from a generation.** The key's lifetime quota is
 spent, or what is left doesn't cover the price. The key still connects, reads
-its jobs and files, and cancels. Raise or remove the quota on the Keys page.
+its jobs and files, and cancels. A quota never starts again: raise or remove it on
+the **API keys** page, or for so much a month set the key a budget in its place.
 
 **403 "Host header is not allowed".** Your reverse proxy sends a `Host`
 LiteGen does not know. Pass the original `Host` through, set
@@ -34,6 +35,9 @@ client must too.
 
 **400 `unknown_toolset`.** A name in `?toolsets=` is not one of the
 endpoint's toolsets. The error lists the valid names.
+
+**400 `unknown_field`.** The address asks with another name than `toolsets`
+(`?toolset=`, say), which would have given the agent every tool.
 
 **400 on every request from an old client.** The client sent an
 `MCP-Protocol-Version` LiteGen does not support. LiteGen supports
@@ -179,7 +183,7 @@ the name is misspelled.
 status, code and message the HTTP API gives. Common ones:
 - `budget_exceeded` (402): a budget on the key, org, app, member or end user
   is spent, or what the gateway lets your organization spend on its vendor
-  keys. `get_my_limits` shows which.
+  keys. `get_my_limits` shows which, with your key's own quota and rate.
 - `model_not_allowed` (403): the org, the app or a limit on your key restricts
   models. `list_models` shows the ones you can use.
 - `provider_not_configured` (400): the gateway has no key for that model's
@@ -192,11 +196,18 @@ status, code and message the HTTP API gives. Common ones:
   example MiniMax Hailuo at 10 s and 1080P). Nothing was sent to the vendor or
   billed; change the request.
 - `rate_limit_exceeded` (429): the key's per-minute limit. Each tool call
-  counts as one request, but for those that ask how a job is doing
-  (`wait_for_generation`, `get_generation`, `get_video_status`,
+  counts as one request, however much LiteGen reads to answer it, but for those
+  that ask how a job is doing (`wait_for_generation`, `get_generation`, `get_video_status`,
   `get_3d_model_status`): a key may ask that ten times as often.
   `wait_for_generation` takes half of that at most, and sits out a 429 instead
   of failing.
+
+**`list_generations` shows no failure, and `generation_not_found` (404) for an id
+from an error.** A generation is what a vendor took or made. A request that its
+vendor refused, or that failed at once, made none: it is in the request log, with
+the reason. Ask `list_request_logs` or `get_request_log` on `/admin/mcp`, with a key
+that has the `read` scope. One that LiteGen refused itself, for a parameter or a
+limit, is in neither: only its answer said why.
 
 **An upload is refused.** `upload_unsupported_image`: models take PNG, JPEG,
 WebP or GIF, and a phone's photo is often a HEIC. The answer has the command
@@ -242,7 +253,7 @@ answers after 45 s (`timeout_seconds`) with a job id for `wait_for_generation`.
 A vendor that answers with the image itself is waited for: raise the limit for
 those (each client page shows how) to at least 600 s. The image a client gave
 up on is made and billed all the same: `list_generations` finds it, and the
-same call with the same `idempotency_key` returns it.
+same call with the same `idempotency_key` returns it once it is made.
 
 **`wait_for_generation` keeps returning "Still processing".** It waits at
 most `timeout_seconds` (default 45, max 230) so it fits client limits. Call
@@ -255,6 +266,17 @@ and a proxy that does not buffer `text/event-stream` responses. See
 [self-hosting](self-hosting.md).
 
 ## Files
+
+**A link answers 401.** The app keeps its files [private](../storage-access.md):
+a link opens only with a LiteGen key that may read the file, and the result says
+so. `get_generation_asset` hands the file over, up to 8 MiB. For links that anybody
+can open for a while, an owner or admin sets the app's access to `signed`.
+
+**A link answers 404, or a generation has none.** Its files were deleted: on
+request, or because the time to keep them was over ([how long that
+is](../storage-access.md#retention-and-deleting)). `files_deleted_at` in
+`get_generation` says when, and `files_deleted_reason` why. While they are there,
+`files_kept_until` says how long they stay.
 
 **No image preview appears.** Previews are on by default for
 `generate_image`; check the call didn't pass `preview: false`. A preview is

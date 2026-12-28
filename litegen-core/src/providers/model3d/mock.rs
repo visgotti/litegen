@@ -746,7 +746,7 @@ mod tests {
             display_name: id.into(),
             description: String::new(),
             docs_url: None, needs_setting: None,
-            pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
+            pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
             capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
             prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
             params: Default::default(),

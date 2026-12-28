@@ -9,36 +9,33 @@ export const SAMPLE_IMAGE_MODEL = 'openai/gpt-image-2.6-flare';
 const SAMPLE_VIDEO_MODEL = 'runway/gen4.5';
 const SAMPLE_3D_MODEL = 'fal/hyper3d-rodin';
 
-/** Quickstart, first step: a server on this computer. */
-export const QUICKSTART_RUN = `git clone https://github.com/visgotti/litegen && cd litegen
-
-cat > .env <<'END'
-LITEGEN__MASTER_KEY=sk-change-me
-OPENAI_API_KEY=sk-...
-LITEGEN__PROVIDERS__MOCK__API_KEY=
-END
-
-docker compose up -d`;
-
-/** Quickstart, second step: a picture from it. */
-export const QUICKSTART_CALL = `curl http://localhost:4000/v1/images/generations \\
-  -H "Authorization: Bearer sk-change-me" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "model": "${SAMPLE_IMAGE_MODEL}",
-    "prompt": "a red panda coding at a desk, cinematic lighting"
-  }'`;
-
 /** litegen's own test model, for who has no vendor's key yet. */
 export const TEST_MODEL = 'mock/visual-image-gen';
 
 /**
+ * Quickstart, first step: a server on this computer. No key may stand here: it
+ * would be the key of everybody who copies the lines. Each makes its own, as in
+ * the README, which has the same lines.
+ */
+export const QUICKSTART_RUN = `git clone https://github.com/visgotti/litegen.git && cd litegen
+[ -e .env ] || (umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \\
+  -e "s|^LITEGEN__SECRETS_KEY=.*|LITEGEN__SECRETS_KEY=$(openssl rand -base64 32)|" .env.example > .env)
+docker compose up -d`;
+
+/** Quickstart, second step: a picture from it, the README's too. */
+export const QUICKSTART_CALL = `export LITEGEN_API_KEY=$(sed -n 's/^LITEGEN__MASTER_KEY=//p' .env)
+curl -sS http://localhost:4000/v1/images/generations \\
+  -H "Authorization: Bearer $LITEGEN_API_KEY" -H "Content-Type: application/json" \\
+  -d '{"model": "${TEST_MODEL}", "prompt": "a red fox in the snow"}' | cut -c 1-400`;
+
+/**
  * How to get the SDKs. Neither is on npm or PyPI yet, so these take them from
- * the repository; `litegen` on PyPI is somebody else's.
+ * the repository; `litegen` on PyPI is somebody else's. The TypeScript one is
+ * packed first: of its folder npm would install what it is built with as well.
  */
 export const SDK_TS_INSTALL = `git clone --depth 1 https://github.com/visgotti/litegen
-(cd litegen/sdks/typescript && npm ci && npm run build)
-npm install ./litegen/sdks/typescript`;
+(cd litegen/sdks/typescript && npm ci && npm run build && npm pack)
+npm install ./litegen/sdks/typescript/litegen-sdk-0.1.0.tgz`;
 
 export const SDK_PY_INSTALL = `pip install "litegen-sdk @ git+https://github.com/visgotti/litegen#subdirectory=sdks/python"`;
 

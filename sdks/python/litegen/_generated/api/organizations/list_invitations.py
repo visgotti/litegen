@@ -47,6 +47,10 @@ def _parse_response(
             response_200.append(response_200_item)
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -83,7 +87,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PendingInvitation"]]]:
@@ -118,7 +122,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PendingInvitation"]]]:
@@ -148,7 +152,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Response[Union[ErrorResponse, List["PendingInvitation"]]]:
@@ -181,7 +185,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
 ) -> Optional[Union[ErrorResponse, List["PendingInvitation"]]]:

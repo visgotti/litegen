@@ -370,7 +370,8 @@ pub struct ImageResult {
     #[schema(value_type = Option<String>, format = DateTime)]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The image itself, base64-encoded: always with `response_format:
-    /// b64_json`, and with `url` too when litegen has no object storage.
+    /// b64_json`, and with `url` too when litegen has no object storage, or
+    /// couldn't record the image yet: the URL works as soon as it has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub b64_json: Option<String>,
     /// Revised prompt (if provider modified the prompt, e.g. DALL-E 3).
@@ -420,6 +421,12 @@ pub struct ImageGenerationResponse {
     pub usage: Option<UsageInfo>,
     /// Unique request ID for tracking.
     pub id: String,
+    /// Until when litegen keeps the files: it deletes them after that. Absent
+    /// where they stay until somebody deletes them, where it kept none, and once
+    /// they are gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_kept_until: Option<chrono::DateTime<chrono::Utc>>,
     /// The request's `metadata`, as sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
@@ -451,6 +458,18 @@ pub struct ImageGenerationState {
     pub usage: Option<UsageInfo>,
     /// Unix seconds when it was asked for.
     pub created: i64,
+    /// Until when litegen keeps the files: it deletes them after that. Absent
+    /// where they stay until somebody deletes them, where it kept none, and once
+    /// they are gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_kept_until: Option<chrono::DateTime<chrono::Utc>>,
+    /// When litegen deleted the files, so that no link to one opens any more
+    /// (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+    /// while they are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_deleted_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The request's `metadata`, as sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
@@ -495,6 +514,18 @@ pub struct VideoGenerationResponse {
     /// Absent on a plain generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<VideoSegment>>,
+    /// Until when litegen keeps the files: it deletes them after that. Absent
+    /// where they stay until somebody deletes them, where it kept none, and once
+    /// they are gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_kept_until: Option<chrono::DateTime<chrono::Utc>>,
+    /// When litegen deleted the files, so that no link to one opens any more
+    /// (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+    /// while they are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_deleted_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The request's `metadata`, as sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
@@ -1018,7 +1049,7 @@ pub struct LayoutBox {
 /// no vendor clips to them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LayoutItem {
-    /// Where on the canvas.
+    /// Where on the canvas, in fractions of it: 0 to 1, from its top left.
     #[serde(rename = "box")]
     pub bounds: LayoutBox,
     /// What it holds: an `object`, or `text` to render. The model says which it
@@ -1749,9 +1780,9 @@ pub struct SceneAnimation {
 }
 
 /// One stored file of a generation of any kind, as
-/// `GET /v1/generations/{id}/assets` lists it. litegen keeps every result for
-/// at least 7 days; `GET /v1/generations/{id}/assets/{index}` streams it with
-/// a litegen key alone, whatever the vendor's own URL did.
+/// `GET /v1/generations/{id}/assets` lists it, with how long litegen keeps it
+/// (`files_kept_until`). `GET /v1/generations/{id}/assets/{index}` streams it
+/// with a litegen key alone, whatever the vendor's own URL did.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct GenerationAsset {
     /// Position in the list; the `{index}` that streams this file.
@@ -1808,6 +1839,18 @@ fn is_kept(kept: &bool) -> bool {
 pub struct GenerationAssetList {
     pub generation_id: String,
     pub data: Vec<GenerationAsset>,
+    /// Until when litegen keeps the files: it deletes them after that. Absent
+    /// where they stay until somebody deletes them, where it kept none, and once
+    /// they are gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_kept_until: Option<chrono::DateTime<chrono::Utc>>,
+    /// When litegen deleted the files, so that no link to one opens any more
+    /// (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+    /// while they are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// A 3D generation's state — both the submit response and every poll
@@ -1838,6 +1881,18 @@ pub struct Model3dGenerationResponse {
     pub usage: Option<UsageInfo>,
     /// Unix seconds when the generation was submitted.
     pub created: i64,
+    /// Until when litegen keeps the files: it deletes them after that. Absent
+    /// where they stay until somebody deletes them, where it kept none, and once
+    /// they are gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_kept_until: Option<chrono::DateTime<chrono::Utc>>,
+    /// When litegen deleted the files, so that no link to one opens any more
+    /// (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+    /// while they are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_deleted_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The request's `metadata`, as sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<std::collections::HashMap<String, String>>)]
@@ -2247,6 +2302,11 @@ pub struct ModelPricing {
     /// an edit that is as long as its source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_seconds: Option<f64>,
+    /// What the gateway adds to its vendors' prices, which the others here are,
+    /// in percent: a request is quoted and charged its price times
+    /// `1 + markup_percent / 100`. Absent where nothing is added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markup_percent: Option<f64>,
 }
 
 // ─── Cost Estimation ────────────────────────────────────────────────────────
@@ -2352,21 +2412,41 @@ pub struct ProviderCatalogEntry {
 
 // ─── Health & Stats ─────────────────────────────────────────────────────────
 
+/// Whose vendor keys an entry of `GET /health` is about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeysOf {
+    /// Those that the organization a single-tenant gateway runs on saved under
+    /// Providers. Its requests run on them, whatever key the gateway has there.
+    Organization,
+    /// The gateway's own: from the environment, `litegen.yaml`, or saved under
+    /// Gateway, Providers.
+    #[default]
+    Gateway,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProviderHealth {
     pub provider: String,
+    /// Whose keys this entry is about. Where there are both, there is an entry
+    /// for each, the `organization`'s first.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub whose: KeysOf,
     /// What this entry checked: `image`, `video` or `model3d`. A provider
-    /// that serves several has one entry for each.
+    /// that serves several has an entry for each.
     pub modality: MediaType,
-    /// Whether the vendor takes a key of the gateway's, on an account that can
+    /// Whether the vendor takes one of these keys, on an account that can
     /// pay. It says nothing of any one model: see `circuits` and `recent`.
     pub healthy: bool,
-    /// What the vendor said about the key, of several the best. `unknown`: it
+    /// What the vendor said about the key, of several the best: when it was
+    /// asked, or, refusing it, to a request in the last minutes. `unknown`: it
     /// couldn't be asked, or didn't say (an outage, a timeout, a proxy that
     /// doesn't route the check), so the key may well be good.
     pub key: crate::providers::key_check::KeyVerdict,
     /// The vendor takes the key, and its account can't pay: nothing is made on
-    /// it until somebody tops it up.
+    /// it until somebody tops it up. The vendor says so when it is asked, or
+    /// said so to a request in the last minutes.
     #[serde(default)]
     #[schema(required = true)]
     pub no_credit: bool,
@@ -2374,7 +2454,7 @@ pub struct ProviderHealth {
     /// How long the vendor took to answer the check.
     pub latency_ms: Option<u64>,
     pub last_checked: Option<chrono::DateTime<chrono::Utc>>,
-    /// Each of the gateway's keys at the provider.
+    /// Each of these keys at the provider.
     #[serde(default)]
     #[schema(required = true)]
     pub keys: Vec<KeyHealth>,
@@ -2385,12 +2465,13 @@ pub struct ProviderHealth {
     pub recent: Option<RecentRequests>,
 }
 
-/// One of the gateway's keys at a provider, in `GET /health`.
+/// One of an entry's keys, in `GET /health`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct KeyHealth {
     /// Its label, or `…` and its last four characters.
     pub name: String,
-    /// What the vendor said about it.
+    /// What the vendor said about it, when it was asked or, refusing it, to a
+    /// request in the last minutes.
     pub key: crate::providers::key_check::KeyVerdict,
     /// The vendor takes it, and its account can't pay.
     pub no_credit: bool,
@@ -2602,6 +2683,7 @@ pub struct ErrorDetail {
     /// processing`, on an image's `vendor_timeout`, the vendor still runs the
     /// job, and litegen delivers it to this generation when it finishes
     /// (`GET /v1/generations/{id}`, the key's webhook; docs/async-images.md).
+    /// So it does on `generation_record_failed`, once it could record the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_id: Option<String>,
     /// `processing`, with `generation_id`: the job runs on.
@@ -2676,7 +2758,9 @@ pub struct Generation {
     pub cost_usd: f64,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub completed_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Arbitrary JSON metadata.
+    /// What was asked for and what was made, as JSON: `request`, with your own labels in its `metadata`; `end_user`, whom it was
+    /// for; `source`, the mesh it was made from; a clip's `segments`; `keep_outputs`, false where litegen kept no copy; and
+    /// `assets`, its files.
     #[serde(serialize_with = "crate::store::hand_out")]
     pub metadata: Option<serde_json::Value>,
     /// Owning tenant (organization). None for pre-tenancy / untenanted rows.
@@ -2685,6 +2769,16 @@ pub struct Generation {
     /// Owning application. None for pre-tenancy / untenanted rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_id: Option<String>,
+    /// Until when litegen keeps this generation's files: the first of its hourly
+    /// sweeps after that deletes them. That is the `retention_days` after
+    /// `created_at` that somebody set for the app or the gateway, or in
+    /// `litegen.yaml`, or where nobody did, the days litegen's own disk keeps a
+    /// file (`local_store_days` in the app's access settings). Absent where they
+    /// stay until somebody deletes them, where litegen kept none, and once they
+    /// are gone (`files_deleted_at`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub files_kept_until: Option<chrono::DateTime<chrono::Utc>>,
     /// When litegen deleted this generation's kept files:
     /// `files_deleted_reason` says why. The record stays. Absent while they
     /// are kept.
@@ -2707,8 +2801,9 @@ pub struct Generation {
     /// `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
     /// when the rest of it is over 32 KiB, or `error_message`, `result_url` or
     /// `provider_job_id` over 16 KiB. Or it found no room on a page, which
-    /// brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
-    /// nothing was left out.
+    /// brings 4 MiB of them. Without `metadata` nobody can tell which files were
+    /// kept, so `files_kept_until` is left out with it. `GET
+    /// /v1/generations/{id}` has it all. Absent when nothing was left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<String>,
 }
@@ -3043,54 +3138,6 @@ impl ApiKey {
     }
 }
 
-/// Full key detail for GET /v1/keys/{id} and PATCH /v1/keys/{id} responses.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ApiKeyDetail {
-    pub id: Uuid,
-    pub name: String,
-    /// How its secret begins, to tell it by.
-    pub key_prefix: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// False once it is blocked or revoked. `status` says which, and whether it has
-    /// expired.
-    pub is_active: bool,
-    pub status: KeyStatus,
-    /// When the key was revoked, which nothing undoes; `null` while it isn't.
-    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// The most it may spend, in USD. Null: no limit.
-    pub token_quota: Option<f64>,
-    /// What it has spent since it was made, in USD.
-    pub tokens_used: f64,
-    /// How many requests a minute it may make. Null: no limit.
-    pub rpm_limit: Option<u32>,
-    /// What it may do, separated by commas, such as `generate,read`.
-    pub scopes: String,
-    /// Where litegen reports its finished jobs. Null: nowhere.
-    pub webhook_url: Option<String>,
-}
-
-impl From<ApiKey> for ApiKeyDetail {
-    fn from(k: ApiKey) -> Self {
-        Self {
-            status: k.status(),
-            id: k.id,
-            name: k.name,
-            key_prefix: k.key_prefix,
-            created_at: k.created_at,
-            expires_at: k.expires_at,
-            is_active: k.is_active,
-            revoked_at: k.revoked_at,
-            token_quota: k.token_quota,
-            tokens_used: k.tokens_used,
-            rpm_limit: k.rpm_limit,
-            scopes: k.scopes,
-            webhook_url: k.webhook_url,
-        }
-    }
-}
-
 /// Request body for PATCH /v1/keys/{id}, a JSON merge patch: a field left
 /// out stays as it is, `null` clears `token_quota`, `rpm_limit`,
 /// `webhook_url` and `expires_at`, and a value sets it. `name`, `scopes` and
@@ -3100,7 +3147,9 @@ pub struct UpdateApiKeyRequest {
     /// A name to tell the key by.
     #[schema(max_length = 256)]
     pub name: Option<String>,
-    /// USD budget cap; `null` removes it (no cap).
+    /// The most it may spend in its whole life, in USD: once it has, it stops for good. `null` takes that off. A budget that starts
+    /// again, each month say, is in its limits (`PUT /v1/keys/{id}/limits`). What somebody else set of your own key, here and in
+    /// `rpm_limit`, `expires_at` and `scopes`, you can only tighten (`403 limited_by_another`), unless you may write every key.
     #[serde(default, deserialize_with = "patch_field", skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<f64>)]
     pub token_quota: Option<Option<f64>>,
@@ -3174,9 +3223,10 @@ fn key_scopes_schema(said: &str) -> utoipa::openapi::schema::OneOfBuilder {
 pub fn new_key_scopes() -> utoipa::openapi::schema::OneOfBuilder {
     key_scopes_schema(
         "What the key may do: `[\"generate\", \"read\"]`, or as text, `generate,read`, which it is when left out. `generate`: create \
-         generations, quote costs, and read the model catalog and every generation of the key's app, prompts included, so a `generate` key is an AI-only key. `read`: read \
-         the catalog, generations, request logs, stats, spend, limits and end users. `admin`: manage keys, budgets, end users and settings. A \
-         key gets only scopes its creator may grant.",
+         generations, quote costs, and read the model catalog and the generations of the key's app, prompts included, so a `generate` key is an AI-only key. `read`: read \
+         the catalog, generations, request logs, stats, spend, limits and end users. `admin`: manage keys, budgets, end users and settings, and read \
+         the request logs, stats, spend and limits. A key gets only scopes its creator may grant, and reads what its creator may: made by a Member, their own generations and \
+         requests alone.",
     )
 }
 
@@ -3185,6 +3235,11 @@ fn edited_key_scopes() -> utoipa::openapi::schema::OneOfBuilder {
         "Replace the key's scopes, as a list or as text, `generate,read`: the same values and the same check as on create (an unknown scope is a \
          400, one the caller may not grant a 403).",
     )
+}
+
+/// Whether two times are one, as far as programs hand them on: many keep the milliseconds of a time alone, or its seconds.
+pub(crate) fn is_same_moment(one: chrono::DateTime<chrono::Utc>, other: chrono::DateTime<chrono::Utc>) -> bool {
+    (one - other).abs() < chrono::Duration::seconds(1)
 }
 
 /// A field of a JSON merge patch, with `#[serde(default, deserialize_with =
@@ -3198,29 +3253,6 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
-/// Response for `POST /v1/keys/{id}/rotate`. Carries the freshly-minted secret,
-/// which is returned exactly once (it is never persisted or shown again).
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct RotatedKeyResponse {
-    pub id: Uuid,
-    /// Public key id, e.g. "pk_live_…".
-    pub public_id: String,
-    /// The new secret, e.g. "sk_live_…". Shown only at rotation time.
-    pub key: String,
-    /// How the new secret begins, to tell the key by.
-    pub prefix: String,
-    pub name: String,
-    /// CSV of scopes carried over from the rotated key.
-    pub scopes: String,
-    /// The most it may spend, in USD, as before. Null: no limit.
-    pub token_quota: Option<f64>,
-    /// How many requests a minute it may make, as before. Null: no limit.
-    pub rpm_limit: Option<u32>,
-    /// Where litegen reports its finished jobs, as before. Null: nowhere.
-    pub webhook_url: Option<String>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
 // ─── Typed API Response Wrappers ────────────────────────────────────────────
 
 /// Response for `GET /health/live`.
@@ -3232,15 +3264,15 @@ pub struct LivenessResponse {
 /// Response for `GET /health/ready`.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ReadinessResponse {
-    /// "ready"; "not_ready" when the database doesn't answer; or "stopping"
-    /// once this replica was told to stop.
+    /// "ready"; "not_ready" when the database doesn't answer, or takes no
+    /// writes; or "stopping" once this replica was told to stop.
     pub status: String,
     pub checks: ReadinessChecks,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ReadinessChecks {
-    /// Whether the database answers.
+    /// Whether the database answers, and a Postgres takes writes.
     pub db: bool,
     /// The providers configured with the gateway's own keys, by name, each
     /// once. Readiness doesn't call them; `GET /health` checks each one.
@@ -3318,117 +3350,6 @@ impl std::ops::Deref for ListedApiKey {
     fn deref(&self) -> &ApiKey {
         &self.key.row
     }
-}
-
-/// Whose key it is: whoever made it, or got its secret at its last rotation. It
-/// ends with their membership.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-pub struct ApiKeyOwner {
-    pub user_id: String,
-    /// Null when they are no member of the organization any more, and the key
-    /// has ended with that.
-    #[schema(required = true)]
-    pub email: Option<String>,
-}
-
-/// Public view of an API key (no hash).
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ApiKeyInfo {
-    pub id: Uuid,
-    pub name: String,
-    /// How its secret begins, to tell it by.
-    pub prefix: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// False once it is blocked or revoked. `status` says which, and whether it has
-    /// expired.
-    pub is_active: bool,
-    pub status: KeyStatus,
-    /// When the key was revoked, which nothing undoes; `null` while it isn't.
-    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// The most it may spend, in USD. Null: no limit.
-    pub token_quota: Option<f64>,
-    /// What it has spent since it was made, in USD.
-    pub tokens_used: f64,
-    /// How many requests a minute it may make. Null: no limit.
-    pub rpm_limit: Option<u32>,
-    /// What it may do, separated by commas, such as `generate,read`.
-    pub scopes: String,
-    /// Where litegen reports its finished jobs. Null: nowhere.
-    pub webhook_url: Option<String>,
-    /// Its public id, such as `pk_live_…`: no secret.
-    pub public_id: Option<String>,
-    /// The application it works in.
-    pub app_id: Option<String>,
-    /// Null for a key that belongs to its organization: one made with the master
-    /// key.
-    #[serde(default)]
-    #[schema(required = true)]
-    pub owner: Option<ApiKeyOwner>,
-    /// When a generation was last asked for with it, as far back as the request
-    /// log goes. Null when none was. What only reads leaves no trace here.
-    #[serde(default)]
-    #[schema(required = true)]
-    pub last_used_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// In a list, which texts of this row are cut because they are long: a
-    /// `name` or `scopes` over 256 characters, a `webhook_url` over 2,048. They
-    /// end in `…`, and `GET /v1/keys/{id}` has them whole. Absent when none is.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub left_out: Vec<String>,
-}
-
-impl ApiKeyInfo {
-    /// `k`, whose owner is `owner`.
-    pub fn of(ListedApiKey { key: Listed { row: k, left_out }, last_used_at }: ListedApiKey, owner: Option<ApiKeyOwner>) -> Self {
-        Self {
-            status: k.status(),
-            id: k.id,
-            name: k.name,
-            prefix: k.key_prefix,
-            created_at: k.created_at,
-            expires_at: k.expires_at,
-            is_active: k.is_active,
-            revoked_at: k.revoked_at,
-            token_quota: k.token_quota,
-            tokens_used: k.tokens_used,
-            rpm_limit: k.rpm_limit,
-            scopes: k.scopes,
-            webhook_url: k.webhook_url,
-            public_id: k.public_id,
-            app_id: k.app_id,
-            owner,
-            last_used_at,
-            left_out,
-        }
-    }
-}
-
-/// Response for `GET /v1/keys`.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ApiKeyListResponse {
-    pub data: Vec<ApiKeyInfo>,
-}
-
-/// Response for `POST /v1/keys`.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
-pub struct ApiKeyCreatedResponse {
-    pub id: Uuid,
-    /// The secret, such as `sk_live_…`. Shown this once: litegen keeps only a hash
-    /// of it.
-    pub key: String,
-    /// How the secret begins, to tell the key by.
-    pub prefix: String,
-    /// Its public id, such as `pk_live_…`: no secret.
-    pub public_id: String,
-    pub name: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    /// The most it may spend, in USD. Null: no limit.
-    pub token_quota: Option<f64>,
-    /// How many requests a minute it may make. Null: no limit.
-    pub rpm_limit: Option<u32>,
-    /// What it may do, separated by commas, such as `generate,read`.
-    pub scopes: String,
 }
 
 /// Response for `DELETE /v1/keys/{id}` and similar revocation endpoints.
@@ -3557,6 +3478,7 @@ pub struct WebhookDelivery {
     /// What went wrong. Null when nothing did.
     pub error_message: Option<String>,
     /// The body that was sent.
+    #[serde(serialize_with = "crate::store::hand_out_sent")]
     pub payload_json: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// The delivery this attempt belongs to, `whd-` and a UUID: the

@@ -12,7 +12,7 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const { backupCommand, databaseBackupScript, nightlyBackupScript, ownSite, sitePublishScript, startScript } = createRequire(import.meta.url)('../shared-host.js');
+const { backupCommand, databaseBackupScript, nightlyBackupScript, ownSite, sitePublishScript, startScript, swapForABuildScript } = createRequire(import.meta.url)('../shared-host.js');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(here, '..', '..');
@@ -385,6 +385,13 @@ test('every connection checks the host key, and any of several saved ones will d
   assert.equal(connects.length > 0 && connects.every((e) => e.verified), true);
 });
 
+test('a dry run of `provision` asks nobody for the droplet, and says that one that is there is used again', () => {
+  const { res, entries } = deploy(['provision', '--dry-run'], { envFile: { DO_DROPLET_IP: '' }, files: { '.ssh/id_ed25519.pub': 'ssh-ed25519 AAAA me' }, scenario: { droplets: [{ id: 1, name: 'example-droplet', ip: '192.0.2.1' }] } });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /would look for the droplet example-droplet first, and use it again if it is there/);
+  assert.deepEqual(entries, [], 'nobody was asked');
+});
+
 test('`provision` saves the host key of a droplet it has just made, and only then', () => {
   const made = deploy(['provision'], { envFile: { DO_SSH_HOST_KEY: undefined, DO_DROPLET_IP: '' }, files: { '.ssh/id_ed25519.pub': 'ssh-ed25519 AAAA me' }, scenario: { droplets: [] } });
   assert.equal(made.res.status, 0, made.res.stderr);
@@ -553,6 +560,10 @@ test('a deploy says which settings the server runs with that the env file is wit
   const same = deploy(['proxy'], { envFile: settings, scenario: runningWith(there) });
   assert.equal(same.res.status, 0, same.res.stderr);
   assert.doesNotMatch(same.res.stdout, /doesn't have/);
+  // The stack of 23 December set these by itself, to what LiteGen does anyway: its owner never wrote them. Set otherwise they are the owner's.
+  const byItself = { LITEGEN__MODE: 'single_tenant', LITEGEN__AUTH__ALLOW_PASSWORD: 'true', LITEGEN__IMAGE_STORAGE__BACKEND: 'local' };
+  assert.doesNotMatch(deploy(['proxy'], { scenario: runningWith(byItself) }).res.stdout, /doesn't have/);
+  assert.match(deploy(['proxy'], { scenario: runningWith({ ...byItself, LITEGEN__AUTH__ALLOW_PASSWORD: 'false' }) }).res.stdout, /runs with LITEGEN__AUTH__ALLOW_PASSWORD, which \.env\.deploy doesn't have/);
 });
 
 test('a running password with a quote in it goes to the server as it is', () => {
@@ -642,6 +653,13 @@ test("a proxy or a log level of this machine's own is no other value of the serv
   assert.equal(res.status, 0, res.stderr);
   assert.match(written['/opt/litegen/next/litegen.env'], /^HTTPS_PROXY='http:\/\/proxy\.invalid'$/m);
   assert.match(written['/opt/litegen/next/litegen.env'], /^RUST_LOG='debug'$/m);
+});
+
+test("the log's own setting has its say", () => {
+  // RUST_LOG beats it, and every deploy sent one.
+  const sent = deploy(['proxy'], { envFile: { LITEGEN__OBSERVABILITY__LOG_LEVEL: 'debug' } }).written['/opt/litegen/next/litegen.env'];
+  assert.match(sent, /^LITEGEN__OBSERVABILITY__LOG_LEVEL='debug'$/m);
+  assert.doesNotMatch(sent, /^RUST_LOG=/m);
 });
 
 test('every variable litegen reads reaches it', () => {
@@ -971,7 +989,7 @@ test('shared `proxy` (ondroplet) builds inside the stack directory', () => {
   assert.deepEqual(remote.slice(2, 10), [
     `docker image inspect ${IMAGE} >/dev/null 2>&1 && echo yes || echo no`,
     `pgrep -f "[d]ocker build .*-t ${IMAGE} " >/dev/null 2>&1 && echo yes || echo no`,
-    "[ -f /swapfile ] || (fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab)",
+    swapForABuildScript(),
     'rm -rf /opt/example-stack/build && mkdir -p /opt/example-stack/build',
     'tar xzf /opt/example-stack/ctx.tgz -C /opt/example-stack/build',
     `cd /opt/example-stack/build && rm -f build.status build.log &&      setsid sh -c 'docker build --target server --build-arg LITEGEN_COMMIT=${SHA} -t ${IMAGE} -t ${LATEST} . > build.log 2>&1; echo $? > build.status' < /dev/null > /dev/null 2>&1 &`,

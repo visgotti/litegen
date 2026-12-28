@@ -82,7 +82,7 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     user_id: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
@@ -117,7 +117,7 @@ def sync_detailed(
 
 def sync(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     user_id: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
@@ -147,7 +147,7 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     user_id: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,
@@ -180,7 +180,7 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     user_id: Union[Unset, str] = UNSET,
     page: Union[Unset, int] = 1,
     per_page: Union[Unset, int] = 10000,

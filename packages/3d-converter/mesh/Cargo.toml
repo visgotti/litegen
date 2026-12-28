@@ -15,7 +15,9 @@ publish = false
 path = "../../../litegen-core/src/mesh/mod.rs"
 
 [dependencies]
-serde_json = { version = "1", features = ["raw_value"] }
+# float_roundtrip: a number is read as it stands in the file. Without it the last
+# digit may be off, and a model changes a little each time it is converted.
+serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 # DEFLATE, for ZIP entries (USDZ, 3MF) and FBX arrays.
 miniz_oxide = "0.8"
 # Reads 3MF and Collada, which are uploaded input: 0.41 bounds the namespace

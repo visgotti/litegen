@@ -204,24 +204,27 @@ async fn a_job_on_its_orgs_key_is_skipped_while_that_key_cannot_be_read() {
 }
 
 /// A row from before litegen recorded the account keeps today's choice,
-/// the org's key when it stores one, but one that can't be read no longer
-/// sends the poll to the gateway's key: the job is skipped this tick.
+/// the org's key when it stores one, but one that can't be read, with
+/// another secrets key or with none, no longer sends the poll to the
+/// gateway's key: the job is skipped this tick.
 #[tokio::test]
 async fn a_job_with_no_recorded_account_is_skipped_while_its_orgs_key_cannot_be_read() {
-    let (base, seen) = vendor_knowing_the_job_under("org-key").await;
-    let registry = xai_on_the_platform_key(&base).await;
-    let concrete = in_memory_db().await;
-    let db: Arc<dyn DatabaseStore> = concrete.clone();
-    let org = crate::api::middleware::DEFAULT_ORG_ID;
-    xai_row(&db, "litegen-vid-legacy-unreadable", org, None).await;
-    // Past its first minute, so its account would have been recorded by now.
-    backdate(&concrete, "litegen-vid-legacy-unreadable", "-2 minutes").await;
-    store_org_xai_key(&db, org, "org-key", [9u8; 32]).await;
-    poll_once(&db, &registry, Some([7u8; 32]), crate::config::Mode::SingleTenant, &test_3d_store()).await;
-    let asked = seen.lock().unwrap().clone();
-    assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
-    let row = db.get_generation("litegen-vid-legacy-unreadable").await.unwrap().unwrap();
-    assert_eq!((row.status, row.cost_usd), (GenerationStatus::Pending, 0.4), "{:?}", row.error_message);
+    for secrets_key in [Some([7u8; 32]), None] {
+        let (base, seen) = vendor_knowing_the_job_under("org-key").await;
+        let registry = xai_on_the_platform_key(&base).await;
+        let concrete = in_memory_db().await;
+        let db: Arc<dyn DatabaseStore> = concrete.clone();
+        let org = crate::api::middleware::DEFAULT_ORG_ID;
+        xai_row(&db, "litegen-vid-legacy-unreadable", org, None).await;
+        // Past its first minute, so its account would have been recorded by now.
+        backdate(&concrete, "litegen-vid-legacy-unreadable", "-2 minutes").await;
+        store_org_xai_key(&db, org, "org-key", [9u8; 32]).await;
+        poll_once(&db, &registry, secrets_key, crate::config::Mode::SingleTenant, &test_3d_store()).await;
+        let asked = seen.lock().unwrap().clone();
+        assert!(asked.is_empty(), "the vendor was asked about the job on {asked:?}");
+        let row = db.get_generation("litegen-vid-legacy-unreadable").await.unwrap().unwrap();
+        assert_eq!((row.status, row.cost_usd), (GenerationStatus::Pending, 0.4), "{:?}", row.error_message);
+    }
 }
 
 /// N2 (a): an org that removed its key leaves its running jobs with no
@@ -961,7 +964,7 @@ async fn only_the_vendors_word_gives_back_what_the_operator_lets_an_org_use() {
         let db: Arc<dyn DatabaseStore> = concrete.clone();
         let store = concrete.management().unwrap();
         for t in [EntityType::Org, EntityType::OrgCap] {
-            store.save_limits(t, ORG, Some(ORG), &LimitsInput::default(), None, chrono::Utc::now()).await.unwrap();
+            store.save_limits(t, ORG, Some(ORG), &LimitsInput::default(), None, chrono::Utc::now(), None).await.unwrap();
             store.charge_limits_spend(t, ORG, 0.4).await.unwrap();
         }
         let metadata = serde_json::json!({ "billing": { "limits": [{ "entity_type": "org", "entity_id": ORG }], "org_cap": ORG } });
@@ -1376,7 +1379,7 @@ fn mock_3d_schema(model: &str) -> crate::capabilities::ModelSchema {
         native_orientation: None,
         preserves_unmasked: None,
         display_name: model.into(), description: String::new(), docs_url: None, needs_setting: None,
-        pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
+        pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
         capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
         prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
         params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
@@ -1415,7 +1418,7 @@ fn schema_3d() -> crate::capabilities::ModelSchema {
         native_orientation: None,
         preserves_unmasked: None,
         display_name: "mesh".into(), description: String::new(), docs_url: None, needs_setting: None,
-        pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
+        pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
         capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
         prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
         params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
@@ -1888,6 +1891,7 @@ async fn a_row_has_a_vendors_words_about_its_tenants_own_account_alone() {
             let why = row.error_message.unwrap_or_default();
             assert_eq!((row.status, why.contains("team-4711")), (GenerationStatus::Failed, told), "HTTP {status}, {account}: {why}");
             assert!(why.contains("the account at xai that it runs on"), "HTTP {status}, {account}: {why}");
+            assert_eq!(why.contains("the key saved under Providers"), told, "HTTP {status}, {account}: {why}");
         }
     }
 }

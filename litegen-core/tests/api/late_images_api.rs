@@ -395,3 +395,63 @@ async fn respond_async_is_not_honoured_on_a_route_with_a_deployment_that_cannot_
     assert_eq!(body["provider"], "mock", "the deployment that runs jobs answered, once its job was done");
     assert!(headers.get("preference-applied").is_none(), "{headers:?}");
 }
+
+// ─── What litegen notes for itself ──────────────────────────────────────────
+
+/// Behind a proxy that asks for a password, the address litegen went back to a job at held that password. It was noted on the
+/// job's row, and whoever could read the generation read it: a hosted gateway's customer the operator's. No answer has litegen's
+/// notes now, that of a row an earlier version wrote neither, and the database has no password in them.
+#[tokio::test]
+async fn an_answer_has_nothing_of_how_its_job_goes_on() {
+    use litegen::db::prelude::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    const PASSWORD: &str = "proxy-pass-5f2c";
+    let says = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    let proxy = MockServer::start().await;
+    // As fal answers, whatever stands before it: with addresses of its own.
+    let (fals, at) = ("https://queue.fal.run/google/nano-banana-3/requests/r1", "/google/nano-banana-3/requests/r1");
+    Mock::given(method("POST")).respond_with(says(json!({ "request_id": "r1", "status_url": format!("{fals}/status"), "response_url": fals }))).mount(&proxy).await;
+    let running = Mock::given(method("GET")).and(path(format!("{at}/status"))).respond_with(says(json!({ "status": "IN_PROGRESS" }))).mount_as_scoped(&proxy).await;
+
+    let dir = tempfile::tempdir().unwrap().keep();
+    let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+    let base = proxy.uri().replace("http://", &format!("http://operator:{PASSWORD}@"));
+    let (app, state) = harness::app_and_state_over_with(db.clone(), &dir, |cfg| {
+        cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap());
+    })
+    .await;
+    let (status, _, accepted) = call(&app, preferring(routed_image("fal/nano-banana-3", "a lighthouse"), "respond-async")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{accepted}");
+    let id = accepted["id"].as_str().unwrap().to_string();
+    let answers = async || {
+        let (_, _, page) = call(&app, Request::get("/v1/generations").body(Body::empty()).unwrap()).await;
+        [generation(&app, &id).await, page["data"][0].clone()]
+    };
+    for answer in answers().await {
+        assert!(!answer.to_string().contains(PASSWORD), "{answer}");
+        let told: Vec<&String> = answer["metadata"].as_object().unwrap().keys().collect();
+        assert_eq!(told, ["request"], "{answer}");
+    }
+    let noted = db.get_generation(&id).await.unwrap().unwrap().metadata.unwrap();
+    assert!(!noted.to_string().contains(PASSWORD), "{noted}");
+
+    // What is noted is enough to have the image in the end.
+    drop(running);
+    let picture = {
+        use base64::Engine as _;
+        let png = litegen::providers::image::visual_mock::generate_visual_image_png("a lighthouse");
+        format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+    };
+    Mock::given(method("GET")).and(path(format!("{at}/status"))).respond_with(says(json!({ "status": "COMPLETED" }))).mount(&proxy).await;
+    Mock::given(method("GET")).and(path(at)).respond_with(says(json!({ "images": [{ "url": picture, "content_type": "image/png" }] }))).mount(&proxy).await;
+    let done = until_terminal(&app, &state, &id).await;
+    assert_eq!((&done["status"], &done["metadata"]["assets"][0]["kind"]), (&json!("completed"), &json!("image")), "{done}");
+
+    let mut before = db.get_generation(&id).await.unwrap().unwrap().metadata.unwrap();
+    before["image_job"] = json!({ "resume": { "status_url": format!("{base}{at}/status"), "response_url": format!("{base}{at}") } });
+    db.update_generation_metadata(&id, &before).await.unwrap();
+    for answer in answers().await {
+        assert!(!answer.to_string().contains(PASSWORD), "{answer}");
+    }
+}

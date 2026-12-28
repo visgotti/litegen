@@ -1,6 +1,6 @@
 //! A deliberate change detector (the spec's section 7.3). The core copies
-//! items of litegen's HTTP converter (PARAMS, UNITLESS, convert_bytes,
-//! parse_query) and its media-type table (store/mod.rs, model3d_content_type),
+//! items of litegen's HTTP converter (its documented parameters, UNITLESS,
+//! convert_bytes, parse_query) and its media-type table (store/mod.rs, model3d_content_type),
 //! which live outside `mesh/` where no exhaustive match can see them change.
 //! When any of them changes, this fails, so the copy is re-checked rather
 //! than left to drift.
@@ -10,7 +10,7 @@ use std::path::Path;
 /// FNV-1a 64 of the watched items' source text, as last checked. The core does
 /// as they do:
 ///
-/// - `PARAMS`, `parse_query`, `word`: options.rs has these options and no other
+/// - The documented parameters' names, `parse_query`, `word`: options.rs has these options and no other
 ///   but `fps`, and lacks `ktx2_textures` alone (it takes no `keep`, so it
 ///   writes as the default, `png`, does). Each is refused where it has no say,
 ///   with the core's texts, and its words are read in any case and spacing, as
@@ -26,7 +26,7 @@ use std::path::Path;
 /// - `mesh_error_response`: error.rs has its codes, a want of memory being
 ///   `mesh_unsupported` in both.
 /// - `model3d_content_type`: usdc is `application/octet-stream`.
-const PINNED: u64 = 0x6b91_3b7b_db38_08b6;
+const PINNED: u64 = 0xa841_b757_911b_7605;
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -48,6 +48,10 @@ fn item(source: &str, start: &str) -> String {
         let end = rest.find(";\n").unwrap_or_else(|| panic!("`{start}` has no `;` ending a line"));
         return rest[..=end].to_string();
     }
+    if start.trim_start().starts_with("params(") {
+        let end = rest.find("\n    ),").unwrap_or_else(|| panic!("`{start}` has no end"));
+        return rest[..end].to_string();
+    }
     let end = rest.find("\n}\n").unwrap_or_else(|| panic!("`{start}` has no closing brace at column 0"));
     rest[..end + 2].to_string()
 }
@@ -58,7 +62,12 @@ fn hosted_converter_logic_is_unchanged() {
     let source = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let storage_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../litegen-core/src/store/mod.rs");
     let storage = std::fs::read_to_string(&storage_path).unwrap_or_else(|e| panic!("{}: {e}", storage_path.display()));
-    let mut watched = ["const PARAMS", "const UNITLESS", "fn convert_bytes(", "fn parse_query(", "fn word<"].map(|s| item(&source, s)).to_vec();
+    // The route takes what its document names (`api/openapi.rs`, `QueryNames`), whose texts may change.
+    let documented = item(&source, "    params(\n");
+    let names: Vec<&str> = documented.lines().filter_map(|line| line.trim().strip_prefix("(\"")?.split('"').next()).collect();
+    assert!(names.contains(&"from") && names.contains(&"fbx_encoding"), "the documented parameters aren't read: {names:?}");
+    let mut watched = ["const UNITLESS", "fn convert_bytes(", "fn parse_query(", "fn word<"].map(|s| item(&source, s)).to_vec();
+    watched.insert(0, names.join(" "));
     watched.push(item(&storage, "pub fn model3d_content_type<"));
     // The error mapping the core copies (error.rs `From<MeshError>`, model.rs
     // `mismatch_names_from`) and the format parsing parse_query calls.
@@ -67,7 +76,7 @@ fn hosted_converter_logic_is_unchanged() {
     let hash = fnv1a64(watched.as_bytes());
     assert_eq!(
         hash, PINNED,
-        "litegen's converter handler changed (PARAMS / UNITLESS / convert_bytes / parse_query / word / \
+        "litegen's converter handler changed (its parameters / UNITLESS / convert_bytes / parse_query / word / \
          parse_format / mesh_error_response, or store/mod.rs's model3d_content_type): re-check \
          core/src/model.rs (write, media types, mismatch_names_from), core/src/error.rs (the error \
          codes) and core/src/model.rs + input.rs + options.rs (the option rules) against it, then set PINNED to {hash:#x}"

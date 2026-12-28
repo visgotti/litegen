@@ -107,8 +107,8 @@ by its bytes), so two tenants never share one.
 A hit hands back an earlier generation's image, so it's keyed narrower for
 callers who couldn't read that generation:
 - under `signed` or `private` with `owner_scope: key`, by the API key too;
-- for a person (a session or OAuth grant) without `generation:read:any`, such
-  as a Member or Viewer, by the person.
+- for a person without `generation:read:any`, such as a Member or Viewer, by the
+  person: signed in, and with each key of theirs.
 
 Those callers then share fewer hits, which means more vendor calls.
 
@@ -147,7 +147,8 @@ for more often than the answers it would push out.
   - On (the default), it is charged that answer's price against the key's
     quota and budgets, as a fresh answer would be.
   - Off, it is free, as in LiteLLM: nothing is taken from the quota or the
-    budgets, and its answer's `usage` says 0.
+    budgets, so one with nothing left is answered too, and its answer's
+    `usage` says 0.
   - Either way it has a row of its own in the request log (`GET /v1/logs`,
     `GET /v1/spend/logs`, spend reports), under an id of its own, at what it
     was charged, with `cache_hit: true`. Every other row says `false`.
@@ -375,8 +376,9 @@ model_routes:
   nobody pays for it twice. What a client waits (`Prefer: wait`) is one wait,
   however many deployments are tried in it.
 - **The price** is that of the model that ran. A quote gives the price of the
-  deployment a request would go to first, and names its model in
-  `breakdown.model`. A key's quota and a budget must cover the dearest one that
+  deployment a request would go to first just now, and names its model in
+  `breakdown.model`: one whose circuit is open or whose `rpm_limit` is reached is
+  passed over, unless no other can serve. A key's quota and a budget must cover the dearest one that
   can serve the caller, so that a fallback never spends past them; what isn't
   used is given back. What the gateway's operator lets an organization use must
   cover the dearest on the gateway's keys. Where it doesn't, the request stays on
@@ -670,6 +672,11 @@ each point, so at 2 GB a model of 250,000 triangles in one piece still reads.
 One that is larger is refused, and the message names the limit. Meshes that
 aren't compressed with Draco have no such limit.
 
+**A SQLite database's pages** that were read last stay in memory, so that a report doesn't read them from the disk again and
+again: up to 16 MB for each of eleven connections, and less where that would be more than a sixteenth of the memory litegen may
+use (below 3 GB). A query that sorts takes as much again while it runs. A connection that nobody has needed for ten minutes
+gives its part back.
+
 ## Several replicas
 
 A change saved through the admin API reaches every replica, for all five
@@ -689,14 +696,15 @@ models and provider configs.
 
 ## On the dashboard
 
-Gateway → Settings begins with the markup, the alert webhook and the default
-budgets of end users and organizations. What one organization may use is set
-under Gateway → Organizations. Then come these sections; a blank field follows
-`litegen.yaml`, and the last four show the values in force beside the form. A
-default budget brings its window with it: blank beside an amount, it never starts
-again.
-- **Provider credentials at rest:** whether the header values and URLs of stored
-  provider configs are encrypted ([provider-config.md](provider-config.md)).
+Gateway → Settings has these parts, and says in each what is in force. A blank
+field follows `litegen.yaml`. What one organization may use is set under
+Gateway → Organizations.
+- **Prices and alerts:** the markup, and the alert webhook with a button that
+  sends a test alert there ([management-api.md](management-api.md#alerts)). Every price
+  on the pages has the markup in it, as a quote and the bill do; to whoever runs the
+  gateway, a model's panel and Gateway → Models name the vendor's own beside it.
+- **Default budgets** of organizations and end users. Each brings its window with
+  it: blank beside an amount, it never starts again.
 - **Stored files:** who can open what litegen keeps, where the app doesn't say
   ([storage-access.md](storage-access.md)).
 - **Cache:** on or off, how long answers are kept, the size, how many are
@@ -704,3 +712,5 @@ again.
 - **Retries and timeouts:** the number of retries, the first and longest
   backoff, and the vendor timeout.
 - **Circuit breaker:** the failures that open it, and for how long.
+- **Provider keys at rest:** whether the header values and URLs of stored
+  provider configs are encrypted ([provider-config.md](provider-config.md)).

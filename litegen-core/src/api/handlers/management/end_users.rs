@@ -22,7 +22,7 @@ use crate::management::runtime;
 use crate::management::store::ManagementStore;
 use crate::management::types::*;
 use crate::types::ErrorResponse;
-use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -152,7 +152,7 @@ pub async fn create_end_user(
         Err(e) => return internal(e),
     }
     if let Some(input) = &body.limits {
-        if let Err(e) = super::limits::save(store, EntityType::EndUser, &end_user_entity_id(&org, &id), Some(&org), input).await {
+        if let Err(e) = super::limits::save(store, EntityType::EndUser, &end_user_entity_id(&org, &id), Some(&org), input, None).await {
             return internal(e);
         }
     }
@@ -203,7 +203,7 @@ pub async fn get_end_user(
     request_body = UpdateEndUserRequest,
     responses(
         (status = 200, description = "Updated end user", body = EndUserView),
-        (status = 400, description = "`invalid_end_user`: `metadata` is no JSON object", body = ErrorResponse),
+        (status = 400, description = "`invalid_end_user`: `metadata` is no JSON object. `unknown_field`: a field that isn't set here, or, in an answer that is sent back whole, one that isn't as it is now, such as `limits`, which `PUT /v1/end-users/{end_user_id}/limits` sets", body = ErrorResponse),
         (status = 404, description = "Not found", body = ErrorResponse),
     ),
     tag = "End Users"
@@ -213,13 +213,18 @@ pub async fn update_end_user(
     ctx: Option<Extension<KeyContext>>,
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<OrgQuery>,
-    ApiJson(body): ApiJson<UpdateEndUserRequest>,
+    ApiChange(body, sent_back): ApiChange<UpdateEndUserRequest>,
 ) -> Response {
     let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
     if body.metadata.as_ref().and_then(Option::as_ref).is_some_and(|m| !m.is_object()) {
         return bad_request("invalid_end_user", "metadata must be a JSON object, or null for none");
     }
     let before = audited_end_user(&state, store, &org, &id).await;
+    if let Some(now) = &before {
+        if let Err(r) = sent_back.still(serde_json::json!({ "id": now["id"], "org_id": now["org_id"], "limits": now["limits"] })) {
+            return r;
+        }
+    }
     let user = match store.update_end_user(&org, &id, &body, Utc::now()).await {
         Ok(Some(u)) => u,
         Ok(None) => return no_such_end_user(&id),
@@ -254,7 +259,7 @@ pub async fn delete_end_user(
     let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
     let before = audited_end_user(&state, store, &org, &id).await;
     // The limits first: left behind, they would bind the next end user with this id.
-    if let Err(e) = store.delete_limits(EntityType::EndUser, &end_user_entity_id(&org, &id)).await {
+    if let Err(e) = store.delete_limits(EntityType::EndUser, &end_user_entity_id(&org, &id), None).await {
         return internal(e);
     }
     match store.delete_end_user(&org, &id).await {

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { listing, newMember, newOwner, type Listed } from './support';
+import { dayText, listing, newMember, newOwner, type Listed } from './support';
 
 // The Models page: which models it shows first, what they cost, and the way
 // from one to trying it, on a hosted gateway whose test models are on and
@@ -124,10 +124,10 @@ test('a model on its way out says when, before anybody chooses it', async ({ pag
   const { data } = await owner.call<{ data: Array<Listed & { status: string; retires_at?: string; replaced_by?: string }> }>('GET', '/v1/models');
   const ending = data.find(m => m.status === 'deprecated' && m.retires_at && m.replaced_by)!;
   await page.goto('/models?all=1');
-  await expect(page.getByTestId(`model-row-${ending.id}`)).toContainText(`ends ${ending.retires_at}`);
+  await expect(page.getByTestId(`model-row-${ending.id}`)).toContainText(`ends ${dayText(new Date(`${ending.retires_at}T12:00`))}`);
   // And where it is tried, with the way to the one that follows it.
   await page.goto(`/playground?model=${encodeURIComponent(ending.id)}`);
-  await expect(page.getByTestId('playground-model-ends')).toContainText(ending.retires_at!);
+  await expect(page.getByTestId('playground-model-ends')).toContainText(dayText(new Date(`${ending.retires_at}T12:00`)));
   await page.getByTestId('playground-model-ends').getByRole('button', { name: ending.replaced_by }).click();
   await expect(page.getByTestId('playground-model')).toHaveValue(ending.replaced_by!);
 });

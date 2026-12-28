@@ -36,7 +36,7 @@ async function signInWithMasterKey(page: Page): Promise<void> {
   await page.getByTestId('login-use-key').click();
   await page.getByTestId('login-key').fill(MASTER_KEY);
   await page.getByTestId('login-key-submit').click();
-  await expect(page.getByTestId('auth-status')).toContainText("gateway's admin key", { timeout: 10_000 });
+  await expect(page.getByTestId('auth-status')).toContainText("gateway’s master key", { timeout: 10_000 });
 }
 
 test('clicks every UI feature with real backend, full CRUD round-trip', async ({ page, context }) => {
@@ -274,16 +274,13 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   const statsCall = nextCall(page, 'GET', /^\/v1\/stats$/);
   await page.getByRole('link', { name: 'Overview' }).click();
   const shownStats = (await (await statsCall).json()) as { total_requests: number; failed_requests: number };
-  await expect(page.getByText('Total Requests')).toBeVisible({ timeout: 10_000 });
-  await expect(page.locator('.stat-card').filter({ hasText: 'Total Requests' }).locator('.value'))
-    .toHaveText(shownStats.total_requests.toLocaleString('en-US'));
-  await expect(page.locator('.stat-card').filter({ hasText: 'Failed Requests' }).locator('.value'))
-    .toHaveText(shownStats.failed_requests.toLocaleString('en-US'));
-  await expect(page.getByText('Success Rate')).toBeVisible();
-  await expect(page.getByText('Failed Requests')).toBeVisible();
-  await expect(page.getByText('Total Cost')).toBeVisible();
-  await expect(page.getByText('Avg Latency')).toBeVisible();
-  await expect(page.getByText('RPM', { exact: true })).toBeVisible();
+  // Two count requests: those of the days chosen, and those of the last minute.
+  const figure = (label: string) => page.locator('.stat-card').filter({ has: page.getByText(label, { exact: true }) });
+  await expect(figure('Requests').first().locator('.value')).toHaveText(shownStats.total_requests.toLocaleString('en-US'), { timeout: 10_000 });
+  await expect(figure('Requests').last()).toContainText('in the last minute');
+  await expect(figure('Success rate').locator('.note')).toHaveText(shownStats.failed_requests > 0 ? [`${shownStats.failed_requests.toLocaleString('en-US')} failed`] : []);
+  await expect(figure('Total cost')).toBeVisible();
+  await expect(figure('Average time')).toBeVisible();
 
   // P50/P95/P99 latency cards (cluster 4)
   await expect(page.getByTestId('overview-p50')).toBeVisible();
@@ -347,11 +344,11 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await clearCacheBtn.click();
   expect((await cleared).status(), 'the server cleared its cache').toBe(200);
   // Ensure no error appeared
-  await expect(page.locator('.alert-error')).not.toBeVisible({ timeout: 3_000 });
+  await expect(page.locator('.notice-bad')).not.toBeVisible({ timeout: 3_000 });
 
   // ─── Step 6: Keys page — full CRUD ──────────────────────────────────────────
   await feature('API keys — create, use, edit, persist, revoke');
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
 
   // May or may not be empty initially; that's fine
@@ -434,7 +431,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await expect(page.getByTestId('auth-status')).toBeVisible({ timeout: 10_000 });
 
   // Navigate back to keys page
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText('playwright-test-key')).toBeVisible({ timeout: 10_000 });
 
@@ -471,7 +468,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   // ─── Persistence check 2: reload ────────────────────────────────────────────
   await page.reload();
   await expect(page.getByTestId('auth-status')).toBeVisible({ timeout: 10_000 });
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
 
   // Check values persisted
@@ -492,7 +489,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   // ─── Persistence check 3: reload ────────────────────────────────────────────
   await page.reload();
   await expect(page.getByTestId('auth-status')).toBeVisible({ timeout: 10_000 });
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
 
   // Key still shows as revoked, among the revoked ones
@@ -669,7 +666,8 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
 
   // Apply a model filter — use mock/visual-image-gen (the model we just generated with)
   await page.locator('[data-testid="logs-filter-model"]').selectOption({ label: 'mock/visual-image-gen' });
-  const filtered = nextCall(page, 'GET', /^\/v1\/logs$/);
+  // Of the filter's own request: the page's first may still be on its way.
+  const filtered = page.waitForResponse((r) => { const { pathname, searchParams } = new URL(r.url()); return pathname.endsWith('/v1/logs') && searchParams.has('model'); });
   await page.locator('[data-testid="logs-filter-apply"]').click();
   await expect(page).toHaveURL(/model=mock%2Fvisual-image-gen/);
   const filteredLogs = (await (await filtered).json()) as { data: Array<{ id: string; model: string }> };
@@ -736,6 +734,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
 
     // Find the new row by name cell
     const webhookKeyRows = page.locator('tbody tr');
+    await expect(webhookKeyRows.filter({ hasText: 'webhook-test-key' })).toBeVisible({ timeout: 10_000 });
     let webhookKeyId: string | null = null;
     for (let i = 0; i < await webhookKeyRows.count(); i++) {
       const row = webhookKeyRows.nth(i);
@@ -852,12 +851,12 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
     .filter(id => !id.startsWith('mock/e2e-runtime-'))
     .sort();
 
-  // Media type: each radio shows exactly the mock models of that type.
+  // Type: each choice shows exactly the mock models of that type.
   for (const media of ['image', 'video']) {
-    await page.locator(`[data-testid="models-filter-media-type"] input[value="${media}"]`).click();
+    await page.getByTestId('models-filter-type').selectOption(media);
     await expect.poll(shownIds).toEqual(catalog.filter(m => m.media_type === media).map(m => m.id).sort());
   }
-  await page.locator('[data-testid="models-filter-media-type"] input[value=""]').click(); // reset to All
+  await page.getByTestId('models-filter-type').selectOption('');
 
   // Capability: rigging shows exactly the models that rig.
   await page.getByText('Abilities').click();
@@ -897,7 +896,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   // ─── Cluster 3b: X-RateLimit headers ─────────────────────────────────────────
   await feature('Rate limits — X-RateLimit headers on a 60 rpm key');
   // Navigate to keys and create a fresh key with rpm_limit=60
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
 
   await page.getByTestId('new-key-name').fill('ratelimit-test-key');
@@ -992,7 +991,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
     await new Promise<void>((resolve) => hook.server.close(() => resolve()));
     throw e;
   }
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await page.waitForURL('**/keys');
   await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText('webhook-test-key').first()).toBeVisible({ timeout: 10_000 });

@@ -8,9 +8,13 @@ pub struct GenerationFilter<'a> {
     pub media_type: Option<&'a str>,
     pub model: Option<&'a str>,
     pub key_id: Option<&'a str>,
+    /// Only what is counted as this person's: made signed in, or with a key that was theirs then.
+    pub user_id: Option<&'a str>,
     /// Only what was asked for this end user, as far as the request log still
     /// says so: it is the log that keeps whom a request was for.
     pub end_user: Option<&'a str>,
+    /// Only what was asked for with this tag, as far back too.
+    pub tag: Option<&'a str>,
     pub from: Option<chrono::DateTime<chrono::Utc>>,
     pub to: Option<chrono::DateTime<chrono::Utc>>,
 }

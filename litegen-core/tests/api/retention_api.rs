@@ -194,6 +194,128 @@ async fn a_retention_somebody_set_governs_litegens_own_disk() {
     assert_eq!(sweep(&state, chrono::Utc::now() + DAY * 30, 500).await.generations, 1, "nothing is set any more");
 }
 
+// ─── Until when ─────────────────────────────────────────────────────────────
+
+/// A time in an answer.
+fn time_of(value: &serde_json::Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    value.as_str().map(|text| chrono::DateTime::parse_from_rfc3339(text).unwrap().to_utc())
+}
+
+/// A picture, a clip and a mesh, finished: where each is read by its medium, its id, and the answer that first said it was done.
+async fn one_of_each(app: &Router) -> [(&'static str, String, serde_json::Value); 3] {
+    let (_, _, picture) = image(app, "a red cube").await;
+    let (_, sent) = call(app, "POST", "/v1/videos/generations", Some(serde_json::json!({ "model": "mock/visual-video-gen", "prompt": "a wave" }))).await;
+    let clip = sent["id"].as_str().unwrap_or_else(|| panic!("{sent}")).to_string();
+    let mut film = sent;
+    for _ in 0..10 {
+        film = call(app, "GET", &format!("/v1/videos/{clip}"), None).await.1;
+        if film["status"] == "completed" {
+            break;
+        }
+    }
+    let cube = harness::submit(app, "mock/mesh-3d", "a cube").await;
+    let done = harness::poll_until_terminal(app, &cube).await;
+    [("images", picture["id"].as_str().unwrap().to_string(), picture), ("videos", clip, film), ("models3d", cube, done)]
+}
+
+/// What every answer about generation `id` has in `field`: by its medium, whole, its files, and its row in the list.
+async fn everywhere(app: &Router, route: &str, id: &str, field: &str) -> Vec<serde_json::Value> {
+    let mut said = Vec::new();
+    for path in [format!("/v1/{route}/{id}"), format!("/v1/generations/{id}"), format!("/v1/generations/{id}/assets")] {
+        let (s, answer) = call(app, "GET", &path, None).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {answer}");
+        said.push(answer[field].clone());
+    }
+    let (_, list) = call(app, "GET", "/v1/generations?per_page=100", None).await;
+    said.push(list["data"].as_array().unwrap().iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("{list}"))[field].clone());
+    said
+}
+
+/// On litegen's own disk a picture is deleted after a week, and nobody who looked at it read that before it was gone. Every answer
+/// says until when the files are kept, whoever set the time, from the one that first has them on. The sweep goes by the same: up to
+/// then it deletes nothing, and after it all of them.
+#[tokio::test]
+async fn every_answer_says_until_when_files_are_kept_and_the_sweep_goes_by_the_same() {
+    let (app, state, _db, dir) = app().await;
+    let minute = chrono::Duration::minutes(1);
+    for (gateways, apps, days) in [(None, None, Some(7)), (Some(30), None, Some(30)), (Some(30), Some(2), Some(2)), (Some(30), Some(0), None), (Some(0), None, None)] {
+        let (s, v) = call(&app, "PUT", "/v1/admin/settings", Some(serde_json::json!({ "storage_access_retention_days": gateways }))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        set_retention(&app, serde_json::json!(apps)).await;
+        let set = format!("the gateway's {gateways:?}, the application's {apps:?}");
+
+        let made = one_of_each(&app).await;
+        let mut until = Vec::new();
+        for (route, id, first) in &made {
+            let made_at = time_of(&generation(&app, id).await["created_at"]).unwrap();
+            let kept = days.map(|days| made_at + DAY * days);
+            for said in everywhere(&app, route, id, "files_kept_until").await {
+                assert_eq!(time_of(&said), kept, "{set}, {route}: {said}");
+            }
+            // A picture's row is written once its files are, a moment after its answer was made.
+            let at_first = time_of(&first["files_kept_until"]);
+            let early = kept.zip(at_first).map(|(kept, first)| kept - first);
+            assert!(at_first.is_some() == kept.is_some() && early.is_none_or(|early| (0..=5).contains(&early.num_seconds())), "{set}, {route}: {first}");
+            until.extend(kept);
+        }
+        let there = || made.iter().filter(|(_, id, _)| !files_for(&dir, id).is_empty()).count();
+        let (Some(first), Some(last)) = (until.iter().min(), until.iter().max()) else {
+            sweep(&state, chrono::Utc::now() + DAY * 365 * 50, 500).await;
+            assert_eq!(there(), 3, "{set}: half a century on");
+            continue;
+        };
+        sweep(&state, *first - minute, 500).await;
+        assert_eq!(there(), 3, "{set}: a minute before");
+        sweep(&state, *last + minute, 500).await;
+        assert_eq!(there(), 0, "{set}: a minute after");
+        for (route, id, _) in &made {
+            assert!(everywhere(&app, route, id, "files_deleted_at").await.iter().all(|at| at.is_string()), "{set}, {route}");
+            assert_eq!(everywhere(&app, route, id, "files_kept_until").await, vec![serde_json::Value::Null; 4], "{set}, {route}: they are gone");
+        }
+    }
+}
+
+/// Who wants files to stay for good may write a number of days that no calendar reaches. It is taken for a hundred years: every
+/// answer can say a time, and the sweep goes on.
+#[tokio::test]
+async fn a_number_of_days_that_no_calendar_reaches_is_a_hundred_years() {
+    let dir = tempfile::tempdir().expect("asset dir").keep();
+    let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+    let (app, state) = harness::app_and_state_over_with(db, &dir, |config| config.image_storage.retention_days = Some(99_999_999)).await;
+    let (s, _, picture) = image(&app, "a red cube").await;
+    assert_eq!(s, StatusCode::OK, "made, charged and not handed out: {picture}");
+    for (route, id, _) in &one_of_each(&app).await {
+        let made = time_of(&generation(&app, id).await["created_at"]).unwrap();
+        for said in everywhere(&app, route, id, "files_kept_until").await {
+            assert_eq!(time_of(&said), Some(made + DAY * 36_500), "{route}: {said}");
+        }
+    }
+    assert_eq!(sweep(&state, chrono::Utc::now() + DAY * 8, 500).await.generations, 0);
+    assert_eq!(sweep(&state, chrono::Utc::now() + DAY * 36_501, 500).await.generations, 4);
+}
+
+/// Of files that litegen has none of there is nothing to say: a request that kept nothing, a job that isn't done.
+#[tokio::test]
+async fn what_keeps_nothing_says_no_time() {
+    let (app, _state, _db, _dir) = app().await;
+    set_retention(&app, 1.into()).await;
+    for (path, body) in [
+        ("/v1/images/generations", serde_json::json!({ "model": "mock/image-gen", "prompt": "a cube" })),
+        ("/v1/models3d/generations", serde_json::json!({ "model": "mock/mesh-3d", "prompt": "a cube" })),
+    ] {
+        let req = Request::post(path).header("content-type", "application/json").header("x-litegen-keep-outputs", "false").body(Body::from(body.to_string())).unwrap();
+        let first = harness::json_body(app.clone().oneshot(req).await.unwrap()).await;
+        let id = first["id"].as_str().unwrap_or_else(|| panic!("{first}")).to_string();
+        let (route, done) = if path.contains("images") { ("images", first) } else { ("models3d", harness::poll_until_terminal(&app, &id).await) };
+        assert!(done.get("files_kept_until").is_none(), "{done}");
+        assert_eq!(everywhere(&app, route, &id, "files_kept_until").await, vec![serde_json::Value::Null; 4]);
+    }
+    let (_, running) = call(&app, "POST", "/v1/videos/generations", Some(serde_json::json!({ "model": "mock/video-gen", "prompt": "a wave" }))).await;
+    assert!(running.get("files_kept_until").is_none(), "{running}");
+    let row = generation(&app, running["id"].as_str().unwrap()).await;
+    assert!(row["status"] != "completed" && row.get("files_kept_until").is_none(), "{row}");
+}
+
 /// The week is litegen's own disk's. What it kept nothing of, or keeps elsewhere, is not its to call deleted.
 #[tokio::test]
 async fn the_week_is_for_litegens_own_disk_alone() {
@@ -209,6 +331,15 @@ async fn the_week_is_for_litegens_own_disk_alone() {
         db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
         db.update_generation_if_active(id, status, 100, url, None, Some(chrono::Utc::now()), meta.as_ref()).await.unwrap();
     }
+    for other in ["g-in-the-apps-bucket", "g-at-the-vendor", "g-failed"] {
+        assert!(generation(&app, other).await.get("files_kept_until").is_none(), "{other}: nobody set a time");
+    }
+    // A time somebody set is the bucket's too, and never the vendor's.
+    set_retention(&app, 30.into()).await;
+    for (other, says) in [("g-in-the-apps-bucket", true), ("g-at-the-vendor", false), ("g-failed", false)] {
+        assert_eq!(generation(&app, other).await["files_kept_until"].is_string(), says, "{other}: 30 days are set");
+    }
+    set_retention(&app, serde_json::Value::Null).await;
     let id = mesh(&app).await;
     // A disk that lost its files (a container that was made anew) says so too, a week on.
     for file in files_for(&dir, &id) {
@@ -718,4 +849,48 @@ async fn deleting_a_generation_deletes_the_request_log_copies_of_its_hits() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(artifact_status(&app, &hits[0]).await, StatusCode::NOT_FOUND, "the hit's copy of the request is gone");
     assert_eq!(hit_rows(&app).await, hits, "its log row, the billing record, stays");
+}
+
+/// A file that is gone was still named by its address beside `completed`: of all the answers about a generation, one alone
+/// said that its files had been deleted.
+#[tokio::test]
+async fn every_answer_about_a_generation_says_that_its_files_are_gone() {
+    let (app, _state, _db, _dir) = app().await;
+    let picture = image(&app, "a cube").await.2["id"].as_str().unwrap().to_string();
+    let (_, clip) = call(&app, "POST", "/v1/videos/generations", Some(serde_json::json!({ "model": "mock/visual-video-gen", "prompt": "a wave" }))).await;
+    let clip = clip["id"].as_str().unwrap_or_else(|| panic!("{clip}")).to_string();
+    for _ in 0..10 {
+        call(&app, "GET", &format!("/v1/videos/{clip}"), None).await;
+    }
+    for (route, id) in [("images", picture), ("videos", clip), ("models3d", mesh(&app).await)] {
+        let answers = [format!("/v1/{route}/{id}"), format!("/v1/generations/{id}/assets"), format!("/v1/generations/{id}")];
+        for answer in &answers {
+            let (s, there) = call(&app, "GET", answer, None).await;
+            assert!(s.is_success() && there.get("files_deleted_at").is_none(), "{answer}: {there}");
+        }
+        assert_eq!(call(&app, "DELETE", &answers[2], None).await.0, StatusCode::OK);
+        for answer in &answers {
+            let (s, gone) = call(&app, "GET", answer, None).await;
+            assert!(s.is_success() && gone["files_deleted_at"].is_string(), "{answer}: {gone}");
+        }
+    }
+}
+
+/// The answers that keys keep for a day go with the hourly round. Only the next request with a key took them away, so the last of
+/// them stayed for good.
+#[tokio::test]
+async fn the_answers_of_yesterdays_keys_go_with_the_hourly_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite:{}?mode=rwc", dir.path().join("litegen.db").display());
+    let (_app, state) = harness::app_and_state_over(Arc::new(SqliteDatabase::connect(&url).await.unwrap()), dir.path()).await;
+    let side = sqlx::SqlitePool::connect(&url).await.unwrap();
+    let now = chrono::Utc::now();
+    let at = |hours: i64| now - chrono::Duration::hours(hours);
+    let made = (0..250).map(|n| (format!("old-{n}"), at(25))).chain([("fresh".to_string(), at(23))]);
+    for (key, at) in made {
+        sqlx::query("INSERT INTO idempotency_keys (scope, idem_key, request_hash, state, created_at) VALUES ('s', ?, 'h', 'completed', ?)").bind(key).bind(at).execute(&side).await.unwrap();
+    }
+    litegen::proxy::retention::retention_round(&Presenting::of(&state)).await;
+    let left: Vec<String> = sqlx::query_scalar("SELECT idem_key FROM idempotency_keys").fetch_all(&side).await.unwrap();
+    assert_eq!(left, ["fresh"]);
 }

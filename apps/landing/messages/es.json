@@ -128,9 +128,9 @@
     "heading": "Funcionando en minutos",
     "subheading": "Arranca una pasarela en tu propio ordenador y pídele una imagen. Solo necesita Docker.",
     "runTitle": "Arráncala",
-    "runNote": "El primer arranque compila el servidor y tarda unos minutos; los siguientes, segundos. Después, el panel está en http://localhost:4000.",
+    "runNote": "El primer arranque compila el servidor y tarda unos minutos; los siguientes, segundos. Después, el panel está en http://localhost:4000: regístrate allí, porque la primera cuenta es la del propietario. El archivo .env contiene dos claves creadas solo para ti. Guárdalo: nada más puede leer las claves de proveedor que guardes.",
     "callTitle": "Pide una imagen",
-    "callNote": "¿Aún no tienes clave de ningún proveedor? La última línea de .env activa los modelos de prueba de LiteGen: pide <model></model>, que no cuesta nada. Los demás modelos, cada uno con su precio, están en la <link>referencia</link>.",
+    "callNote": "Abre el enlace que aparece. La imagen sale de un modelo de prueba de LiteGen, que no necesita proveedor ni cuesta nada. Para una de verdad, añade la clave de un proveedor en el panel, en Providers, y pide uno de sus modelos, como <model></model>. Todos, cada uno con su precio, están en la <link>referencia</link>.",
     "copy": "Copiar",
     "copied": "Copiado"
   },
@@ -272,7 +272,7 @@
       },
       "key": {
         "title": "Clave",
-        "text": "Envía `Authorization: Bearer sk_live_…`, con una clave de API o la clave maestra. Las claves se crean en el panel o con `POST /v1/keys`; sus permisos (`scopes`) dicen qué puede hacer cada una."
+        "text": "Envía `Authorization: Bearer sk_live_…`, con una clave de API o la clave maestra. Las claves se crean en el panel o con `POST /v1/keys`; sus permisos (`scopes`) dicen qué puede hacer cada una. Las operaciones que solo admiten la clave maestra o la sesión de una persona lo indican."
       },
       "jobs": {
         "title": "Vídeo y 3D",
@@ -300,6 +300,7 @@
     "copyLink": "Copiar enlace",
     "linkCopied": "Copiado",
     "authKey": "Requiere una clave de API.",
+    "authMaster": "Requiere la clave maestra o la sesión de una persona, no una clave de API, tenga los permisos que tenga.",
     "authSession": "Requiere la sesión de una persona, no una clave de API: la cookie del panel y, si la petición cambia algo, su token CSRF (`GET /v1/auth/csrf`).",
     "authSessionShort": "persona con sesión",
     "authNone": "Abierto a todos: no requiere clave.",

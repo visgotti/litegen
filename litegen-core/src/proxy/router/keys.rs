@@ -5,21 +5,32 @@
 //! start on another. Only once every key was tried does the request fail, or wait as it waits for any vendor that is busy.
 
 use super::*;
+use crate::management::stored_keys::StoredKeys;
 use crate::providers::{KeyTrouble, PoolKey, Shunned};
-use crate::proxy::key_rests::Rest;
+use crate::proxy::key_rests::{self, Rest};
 use std::time::Duration;
 
 /// The keys that a request's calls to one provider, for one row there, may go out on.
 pub(super) struct KeyRing {
     provider: String,
     model: String,
-    /// Whether they are the gateway's own, and not the caller's organization's.
-    gateways: bool,
+    whose: Whose,
     /// The one that the request can't leave: what it works on is on that account alone.
     bound: Option<JobKey>,
     keys: Vec<Held>,
     /// What the vendor said on the keys that were tried, by the trouble that passes first.
     told: Option<Told>,
+}
+
+/// Whose the keys of a ring are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whose {
+    /// The gateway's own.
+    Gateways,
+    /// Those that the operator's own organization saved ([`OrgCredentials::of_the_operator`]).
+    Operators,
+    /// Another organization's, which are for it alone to know of.
+    Customers,
 }
 
 struct Held {
@@ -39,11 +50,12 @@ impl Held {
     }
 }
 
-/// A key's trouble, until when it was told to rest for it, and the vendor's own words.
-struct Told {
-    trouble: KeyTrouble,
+/// A key's trouble, until when it was told to rest for it, the vendor's own words, and which key it is.
+pub(super) struct Told {
+    pub(super) trouble: KeyTrouble,
     until: Instant,
-    error: ProviderError,
+    pub(super) error: ProviderError,
+    pub(super) on: OnKey,
 }
 
 impl KeyRing {
@@ -71,9 +83,23 @@ impl KeyRing {
         self.keys.iter().find(|held| held.key.mark == mark)
     }
 
-    /// What the log calls the key that `job` went out on.
+    /// What the log calls the key that `job` went out on. A customer's has no name there: how they call it and how it ends is for
+    /// them to know.
     pub(super) fn name_of(&self, job: &JobKey) -> &str {
-        self.held(job).map_or("-", |held| held.key.name.as_str())
+        match self.whose {
+            Whose::Gateways | Whose::Operators => self.held(job).map_or("-", |held| held.key.name.as_str()),
+            Whose::Customers => "the organization's own",
+        }
+    }
+
+    /// The key that `job` went out on, as the one who sent the request is told of it.
+    pub(super) fn on(&self, job: &JobKey) -> OnKey {
+        match self.whose {
+            Whose::Gateways => OnKey::Gateways,
+            Whose::Operators => OnKey::Saved(self.held(job).map(|held| held.key.name.clone()).unwrap_or_default()),
+            // The operator of a hosted gateway reads a customer's log.
+            Whose::Customers => OnKey::Saved(self.held(job).map(|held| held.key.ends.clone()).unwrap_or_default()),
+        }
     }
 
     /// The request waited, so that a key that was busy may be asked again.
@@ -82,8 +108,8 @@ impl KeyRing {
     }
 
     /// What the vendor said on the keys that turned the request down, by the trouble that passes first.
-    pub(super) fn told(&mut self) -> Option<(KeyTrouble, ProviderError)> {
-        self.told.take().map(|told| (told.trouble, told.error))
+    pub(super) fn told(&mut self) -> Option<Told> {
+        self.told.take()
     }
 
     /// Whether no call to the provider can be served on these keys, whichever row it runs.
@@ -93,21 +119,27 @@ impl KeyRing {
 
     /// The names that `key` rests under: for every row, and for this one alone.
     fn rest_names(&self, key: &PoolKey) -> [String; 2] {
-        let everywhere = format!("{}#{}", self.provider, key.mark);
+        let everywhere = key_rests::name_of(&self.provider, key);
         let here = format!("{everywhere}#{}", self.model);
         [everywhere, here]
     }
 }
 
 impl ProxyRouter {
-    /// The keys that calls to `provider` for its row `model` may go out on: the org's own (`creds`), else the gateway's;
-    /// `bound` alone, when the request is tied to that one.
-    pub(super) async fn ring_of(&self, provider: &str, model: &str, creds: Option<&ProviderCredentials>, bound: Option<JobKey>) -> KeyRing {
-        let keys = self.registry.keys_of(provider, creds).await;
+    /// The keys that calls to `provider` for its row `model` may go out on: the org's own, where `creds` has some for it, else
+    /// the gateway's; `bound` alone, when the request is tied to that one.
+    pub(super) async fn ring_of(&self, provider: &str, model: &str, creds: &OrgCredentials, bound: Option<JobKey>) -> KeyRing {
+        let own = creds.own.get(provider);
+        let whose = match own {
+            None => Whose::Gateways,
+            Some(_) if creds.operators => Whose::Operators,
+            Some(_) => Whose::Customers,
+        };
+        let keys = self.registry.keys_of(provider, own).await;
         let keys = keys.into_iter().map(|key| Held { key, until: None, met: None, tried: false }).collect();
-        let mut ring = KeyRing { provider: provider.to_string(), model: model.to_string(), gateways: creds.is_none(), bound, keys, told: None };
-        // One key alone is asked whether or not it rests.
-        if ring.keys.len() > 1 && ring.bound.is_none() {
+        let mut ring = KeyRing { provider: provider.to_string(), model: model.to_string(), whose, bound, keys, told: None };
+        // One key alone is asked whether or not it rests. That it did is to be known when it serves again (`served_on`).
+        if ring.bound.is_none() {
             let names: Vec<String> = ring.keys.iter().flat_map(|held| ring.rest_names(&held.key)).collect();
             let rests = self.key_rests.resting(&names).await;
             let now = Instant::now();
@@ -128,42 +160,41 @@ impl ProxyRouter {
         let at = job.mark().and_then(|mark| ring.keys.iter().position(|held| held.key.mark == mark));
         let another = at.is_some_and(|at| !ring.keys[at].spent());
         if let Some(at) = at {
-            // The only one is asked whether or not it rests.
-            if ring.keys.len() > 1 && !rest.left.is_zero() {
+            if !rest.left.is_zero() {
                 let [everywhere, here] = ring.rest_names(&ring.keys[at].key);
                 self.key_rests.rest(if trouble == KeyTrouble::NotAllowed { &here } else { &everywhere }, rest).await;
             }
             let held = &mut ring.keys[at];
             (held.met, held.until, held.tried) = (Some(trouble), Some(until), true);
-            // An org's own key is the org's to see to, and a busy one is nobody's yet.
-            if ring.gateways && !trouble.passes() {
+            // A customer's own key is theirs to see to, and a busy one is nobody's yet.
+            if ring.whose != Whose::Customers && !trouble.passes() {
                 let model = (trouble == KeyTrouble::NotAllowed).then(|| ring.model.clone());
-                self.tell(News::KeyTrouble { provider: ring.provider.clone(), key: held.key.name.clone(), trouble, model, error: error.words() });
+                let saved = ring.whose == Whose::Operators;
+                self.tell(News::KeyTrouble { provider: ring.provider.clone(), key: held.key.name.clone(), saved, trouble, model, error: error.words() });
             }
         }
         let first = |told: &Told| trouble > told.trouble || (trouble == told.trouble && until < told.until);
         if ring.told.as_ref().is_none_or(first) {
-            ring.told = Some(Told { trouble, until, error });
+            ring.told = Some(Told { trouble, until, error, on: ring.on(job) });
         }
         if another && ring.bound.is_none() && ring.keys.iter().any(|held| !held.spent()) {
             info!(provider = %ring.provider, trouble = trouble.as_str(), "another of the provider's keys is asked");
             return true;
         }
-        if let Some(told) = ring.told.as_ref().filter(|told| ring.gateways && told.trouble != KeyTrouble::NotAllowed && ring.of_no_use()) {
+        if let Some(told) = ring.told.as_ref().filter(|told| ring.whose == Whose::Gateways && told.trouble != KeyTrouble::NotAllowed && ring.of_no_use()) {
             let busy = told.trouble.passes();
             // Of a key that is refused or can't pay the operator has heard.
-            if let Some(news) = self.failed_again(&ring.provider, None, &told.error.words()).await.filter(|_| busy) {
+            if let Some(news) = self.failed_again(&ring.provider, None, LastFailure::of(&told.error), &told.error.words()).await.filter(|_| busy) {
                 self.tell(news);
             }
         }
         false
     }
 
-    /// How each of the gateway's own keys at `provider` rests now, whichever model it is for, in the pool's order.
-    pub async fn gateways_keys_at_rest(&self, provider: &str) -> Vec<Option<Rest>> {
-        let keys = self.registry.keys_of(provider, None).await;
-        let names: Vec<String> = keys.iter().map(|key| format!("{provider}#{}", key.mark)).collect();
-        self.key_rests.resting(&names).await
+    /// How good each of the gateway's own keys is, and each of those that the operator's own organization `saved`: what its
+    /// vendor says when it is asked, and what the last requests met.
+    pub async fn health(&self, saved: Vec<StoredKeys>) -> Vec<crate::types::ProviderHealth> {
+        self.registry.health_check_all(saved, &*self.key_rests).await
     }
 
     /// A call on `job`'s key was served: a key that was to rest needn't any more.

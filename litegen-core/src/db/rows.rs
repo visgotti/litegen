@@ -314,6 +314,8 @@ pub(crate) fn generation_from_row(r: GenerationRow) -> Generation {
         metadata: r.metadata.as_deref().and_then(|s| serde_json::from_str(s).ok()),
         org_id: r.org_id,
         app_id: r.app_id,
+        // By what holds for its app now: whoever hands the row out says it.
+        files_kept_until: None,
         files_deleted_at: r.files_deleted_at,
         files_deleted_reason: r.files_deleted_reason,
         files_left: r.files_left.map(|n| n as u32),
@@ -922,4 +924,21 @@ pub(crate) fn provider_credential_from_row(r: ProviderCredentialRow) -> Provider
         created_at: r.created_at,
         settings: Default::default(),
     }
+}
+
+/// Deletes the artifacts of the request log that `rows` picks, as many at once as the parameter `most` says. While one of the
+/// next holds a picture itself it is a tenth as many: earlier versions copied up to 2 MiB of it there, where a request now
+/// leaves a link.
+pub(super) fn delete_artifacts(rows: &str, most: &str) -> String {
+    let most = format!("CAST({most} AS BIGINT)");
+    format!(
+        "DELETE FROM request_artifacts WHERE request_id IN (SELECT request_id FROM request_artifacts WHERE {rows} LIMIT \
+             CASE WHEN EXISTS (SELECT 1 FROM (SELECT output_kind FROM request_artifacts WHERE {rows} LIMIT {most}) AS next WHERE output_kind = 'b64') \
+             THEN ({most} + 9) / 10 ELSE {most} END)"
+    )
+}
+
+/// Whether [`delete_artifacts`] deleted as many as it may at once, so that there may be more.
+pub(crate) fn more_artifacts(deleted: u64, most: u32) -> bool {
+    most > 0 && deleted >= u64::from(most.div_ceil(10))
 }

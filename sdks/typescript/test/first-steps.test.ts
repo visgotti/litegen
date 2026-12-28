@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { LiteGenClient, LiteGenConnectionError, LiteGenError, LiteGenTimeoutError, type LiteGenClientOptions, type VideoGenerationResponse } from "../src";
-import { json, noAnswer, refusal, scripted, type Scripted } from "./scripted";
+import { json, noAnswer, refusal, scripted, serve, type Scripted } from "./scripted";
 
 const REQUEST = { model: "m", prompt: "x" };
 const JOB = { id: "litegen-vid-1", status: "completed", progress: 100, created: 1, model: "m", provider: "p" };
@@ -99,7 +99,72 @@ describe("a server that can't be reached", () => {
 
   it("isn't a mistake in the program, nor an answer that isn't JSON", async () => {
     await expect(new LiteGenClient({ fetch: scripted(json({})).fetch }).images.generate(REQUEST, { headers: { "x-name": "李雷" } })).rejects.not.toBeInstanceOf(LiteGenConnectionError);
-    await expect(client(new Response("<html>")).keys.get("k1")).rejects.toBeInstanceOf(SyntaxError);
+    await expect(client(new Response("<html>")).keys.get("k1")).rejects.not.toBeInstanceOf(LiteGenConnectionError);
+  });
+});
+
+describe("a connection that failed", () => {
+  const REFUSED = noAnswer();
+  const NEVER_MADE: Array<[string, Error]> = [
+    ["nobody listens", REFUSED],
+    ["nobody listens at either address of localhost", new TypeError("fetch failed", { cause: Object.assign(new AggregateError([REFUSED.cause, REFUSED.cause]), { code: "ECONNREFUSED" }) })],
+    ["there is no such name", noAnswer("getaddrinfo ENOTFOUND gw", "ENOTFOUND")],
+    ["nothing came back in time", noAnswer("Connect Timeout Error (attempted address: gw:4000, timeout: 10000ms)", "UND_ERR_CONNECT_TIMEOUT")],
+    ["the system gave up on it", noAnswer("connect ETIMEDOUT 192.0.2.1:4000", "ETIMEDOUT")],
+    ["neither address of the name answers in time", new TypeError("fetch failed", { cause: Object.assign(new AggregateError([noAnswer("connect ETIMEDOUT 192.0.2.1:4000", "ETIMEDOUT").cause]), { code: "ETIMEDOUT" }) })],
+    ["its certificate is nobody's", noAnswer("self-signed certificate", "DEPTH_ZERO_SELF_SIGNED_CERT")],
+    ["it speaks no TLS", noAnswer("wrong version number", "ERR_SSL_WRONG_VERSION_NUMBER")],
+    ["the address isn't one", noAnswer("Invalid URL", "ERR_INVALID_URL")],
+    ["nobody listens, in Bun's words", Object.assign(new TypeError("ECONNREFUSED: Unable to connect. Is the computer able to access the url?"), { code: "ECONNREFUSED" })],
+  ];
+  const CUT: Array<[string, Error]> = [
+    ["the server hung up", noAnswer("other side closed", "UND_ERR_SOCKET")],
+    ["it was reset", noAnswer("read ECONNRESET", "ECONNRESET")],
+    ["it was gone when the rest was sent", noAnswer("write EPIPE", "EPIPE")],
+    ["it was cut, in Bun's words", Object.assign(new TypeError("ECONNRESET: The socket connection was closed unexpectedly."), { code: "ECONNRESET" })],
+  ];
+  const UNTOLD: Array<[string, Error]> = [["Chromium", new TypeError("Failed to fetch")], ["Firefox", new TypeError("NetworkError when attempting to fetch resource.")], ["Safari", new TypeError("Load failed")]];
+
+  /** What a read and a billed request say of `thrown`. */
+  async function said(thrown: Error) {
+    const client = new LiteGenClient({ baseUrl: "http://gw:4000", fetch: scripted(thrown).fetch, maxRetries: 0 });
+    const messageOf = async (call: PromiseLike<unknown>) => {
+      const err = (await Promise.resolve(call).catch((e: unknown) => e)) as LiteGenConnectionError;
+      expect(err).toBeInstanceOf(LiteGenConnectionError);
+      expect(err.cause).toBe(thrown);
+      return err.message;
+    };
+    return [await messageOf(client.models.list()), await messageOf(client.images.generate(REQUEST)), await messageOf(client.videos.generate(REQUEST).submitted)] as const;
+  }
+
+  it.each(NEVER_MADE)("never came about when %s: nothing was sent, and nothing is made", async (_why, thrown) => {
+    for (const message of await said(thrown)) {
+      expect(message).toMatch(/^Can't reach LiteGen at http:\/\/gw:4000 \(`baseUrl`\): ./);
+      expect(message).not.toMatch(/billed/);
+    }
+  });
+
+  it.each(CUT)("was there when %s: a request that arrived may be made, and billed", async (_why, thrown) => {
+    const [read, ...billed] = await said(thrown);
+    expect(read).toMatch(/^The connection to LiteGen at http:\/\/gw:4000 was cut: ./);
+    expect(read).not.toMatch(/billed/);
+    for (const message of billed) expect(message).toMatch(/was cut: .*\. It may still be made there, and billed: its row is in `logs\.list\(\)`\.$/);
+  });
+
+  it.each(UNTOLD)("isn't said to be either where nobody tells which, as in %s", async (_browser, thrown) => {
+    const [read, ...billed] = await said(thrown);
+    expect(read).toBe(`No answer from LiteGen at http://gw:4000 (\`baseUrl\`): ${thrown.message}`);
+    for (const message of billed) expect(message).toMatch(/^No answer from LiteGen .*\. If the request arrived, it may still be made there, and billed: its row is in `logs\.list\(\)`\.$/);
+  });
+
+  it("is told right of a real one that is cut once the request is there, and of an answer that breaks off", async () => {
+    let arrived = 0;
+    const cut = await serve((req) => req.resume().on("end", () => (arrived++, req.socket.destroy())));
+    await expect(new LiteGenClient({ baseUrl: cut }).images.generate(REQUEST)).rejects.toThrow(/^The connection to LiteGen at .* was cut: .*may still be made there, and billed/);
+    expect(arrived).toBe(1);
+    const brokenOff = await serve((_req, res) => (res.writeHead(200, { "content-type": "application/json" }), res.write('{"id":', () => res.destroy())));
+    await expect(new LiteGenClient({ baseUrl: brokenOff }).images.generate(REQUEST)).rejects.toThrow(/broke off: .*may still be made there, and billed/);
+    await expect(new LiteGenClient({ baseUrl: brokenOff, maxRetries: 0 }).keys.get("k1")).rejects.not.toThrow(/billed/);
   });
 });
 

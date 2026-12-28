@@ -1,8 +1,6 @@
 // One request to the API as code to copy: what a new key's banner, the first
 // steps, Connect and a model's panel show. Kept free of React so it is
 // unit-tested.
-import type { ModelInfo } from '@litegen/sdk';
-import { TESTS } from './model-list';
 
 /** A request to a route of the API. */
 export interface Call {
@@ -89,24 +87,4 @@ export function imageSamples({ address, model, apiKey }: { address: string; mode
       note: 'Code that makes pictures with OpenAI’s SDK works here as it is: change the address, the key and the model.',
     },
   ];
-}
-
-/** The model the documents use in their examples. */
-export const EXAMPLE_MODEL = 'openai/gpt-image-2.6-flare';
-
-/** What the mock makes without a vendor: a picture one can look at. */
-const MOCK_MODEL = 'mock/visual-image-gen';
-
-/**
- * The model a sample asks for: one that makes a picture from words here, now.
- * A vendor's before the mock's, the documents' own before the cheapest.
- * Undefined where none does.
- */
-export function sampleModel(models: readonly ModelInfo[] | undefined): string | undefined {
-  const price = (m: ModelInfo) => m.pricing?.base_cost_usd ?? Infinity;
-  const makes = (models ?? [])
-    .filter(m => m.is_available && m.status === 'active' && m.media_type === 'image' && m.capabilities.supports_text_to_image && m.capabilities.task === 'generate')
-    .sort((a, b) => price(a) - price(b));
-  const named = (id: string) => makes.find(m => m.id === id);
-  return (named(EXAMPLE_MODEL) ?? makes.find(m => m.provider !== TESTS) ?? named(MOCK_MODEL) ?? makes[0])?.id;
 }

@@ -75,6 +75,10 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -116,7 +120,7 @@ def sync_detailed(
     What a change found or left (`before_json`, `after_json`) isn't in a list
     when it is over 16 KiB: its entry says so in `left_out`, and `GET
     /v1/audit/{id}` has it.
-    Live: `curl https://app.litegen.ai/api/v1/audit -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/audit -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.
@@ -178,7 +182,7 @@ def sync(
     What a change found or left (`before_json`, `after_json`) isn't in a list
     when it is over 16 KiB: its entry says so in `left_out`, and `GET
     /v1/audit/{id}` has it.
-    Live: `curl https://app.litegen.ai/api/v1/audit -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/audit -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.
@@ -235,7 +239,7 @@ async def asyncio_detailed(
     What a change found or left (`before_json`, `after_json`) isn't in a list
     when it is over 16 KiB: its entry says so in `left_out`, and `GET
     /v1/audit/{id}` has it.
-    Live: `curl https://app.litegen.ai/api/v1/audit -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/audit -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.
@@ -295,7 +299,7 @@ async def asyncio(
     What a change found or left (`before_json`, `after_json`) isn't in a list
     when it is over 16 KiB: its entry says so in `left_out`, and `GET
     /v1/audit/{id}` has it.
-    Live: `curl https://app.litegen.ai/api/v1/audit -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/audit -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         page (Union[Unset, int]):  Default: 1.

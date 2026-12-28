@@ -5,7 +5,12 @@ Connect Zed's agent to LiteGen's MCP server.
 ## Before you start
 
 - Zed installed.
-- A LiteGen API key from the dashboard's **Keys** page, with the **AI**
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page, with the **AI**
   preset for `/mcp`. The management tools at `/admin/mcp` need a second key
   with the **Management** preset. See [permissions](../permissions.md).
 
@@ -19,7 +24,7 @@ this to your settings file (open it with **zed: open settings file**):
 {
   "context_servers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer sk_live_…" }
     }
   }
@@ -30,21 +35,17 @@ Zed's documentation shows no environment-variable references in `headers`,
 so the key goes in the file. Keep it in your user settings, never in a
 project's `.zed/settings.json` that you commit.
 
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
-
 ## Add the admin endpoint
 
 ```json
 {
   "context_servers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer sk_live_…" }
     },
     "litegen-admin": {
-      "url": "https://app.litegen.ai/api/admin/mcp",
+      "url": "http://127.0.0.1:4000/admin/mcp",
       "headers": { "Authorization": "Bearer sk_live_…" }
     }
   }
@@ -60,7 +61,7 @@ Ask LiteGen for [toolsets](../README.md#toolsets) in the URL, or make an
 some of LiteGen's tools:
 
 ```json
-"url": "https://app.litegen.ai/api/admin/mcp?toolsets=keys,budgets,spend"
+"url": "http://127.0.0.1:4000/admin/mcp?toolsets=keys,budgets,spend"
 ```
 
 ## Long jobs
@@ -94,7 +95,7 @@ Instead of a key, Zed can sign in with your LiteGen account. Leave out the
 {
   "context_servers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp"
+      "url": "http://127.0.0.1:4000/mcp"
     }
   }
 }

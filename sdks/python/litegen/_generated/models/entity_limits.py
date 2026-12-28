@@ -50,9 +50,10 @@ class EntityLimits:
                 nothing was left out.
             max_budget_usd (Union[None, Unset, float]): Hard cap in USD for the current window. Requests that would exceed
                 it
-                are refused with 402 `budget_exceeded`. The first one records a
-                `budget.hard_limit_reached` audit entry and fires the gateway's alert
-                webhook, once per window. None = unlimited.
+                are refused with 402 `budget_exceeded`. Once it is used up, or has too
+                little left for a request, a `budget.hard_limit_reached` audit entry says
+                so and the gateway's alert webhook is told, once per window. A request
+                that costs more than all of it is refused without. None = unlimited.
             max_parallel_requests (Union[None, Unset, int]): Concurrent in-flight generation cap. None = unlimited.
             metadata (Union[Unset, Any]): Free-form JSON object for the caller's own bookkeeping.
             org_id (Union[None, Unset, str]): Owning org (None only for keys minted with no tenant).

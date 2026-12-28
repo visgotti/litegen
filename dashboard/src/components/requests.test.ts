@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ListedKey, RequestRow } from '../reads';
+import type { ApiKeyInfo } from '@litegen/sdk';
+import type { RequestRow } from '../reads';
 import { keyChoices, madeBy, mediaName } from './requests';
 
 const row = (over: Partial<RequestRow>) => ({ key_id: null, key_name: null, user_id: null, user_email: null, ...over }) as RequestRow;
@@ -18,7 +19,7 @@ describe('whose a request was', () => {
 });
 
 describe('what a key is chosen by', () => {
-  const key = (id: string, name: string, status = 'active') => ({ id, name, status, public_id: `pk_live_${id}` }) as ListedKey;
+  const key = (id: string, name: string, status = 'active') => ({ id, name, status, public_id: `pk_live_${id}` }) as ApiKeyInfo;
   it('is its name, in order, and its id beside it where two have the same', () => {
     expect(keyChoices([key('3', 'web'), key('1', 'batch'), key('2', 'web'), key('4', 'Android')])).toEqual([
       { value: '4', label: 'Android' }, { value: '1', label: 'batch' }, { value: '3', label: 'web (pk_live_3)' }, { value: '2', label: 'web (pk_live_2)' },

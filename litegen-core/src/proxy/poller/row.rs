@@ -84,11 +84,12 @@ impl RowPoll<'_> {
         let gen = self.gen;
         // A row this new and without its vendor account may still be waiting
         // for it (ACCOUNT_RECORD_GRACE_SECS). Read as a row from before litegen
-        // recorded one, it would be polled on a guessed key. A row that can
-        // only run on the gateway's key (no org, or no secrets key to read an
-        // org's key with) has nothing to guess and is polled at once. (The
-        // database gives a row with no org the default org, so here the
-        // secrets key is what usually decides.)
+        // recorded one, it would be polled on a guessed key. One of no org can
+        // only run on the gateway's key, and is polled at once. So is every one
+        // without a secrets key here, since nobody stores a key on such a
+        // gateway: where an org's is stored all the same, none is guessed
+        // (`resolve_job_credential`). (The database gives a row with no org the
+        // default org, so the secrets key is what usually decides.)
         if self.age.just_made() && gen.org_id.is_some() && self.poller.secrets_key.is_some() && recorded_vendor_account(gen).is_none() {
             info!(generation_id = %gen.id, "poller: a new generation's vendor account isn't recorded yet, skipping it this round");
             return Err(Polled::Asked);
@@ -153,11 +154,11 @@ impl RowPoll<'_> {
         match (&e, refused) {
             (ProviderError::ModelNotSupported { .. } | ProviderError::NotConfigured(_), _) => self.not_mine(&e.to_string()).await,
             (_, Some(refused)) => {
-                let account = format!("the account at {provider} that it runs on {refused}");
+                let account = format!("the account at {provider} that it runs on");
                 // What the vendor says of the gateway's own is for its operator.
                 let tenants_own = recorded_vendor_account(self.gen).is_some_and(|account| account != "platform");
-                let why = if tenants_own { format!("{account}: {e}") } else { account.clone() };
-                self.wait_logging(&why, &format!("{account}: {e}"), claim).await
+                let why = if tenants_own { format!("{account}, by the key saved under Providers, {refused}: {e}") } else { format!("{account} {refused}") };
+                self.wait_logging(&why, &format!("{account} {refused}: {e}"), claim).await
             }
             _ if e.is_retryable() => self.wait(&format!("timed out awaiting provider: {e}"), claim).await,
             _ => {

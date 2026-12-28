@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::types::*;
 
 use super::rows::*;
+use super::sums;
 use super::traits::*;
 use crate::store::KeptFile;
 
@@ -53,7 +54,7 @@ impl SqliteDatabase {
                 tokio::fs::create_dir_all(dir).await.map_err(|e| file.cannot_open(&format!("cannot create {}: {e}", absolute(dir))))?;
             }
         }
-        let pool = Connections::open(options).await.map_err(|e| file.cannot_open(&cause(&e)))?;
+        let pool = Connections::open(options).await.map_err(|e| file.of_no_use(&e).unwrap_or_else(|| file.cannot_open(&cause(&e))))?;
         let log = pool.log_ahead().await;
         sqlx::migrate!("./migrations/sqlite").run(pool.writer()).await.map_err(|e| file.migration_failed(e))?;
         info!("SQLite database connected and migrations applied");
@@ -152,10 +153,15 @@ fn refuse_other_schemes(url: &str) -> Result<(), sqlx::Error> {
     Err(sqlx::Error::Configuration(format!("{which} is not one litegen opens: {URL_FORMS}").into()))
 }
 
-/// SQLITE_READONLY. Its extended codes share the low byte:
+/// SQLite's primary codes for a file it can't write: SQLITE_READONLY,
+/// SQLITE_IOERR and SQLITE_FULL. Their extended ones share the low byte:
 /// SQLITE_READONLY_DIRECTORY (1544) is a directory where the journal can't be
 /// made.
-const SQLITE_READONLY: i32 = 8;
+const NOT_TO_BE_WRITTEN: [i32; 3] = [8, 10, 13];
+
+/// SQLITE_CANTOPEN and SQLITE_NOTADB.
+const NOT_TO_BE_OPENED: i32 = 14;
+const NO_DATABASE: i32 = 26;
 
 /// The primary SQLite result code of `e`: the low byte of the extended code
 /// sqlx reports.
@@ -210,27 +216,36 @@ impl DatabaseFile {
         )
     }
 
-    /// A migration failed. SQLite opens a file it can't write read-only, so a
-    /// file or directory litegen can't write fails here, at the first write,
-    /// with SQLITE_READONLY: that is named like a file that can't be opened.
-    /// Any other failure is the migration's own.
+    /// What `e` says of the file itself, whatever it was asked: it can't be
+    /// written, or it is no database. SQLite's own words name no file. `None`
+    /// where it says nothing of that.
+    fn of_no_use(&self, e: &sqlx::Error) -> Option<sqlx::Error> {
+        let (code, cause) = (primary_code(e)?, cause(e));
+        let (file, why) = if self.named { (format!(" {}", absolute(&self.path)), String::new()) } else { (String::new(), format!(": {READ_AS_A_FILE}")) };
+        let said = if code == NO_DATABASE {
+            format!("litegen cannot use{file} as its SQLite database ({cause}){why}: it is another kind of file. Name the database in LITEGEN_DATABASE_URL")
+        } else if NOT_TO_BE_WRITTEN.contains(&code) {
+            format!(
+                "litegen cannot write its SQLite database{file} ({cause}){why}; the disk must have room, and the file and its directory be \
+                 writable by the user litegen runs as (uid 1000 in the Docker image), or set LITEGEN_DATABASE_URL"
+            )
+        } else {
+            return None;
+        };
+        Some(sqlx::Error::Configuration(said.into()))
+    }
+
+    /// A migration failed, at the first write to a file that can't be written
+    /// or for want of room at a later one. Any other failure is the migration's
+    /// own.
     fn migration_failed(&self, e: MigrateError) -> sqlx::Error {
-        let read_only = match &e {
+        let the_files = match &e {
             MigrateError::Execute(inner) | MigrateError::ExecuteMigration(inner, _) => {
-                (primary_code(inner) == Some(SQLITE_READONLY)).then(|| cause(inner))
+                self.of_no_use(inner).or_else(|| (primary_code(inner) == Some(NOT_TO_BE_OPENED)).then(|| self.cannot_open(&cause(inner))))
             }
             _ => None,
         };
-        let Some(cause) = read_only else { return super::not_migrated(e) };
-        let file = if self.named { format!(" {}", absolute(&self.path)) } else { String::new() };
-        let why = if self.named { String::new() } else { format!(": {READ_AS_A_FILE}") };
-        sqlx::Error::Configuration(
-            format!(
-                "litegen cannot write its SQLite database{file} ({cause}){why}; the file and its directory must be writable by \
-                 the user litegen runs as (uid 1000 in the Docker image), or set LITEGEN_DATABASE_URL"
-            )
-            .into(),
-        )
+        the_files.unwrap_or_else(|| super::not_migrated(e))
     }
 }
 
@@ -269,11 +284,6 @@ async fn begin_idempotency(
     use crate::db::IdempotencyBegin;
     // The database's clock, as every replica's records are judged on it.
     let now = db.now();
-    // Opportunistic purge: the index on created_at keeps this cheap.
-    sqlx::query("DELETE FROM idempotency_keys WHERE created_at < ?")
-        .bind(now - crate::db::IDEMPOTENCY_TTL)
-        .execute(&db.pool)
-        .await?;
     for _ in 0..4 {
         let inserted = sqlx::query(
             "INSERT INTO idempotency_keys (scope, idem_key, request_hash, state, created_at, held_by, held_until) \
@@ -321,7 +331,8 @@ async fn begin_idempotency(
         if hash != request_hash {
             return Ok(IdempotencyBegin::Conflict);
         }
-        if state != "completed" {
+        let in_files = state == IN_FILES;
+        if state != "completed" && !in_files {
             return Ok(IdempotencyBegin::InProgress);
         }
         let headers: Vec<(String, String)> = headers
@@ -331,6 +342,7 @@ async fn begin_idempotency(
             status: status.unwrap_or(200).clamp(100, 599) as u16,
             headers,
             body: body.unwrap_or_default(),
+            in_files,
         }));
     }
     Err(sqlx::Error::Protocol(format!("idempotency key {key} kept changing under four claim attempts")))
@@ -521,13 +533,20 @@ impl SqliteDatabase {
         Ok(renewed.rows_affected())
     }
 
+    pub(super) async fn ping(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub(super) async fn clock_now(&self) -> Result<chrono::DateTime<chrono::Utc>, sqlx::Error> {
         Ok(self.now())
     }
 
     pub(super) async fn list_active_generations_for_tenant(&self, org_id: &str, app_id: Option<&str>) -> Result<Vec<Generation>, sqlx::Error> {
+        // The `+` keeps SQLite from an index on the organization, by which it would read all that was ever made there for the few
+        // that run.
         let sql = format!(
-            "SELECT {} FROM generations WHERE org_id = ? AND (? IS NULL OR app_id = ?) \
+            "SELECT {} FROM generations WHERE +org_id = ? AND (? IS NULL OR app_id = ?) \
              AND status IN ('pending', 'processing') ORDER BY created_at ASC",
             unasked_generation_cols(SQLITE_UNASKED)
         );
@@ -553,6 +572,15 @@ impl SqliteDatabase {
         lease: chrono::Duration,
     ) -> Result<crate::db::IdempotencyBegin, sqlx::Error> {
         begin_idempotency(self, scope, key, request_hash, held_by, lease).await
+    }
+
+    pub(super) async fn purge_idempotency_keys(&self, limit: u32) -> Result<u64, sqlx::Error> {
+        let done = sqlx::query("DELETE FROM idempotency_keys WHERE rowid IN (SELECT rowid FROM idempotency_keys WHERE created_at < ? ORDER BY created_at LIMIT ?)")
+            .bind(self.now() - crate::db::IDEMPOTENCY_TTL)
+            .bind(i64::from(limit))
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected())
     }
 
     pub(super) async fn update_request_log_status(
@@ -595,10 +623,7 @@ impl SqliteDatabase {
     // that form compares by the `created_at` index (`request_log_time`).
 
     pub(super) async fn purge_request_artifacts(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
-        let done = sqlx::query(
-            "DELETE FROM request_artifacts WHERE request_id IN ( \
-                 SELECT request_id FROM request_artifacts WHERE created_at < ?1 ORDER BY created_at LIMIT ?2)",
-        )
+        let done = sqlx::query(&delete_artifacts("created_at < ?1 ORDER BY created_at", "?2"))
         .bind(request_log_time(before))
         .bind(i64::from(limit))
         .execute(&self.pool)
@@ -619,8 +644,16 @@ impl SqliteDatabase {
         .fetch_all(&mut *tx)
         .await?;
         delete_tags_of(&mut tx, &ids).await?;
+        // And what stands in for the rows of deleted applications.
+        sqlx::query("DELETE FROM request_log_sums WHERE day < ?").bind(sums::day_of(before)).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(ids.len() as u64)
+    }
+
+    /// Delete request `id` from the log, in `tx`, and add up what stays of it.
+    pub(super) async fn delete_log(tx: &mut sqlx::SqliteConnection, id: &str) -> Result<(), sqlx::Error> {
+        let logged: Vec<String> = sqlx::query_scalar("SELECT id FROM request_logs WHERE id = ?").bind(id).fetch_all(&mut *tx).await?;
+        delete_logs(tx, &logged).await
     }
 
     pub(super) async fn insert_request_artifact(&self, a: &RequestArtifact) -> Result<(), sqlx::Error> {
@@ -654,40 +687,6 @@ impl SqliteDatabase {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    pub(super) async fn update_api_key(
-        &self,
-        id: &Uuid,
-        req: &UpdateApiKeyRequest,
-    ) -> Result<Option<ApiKey>, sqlx::Error> {
-        let mut sets: Vec<&str> = Vec::new();
-        if req.name.is_some() { sets.push("name = ?"); }
-        if req.token_quota.is_some() { sets.push("token_quota = ?"); }
-        if req.rpm_limit.is_some() { sets.push("rpm_limit = ?"); }
-        if req.scopes.is_some() { sets.push("scopes = ?"); }
-        if req.webhook_url.is_some() { sets.push("webhook_url = ?"); }
-        if req.expires_at.is_some() { sets.push("expires_at = ?"); }
-
-        if sets.is_empty() {
-            return self.get_api_key(id).await;
-        }
-
-        let sql = format!("UPDATE api_keys SET {} WHERE id = ?", sets.join(", "));
-        let mut q = sqlx::query(&sql);
-        if let Some(ref v) = req.name { q = q.bind(v); }
-        if let Some(v) = req.token_quota { q = q.bind(v); }
-        if let Some(v) = req.rpm_limit { q = q.bind(v.map(i64::from)); }
-        if let Some(ref v) = req.scopes { q = q.bind(v); }
-        if let Some(ref v) = req.webhook_url { q = q.bind(v.as_deref().filter(|u| !u.is_empty())); }
-        if let Some(v) = req.expires_at { q = q.bind(v); }
-        q = q.bind(id.to_string());
-
-        let result = q.execute(&self.pool).await?;
-        if result.rows_affected() == 0 {
-            return Ok(None);
-        }
-        self.get_api_key(id).await
     }
 
     pub(super) async fn atomic_charge_tokens(
@@ -936,16 +935,13 @@ impl SqliteDatabase {
         // bare `DELETE FROM organizations` fails the FK check once an org has its
         // auto-created default app + owner membership. Delete children first.
         let mut tx = self.pool.begin().await?;
-        // What came in since the batches: the first of these takes the write
-        // lock, and nothing more comes.
-        for stmt in [
-            "DELETE FROM request_artifacts WHERE org_id = ?",
-            // Its requests' spend tags, before the rows they hang off.
-            "DELETE FROM request_log_tags WHERE request_id IN (SELECT id FROM request_logs WHERE org_id = ?)",
-            "DELETE FROM request_logs WHERE org_id = ?",
-        ] {
-            sqlx::query(stmt).bind(id).execute(&mut *tx).await?;
-        }
+        // What came in since the batches: this takes the write lock, and
+        // nothing more comes.
+        sqlx::query("DELETE FROM request_artifacts WHERE org_id = ?").bind(id).execute(&mut *tx).await?;
+        // Its running jobs are given back to nobody: every budget they were
+        // charged to goes with it.
+        Self::cancel_jobs(&mut tx, Tenant::Org(id).rows(), &[id]).await?;
+        delete_logs_of(&mut tx, Tenant::Org(id), None).await?;
         // generations references api_keys → before api_keys.
         delete_jobs(&mut tx, Tenant::Org(id), None).await?;
         uploads_are_due(&mut tx, "org", id).await?;
@@ -980,8 +976,8 @@ impl SqliteDatabase {
         Ok(deleted)
     }
 
-    pub(super) async fn delete_application(&self, id: &str) -> Result<bool, sqlx::Error> {
-        let Some(app) = self.get_application(id).await? else { return Ok(false) };
+    pub(super) async fn delete_application(&self, id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
+        let Some(app) = self.get_application(id).await? else { return Ok(None) };
         // With its org: the indexes on what a tenant has begin with the org.
         let tenant = Tenant::App(&app.org_id, id);
         self.delete_in_batches(tenant).await?;
@@ -992,15 +988,12 @@ impl SqliteDatabase {
         // the app-scoped children first (generations references api_keys →
         // before api_keys), mirroring delete_organization.
         let mut tx = self.pool.begin().await?;
-        for stmt in [
-            "DELETE FROM request_artifacts WHERE org_id = ?1 AND app_id = ?2",
-            // Its requests' spend tags, before the rows they hang off.
-            "DELETE FROM request_log_tags WHERE request_id IN (SELECT id FROM request_logs WHERE org_id = ?1 AND app_id = ?2)",
-            "DELETE FROM request_logs WHERE org_id = ?1 AND app_id = ?2",
-        ] {
-            sqlx::query(stmt).bind(&app.org_id).bind(id).execute(&mut *tx).await?;
-        }
+        sqlx::query("DELETE FROM request_artifacts WHERE org_id = ?1 AND app_id = ?2").bind(&app.org_id).bind(id).execute(&mut *tx).await?;
+        let jobs = Self::cancel_jobs(&mut tx, tenant.rows(), &[&app.org_id, id]).await?;
+        delete_logs_of(&mut tx, tenant, None).await?;
         delete_jobs(&mut tx, tenant, None).await?;
+        // The budgets of its organization, of people and of end users stay.
+        Self::give_back_jobs(&mut tx, &jobs).await?;
         uploads_are_due(&mut tx, "app", id).await?;
         for stmt in ["DELETE FROM webhook_deliveries WHERE org_id = ?1 AND app_id = ?2", "DELETE FROM webhook_outbox WHERE org_id = ?1 AND app_id = ?2"] {
             sqlx::query(stmt).bind(&app.org_id).bind(id).execute(&mut *tx).await?;
@@ -1022,7 +1015,7 @@ impl SqliteDatabase {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(result.rows_affected() > 0)
+        Ok((result.rows_affected() > 0).then(|| jobs.into_iter().map(|job| job.id).collect()))
     }
 
     // Times are SQLite's own strftime millisecond text, as the outbox's.
@@ -1283,22 +1276,19 @@ impl SqliteDatabase {
     pub(super) async fn delete_in_batches(&self, tenant: Tenant<'_>) -> Result<(), sqlx::Error> {
         use crate::proxy::retention::{REQUEST_LOG_BATCH, SINGLE_WRITER_PAUSE};
         let ((org, app), rows) = (tenant.ids(), tenant.rows());
-        // An artifact can hold 2 MiB, so fewer of those.
-        let artifacts = format!("DELETE FROM request_artifacts WHERE request_id IN (SELECT request_id FROM request_artifacts WHERE {rows} LIMIT ?3)");
+        let artifacts = delete_artifacts(rows, "?3");
         loop {
             let done = sqlx::query(&artifacts).bind(org).bind(app).bind(REQUEST_LOG_BATCH.artifacts).execute(&self.pool).await?.rows_affected();
-            if done < u64::from(REQUEST_LOG_BATCH.artifacts) {
+            if !more_artifacts(done, REQUEST_LOG_BATCH.artifacts) {
                 break;
             }
             tokio::time::sleep(SINGLE_WRITER_PAUSE).await;
         }
-        let logs = format!("DELETE FROM request_logs WHERE id IN (SELECT id FROM request_logs WHERE {rows} LIMIT ?3) RETURNING id");
         loop {
-            let mut tx = self.pool.begin().await?;
-            let ids: Vec<String> = sqlx::query_scalar(&logs).bind(org).bind(app).bind(REQUEST_LOG_BATCH.logs).fetch_all(&mut *tx).await?;
-            delete_tags_of(&mut tx, &ids).await?;
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let done = delete_logs_of(&mut tx, tenant, Some(REQUEST_LOG_BATCH.logs)).await?;
             tx.commit().await?;
-            if ids.len() < REQUEST_LOG_BATCH.logs as usize {
+            if done < REQUEST_LOG_BATCH.logs as usize {
                 break;
             }
             tokio::time::sleep(SINGLE_WRITER_PAUSE).await;
@@ -1313,6 +1303,38 @@ impl SqliteDatabase {
             tokio::time::sleep(SINGLE_WRITER_PAUSE).await;
         }
     }
+}
+
+/// Delete, in `tx`, the requests of `tenant` from the log ([`delete_logs`]). Returns how many went.
+///
+/// With a `limit`, at most as many, of those that have ended: what a running job
+/// comes to is known once it ends, or goes with its tenant.
+async fn delete_logs_of(tx: &mut sqlx::SqliteConnection, tenant: Tenant<'_>, limit: Option<u32>) -> Result<usize, sqlx::Error> {
+    let ((org, app), rows) = (tenant.ids(), tenant.rows());
+    let ended = if limit.is_some() { " AND status <> 'pending'" } else { "" };
+    // A limit of -1 is none.
+    let ids: Vec<String> = sqlx::query_scalar(&format!("SELECT id FROM request_logs WHERE {rows}{ended} LIMIT ?3"))
+        .bind(org)
+        .bind(app)
+        .bind(limit.map_or(-1, i64::from))
+        .fetch_all(&mut *tx)
+        .await?;
+    delete_logs(tx, &ids).await?;
+    Ok(ids.len())
+}
+
+/// Delete, in `tx`, the requests `ids` from the log, with their spend tags, and
+/// add up what stays of them ([`sums`]).
+async fn delete_logs(tx: &mut sqlx::SqliteConnection, ids: &[String]) -> Result<(), sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let these = serde_json::to_string(ids).map_err(|e| sqlx::Error::Encode(Box::new(e)))?;
+    let rows = "request_logs WHERE id IN (SELECT value FROM json_each(?1))";
+    for stmt in [sums::add_up(rows, "substr(created_at, 1, 10)"), format!("DELETE FROM {rows}")] {
+        sqlx::query(&stmt).bind(&these).execute(&mut *tx).await?;
+    }
+    delete_tags_of(tx, ids).await
 }
 
 /// Delete the spend tags of the requests `ids`, whose log rows went in `tx`:
@@ -1423,6 +1445,27 @@ fn live_sign_in_guard(from: crate::db::SignIn<'_>) -> (&'static str, Option<&str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `while executing migrations: … database or disk is full`: which file that is, and that it wants room or rights, was for
+    /// whoever read it to find out.
+    #[tokio::test]
+    async fn a_migration_that_finds_no_room_names_the_file() {
+        let small = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
+        let mut connection = small.pool().writer().acquire().await.unwrap();
+        let pages: i64 = sqlx::query_scalar("PRAGMA page_count").fetch_one(&mut *connection).await.unwrap();
+        sqlx::query(&format!("PRAGMA max_page_count = {pages}")).execute(&mut *connection).await.unwrap();
+        for (named, says) in [(true, "/data/litegen.db"), (false, READ_AS_A_FILE)] {
+            let full = sqlx::query("CREATE TABLE t AS SELECT randomblob(1000000) AS x").execute(&mut *connection).await.unwrap_err();
+            let file = DatabaseFile { path: PathBuf::from("/data/litegen.db"), creates: true, named };
+            let refused = file.migration_failed(MigrateError::ExecuteMigration(full, 1)).to_string();
+            assert!(refused.contains(says) && refused.contains("disk is full") && refused.contains("must have room"), "{refused}");
+        }
+        // Without room for the files beside it SQLite can't open it any more.
+        let gone = sqlx::ConnectOptions::connect(&SqliteConnectOptions::from_str("sqlite:///nowhere/at/all.db").unwrap()).await.map(|_| ()).unwrap_err();
+        let file = DatabaseFile { path: PathBuf::from("/data/litegen.db"), creates: true, named: true };
+        let refused = file.migration_failed(MigrateError::Execute(gone)).to_string();
+        assert!(refused.contains("/data/litegen.db") && refused.contains("unable to open"), "{refused}");
+    }
 
     #[tokio::test]
     async fn org_provider_credential_roundtrip() {

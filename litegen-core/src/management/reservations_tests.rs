@@ -56,6 +56,7 @@ async fn limits_row(db: &dyn DatabaseStore, cap: Option<f64>) -> String {
             budget_duration: None,
             spend_usd: CHARGED,
             budget_reset_at: None,
+            budget_day: None,
             soft_budget_alerted_at: None,
             hard_budget_alerted_at: None,
             allowed_models: None,
@@ -316,7 +317,7 @@ async fn postgres_an_idempotency_key_held_without_a_lease_keeps_the_15_minute_ru
 /// or its release delete it, letting a third request run the same billed job.
 async fn a_finish_after_its_lease_lapsed_leaves_the_retrys_record(db: &dyn DatabaseStore) {
     use crate::db::{IdempotencyBegin, StoredResponse};
-    let stored = StoredResponse { status: 200, headers: vec![], body: b"{}".to_vec() };
+    let stored = StoredResponse { status: 200, headers: vec![], body: b"{}".to_vec(), in_files: false };
     // Completed late: the retry's record stays in progress.
     let (scope, key, first) = (uid("scope"), uid("key"), uid("idem"));
     assert_eq!(db.idempotency_begin_held(&scope, &key, "h", &first, LAPSED).await.unwrap(), IdempotencyBegin::Started);
@@ -437,17 +438,20 @@ struct AnswersLost<'a>(&'a dyn ReservationStore);
 impl ReservationStore for AnswersLost<'_> {
     async fn reserve_key_quota(&self, hold: &Hold, key_id: &Uuid, amount: f64) -> Result<bool, sqlx::Error> {
         self.0.reserve_key_quota(hold, key_id, amount).await?;
-        Err(sqlx::Error::PoolTimedOut)
+        Err(answer_lost())
     }
     async fn reserve_limits(&self, hold: &Hold, entity_type: EntityType, entity_id: &str, amount: f64) -> Result<bool, sqlx::Error> {
         self.0.reserve_limits(hold, entity_type, entity_id, amount).await?;
-        Err(sqlx::Error::PoolTimedOut)
+        Err(answer_lost())
     }
     async fn settle_key_quota(&self, id: &str, key_id: &Uuid, actual: f64, if_gone: IfGone) -> Result<bool, sqlx::Error> {
         self.0.settle_key_quota(id, key_id, actual, if_gone).await
     }
     async fn settle_limits(&self, id: &str, entity_type: EntityType, entity_id: &str, actual: f64, if_gone: IfGone) -> Result<Option<f64>, sqlx::Error> {
         self.0.settle_limits(id, entity_type, entity_id, actual, if_gone).await
+    }
+    async fn settled_and_held(&self, entity_type: EntityType, entity_id: &str) -> Result<Option<(f64, f64)>, sqlx::Error> {
+        self.0.settled_and_held(entity_type, entity_id).await
     }
     async fn release(&self, id: &str) -> Result<bool, sqlx::Error> {
         self.0.release(id).await
@@ -573,6 +577,11 @@ enum FirstSettle {
     LandsButItsAnswerIsLost,
 }
 
+/// What whoever asked is told when the connection ends before the answer.
+fn answer_lost() -> sqlx::Error {
+    std::io::Error::from(std::io::ErrorKind::ConnectionReset).into()
+}
+
 /// Whether a closure's first call has come, shared by its calls.
 fn first_call() -> impl FnMut() -> bool + Send {
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -588,7 +597,7 @@ fn settle_key_on(db: std::sync::Arc<crate::db::SqliteDatabase>, id: String, key:
                 (true, FirstSettle::Fails) => Err(sqlx::Error::PoolTimedOut),
                 (true, FirstSettle::LandsButItsAnswerIsLost) => {
                     db.settle_key_quota(&id, &key, actual, if_gone).await?;
-                    Err(sqlx::Error::PoolTimedOut)
+                    Err(answer_lost())
                 }
                 _ => db.settle_key_quota(&id, &key, actual, if_gone).await,
             }
@@ -605,7 +614,7 @@ fn settle_row_on(db: std::sync::Arc<crate::db::SqliteDatabase>, id: String, row:
                 (true, FirstSettle::Fails) => Err(sqlx::Error::PoolTimedOut),
                 (true, FirstSettle::LandsButItsAnswerIsLost) => {
                     db.settle_limits(&id, EntityType::App, &row, actual, if_gone).await?;
-                    Err(sqlx::Error::PoolTimedOut)
+                    Err(answer_lost())
                 }
                 _ => db.settle_limits(&id, EntityType::App, &row, actual, if_gone).await,
             }
@@ -670,6 +679,9 @@ impl ReservationStore for NotesItsStart {
     }
     async fn settle_limits(&self, _id: &str, _entity_type: EntityType, _entity_id: &str, _actual: f64, _if_gone: IfGone) -> Result<Option<f64>, sqlx::Error> {
         Err(sqlx::Error::Protocol("not used here".into()))
+    }
+    async fn settled_and_held(&self, _entity_type: EntityType, _entity_id: &str) -> Result<Option<(f64, f64)>, sqlx::Error> {
+        Ok(None)
     }
     async fn release(&self, _id: &str) -> Result<bool, sqlx::Error> {
         Ok(false)
@@ -739,6 +751,25 @@ async fn a_settle_that_fails_once_is_tried_again_and_charges_once() {
         retries.await.unwrap();
     }
     assert!(close(spend(&*db, &row).await, CHARGED + 0.3), "a settlement that failed once: {} spent (1.5: never settled)", spend(&*db, &row).await);
+}
+
+/// A database that is away for more than two minutes comes back to records
+/// whose leases lapsed, and the sweep gives them back before their requests get
+/// to settle. A settlement that never got to the database can't have landed: it
+/// charges the whole, as one does that comes too late. It was taken for one that
+/// may have, and nothing was charged for what was made.
+#[tokio::test]
+async fn a_settle_that_was_never_asked_charges_after_the_sweep() {
+    let db = std::sync::Arc::new(crate::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+    let k = key(&*db, None).await;
+    let Reserved::Held(Some(live)) = reserve_on_key(&*db, &k, 0.5).await.unwrap() else { panic!("no record") };
+    lapse_every_reservation(&db).await;
+    sweep_lapsed(&*db).await.unwrap();
+    assert!(close(tokens(&*db, &k).await, CHARGED), "given back: {}", tokens(&*db, &k).await);
+    let attempt = settle_key_failing_first(db.clone(), live.id().to_string(), k, 0.3, 2);
+    let (_, retries) = settle_recorded(live, format!("key {k}"), 0.3, &QUICK, attempt, |settled| *settled).await;
+    retries.expect("tried again").await.unwrap();
+    assert!(close(tokens(&*db, &k).await, CHARGED + 0.3), "{} used", tokens(&*db, &k).await);
 }
 
 /// Review round 3, finding 1: a settlement that landed but whose answer was

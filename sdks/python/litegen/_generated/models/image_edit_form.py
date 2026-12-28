@@ -20,7 +20,7 @@ class ImageEditForm:
         prompt (str): What to make of the picture.
         background (Union[None, Unset, str]): `transparent`, `opaque`, or `auto`.
         mask (Union[Unset, File]): Which part of the first picture to edit: a PNG of the same size that is transparent
-            there. One in black and white, as `POST          /v1/images/generations` takes it, is refused.
+            there. One in black and white, as `POST /v1/images/generations` takes it, is refused.
         n (Union[None, Unset, int]): 1: litegen makes one picture a request.
         output_format (Union[None, Unset, str]): `png`, `webp` or `jpeg`, by the model.
         quality (Union[None, Unset, str]): How much work goes into the picture: one of the model's `params.quality`, or

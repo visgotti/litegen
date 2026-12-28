@@ -8,7 +8,7 @@ import { useConfirm } from '../components/confirm';
 import { byProvider } from '../components/model-list';
 import { useTenant } from '../context/tenant';
 import { newId } from '../ids';
-import { formatCost, formatTotal } from '../money';
+import { charged, formatCost, formatTotal } from '../money';
 import { compareHistory, historyOwner } from '../playground-history';
 import { client } from '../sdk-client';
 import ExtraParamsField from './ExtraParamsField';
@@ -22,9 +22,9 @@ import { refsOfRoles } from './ref-images';
 import { runKindOf } from './run';
 import { checkWithServer } from './server-check';
 import type { CompareJob, MediaKind, ModeProps, Start } from './types';
-import { useFanOut } from './useFanOut';
+import type { Comparison } from './useComparison';
+import { useResultInView } from './useResultInView';
 import { useServerChecks } from './useServerCheck';
-import { useUnifiedParams } from './useUnifiedParams';
 
 const VIEWS = [{ value: 'results', label: 'Results' }, { value: 'requests', label: 'Requests' }] as const;
 
@@ -48,7 +48,8 @@ function countOf(jobs: ReadonlyArray<{ mediaType: MediaKind }>): string {
 const short = (ids: string[]) => ids.map(id => id.split('/').pop()).join(', ');
 
 /** One prompt over several models, side by side. */
-export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModeProps & {
+export default function CompareMode({ models, prompt, onPrompt, held, onGoOn }: ModeProps & {
+  held: Comparison;
   /** Take one of the requests to Single mode. */
   onGoOn: (start: Start) => void;
 }) {
@@ -56,11 +57,12 @@ export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModePr
   const owner = historyOwner(user?.id, activeOrg);
   // Masks are not something to compare by a prompt: their models have an endpoint, and an image of their own.
   const usable = models.filter(m => runKindOf(m) !== 'segment');
-  const [selected, setSelected] = useState<string[]>([]);
+  const { selected, setSelected } = held;
   const [view, setView] = useState<'results' | 'requests'>('results');
   const [history, setHistory] = useState(() => compareHistory.read(owner));
-  const { merged, roles, maxRefs, extras, form, params, setForm, setParam, resetParam, buildRequests, schemasById, unread, unreadWhy, retry } = useUnifiedParams(selected);
-  const { tiles, running, run, cancel } = useFanOut();
+  const { merged, roles, maxRefs, extras, form, params, setForm, setParam, resetParam, buildRequests, schemasById, unread, unreadWhy, retry } = held.form;
+  const { tiles, running, run, cancel } = held.made;
+  const made = useResultInView(running);
   const ask = useConfirm();
   const [asking, setAsking] = useState(false);
 
@@ -78,12 +80,12 @@ export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModePr
 
   // Each model's request goes to its quote route: a model the server
   // would refuse blocks the run, in the server's words, instead of failing its
-  // tile; the quotes are also the cost preview. Not while a run is going.
-  const checks = useServerChecks(running ? [] : requests.map(r => ({ lane: r.modelId, kind: mediaTypeOf(r.modelId), body: r.request })));
+  // tile; the quotes are also the cost preview. None is asked for while a run is going.
+  const checks = useServerChecks(requests.map(r => ({ lane: r.modelId, kind: mediaTypeOf(r.modelId), body: r.request })), running);
   const blocked = requests.map(r => ({ id: r.modelId, problems: checks[r.modelId]?.problems ?? [] })).filter(b => b.problems.length > 0);
   const checking = requests.some(r => checks[r.modelId]?.checking);
   // A model the server quoted nothing for (no key for its provider) counts nothing.
-  const cost = !running && jobs.length > 0 && !checking && blocked.length === 0 ? jobs.reduce((sum, j) => sum + (checks[j.modelId]?.costUsd ?? 0), 0) : null;
+  const cost = jobs.length > 0 && !checking && blocked.length === 0 ? jobs.reduce((sum, j) => sum + (checks[j.modelId]?.costUsd ?? 0), 0) : null;
   const sending = filesOnTheirWay({ refs: refsOfRoles(form.refs, roles), params: form.params });
   // Picked a moment ago: what it takes is still being read, and it would be left out.
   const reading = selected.some(id => !schemasById[id] && !unread.includes(id));
@@ -98,7 +100,7 @@ export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModePr
     const check = checks[id];
     const request = requests.find(r => r.modelId === id)?.request;
     const quote = check?.checking && request ? await checkWithServer(media_type, request, client, AbortSignal.timeout(QUOTE_MS)) : check;
-    return quote?.costUsd ?? pricing?.base_cost_usd ?? 0;
+    return quote?.costUsd ?? charged(pricing?.base_cost_usd ?? 0, pricing?.markup_percent);
   };
   const priceOfRun = async (picked: CompareJob[]): Promise<number> => {
     const each = new Map(await Promise.all(chosen.map(async m => [m.id, await priceOfOne(m)] as const)));
@@ -135,7 +137,7 @@ export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModePr
       <div className="playground-layout">
         <div className="card form-stack">
           <ModelPicker models={usable} selected={selected} onToggle={toggle} onToggleGroup={toggleGroup} />
-          {usable.length < models.length && <p className="pg-param-description">A model that cuts an image into masks runs in Single mode.</p>}
+          {usable.length < models.length && <p className="muted small">A model that cuts an image into masks runs in Single mode.</p>}
           {lacking.map(({ provider, models: of }) => (
             <ModelUse key={provider} model={of[0]} testid={`pg-needs-${provider}`} named={of.length > 3 ? `${of[0].id} and ${of.length - 1} more` : of.map(m => m.id).join(', ')} />
           ))}
@@ -143,25 +145,21 @@ export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModePr
             testid="pg-schemas-error" onRetry={retry} />
 
           {selected.length > 0 && noPrompt.length === selected.length ? (
-            <p className="pg-param-description" data-testid="pg-prompt-unused">
-              {selected.length === 1 ? 'This model takes' : 'These models take'} no prompt — they generate from the input image.
+            <p className="muted small" data-testid="pg-prompt-unused">
+              {selected.length === 1 ? 'This model takes no prompt: it works' : 'These models take no prompt: they work'} from the input image.
             </p>
           ) : (
-            <div>
-              <Field label="Prompt">
-                <textarea className="input" data-testid="pg-prompt" rows={3} value={prompt} onChange={e => onPrompt(e.target.value)}
-                  placeholder={kinds.size === 1 ? DESCRIBE[[...kinds][0]] : 'Describe what to make…'} />
-              </Field>
-              {noPrompt.length > 0 && (
-                <span className="pg-param-description" data-testid="pg-prompt-not-sent">Not sent to {short(noPrompt)} — {noPrompt.length === 1 ? 'it takes' : 'they take'} no prompt.</span>
-              )}
-            </div>
+            <Field label="Prompt">
+              <textarea className="input" data-testid="pg-prompt" rows={3} value={prompt} onChange={e => onPrompt(e.target.value)}
+                placeholder={kinds.size === 1 ? DESCRIBE[[...kinds][0]] : 'Describe what to make…'} />
+              {noPrompt.length > 0 && <span data-testid="pg-prompt-not-sent">Not sent to {short(noPrompt)}: {noPrompt.length === 1 ? 'it takes' : 'they take'} no prompt.</span>}
+            </Field>
           )}
 
           <RefImagesField roles={roles} refs={form.refs} maxTotal={maxRefs} totalSelected={selected.length} disabled={running}
             onChange={change => setForm(now => ({ ...now, refs: change(now.refs) }))} />
           {merged.length > 0 && (
-            <div className="pg-params" data-testid="pg-params">
+            <div className="form-stack" data-testid="pg-params">
               {merged.map(p => (
                 <ParamField key={p.name} name={p.name} spec={p.spec} models={p.models} apart={p.apart} mixed={p.mixed} totalSelected={selected.length} value={params[p.name]}
                   onChange={v => setParam(p.name, v)} onReset={p.name in form.params ? () => resetParam(p.name) : undefined} />
@@ -180,30 +178,27 @@ export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModePr
                 onChange={e => setForm(now => ({ ...now, n: e.target.value }))} />
             </Field>
           </div>
-          {kinds.has('image') && kinds.size > 1 && <p className="pg-param-description" data-testid="pg-n-note">Of a model that makes clips or 3D models one is made, whatever the number of images.</p>}
+          {kinds.has('image') && kinds.size > 1 && <p className="muted small" data-testid="pg-n-note">Of a model that makes clips or 3D models one is made, whatever the number of images.</p>}
           <label className="toggle-row">
             <input type="checkbox" data-testid="pg-strict" checked={form.strict} onChange={e => setForm(now => ({ ...now, strict: e.target.checked }))} />
-            Strict mode: refuse what a model can&apos;t take, instead of dropping it
+            Strict mode: refuse what a model can’t take, instead of dropping it
           </label>
 
-          {cost != null && <div className="pg-cost" data-testid="pg-cost">Est. cost: {formatCost(cost)}</div>}
+          {cost != null && <div data-testid="pg-cost">Estimated cost: <strong>{formatCost(cost)}</strong></div>}
           {blocked.length > 0 && (
-            <ul className="pg-problems" data-testid="pg-problems">
+            <ul className="plain-list note-warn" data-testid="pg-problems">
               {blocked.map(b => <li key={b.id} data-testid={`pg-problems-${b.id}`}><code>{b.id}</code> {b.problems.join(' ')}</li>)}
             </ul>
           )}
-          {sending.map((name, i) => <p key={i} className="pg-problems-inline">{name} is still being sent.</p>)}
-          {running ? (
-            <button type="button" className="btn btn-danger" data-testid="pg-cancel" onClick={cancel}>Cancel</button>
-          ) : (
-            <button type="button" className="btn btn-primary" data-testid="pg-generate" disabled={jobs.length === 0 || reading || asking || blocked.length > 0 || sending.length > 0}
-              data-checking={checking || undefined} onClick={() => void generate()}>
-              Generate {countOf(jobs)}
-            </button>
-          )}
+          {sending.map((name, i) => <p key={i} className="note-warn">{name} is still being sent.</p>)}
+          <button type="button" className="btn btn-primary btn-wide" data-testid="pg-generate" disabled={running || jobs.length === 0 || reading || asking || blocked.length > 0 || sending.length > 0}
+            data-checking={checking || undefined} onClick={() => void generate()}>
+            {running ? 'Generating…' : `Generate ${countOf(jobs)}`}
+          </button>
+          {running && <button type="button" className="btn btn-danger btn-wide" data-testid="pg-cancel" onClick={cancel}>Cancel</button>}
         </div>
 
-        <div className="card">
+        <div ref={made} className="card">
           <Tabs label="Results or requests" testid="pg-view" tabs={VIEWS} value={view} onChange={setView} />
           {view === 'results'
             ? (
@@ -214,7 +209,7 @@ export default function CompareMode({ models, prompt, onPrompt, onGoOn }: ModePr
         </div>
       </div>
 
-      <HistoryRows title="Recent compare runs" tid="pg-history" entries={history} busy={running} about={e => `${e.models.length} models`}
+      <HistoryRows title="History" tid="pg-history" entries={history} busy={running} about={e => `${e.models.length} models`}
         onOpen={e => { setSelected(e.models); onPrompt(e.prompt); }}
         onDelete={e => { compareHistory.remove(owner, e.id); setHistory(compareHistory.read(owner)); }} />
     </>

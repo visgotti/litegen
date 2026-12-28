@@ -1,5 +1,6 @@
 import type { components } from '@litegen/sdk';
 import PeoplePage from '../components/PeoplePage';
+import When from '../components/When';
 import { outranks } from '../components/permissions';
 import { useCan } from '../components/useCan';
 import { useTenant } from '../context/tenant';
@@ -17,17 +18,16 @@ export default function Users() {
 
   return (
     <PeoplePage<User>
-      title="Users"
       about="Every account on this gateway. One that is deactivated can’t sign in at all; who works in an organization is under Members."
       one="user"
       list={signal => client.users.list(signal)}
       columns={[
-        { head: 'Last login', cell: u => (u.last_login_at ? new Date(u.last_login_at).toLocaleString() : 'Never') },
+        { head: 'Last sign-in', cell: u => (u.last_login_at ? <When at={u.last_login_at} as="ago" /> : <span className="muted">never</span>) },
         { head: 'Status', cell: u => <span className={`badge ${u.is_active ? 'healthy' : 'unhealthy'}`} data-testid={`user-status-${u.email}`}>{u.is_active ? 'active' : 'inactive'}</span> },
       ]}
       invite={can('invitation:send') ? req => client.users.invite(req) : undefined}
       setRole={can('user:write:any') ? (id, role) => client.users.patch(id, { role }) : undefined}
-      setEmail={(id, email) => client.request('PATCH', `/v1/users/${encodeURIComponent(id)}`, { email })}
+      setEmail={(id, email) => client.users.patch(id, { email })}
       // The master key may make one for anyone, the Owner included: the way back from a forgotten password.
       mayReset={u => u.is_active && (who?.kind === 'key' || mayAct(u))}
       actions={[
@@ -53,7 +53,7 @@ export default function Users() {
           done: u => `${u.email} reactivated`,
         },
         {
-          label: 'Transfer owner',
+          label: 'Make owner',
           testid: u => `user-transfer-${u.email}`,
           tone: 'btn-handover',
           offered: u => can('system:transfer_owner') && u.is_active && u.role !== 'owner',

@@ -4,6 +4,8 @@ import { useLoad } from '../hooks/useLoad';
 import { client } from '../sdk-client';
 import ErrorBanner from './ErrorBanner';
 import RoleBadge from './RoleBadge';
+import Table from './Table';
+import When from './When';
 import { useConfirm } from './confirm';
 import { useCan } from './useCan';
 
@@ -28,32 +30,24 @@ export default function PendingInvitations({ orgId, version }: { orgId: string; 
 
   return (
     <section className="page-section">
-      <h3>Pending invitations</h3>
+      <h3 className="card-title">Pending invitations</h3>
       <ErrorBanner error={list.error} testid="invitations-error" onRetry={list.reload} />
       <ErrorBanner error={change.error} testid="invitation-error" />
-      {list.loading && <div className="mg-muted">Loading…</div>}
+      {list.loading && <div className="muted">Loading…</div>}
       {list.data && (
-        <div className="table-container" data-testid="invitations-table">
-          <table>
-            <thead><tr><th>Email</th><th>Role</th><th>Invited</th><th>Expires</th>{canRevoke && <th>Actions</th>}</tr></thead>
-            <tbody>
-              {list.data.map(inv => (
-                <tr key={inv.id} data-testid={`invitation-row-${inv.email}`}>
-                  <td>{inv.email}</td>
-                  <td><RoleBadge role={inv.role} /></td>
-                  <td>{new Date(inv.created_at).toLocaleString()}</td>
-                  <td>{new Date(inv.expires_at).toLocaleString()}</td>
-                  {canRevoke && (
-                    <td>
-                      <button type="button" className="btn btn-danger btn-small" data-testid={`invitation-revoke-${inv.email}`} disabled={change.busy} onClick={() => void revoke(inv)}>Revoke</button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-              {list.data.length === 0 && <tr><td colSpan={5} className="empty-row" data-testid="invitations-empty">No pending invitations.</td></tr>}
-            </tbody>
-          </table>
-        </div>
+        <Table stacks testid="invitations-table" rows={list.data} idOf={inv => inv.id} rowTestid={inv => `invitation-row-${inv.email}`} emptyTestid="invitations-empty"
+          empty="No pending invitations. One that is sent waits here until its link is used."
+          columns={[
+            { head: 'Email', cell: inv => inv.email },
+            { head: 'Role', cell: inv => <RoleBadge role={inv.role} /> },
+            { head: 'Invited', cell: inv => <When at={inv.created_at} as="ago" /> },
+            { head: 'Expires', cell: inv => <When at={inv.expires_at} as="day" /> },
+            canRevoke && {
+              head: 'Actions',
+              acts: true,
+              cell: inv => <button type="button" className="btn btn-danger btn-small" data-testid={`invitation-revoke-${inv.email}`} disabled={change.busy} onClick={() => void revoke(inv)}>Revoke</button>,
+            },
+          ]} />
       )}
     </section>
   );

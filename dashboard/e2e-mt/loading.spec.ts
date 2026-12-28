@@ -4,7 +4,7 @@ import { newOwner, rand } from './support';
 // Each page's code comes when somebody opens it. A tab left open across a deploy
 // asks for a file that is gone, and a page may break: neither leaves the screen blank.
 
-/** The file of the API Keys page, as the dev server names it. */
+/** The file of the API keys page, as the dev server names it. */
 const KEYS = /\/src\/pages\/Keys\.tsx/;
 
 test('a page whose file a deploy has replaced is loaded anew, on the address that was chosen', async ({ page }) => {
@@ -14,10 +14,10 @@ test('a page whose file a deploy has replaced is loaded anew, on the address tha
   await page.route(KEYS, route => (gone ? route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }) : route.fallback()));
   // The document itself is asked for again, not only the address changed.
   const loadedAnew = page.waitForRequest(r => r.isNavigationRequest() && new URL(r.url()).pathname === '/keys');
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await loadedAnew;
   gone = false;
-  await expect(page.getByRole('heading', { name: 'API Keys' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'API keys' })).toBeVisible();
   await expect(page.getByTestId('page-failed')).toHaveCount(0);
 });
 
@@ -25,7 +25,7 @@ test('a page that cannot be loaded says so, and the others stay reachable', asyn
   await newOwner(page, `Missing ${rand()}`);
   await page.goto('/');
   await page.route(KEYS, route => route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }));
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.getByTestId('page-failed')).toBeVisible();
   await page.getByRole('link', { name: 'Models' }).click();
   await expect(page.getByRole('heading', { name: 'Models', exact: true })).toBeVisible();

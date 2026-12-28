@@ -7,7 +7,12 @@ LiteGen's MCP server.
 
 - VS Code with GitHub Copilot, or Visual Studio 2022 17.14 or later
   (Visual Studio 2026 included). MCP tools work in agent mode.
-- A LiteGen API key from the dashboard's **Keys** page, with the **AI**
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page, with the **AI**
   preset for `/mcp`. The management tools at `/admin/mcp` need a second key
   with the **Management** preset. See [permissions](../permissions.md).
 
@@ -31,7 +36,7 @@ Run **MCP: Open User Configuration** from the Command Palette (or create
   "servers": {
     "litegen": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${input:litegen-api-key}" }
     }
   }
@@ -47,7 +52,7 @@ To use an environment variable instead, write
 terminal (this writes your user configuration):
 
 ```bash
-code --add-mcp '{"name":"litegen","type":"http","url":"https://app.litegen.ai/api/mcp","headers":{"Authorization":"Bearer ${env:LITEGEN_API_KEY}"}}'
+code --add-mcp '{"name":"litegen","type":"http","url":"http://127.0.0.1:4000/mcp","headers":{"Authorization":"Bearer ${env:LITEGEN_API_KEY}"}}'
 ```
 
 **Sessions on the Copilot harness.** VS Code runs each chat session on the
@@ -62,16 +67,12 @@ LiteGen in the portable format, in `.mcp.json` at the workspace root or in
   "mcpServers": {
     "litegen": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${LITEGEN_API_KEY}" }
     }
   }
 }
 ```
-
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
 
 ### Add the admin endpoint
 
@@ -86,12 +87,12 @@ Add a second input and server; VS Code recommends camelCase server names:
   "servers": {
     "litegen": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${input:litegen-api-key}" }
     },
     "litegenAdmin": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/admin/mcp",
+      "url": "http://127.0.0.1:4000/admin/mcp",
       "headers": { "Authorization": "Bearer ${input:litegen-admin-key}" }
     }
   }
@@ -104,7 +105,7 @@ Turn individual tools off in the chat's **Configure Tools** picker, or ask
 LiteGen for [toolsets](../README.md#toolsets) so the server lists fewer:
 
 ```text
-https://app.litegen.ai/api/admin/mcp?toolsets=keys,budgets,spend
+http://127.0.0.1:4000/admin/mcp?toolsets=keys,budgets,spend
 ```
 
 After changing the URL or the key's scopes, run **MCP: Reset Cached Tools**.
@@ -133,7 +134,7 @@ Instead of a key, VS Code can sign in with your LiteGen account. Leave out
   "servers": {
     "litegen": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/mcp"
+      "url": "http://127.0.0.1:4000/mcp"
     }
   }
 }
@@ -173,7 +174,7 @@ Studio so the schema applies:
   "servers": {
     "litegen": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer sk_live_…" }
     }
   }
@@ -183,12 +184,12 @@ Studio so the schema applies:
 Visual Studio's documentation does not say whether it expands `${input:…}`
 or `${env:…}`, so this example holds the key itself. Never commit a file
 with a key in it. Saving the file restarts the agent and reloads the
-servers. **Self-hosted:** use `{public_base_url}/mcp` as the `url`.
+servers.
 
 ### Add the admin endpoint
 
 Add `litegenAdmin` beside `litegen`, with
-`"url": "https://app.litegen.ai/api/admin/mcp"` and a Management key.
+`"url": "http://127.0.0.1:4000/admin/mcp"` and a Management key.
 
 ### Pick toolsets and check it works
 

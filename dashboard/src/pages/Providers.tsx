@@ -1,20 +1,22 @@
 import { useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import type { ModelInfo } from '@litegen/sdk';
+import { Link } from 'react-router-dom';
 import AppModelAccessCard from '../components/AppModelAccessCard';
+import Card from '../components/Card';
 import ErrorBanner from '../components/ErrorBanner';
 import ModelDetail from '../components/ModelDetail';
+import PageHead from '../components/PageHead';
 import ProviderSection from '../components/ProviderSection';
 import { allows, ticked, withMode } from '../components/model-pool';
 import { namedModels } from '../components/limits';
 import { useCan } from '../components/useCan';
 import { useTenant } from '../context/tenant';
 import { codeOf } from '../errors';
+import { useInAddress } from '../hooks/useInAddress';
 import { useLoad } from '../hooks/useLoad';
+import { useModels } from '../hooks/useModels';
 import { usePool } from '../hooks/usePool';
 import { readOrgCap } from '../org-cap';
 import { client } from '../sdk-client';
-import '../management.css';
 
 /** The vendors an organization runs on: its own keys for them, and which models it and its application may use. */
 export default function Providers() {
@@ -22,7 +24,7 @@ export default function Providers() {
   const org = activeOrg!; // a person's page: they act in one
   const can = useCan();
   // Every model served, not only the allowed ones: this page is where the others are allowed again.
-  const models = useLoad('models', signal => client.models.list({ all: true }, signal));
+  const models = useModels(true);
   const providers = useLoad('providers', signal => client.providers.list(signal));
   const keys = useLoad('provider-keys', signal => client.orgs.providerCredentials.list(org, signal));
   // The gateway's operator may let the organization use fewer, whatever is ticked here.
@@ -49,9 +51,9 @@ export default function Providers() {
     },
     done: 'Allowed models saved',
   });
-  const [params] = useSearchParams();
+  const { get, go } = useInAddress();
   const [filter, setFilter] = useState('');
-  const [detail, setDetail] = useState<ModelInfo | null>(null);
+  const detail = models.data?.find(m => m.id === get('model'));
 
   const every = useMemo(() => models.data?.map(m => m.id) ?? [], [models.data]);
   const mayChange = can('org:write') && !busy;
@@ -72,20 +74,18 @@ export default function Providers() {
 
   return (
     <div>
-      <h2 className="page-title">Providers</h2>
-      <p className="mg-hint" data-testid="providers-whose">
-        The keys here are your organization&apos;s own: it pays their vendors itself. A provider without one runs on the gateway&apos;s key, where the gateway has one
-        {can('system:config') && <> (<Link className="text-link" to="/gateway?tab=providers">Gateway → Providers</Link>)</>}.
-      </p>
+      <PageHead testid="providers-whose" about={<>
+        The keys here are your organization’s own: it pays their providers itself. One without a key here runs on the gateway’s, where the gateway has one
+        {can('system:config') && <> (<Link to="/gateway?tab=providers">Gateway → Providers</Link>)</>}.
+      </>} />
       <ErrorBanner error={providers.error} testid="providers-error" onRetry={providers.reload} />
       <ErrorBanner error={models.error} testid="provider-models-error" onRetry={models.reload} />
       <ErrorBanner error={keys.error} testid="provider-keys-error" onRetry={keys.reload} />
       <ErrorBanner error={operators.error} testid="pool-operators-error" onRetry={operators.reload} />
 
-      <section className="mg-card" data-testid="pool">
-        <div className="mg-card-head"><h3>Models this organization may use</h3></div>
+      <Card title="Models this organization may use" testid="pool">
         <ErrorBanner error={pool.error} testid="pool-error" onRetry={pool.reload} />
-        {pool.loading && <div className="mg-muted">Loading…</div>}
+        {pool.loading && <div className="muted">Loading…</div>}
         {now && (
           <>
             <div role="radiogroup" aria-label="Models this organization may use" className="form-stack">
@@ -99,7 +99,7 @@ export default function Providers() {
               </label>
             </div>
             {models.data && operators.data !== undefined && (
-              <p className="mg-hint" data-testid="pool-summary">
+              <p className="hint" data-testid="pool-summary">
                 {now.mode === 'all' && !only ? `Every model may be used: ${every.length} today.` : `${allowed} of ${every.length} models may be used.`}
                 {now.mode === 'select' && ' One added later may not, until it is ticked.'}
               </p>
@@ -112,21 +112,22 @@ export default function Providers() {
             )}
             {now.mode === 'select' && mayChange && (
               <div className="row-actions">
-                <button type="button" className="btn btn-secondary btn-small" data-testid="pool-tick-all" onClick={() => change(ticked(now, every, true))}>Tick every model</button>
-                <button type="button" className="btn btn-secondary btn-small" data-testid="pool-tick-none" onClick={() => change({ mode: 'select', models: [] })}>Untick every model</button>
+                <button type="button" className="btn btn-small" data-testid="pool-tick-all" onClick={() => change(ticked(now, every, true))}>Tick every model</button>
+                <button type="button" className="btn btn-small" data-testid="pool-tick-none" onClick={() => change({ mode: 'select', models: [] })}>Untick every model</button>
               </div>
             )}
           </>
         )}
-      </section>
+      </Card>
 
-      <input className="input provider-filter" type="search" placeholder="Filter providers and models" aria-label="Filter providers and models" data-testid="provider-filter" value={filter} onChange={e => setFilter(e.target.value)} />
-      {!(settled(providers) && settled(models) && settled(keys)) ? <div className="loading">Loading providers…</div> : sections.map(s => (
-        <ProviderSection key={s.p.name} org={org} provider={s.p} models={s.models} serves={s.serves} own={own.get(s.p.name)} pool={now} only={only} forceOpen={q !== ''} wanted={params.get('open') === s.p.name}
+      <div className="form-row">
+        <input className="input find" type="search" placeholder="Find a provider or a model" aria-label="Find a provider or a model" data-testid="provider-filter" value={filter} onChange={e => setFilter(e.target.value)} />
+      </div>
+      {!(settled(providers) && settled(models) && settled(keys)) ? <div className="loading">Loading…</div> : sections.map(s => (
+        <ProviderSection key={s.p.name} org={org} provider={s.p} models={s.models} serves={s.serves} own={own.get(s.p.name)} pool={now} only={only} forceOpen={q !== ''} wanted={get('open') === s.p.name}
           onTick={now && mayChange ? (ids, on) => change(ticked(now, ids, on)) : undefined}
-          onOpenModel={setDetail} onKeyChange={() => { keys.reload(); models.reload(); }} />
+          onOpenModel={m => go({ model: m.id })} onKeyChange={() => { keys.reload(); models.reload(); }} />
       ))}
-      {providers.data?.length === 0 && <div className="mg-muted">No providers.</div>}
 
       {app && pool.data && models.data && <AppModelAccessCard appId={app.id} name={app.name} orgModels={every.filter(id => allows(pool.data!, id))} />}
 
@@ -136,11 +137,11 @@ export default function Providers() {
           <div className="row-actions">
             <span>The allowed models are not saved yet.</span>
             <button type="button" className="btn btn-primary" data-testid="pool-save" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save models'}</button>
-            <button type="button" className="btn btn-secondary" data-testid="pool-discard" disabled={busy} onClick={discard}>Discard</button>
+            <button type="button" className="btn" data-testid="pool-discard" disabled={busy} onClick={discard}>Discard</button>
           </div>
         </div>
       )}
-      {detail && <ModelDetail model={detail} onClose={() => setDetail(null)} />}
+      {detail && <ModelDetail model={detail} onClose={() => go({ model: '' })} />}
     </div>
   );
 }

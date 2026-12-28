@@ -1,7 +1,9 @@
+import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar, Union, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
+from dateutil.parser import isoparse
 
 from ..models.generation_status import GenerationStatus
 from ..types import UNSET, Unset
@@ -34,6 +36,14 @@ class ImageGenerationState:
             provider (str): The provider that took it.
             status (GenerationStatus):
             error (Union[None, Unset, str]): Why it failed, when it did.
+            files_deleted_at (Union[None, Unset, datetime.datetime]): When litegen deleted the files, so that no link to one
+                opens any more
+                (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+                while they are kept.
+            files_kept_until (Union[None, Unset, datetime.datetime]): Until when litegen keeps the files: it deletes them
+                after that. Absent
+                where they stay until somebody deletes them, where it kept none, and once
+                they are gone.
             metadata (Union['ImageGenerationStateMetadataType0', None, Unset]): The request's `metadata`, as sent.
             usage (Union['UsageInfo', None, Unset]): What was charged: 0 once a generation that failed or was cancelled has
                 been refunded.
@@ -47,6 +57,8 @@ class ImageGenerationState:
     provider: str
     status: GenerationStatus
     error: Union[None, Unset, str] = UNSET
+    files_deleted_at: Union[None, Unset, datetime.datetime] = UNSET
+    files_kept_until: Union[None, Unset, datetime.datetime] = UNSET
     metadata: Union["ImageGenerationStateMetadataType0", None, Unset] = UNSET
     usage: Union["UsageInfo", None, Unset] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -80,6 +92,22 @@ class ImageGenerationState:
         else:
             error = self.error
 
+        files_deleted_at: Union[None, Unset, str]
+        if isinstance(self.files_deleted_at, Unset):
+            files_deleted_at = UNSET
+        elif isinstance(self.files_deleted_at, datetime.datetime):
+            files_deleted_at = self.files_deleted_at.isoformat()
+        else:
+            files_deleted_at = self.files_deleted_at
+
+        files_kept_until: Union[None, Unset, str]
+        if isinstance(self.files_kept_until, Unset):
+            files_kept_until = UNSET
+        elif isinstance(self.files_kept_until, datetime.datetime):
+            files_kept_until = self.files_kept_until.isoformat()
+        else:
+            files_kept_until = self.files_kept_until
+
         metadata: Union[Dict[str, Any], None, Unset]
         if isinstance(self.metadata, Unset):
             metadata = UNSET
@@ -111,6 +139,10 @@ class ImageGenerationState:
         )
         if error is not UNSET:
             field_dict["error"] = error
+        if files_deleted_at is not UNSET:
+            field_dict["files_deleted_at"] = files_deleted_at
+        if files_kept_until is not UNSET:
+            field_dict["files_kept_until"] = files_kept_until
         if metadata is not UNSET:
             field_dict["metadata"] = metadata
         if usage is not UNSET:
@@ -154,6 +186,44 @@ class ImageGenerationState:
             return cast(Union[None, Unset, str], data)
 
         error = _parse_error(d.pop("error", UNSET))
+
+        def _parse_files_deleted_at(
+            data: object,
+        ) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                files_deleted_at_type_0 = isoparse(data)
+
+                return files_deleted_at_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        files_deleted_at = _parse_files_deleted_at(d.pop("files_deleted_at", UNSET))
+
+        def _parse_files_kept_until(
+            data: object,
+        ) -> Union[None, Unset, datetime.datetime]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                files_kept_until_type_0 = isoparse(data)
+
+                return files_kept_until_type_0
+            except:  # noqa: E722
+                pass
+            return cast(Union[None, Unset, datetime.datetime], data)
+
+        files_kept_until = _parse_files_kept_until(d.pop("files_kept_until", UNSET))
 
         def _parse_metadata(
             data: object,
@@ -200,6 +270,8 @@ class ImageGenerationState:
             provider=provider,
             status=status,
             error=error,
+            files_deleted_at=files_deleted_at,
+            files_kept_until=files_kept_until,
             metadata=metadata,
             usage=usage,
         )

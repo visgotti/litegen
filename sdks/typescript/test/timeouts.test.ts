@@ -1,24 +1,8 @@
 import { getEventListeners } from "node:events";
-import { createServer, type RequestListener, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
-import { LiteGenAPIError, LiteGenClient, LiteGenPollingTimeoutError, LiteGenTimeoutError } from "../src";
-
-const servers: Server[] = [];
-afterEach(() => {
-  for (const server of servers.splice(0)) {
-    server.closeAllConnections();
-    server.close();
-  }
-});
-
-/** A real server on this machine: these tests are about what `fetch` itself does. */
-async function serve(listener: RequestListener): Promise<string> {
-  const server = createServer(listener);
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-}
+import type { RequestListener } from "node:http";
+import { describe, expect, it } from "vitest";
+import { LiteGenAPIError, LiteGenClient, LiteGenConnectionError, LiteGenError, LiteGenPollingTimeoutError, LiteGenTimeoutError } from "../src";
+import { serve } from "./scripted";
 
 const answer = (body: unknown): RequestListener => (_req, res) => {
   res.setHeader("content-type", "application/json");
@@ -178,7 +162,9 @@ describe("an answer whose body breaks off", () => {
   it("is not one when it came whole and isn't JSON", async () => {
     let reads = 0;
     const baseUrl = await serve((_req, res) => (reads++, res.end("<html>")));
-    await expect(new LiteGenClient({ baseUrl }).videos.waitForCompletion("v1", { intervalMs: 1 })).rejects.toBeInstanceOf(SyntaxError);
+    const err = await new LiteGenClient({ baseUrl }).videos.waitForCompletion("v1", { intervalMs: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LiteGenError);
+    expect(err).not.toBeInstanceOf(LiteGenConnectionError);
     expect(reads).toBe(1);
   });
 

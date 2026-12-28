@@ -77,10 +77,9 @@ fn env_pair(id: &str, secret: &str) -> Option<ProviderConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use once_cell::sync::Lazy;
     use std::sync::Mutex;
 
-    static ENV_MUTEX: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     #[test]
     fn no_env_means_no_providers() {

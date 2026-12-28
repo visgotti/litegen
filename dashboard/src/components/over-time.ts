@@ -1,5 +1,6 @@
 // The bars of the charts over time, kept free of React so it is unit-tested.
 import type { SpendReportRow } from '@litegen/sdk';
+import { calendarDay } from '../dates';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -56,13 +57,11 @@ export interface Bar {
   cost: number;
 }
 
-const DAY_LABEL: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', timeZone: 'UTC' };
-
 /** The report's rows as bars, oldest first: when nobody asked for anything there is no row, and a bar of nothing. */
 export function overTime(rows: readonly SpendReportRow[], { unit, start, step, count }: Span): Bar[] {
   const bars = Array.from({ length: count }, (_, i): Bar => {
     const [from, last] = [new Date(start + i * step), new Date(start + (i + 1) * step - 1)];
-    const day = (at: Date) => at.toLocaleDateString(undefined, DAY_LABEL);
+    const day = (at: Date) => calendarDay(at.toISOString().slice(0, 10));
     return {
       from: unit === 'hour' ? from.toISOString() : from.toISOString().slice(0, 10),
       to: unit === 'hour' ? last.toISOString() : last.toISOString().slice(0, 10),

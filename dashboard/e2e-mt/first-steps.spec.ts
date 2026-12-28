@@ -17,7 +17,7 @@ test('a new organization is told what to do first, and each step ticks itself of
   await page.goto('/');
   await expect(page.getByTestId('get-started')).toBeVisible();
   for (const name of ['vendor', 'key', 'request'] as const) await expect(step(page, name)).toHaveAttribute('data-done', 'false');
-  await expect(step(page, 'vendor').getByRole('link', { name: /vendor/i })).toHaveAttribute('href', '/providers');
+  await expect(step(page, 'vendor').getByRole('link', { name: /provider/i })).toHaveAttribute('href', '/providers');
 
   await step(page, 'key').getByRole('link', { name: /key/i }).click();
   await expect(page).toHaveURL(/\/keys$/);
@@ -68,7 +68,7 @@ test('a new key comes with a request that works as it is, and both are gone with
   await page.getByRole('link', { name: 'Models' }).click();
   // Until its code is there the page before stays.
   await expect(page.getByRole('heading', { name: 'Models', exact: true })).toBeVisible();
-  await page.getByRole('link', { name: 'API Keys' }).click();
+  await page.getByRole('link', { name: 'API keys' }).click();
   await expect(page.getByTestId('new-key-name')).toBeVisible();
   await expect(page.locator('body')).not.toContainText(secret);
   expect(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]))).not.toContain(secret);

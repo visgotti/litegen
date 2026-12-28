@@ -1,5 +1,5 @@
 import { useTranslations } from 'next-intl';
-import { QUICKSTART_CALL, QUICKSTART_RUN, TEST_MODEL } from '@/config/samples';
+import { QUICKSTART_CALL, QUICKSTART_RUN, SAMPLE_IMAGE_MODEL } from '@/config/samples';
 import { Link } from '@/i18n/navigation';
 import { CodeBlock } from './CodeBlock';
 import styles from './Quickstart.module.css';
@@ -28,7 +28,7 @@ export function Quickstart() {
             <CodeBlock code={QUICKSTART_CALL} {...labels} />
             <p className={styles.note}>
               {t.rich('callNote', {
-                model: () => <code>{TEST_MODEL}</code>,
+                model: () => <code>{SAMPLE_IMAGE_MODEL}</code>,
                 link: (words) => <Link href="/reference#models">{words}</Link>,
               })}
             </p>

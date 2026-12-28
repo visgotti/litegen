@@ -128,9 +128,9 @@
     "heading": "Up and running in minutes",
     "subheading": "Start a gateway on your own computer, then ask it for a picture. All it needs is Docker.",
     "runTitle": "Run it",
-    "runNote": "The first start compiles the server, which takes some minutes; later ones take seconds. The dashboard is then at http://localhost:4000.",
+    "runNote": "The first start compiles the server, which takes some minutes; later ones take seconds. The dashboard is then at http://localhost:4000: sign up there, since the first account is the Owner's. The file .env holds two keys made for you alone. Keep it: nothing else can read the vendor keys you save.",
     "callTitle": "Ask for a picture",
-    "callNote": "No vendor key yet? The last line of .env turns on LiteGen's own test models: ask for <model></model> instead, which costs nothing. The other models, each with its price, are in the <link>reference</link>.",
+    "callNote": "Open the link it prints. The picture comes from a test model of LiteGen's own, which needs no vendor and costs nothing. For a real one, add a vendor's key on the dashboard, under Providers, and ask for one of its models, such as <model></model>. All of them, each with its price, are in the <link>reference</link>.",
     "copy": "Copy",
     "copied": "Copied"
   },
@@ -272,7 +272,7 @@
       },
       "key": {
         "title": "Key",
-        "text": "Send `Authorization: Bearer sk_live_…`, with an API key or the master key. Keys are made on the dashboard or with `POST /v1/keys`; a key's scopes say what it may do."
+        "text": "Send `Authorization: Bearer sk_live_…`, with an API key or the master key. Keys are made on the dashboard or with `POST /v1/keys`; a key's scopes say what it may do. Operations that take only the master key or a person's sign-in say so."
       },
       "jobs": {
         "title": "Videos and 3D",
@@ -300,6 +300,7 @@
     "copyLink": "Copy link",
     "linkCopied": "Copied",
     "authKey": "Takes an API key.",
+    "authMaster": "Takes the master key or the sign-in of a person, not an API key, whatever its scopes.",
     "authSession": "Takes the sign-in of a person, not an API key: the dashboard's cookie, and its CSRF token (`GET /v1/auth/csrf`) with whatever changes something.",
     "authSessionShort": "signed-in person",
     "authNone": "Open to all: it takes no key.",

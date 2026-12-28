@@ -235,7 +235,7 @@ async fn a_list_leaves_a_large_request_out_of_its_row_and_says_so() {
     let row = s.row("/v1/generations", "small").await;
     assert_eq!((row["metadata"]["request"]["prompt"].as_str().map(str::len), row.get("left_out"), &row["error_message"]), (Some(10 * KIB), None, &json!("vendor said no")));
     let row = s.row("/v1/generations", "other").await;
-    assert_eq!((&row["left_out"], &row["metadata"], &row["error_message"]), (&json!(["error_message", "metadata"]), &Value::Null, &Value::Null));
+    assert_eq!((&row["left_out"], &row["metadata"], &row["error_message"]), (&json!(["error_message", "files_kept_until", "metadata"]), &Value::Null, &Value::Null));
     for (id, metadata) in [("large", &large), ("other", &other)] {
         let one = s.get(&format!("/v1/generations/{id}")).await.body;
         assert_eq!((&one["metadata"]["request"], one.get("left_out")), (&metadata["request"], None), "{id} by itself is whole");
@@ -486,7 +486,8 @@ async fn a_page_of_large_rows_has_an_end_too() {
     for (list, mib, left_out) in [
         ("/v1/audit", 5, json!(["after_json", "before_json"])),
         ("/v1/logs", 5, json!(["error"])),
-        ("/v1/generations", 5, json!(["metadata"])),
+        // Without it nobody can tell which files were kept.
+        ("/v1/generations", 5, json!(["files_kept_until", "metadata"])),
         (&*deliveries, 5, json!(["payload_json", "response_body"])),
         ("/v1/limits", 5, json!(["metadata"])),
         // Each of them comes with its limits, which are a page of their own.

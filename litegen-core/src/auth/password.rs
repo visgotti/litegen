@@ -60,9 +60,7 @@ pub fn verify_password(plain: &str, phc: &str) -> Result<bool, PasswordError> {
 /// Run a verify against a precomputed dummy hash. Use during login when user not found
 /// to keep response time constant and prevent user enumeration.
 pub fn verify_dummy(plain: &str) {
-    static DUMMY_HASH: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(|| {
-        hash_password("dummy-dummy-dummy").expect("dummy hash")
-    });
+    static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| hash_password("dummy-dummy-dummy").expect("dummy hash"));
     let _ = verify_password(plain, &DUMMY_HASH);
 }
 

@@ -1,5 +1,5 @@
-//! What the router finds out that the gateway's operator has to see to, and that nobody would ask about: a key of the
-//! gateway's own that can't be used, a model that keeps failing at its vendor, a store that takes no more files. It says so
+//! What the router finds out that the gateway's operator has to see to, and that nobody would ask about: a key of
+//! theirs that can't be used, a model that keeps failing at its vendor, a store that takes no more files. It says so
 //! in passing to whoever it was given ([`ProxyRouter::tells`]); the server sends it on (`management::alerts`).
 
 use std::path::{Path, PathBuf};
@@ -13,13 +13,35 @@ use crate::store::{ByteRange, ImageStorage, ImageStoreError, LinkSigning, Stored
 /// Something its operator has to see to, or to know of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
-    /// A vendor refuses the gateway's own key called `key`, its account there can't pay, or it may not use `model`.
-    KeyTrouble { provider: String, key: String, trouble: KeyTrouble, model: Option<String>, error: String },
+    /// A vendor refuses the key called `key`, its account there can't pay, or it may not use `model`. It is the gateway's own, or
+    /// one that the operator's own organization `saved` ([`OrgCredentials::of_the_operator`]).
+    KeyTrouble { provider: String, key: String, saved: bool, trouble: KeyTrouble, model: Option<String>, error: String },
     /// `model` failed so often in a row at `provider` that it is left alone for a while. Without one it is the gateway's
-    /// own key there, which was sent more than the vendor takes.
-    Failing { provider: String, model: Option<String>, failures: u32, for_seconds: u64, error: String },
+    /// own key there, which was sent more than the vendor takes. What the vendor said isn't here: it may repeat what one of
+    /// the gateway's customers asked for.
+    Failing { provider: String, model: Option<String>, failures: u32, for_seconds: u64, last: LastFailure },
     /// litegen's own store didn't take a file.
     StoreFailing { error: String },
+}
+
+/// How the last of several failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastFailure {
+    /// What the vendor answered, if it did.
+    pub status: Option<u16>,
+    /// What litegen calls it (`docs/errors.md`).
+    pub code: &'static str,
+}
+
+impl LastFailure {
+    pub(super) const NOT_IN_TIME: Self = Self { status: None, code: "vendor_timeout" };
+
+    pub(super) fn of(error: &ProviderError) -> Self {
+        match error {
+            ProviderError::Timeout { .. } => Self::NOT_IN_TIME,
+            _ => Self { status: VendorError::from_provider(error).status, code: "vendor_error" },
+        }
+    }
 }
 
 /// Whoever hears of the news.
@@ -58,8 +80,12 @@ impl Watched {
     }
 
     fn taken(&self, put: Result<String, ImageStoreError>) -> Result<String, ImageStoreError> {
-        if let (Err(error), Some(operator)) = (&put, self.operator.get()) {
-            operator.hears(News::StoreFailing { error: error.to_string() });
+        if let Err(error) = &put {
+            let error = error.in_full();
+            tracing::warn!(%error, "litegen's own store took no file");
+            if let Some(operator) = self.operator.get() {
+                operator.hears(News::StoreFailing { error });
+            }
         }
         put
     }
@@ -84,6 +110,9 @@ impl ImageStorage for Watched {
     }
     async fn has(&self, key: &str) -> Result<bool, ImageStoreError> {
         self.inner.has(key).await
+    }
+    async fn is_there(&self) -> Result<(), ImageStoreError> {
+        self.inner.is_there().await
     }
     fn answers_by_url(&self) -> bool {
         self.inner.answers_by_url()

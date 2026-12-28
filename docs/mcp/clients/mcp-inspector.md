@@ -9,7 +9,12 @@ one by hand, or check LiteGen from a CI job.
 
 - Node.js 22.19 or later. Inspector 2.x changed the CLI flags of 1.x; the
   commands here are for 2.x.
-- A LiteGen API key from the dashboard's **Keys** page: the **AI** preset for
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page: the **AI** preset for
   `/mcp`, the **Management** preset for `/admin/mcp`. See
   [permissions](../permissions.md).
 - `export LITEGEN_API_KEY=sk_live_…`
@@ -20,7 +25,7 @@ one by hand, or check LiteGen from a CI job.
 
 ```bash
 npx -y @modelcontextprotocol/inspector --cli \
-  --transport http --server-url https://app.litegen.ai/api/mcp \
+  --transport http --server-url http://127.0.0.1:4000/mcp \
   --header "Authorization: Bearer $LITEGEN_API_KEY" \
   --method tools/list --format json
 ```
@@ -31,7 +36,7 @@ version and instructions without calling anything. Call a tool with
 
 ```bash
 npx -y @modelcontextprotocol/inspector --cli \
-  --transport http --server-url https://app.litegen.ai/api/mcp \
+  --transport http --server-url http://127.0.0.1:4000/mcp \
   --header "Authorization: Bearer $LITEGEN_API_KEY" \
   --method tools/call --tool-name list_models \
   --tool-args-json '{"media_type":"image"}' --format json
@@ -42,13 +47,9 @@ Choose the Streamable HTTP transport, enter the URL, add the header
 `Authorization` with the value `Bearer sk_live_…`, and connect. The Tools tab
 lists every tool with its input form.
 
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
-
 ## Add the admin endpoint
 
-Point `--server-url` at `https://app.litegen.ai/api/admin/mcp` and send a
+Point `--server-url` at `http://127.0.0.1:4000/admin/mcp` and send a
 Management key. Comparing `tools/list` with an AI key and with a Management
 key is the quickest way to see the split described in
 [permissions](../permissions.md).
@@ -59,7 +60,7 @@ Toolsets are part of the URL, so the Inspector shows exactly what a client
 asking for them gets:
 
 ```bash
---server-url "https://app.litegen.ai/api/mcp?toolsets=images,catalog"
+--server-url "http://127.0.0.1:4000/mcp?toolsets=images,catalog"
 ```
 
 ## Long jobs

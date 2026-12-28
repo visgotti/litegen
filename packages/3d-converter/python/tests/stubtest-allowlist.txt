@@ -8,6 +8,7 @@ litegen_3d_converter.BindPose
 litegen_3d_converter.DaeMorphs
 litegen_3d_converter.ErrorCode
 litegen_3d_converter.FbxColorSpace
+litegen_3d_converter.FbxEncoding
 litegen_3d_converter.FileRole
 litegen_3d_converter.Format
 litegen_3d_converter.HumanoidNaming

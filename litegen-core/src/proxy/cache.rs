@@ -15,13 +15,14 @@ use crate::shared::{cache_tier, SharedError, SharedRedis, Throttle};
 use crate::types::{BaseGenerationRequest, ImageGenerationResponse};
 
 /// What the cache did for one answer, sent as `X-Litegen-Cache`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CacheOutcome {
     /// Answered from the cache.
     Hit,
     /// Looked up and not found: the vendor answered.
     Miss,
     /// Not looked up: the cache is off for this model, or the request said `no-cache`.
+    #[default]
     Bypass,
 }
 
@@ -83,8 +84,8 @@ pub trait HitCheck: Send + Sync {
     async fn servable(&self, answer: &ImageGenerationResponse) -> bool;
 }
 
-/// A fresh answer the cache is to keep, keyed by the request that got it and
-/// held back until its generation's row exists: a hit is served only while
+/// The place of a request's answer in the cache: an earlier one is found by it,
+/// and a fresh one kept. It is held back until its generation's row exists: a hit is served only while
 /// that row does ([`HitCheck`]), so an answer cached before its row would be
 /// dropped by an identical request arriving in between, which would pay the
 /// vendor again (review 2026-11-15 round 3, finding 4).
@@ -96,8 +97,7 @@ pub struct AnswerToCache {
 }
 
 impl AnswerToCache {
-    /// The answer to this request: `tenant`, `model` and the rest key it, as a
-    /// lookup does.
+    /// The answer to this request, which `tenant`, `model` and the rest key.
     pub fn new(
         tenant: Option<&str>,
         model: &str,
@@ -138,7 +138,7 @@ impl Expiry<String, Cached> for PerEntryTtl {
 /// field added to either type stops this compiling until it is weighed here.
 /// `_` marks a field with nothing on the heap, which `size_of` counts.
 fn estimated_bytes(key: &str, value: &Cached) -> u64 {
-    let ImageGenerationResponse { created: _, data, model, provider, usage: _, id, metadata } = &value.response;
+    let ImageGenerationResponse { created: _, data, model, provider, usage: _, id, files_kept_until: _, metadata } = &value.response;
     let text = |s: &Option<String>| s.as_ref().map_or(0, String::len);
     let images: usize = data
         .iter()
@@ -442,43 +442,33 @@ impl GenerationCache {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Option<ImageGenerationResponse> {
-        self.get_servable_image(tenant, model, base, extras, materialized, &Default::default(), None).await
+        self.get_answer(&AnswerToCache::new(tenant, model, base, extras, materialized, &Default::default()), None).await
     }
 
-    /// [`Self::get_image`], serving an answer only when `check` lets it. One
+    /// The answer kept as `asked`, served only when `check` lets it. One
     /// it refuses (its generation's files were deleted, or its row is gone)
     /// is dropped from this replica's tier and from the shared one, and the
     /// lookup is a miss. An answer from either tier is checked, so a replica
     /// holding no copy of its own drops the shared one. Another replica's own
     /// copy is dropped at its next lookup of it, or expires.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn get_servable_image(
-        &self,
-        tenant: Option<&str>,
-        model: &str,
-        base: &BaseGenerationRequest,
-        extras: &ImageExtras,
-        materialized: &MaterializedRequest,
-        parts: &BlobParts,
-        check: Option<&dyn HitCheck>,
-    ) -> Option<ImageGenerationResponse> {
-        let key = image_cache_key(tenant, model, base, extras, materialized, parts);
+    pub async fn get_answer(&self, asked: &AnswerToCache, check: Option<&dyn HitCheck>) -> Option<ImageGenerationResponse> {
+        let AnswerToCache { key, model } = asked;
         let local = self.current();
-        let mut result = local.get(&key).await.map(|c| c.response);
+        let mut result = local.get(key).await.map(|c| c.response);
         if result.is_none() {
-            result = self.shared_lookup(&local, &key).await;
+            result = self.shared_lookup(&local, key).await;
         }
         if let (Some(answer), Some(check)) = (result.as_ref(), check) {
             if !check.servable(answer).await {
-                debug!(model = model, generation_id = %answer.id, "a cached answer's generation was deleted; dropped from the cache");
-                self.drop_key(&key).await;
+                debug!(model = %model, generation_id = %answer.id, "a cached answer's generation was deleted; dropped from the cache");
+                self.drop_key(key).await;
                 result = None;
             }
         }
         let outcome = if result.is_some() { CacheOutcome::Hit } else { CacheOutcome::Miss };
         metrics::counter!("litegen_cache_requests_total", "result" => outcome.as_str()).increment(1);
         if result.is_some() {
-            debug!(model = model, "Cache hit");
+            debug!(model = %model, "Cache hit");
         }
         result
     }

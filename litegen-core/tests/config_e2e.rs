@@ -364,6 +364,43 @@ async fn a_dot_env_file_still_configures_litegen() {
     assert_eq!((keys_status(&server, MASTER).await, keys_status(&server, "another").await), (200, 401), "its master key holds");
 }
 
+/// One in a folder above is read too, and a key or a price in it held without a word of where it came from.
+#[tokio::test]
+async fn a_start_names_the_dot_env_file_it_read() {
+    let dir = site(&[(".env", "LITEGEN__COST_MARKUP_PERCENT=30\n"), ("below/notes.txt", "")]);
+    for from in ["below", ""] {
+        let server = start(&dir.path().join(from), |port| {
+            let mut cmd = served(&dir.path().join(from), port);
+            cmd.env("RUST_LOG", "info");
+            cmd
+        })
+        .await
+        .up("a .env file");
+        let log = server.log();
+        // As the system calls the folder, which on macOS is a link.
+        let file = std::fs::canonicalize(dir.path()).unwrap().join(".env").display().to_string();
+        assert!(log.lines().any(|line| line.contains(&file)), "{from:?}: {log}");
+    }
+}
+
+/// An origin that no browser sends lets no page in. Only the browser said so, of every call that the page made.
+#[tokio::test]
+async fn a_start_names_the_origins_that_let_no_page_in() {
+    let dir = site(&[]);
+    let (none, good) = (["shop.example.com", "https://app.example.com/start", "https://*.example.org"], "https://good.example,HTTPS://Good.Example.org/,capacitor://localhost,null");
+    let server = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("LITEGEN_CORS_ORIGINS", format!("{good},{}", none.join(",")));
+        cmd
+    })
+    .await
+    .up("origins");
+    let log = server.log();
+    let told: Vec<&str> = log.lines().filter(|line| line.contains("WARN") && line.contains("cors.allowed_origins")).collect();
+    assert_eq!(told.len(), none.len(), "{log}");
+    assert!(none.iter().all(|origin| told.iter().any(|line| line.contains(origin))), "{told:?}");
+}
+
 /// Guard: LITEGEN_ASSET_DIR beats the `LITEGEN__` form of the same setting,
 /// so an image's `ENV LITEGEN__IMAGE_STORAGE__LOCAL_DIR` can't beat it.
 #[tokio::test]
@@ -603,6 +640,21 @@ async fn no_master_key_behind_a_public_url_refuses_to_start() {
     }
 }
 
+/// The key of an early README's line to copy, which everybody can read, opens nothing to the public.
+#[tokio::test]
+async fn a_printed_master_key_refuses_to_start_where_others_can_reach_it() {
+    let dir = site(&[]);
+    let (status, out) = start(dir.path(), |port| {
+        let mut cmd = on_port(dir.path(), port);
+        cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1").env("LITEGEN__SERVER__PUBLIC_BASE_URL", "https://app.example.com").env("LITEGEN__MASTER_KEY", "sk-change-me");
+        cmd
+    })
+    .await
+    .exited("a printed master key behind a public URL");
+    assert!(!status.success() && out.contains("FATAL") && out.contains("LITEGEN__MASTER_KEY") && out.contains("openssl rand"), "{status}: {out}");
+    assert!(!out.contains("sk-change-me"), "a key is never repeated: {out}");
+}
+
 /// A blank master key, as compose passes an unset variable, is no
 /// key: litegen runs as it does without one, instead of asking every caller
 /// for a key nobody has.
@@ -671,6 +723,37 @@ async fn a_blank_rust_log_leaves_the_configured_level_in_force() {
     assert!(log.contains("LITEGEN__DEV__EXPOSE_RESET_TOKENS"), "the warnings are gone from the log:\n{log}");
 }
 
+/// Nor does a word that is no level. The log was an empty file from the first line on, whatever went wrong.
+#[tokio::test]
+async fn a_rust_log_that_is_no_level_leaves_the_configured_level_in_force() {
+    let dir = site(&[]);
+    let server = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("RUST_LOG", "WARNING").env("LITEGEN__OBSERVABILITY__LOG_LEVEL", "warn").env("LITEGEN__DEV__EXPOSE_RESET_TOKENS", "true");
+        cmd
+    })
+    .await
+    .up("RUST_LOG=WARNING");
+    let log = server.log();
+    assert!(log.contains("LITEGEN__DEV__EXPOSE_RESET_TOKENS"), "the warnings are gone from the log:\n{log}");
+    assert!(log.lines().any(|line| line.contains("WARN") && line.contains("RUST_LOG") && line.contains("WARNING")), "nothing says so:\n{log}");
+}
+
+/// SQLite's own words for a file that is something else name no file, and `while executing migrations` sounds like litegen's.
+#[tokio::test]
+async fn a_database_file_that_is_none_is_named() {
+    let dir = site(&[("notes.txt", "these are notes, and long enough to be read as the first page of a database, which they are not")]);
+    let (status, out) = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("LITEGEN__DATABASE_URL", "sqlite://notes.txt");
+        cmd
+    })
+    .await
+    .exited("a database that is none");
+    assert!(!status.success() && out.contains("notes.txt") && out.contains("not a database") && out.contains("LITEGEN_DATABASE_URL"), "{status}: {out}");
+    assert!(!out.contains("mode=rwc"), "litegen can't make a database of it: {out}");
+}
+
 /// The file's routes are held to the rules `PUT /v1/admin/routes`
 /// has: a strategy litegen doesn't know quietly meant `fallback`, and a
 /// timeout of 0 answered 504 to every request.
@@ -721,6 +804,181 @@ async fn a_debug_log_holds_no_requests_url() {
     let log = server.log();
     assert!(!log.contains("s3cret"), "{}", log.lines().filter(|l| l.contains("s3cret")).collect::<Vec<_>>().join("\n"));
     assert!(log.contains("/v1/auth/invitations/{token}"), "the route a request matched is there:\n{log}");
+}
+
+/// `method path` with the master key, and `body`.
+async fn ask(server: &Server, method: &str, path: &str, body: Value) -> Value {
+    let asked = reqwest::Client::new().request(method.parse().unwrap(), format!("{}{path}", server.base)).bearer_auth(MASTER).json(&body).send().await.unwrap();
+    let (status, text) = (asked.status(), asked.text().await.unwrap());
+    assert!(status.is_success(), "{method} {path}: {status} {text}\n{}", server.log());
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
+
+/// The secrets key of a gateway in these tests.
+const SECRETS_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
+/// What was saved on the dashboard beats the file and the variables, as it should. But whoever put a new key into `.env`
+/// for one that was refused read in the log that it was the one in force.
+#[tokio::test]
+async fn a_start_names_what_was_saved_in_place_of_the_files_and_the_variables() {
+    let dir = site(&[("litegen.yaml", "cache:\n  max_items: 50\nretries:\n  max_retries: 1\nmodel_routes:\n  - model: mock/image-gen\n    deployments:\n      - provider: mock\n")]);
+    let db = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
+    let variables = [("LITEGEN__COST_MARKUP_PERCENT", "20"), ("OPENAI_API_KEY", "sk-in-the-variable"), ("OPENAI_API_BASE", "https://proxy.example/v1"), ("FAL_KEY", "fal-1")];
+    let on_db = |port: u16| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("LITEGEN__DATABASE_URL", &db).env("LITEGEN__SECRETS_KEY", SECRETS_KEY).envs(variables);
+        cmd
+    };
+    let in_force_instead = |server: &Server| server.log().lines().filter(|line| line.contains("saved")).map(str::to_string).collect::<Vec<_>>();
+
+    let server = start(dir.path(), on_db).await.up("nothing saved yet");
+    assert_eq!(in_force_instead(&server), Vec::<String>::new());
+    // The same as the file's, and settings that nobody set there: neither hides anything.
+    ask(&server, "PUT", "/v1/admin/settings", json!({ "retry_max_retries": 1, "vendor_timeout_seconds": 60, "cache_enabled": true })).await;
+    ask(&server, "PUT", "/v1/admin/providers/google", json!({ "api_key": "a-key-that-is-only-here" })).await;
+    ask(&server, "PUT", "/v1/admin/providers/fal", json!({ "api_key": "fal-1" })).await;
+    drop(server);
+
+    let server = start(dir.path(), on_db).await.up("nothing hidden");
+    assert_eq!(in_force_instead(&server), Vec::<String>::new());
+    ask(&server, "PUT", "/v1/admin/settings", json!({ "cost_markup_percent": 30, "cache_max_items": 70 })).await;
+    ask(&server, "PUT", "/v1/admin/providers/openai", json!({ "api_key": "sk-that-was-saved" })).await;
+    ask(&server, "PUT", "/v1/admin/routes", json!({ "routes": [{ "model": "mock/image-gen", "deployments": [{ "provider": "mock", "weight": 2 }] }] })).await;
+    drop(server);
+
+    let server = start(dir.path(), on_db).await.up("a markup, a cache, a key and the routes saved");
+    let said = in_force_instead(&server);
+    let [line] = &said[..] else { panic!("one line: {said:?}\n{}", server.log()) };
+    assert!(line.contains("WARN"), "{line}");
+    for named in ["cost_markup_percent (LITEGEN__COST_MARKUP_PERCENT)", "cache.max_items (litegen.yaml)", "model_routes (litegen.yaml)", "providers.openai.api_key (OPENAI_API_KEY)"] {
+        assert!(line.contains(named), "{named}: {line}");
+    }
+    let (_, words) = line.split_once("WARN").unwrap();
+    for not in ["retries", "vendor_timeout", "google", "fal", "api_base", "sk-", "30", "20"] {
+        assert!(!words.contains(not), "{not}: {line}");
+    }
+}
+
+/// The dashboard has two places for a vendor's key: under Gateway, Providers for everybody, and under Providers for the
+/// organization, which the README names. The start told of the first alone, so whoever put a good key into `.env` for a bad one
+/// saved in the other read nothing, while every request went out on that one. Whose keys a hosted gateway's customers keep is
+/// theirs to know.
+#[tokio::test]
+async fn a_start_names_the_vendor_keys_that_are_saved_under_providers_in_front_of_a_variables() {
+    let dir = site(&[]);
+    let db = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
+    let with = |variables: &'static [(&'static str, &'static str)]| {
+        let (dir, db) = (dir.path().to_path_buf(), db.clone());
+        move |port: u16| {
+            let mut cmd = served(&dir, port);
+            cmd.env("LITEGEN__DATABASE_URL", &db).env("LITEGEN__SECRETS_KEY", SECRETS_KEY).envs(variables.iter().copied());
+            cmd
+        }
+    };
+    const KEYS: [(&str, &str); 4] = [("OPENAI_API_KEY", "sk-in-the-variable"), ("FAL_KEY", "fal-1"), ("BEDROCK_ACCESS_KEY_ID", "AKIAINTHEVARIABLE"), ("BEDROCK_SECRET_ACCESS_KEY", "hush")];
+    let in_force_instead = |server: &Server| server.log().lines().filter(|line| line.contains("in force instead")).map(str::to_string).collect::<Vec<_>>();
+
+    let server = start(dir.path(), with(&KEYS)).await.up("nothing saved yet");
+    let org = litegen::api::middleware::DEFAULT_ORG_ID;
+    for (provider, credentials) in [
+        ("openai", json!({ "api_keys": [{ "key": "sk-on-the-page-dkey", "label": "the studio's" }] })),
+        ("bedrock", json!({ "credential_sets": [{ "key_id": "AKIAONTHEPAGE", "key_secret": "hush" }] })),
+        // The same as the variable's, and one that stands in front of nothing.
+        ("fal", json!({ "api_key": "fal-1" })),
+        ("google", json!({ "api_key": "a-key-that-is-only-here" })),
+    ] {
+        ask(&server, "POST", &format!("/v1/orgs/{org}/provider-credentials"), json!({ "provider": provider, "credentials": credentials })).await;
+    }
+    drop(server);
+
+    let server = start(dir.path(), with(&KEYS)).await.up("two of them stand in front of a variable's");
+    let said = in_force_instead(&server);
+    let [line] = &said[..] else { panic!("one line: {said:?}\n{}", server.log()) };
+    assert!(line.contains("WARN") && line.contains("Providers"), "{line}");
+    for named in ["providers.openai.api_key (OPENAI_API_KEY", "providers.bedrock.key_id (BEDROCK_ACCESS_KEY_ID"] {
+        assert!(line.contains(named), "{named}: {line}");
+    }
+    let (_, words) = line.split_once("WARN").unwrap();
+    for not in ["fal", "google", "dkey", "studio", "AKIA", "sk-", "hush"] {
+        assert!(!words.contains(not), "{not}: {line}");
+    }
+    drop(server);
+
+    const HOSTED: [(&str, &str); 5] = [KEYS[0], KEYS[1], KEYS[2], KEYS[3], ("LITEGEN__MODE", "hosted")];
+    let server = start(dir.path(), with(&HOSTED)).await.up("a hosted one");
+    assert_eq!(in_force_instead(&server), Vec::<String>::new());
+}
+
+/// A blank line in `.env`, or one replica without the key: whose requests will be refused is said before the first of them.
+#[tokio::test]
+async fn a_start_says_whose_stored_vendor_keys_it_cannot_open() {
+    let dir = site(&[]);
+    let db = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
+    let with = |secrets_key: &'static str| {
+        let (dir, db) = (dir.path().to_path_buf(), db.clone());
+        move |port: u16| {
+            let mut cmd = served(&dir, port);
+            cmd.env("LITEGEN__DATABASE_URL", &db).env("LITEGEN__SECRETS_KEY", secrets_key);
+            cmd
+        }
+    };
+    let said = |server: &Server| server.log().lines().filter(|line| line.contains("can't be opened")).map(str::to_string).collect::<Vec<_>>();
+    let server = start(dir.path(), with("")).await.up("no secrets key, and nothing stored");
+    assert_eq!(said(&server), Vec::<String>::new());
+    drop(server);
+    let server = start(dir.path(), with(SECRETS_KEY)).await.up("a secrets key");
+    let org = litegen::api::middleware::DEFAULT_ORG_ID;
+    for provider in ["openai", "fal"] {
+        ask(&server, "POST", &format!("/v1/orgs/{org}/provider-credentials"), json!({ "provider": provider, "credentials": { "api_key": "theirs-0001" } })).await;
+    }
+    drop(server);
+    assert_eq!(said(&start(dir.path(), with(SECRETS_KEY)).await.up("the same key")), Vec::<String>::new());
+    for other in ["", "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="] {
+        let server = start(dir.path(), with(other)).await.up("the keys stay, and litegen starts");
+        let lines = said(&server);
+        let [line] = &lines[..] else { panic!("one line: {lines:?}\n{}", server.log()) };
+        for named in ["ERROR", "LITEGEN__SECRETS_KEY", "fal", "openai", "1 organization"] {
+            assert!(line.contains(named), "{other:?}, {named}: {line}");
+        }
+        assert!(!line.contains("theirs"), "{line}");
+    }
+}
+
+/// With a wrong bucket or a wrong secret a start said `S3 bucket configured`, and nobody heard of it until a picture couldn't be
+/// kept. The bucket is asked for a file that nobody put there: whether it may be asked for it, or it isn't there, the bucket is.
+#[tokio::test]
+async fn a_start_asks_the_bucket_once_and_warns_if_it_refuses() {
+    let xml = |code: &str| format!("<?xml version=\"1.0\"?><Error><Code>{code}</Code><Message>No.</Message></Error>");
+    for (status, code, trouble) in [(404, "NoSuchBucket", true), (403, "SignatureDoesNotMatch", true), (404, "NoSuchKey", false), (403, "AccessDenied", false)] {
+        let bucket = MockServer::start().await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(status).set_body_raw(xml(code), "application/xml")).mount(&bucket).await;
+        let dir = site(&[]);
+        let server = start(dir.path(), |port| {
+            let mut cmd = served(dir.path(), port);
+            cmd.env("LITEGEN__IMAGE_STORAGE__BACKEND", "s3")
+                .env("LITEGEN_S3_BUCKET", "the-studios-pictures")
+                .env("LITEGEN_S3_ENDPOINT_URL", bucket.uri())
+                .env("LITEGEN_S3_ACCESS_KEY_ID", "AKIATEST")
+                .env("LITEGEN_S3_SECRET_ACCESS_KEY", "hush");
+            cmd
+        })
+        .await
+        .up(code);
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while bucket.received_requests().await.unwrap().is_empty() {
+            assert!(std::time::Instant::now() < by, "{code}: the bucket was never asked");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(bucket.received_requests().await.unwrap().len(), 1, "{code}: once");
+        let log = server.log();
+        let said: Vec<&str> = log.lines().filter(|line| line.contains("the-studios-pictures")).collect();
+        assert_eq!(said.len(), usize::from(trouble), "{code}: {log}");
+        for line in said {
+            assert!(line.contains("WARN") && line.contains(code) && line.contains(bucket.uri().trim_start_matches("http://")), "{line}");
+            assert!(!line.contains("hush") && !line.contains("X-Amz"), "{line}");
+        }
+    }
 }
 
 /// Settings the admin API stored that this version can't read are no

@@ -1,6 +1,7 @@
 use super::*;
-use crate::api::middleware::validator::ValidationRejection;
+use crate::api::middleware::validator::{err_body, ValidationRejection};
 use crate::capabilities::MaskConvention;
+use crate::proxy::image_edit::EditError;
 use crate::proxy::materializer::MaterializeError;
 use crate::proxy::model3d_source::SourceError;
 use crate::proxy::ref_publish::PublishError;
@@ -29,6 +30,8 @@ pub(super) enum EditRefusal {
     /// One of its images can't be read or stored just now, or there is no room
     /// for it.
     Source(SourceError),
+    /// One of its images can't be fetched from `url`.
+    Unfetched { url: String, why: String },
 }
 
 impl From<ValidationRejection> for EditRefusal {
@@ -49,18 +52,26 @@ impl From<EditRefusal> for NotReady {
         match refused {
             EditRefusal::Edit(refused) => NotReady::Ever(refused.message().to_string()),
             EditRefusal::Source(e) => not_ready(&e),
+            EditRefusal::Unfetched { why, .. } => NotReady::Ever(why),
         }
     }
 }
 
 impl EditRefusal {
     /// The answer to a caller who asked `model` for the edit.
-    pub(super) fn answer(self, model: &str) -> ValidationRejection {
+    pub(super) fn answer(self, state: &AppState, model: &str) -> ValidationRejection {
         match self {
             Self::Edit(refused) => refused,
             Self::Source(e) => source_refusal(&e, "reference_images", model),
+            Self::Unfetched { url, why } => refusal_of(EditError::ImageUnreadable(unfetched(state, &url, &why, true)), model),
         }
     }
+}
+
+/// What is wrong with an edit, as its caller gets it.
+fn refusal_of(e: EditError, model: &str) -> ValidationRejection {
+    let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_REQUEST);
+    ValidationRejection(status, err_body(e.code(), &e.message(), Some(e.param()), model))
 }
 
 /// The largest init or mask litegen downloads to check a partial edit: more
@@ -75,8 +86,8 @@ async fn materialized_bytes(form: &crate::proxy::materializer::MaterializedRefFo
     match form {
         MaterializedRefForm::MultipartField { bytes, .. } => Ok(bytes.clone()),
         MaterializedRefForm::Url(u) if !u.starts_with("data:") => {
-            let (bytes, _) = crate::util::ssrf::fetch(u, MAX_EDIT_IMAGE_BYTES, crate::util::ssrf::time_for(MAX_EDIT_IMAGE_BYTES), room).await?;
-            Ok(bytes.into())
+            let fetched = crate::util::ssrf::fetch(u, MAX_EDIT_IMAGE_BYTES, crate::util::ssrf::time_for(MAX_EDIT_IMAGE_BYTES), room).await;
+            fetched.map(|(bytes, _)| bytes.into()).map_err(|e| MaterializeError::unfetched(u, e))
         }
         MaterializedRefForm::Base64(s) | MaterializedRefForm::Url(s) => {
             crate::util::content::decode_base64(s).map(bytes::Bytes::from).map_err(|e| MaterializeError::Decode(format!("not base64: {e}")))
@@ -98,19 +109,16 @@ pub(super) async fn apply_image_edit(
     room: &Room,
     marks: MaskConvention,
 ) -> Result<Option<crate::providers::ImageEdit>, EditRefusal> {
-    use crate::api::middleware::validator::{err_body, failed_inside, role_of};
+    use crate::api::middleware::validator::{failed_inside, role_of};
     use crate::capabilities::{ParamSpec, RefProviderFormat, RegionInput};
-    use crate::proxy::image_edit::{prepare, EditError, EditRequest, EditTarget, RegionTarget};
+    use crate::proxy::image_edit::{prepare, EditRequest, EditTarget, RegionTarget};
     use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
     use crate::types::RefImageKind;
     let has_mask = materialized.refs.iter().any(|r| r.role == "mask");
     if req.region.is_none() && !has_mask {
         return Ok(None);
     }
-    let refuse = |e: EditError| {
-        let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_REQUEST);
-        ValidationRejection(status, err_body(e.code(), &e.message(), Some(e.param()), &schema.id))
-    };
+    let refuse = |e: EditError| refusal_of(e, &schema.id);
     let refs = schema.ref_inputs.as_ref();
     let mask_role = refs.and_then(|r| r.roles.get("mask"));
     let target = EditTarget {
@@ -133,7 +141,8 @@ pub(super) async fn apply_image_edit(
     };
     let unread = |what: &str, e: MaterializeError| match e {
         MaterializeError::Source(e) => EditRefusal::Source(e),
-        MaterializeError::Fetch(why) | MaterializeError::Decode(why) | MaterializeError::Ref(why) => {
+        MaterializeError::Fetch { url, why } => EditRefusal::Unfetched { url, why: format!("{what} could not be read: {why}") },
+        MaterializeError::Decode(why) | MaterializeError::Ref(why) => {
             refuse(EditError::ImageUnreadable(format!("{what} could not be read: {why}"))).into()
         }
     };
@@ -299,8 +308,8 @@ models:
         let publisher = Arc::new(crate::proxy::ref_publish::RefPublisher::new(store, base.into(), Arc::new(crate::proxy::tenant_files::FileQueue(db))));
         let req: ImageGenerationRequest = serde_json::from_value(serde_json::json!({ "model": "t/url-mask", "prompt": "p" })).unwrap();
         let edit = async || apply_image_edit(&schema(false), &req, &mut refs(), Some(&publisher), &Room::default(), MaskConvention::WhiteEdits).await.unwrap_err();
-        let refused = edit().await.answer("t/url-mask");
-        assert_eq!((refused.0, refused.1["error"]["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("source_unavailable")), "{refused:?}");
+        let refused = edit().await;
+        assert!(matches!(&refused, EditRefusal::Source(why) if (why.status(), why.code()) == (503, "source_unavailable")), "{refused:?}");
         let why = NotReady::from(edit().await);
         assert!(matches!(why, NotReady::Now(crate::proxy::router::LeftAlone::Unreadable, _)), "{why:?}");
     }
@@ -346,7 +355,7 @@ models:
         assert!(kept.is_ok_and(|edit| edit.unwrap().preserve.is_some()));
         let full = Room::new(|_, _| Err(crate::util::room::NoRoom::Now));
         let refused = apply_image_edit(&schema(true), &req, &mut refs(), None, &full, MaskConvention::WhiteEdits).await.unwrap_err();
-        assert_eq!(refused.answer("t/url-mask").0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(matches!(&refused, EditRefusal::Source(why) if why.status() == 503), "{refused:?}");
     }
 
     /// round 3: the edit applies to the image whose role, resolved through

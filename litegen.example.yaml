@@ -69,7 +69,7 @@ server:
 # delivered later (docs/management-api.md, "Key webhooks").
 # Example:  POST /v1/keys  {"name":"my-key","webhook_url":"https://myapp.example.com/hooks/litegen"}
 
-# Cost markup percentage (0 = no markup)
+# What you add to the vendors' prices, in percent (0 = nothing). A model's listed price says how much that is.
 cost_markup_percent: 0.0
 
 # Where people sign up (mode: hosted), the most in USD that each organization may
@@ -221,7 +221,7 @@ cache:
 # backend: "local" = kept on litegen's disk (default): answers hold the file's URL, and its bytes as base64
 # backend: "s3"   = upload to S3-compatible storage and return URLs
 image_storage:
-  backend: "local"  # "local" or "s3"
+  backend: "local"  # "local" or "s3"; any other word stops litegen
   # path_prefix: "litegen/images"  # the folder of the bucket that images go to
   # The local backend keeps stored results on disk, so they survive a restart
   # and chained operations can read a source by generation id.

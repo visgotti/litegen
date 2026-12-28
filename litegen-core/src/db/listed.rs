@@ -88,18 +88,19 @@ pub(crate) fn listed(columns: &[Col]) -> String {
 
 /// The `page`th `per_page` rows of a list, and how many it has in all: `$of` is
 /// its `FROM` and `WHERE`, with `$value`s for its placeholders. A first page that
-/// isn't full is the whole list, so nothing else is counted then.
+/// isn't full is the whole list, so nothing else is counted then. Planned each
+/// time for whom it is asked ([`lists`](super::lists)).
 macro_rules! page_of_rows {
     ($pool:expr, $row:ty => $made:path, $columns:expr, $of:expr, $order:literal, $page:expr, $per_page:expr $(, $value:expr)*) => {{
         let (page, per_page): (u32, u32) = ($page, $per_page);
         let before = crate::api::pagination::offset(page, per_page);
         let sql = format!("SELECT {} {} ORDER BY {} LIMIT {per_page} OFFSET {before}", $columns, $of, $order);
-        let rows = sqlx::query_as::<_, $row>(&sql)$(.bind($value))*.fetch_all($pool).await?;
+        let rows = sqlx::query_as::<_, $row>(&sql)$(.bind($value))*.persistent(false).fetch_all($pool).await?;
         let total = if before == 0 && rows.len() < per_page as usize {
             rows.len() as u64
         } else {
             let sql = format!("SELECT COUNT(*) {}", $of);
-            sqlx::query_scalar::<_, i64>(&sql)$(.bind($value))*.fetch_one($pool).await? as u64
+            sqlx::query_scalar::<_, i64>(&sql)$(.bind($value))*.persistent(false).fetch_one($pool).await? as u64
         };
         (rows.into_iter().map($made).collect::<Vec<_>>(), total)
     }};
@@ -121,23 +122,31 @@ pub(crate) fn beginning(mut text: String, most: usize) -> String {
 pub(crate) enum Way {
     /// From the few that do to the rest of each. What counts them or adds them up goes this way, and a page of few.
     FromTheFew,
-    /// Back in time, with a look at each row: a page has its rows soon where many carry it, and an export reads on from
-    /// where it was.
+    /// Back in time, with a look at each row: a page has its rows soon where many carry it, and so has a batch of an export.
     BackInTime,
 }
 
 impl Way {
+    /// So many aren't few any more.
+    pub(crate) const MANY: i64 = 5_000;
+
     /// To a page of the `total` rows that a list finds. On a log of 200,000 requests, a page of a tag that every one of
     /// them carries takes a second from the tag and no time from the newest, and one of a rare tag the other way round.
     pub(crate) fn to_a_page_of(total: i64) -> Self {
-        if total < 5_000 { Self::FromTheFew } else { Self::BackInTime }
+        if total < Self::MANY { Self::FromTheFew } else { Self::BackInTime }
     }
 }
 
-/// A database that is told where a query begins.
-pub(crate) trait Led {
+/// What a list says to each database in words of its own.
+pub(crate) trait Dialect {
     /// Before a filter that it isn't to begin with.
     const ASIDE: &'static str;
+
+    /// The column that tells the rows of one moment apart. The later of two has the larger, where the database knows.
+    const IN_TURN: &'static str;
+
+    /// The function that says where in its first text its second begins, from 1, and 0 for nowhere.
+    const WITHIN: &'static str;
 
     /// What stands before each further filter of a query. `led`: one of them is to be begun with.
     fn and(led: bool) -> &'static str {
@@ -147,13 +156,19 @@ pub(crate) trait Led {
 
 /// SQLite would begin with an index on the organization or on the model, and read all the rows of that for the few. It
 /// uses none on a column behind a `+`.
-impl Led for sqlx::Sqlite {
+///
+/// It keeps the second in which a row came, and numbers the rows of a table as they come.
+impl Dialect for sqlx::Sqlite {
     const ASIDE: &'static str = " AND +";
+    const IN_TURN: &'static str = "rowid";
+    const WITHIN: &'static str = "instr";
 }
 
-/// Postgres knows from its statistics which are fewer.
-impl Led for sqlx::Postgres {
+/// Postgres knows from its statistics which are fewer. It keeps the microsecond, which hardly two rows share.
+impl Dialect for sqlx::Postgres {
     const ASIDE: &'static str = " AND ";
+    const IN_TURN: &'static str = "id";
+    const WITHIN: &'static str = "strpos";
 }
 
 /// The names in a row's `left_out`.

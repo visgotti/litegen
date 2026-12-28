@@ -8,7 +8,9 @@
 //!   ([`load_current`]) and applies a budget already spent, its rpm limit and
 //!   its parallel-request cap, whose slots are held from then on. This is also
 //!   where a key whose quota is spent is refused, and nowhere else: it still
-//!   reads, polls and cancels what it paid for.
+//!   reads, polls and cancels what it paid for. What the cache may answer for
+//!   nothing is let past a spent budget here, and asked for its price below
+//!   once the cache hasn't.
 //! - [`Admitted::reserve`] then holds the price on the key's quota and on each
 //!   principal's budget. Each hold is one atomic step under its cap, which is
 //!   what caps spend: neither one large request nor a burst of them can pass.
@@ -30,12 +32,11 @@
 //! ([`in_force`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 
 use super::alerts::dollars;
@@ -148,13 +149,16 @@ fn rate_refusal(entity: EntityType, rpm: u32, refusal: LimitRefusal) -> Response
 }
 
 fn store_error(e: sqlx::Error) -> Response {
+    if crate::db::is_away(&e) {
+        return crate::api::errors::not_looked_up(&e);
+    }
     tracing::error!(error = %e, "limits enforcement failed");
     retry_later(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable", "temporarily unable to authorize request", 1)
 }
 
 // ─── Parallel-request slots ──────────────────────────────────────────────────
 
-static IN_FLIGHT: Lazy<Mutex<HashMap<(EntityType, String), u32>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static IN_FLIGHT: LazyLock<Mutex<HashMap<(EntityType, String), u32>>> = LazyLock::new(Default::default);
 
 /// One occupied parallel-request slot; freed on drop.
 #[derive(Debug)]
@@ -215,11 +219,7 @@ fn parallel_refusal(entity: EntityType, max: u32, refusal: LimitRefusal) -> Resp
 
 /// Stable rate-limiter bucket id for a principal, disjoint from key ids.
 fn bucket_id(entity_type: EntityType, entity_id: &str) -> uuid::Uuid {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(format!("limits:{}:{}", entity_type.as_str(), entity_id).as_bytes());
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    uuid::Uuid::from_bytes(bytes)
+    crate::util::uuid_of(&format!("limits:{}:{}", entity_type.as_str(), entity_id))
 }
 
 // ─── Model access ────────────────────────────────────────────────────────────
@@ -230,7 +230,7 @@ fn bucket_id(entity_type: EntityType, entity_id: &str) -> uuid::Uuid {
 /// `end_user` when the call names one, and its app.
 pub fn principals(ctx: Option<&KeyContext>, end_user: Option<&str>) -> (Option<String>, Vec<(EntityType, String)>) {
     let Some(ctx) = ctx else { return (None, Vec::new()) };
-    let user_id = ctx.user.as_ref().map(|u| u.user_id.clone()).or_else(|| ctx.owner_user_id.clone());
+    let user_id = ctx.person().map(|(id, _)| id.to_string());
     let mut out: Vec<(EntityType, String)> = Vec::new();
     if let Some(k) = ctx.key_id {
         out.push((EntityType::Key, k.to_string()));
@@ -339,11 +339,12 @@ pub async fn models_of(state: &AppState, ctx: Option<&KeyContext>) -> Result<Cal
 /// `limits` as the window that runs at `now` has them: when theirs has lapsed,
 /// the one after it, with nothing spent.
 pub fn as_of(mut limits: EntityLimits, now: DateTime<Utc>) -> EntityLimits {
-    if let Some(next) = budget::lapsed_window_next_reset(limits.budget_duration.as_deref(), limits.budget_reset_at, now) {
+    if let Some((next, day)) = budget::lapsed_window_next_reset(limits.budget_duration.as_deref(), limits.budget_reset_at, limits.budget_day, now) {
         limits.spend_usd = 0.0;
         limits.soft_budget_alerted_at = None;
         limits.hard_budget_alerted_at = None;
         limits.budget_reset_at = Some(next);
+        limits.budget_day = Some(day);
     }
     limits
 }
@@ -386,6 +387,7 @@ pub fn in_force(state: &AppState, (t, entity_id, org_id): Whose<'_>, read: Optio
         budget_duration: None,
         spend_usd: 0.0,
         budget_reset_at: None,
+        budget_day: None,
         soft_budget_alerted_at: None,
         hard_budget_alerted_at: None,
         allowed_models: None,
@@ -419,8 +421,8 @@ async fn bring_current(state: &AppState, store: &dyn ManagementStore, whose: Who
     }
     let (t, id, org_id) = whose;
     if let Some(row) = &read {
-        let ends = as_of(row.clone(), now).budget_reset_at;
-        if ends != row.budget_reset_at && !store.roll_limits_window(t, id, row.budget_reset_at, ends).await? {
+        let EntityLimits { budget_reset_at: ends, budget_day: day, .. } = as_of(row.clone(), now);
+        if ends != row.budget_reset_at && !store.roll_limits_window(t, id, row.budget_reset_at, ends, day).await? {
             // Another request rolled it first.
             return store.get_limits(t, id).await;
         }
@@ -563,6 +565,12 @@ impl LimitGuard {
         self.own_keys_only
     }
 
+    /// Let others have its parallel-request slots. Its caller has been
+    /// answered; what it holds of the budgets stays held until it is settled.
+    pub fn give_up_its_slots(&mut self) {
+        self._slots.clear();
+    }
+
     /// The principals a request that comes to `charge` is charged against, as
     /// an async job's row records them at submit (`metadata.billing`), since
     /// its refund comes long after the guard is gone ([`billed`] reads it).
@@ -645,11 +653,10 @@ impl LimitGuard {
             if actual > charge.usd {
                 say_undelivered(&limits.entity_id, actual, None);
             }
-            let Some(spend) = spend.filter(|_| actual > 0.0) else { continue };
-            for (budget, threshold) in [(BudgetKind::Soft, limits.soft_budget_usd), (BudgetKind::Hard, limits.max_budget_usd)] {
-                if threshold.is_some_and(|t| spend >= t) {
-                    raise_budget_alert(state, store, &limits, budget, spend).await;
-                }
+            let Some(counted) = spend else { continue };
+            let needed = turned_away(&limits, counted, None);
+            if actual > 0.0 {
+                alert_on_budgets(state, store, &limits, counted, needed).await;
             }
         }
     }
@@ -712,9 +719,15 @@ fn closes_the_gateways_keys(limits: &EntityLimits) -> bool {
     limits.entity_type == EntityType::OrgCap && limits.max_budget_usd.is_some_and(|max| max <= 0.0)
 }
 
+/// Whether the hard budget of `limits` has no room for `usd` beside `spend`, as
+/// the database compares them (`reservations_sql::fits`).
+fn no_room(limits: &EntityLimits, spend: f64, usd: f64) -> bool {
+    limits.max_budget_usd.is_some_and(|max| spend + usd > max + budget::HAIR)
+}
+
 /// Whether nothing is left of the budget of `limits`.
 fn used_up(limits: &EntityLimits) -> bool {
-    limits.max_budget_usd.is_some_and(|max| limits.spend_usd >= max)
+    limits.max_budget_usd.is_some_and(|max| budget::reached(limits.spend_usd, max))
 }
 
 /// What the gateway's operator lets `ctx`'s org use, as it holds now.
@@ -728,8 +741,67 @@ async fn org_cap(state: &AppState, ctx: Option<&KeyContext>) -> Result<Option<En
 /// on the gateway's own vendor keys, as [`Admitted::reserve`] would find now.
 pub async fn covers(state: &AppState, ctx: Option<&KeyContext>, usd: f64) -> Result<bool, sqlx::Error> {
     let Some(limits) = org_cap(state, ctx).await? else { return Ok(true) };
-    // As the database compares them (`reservations_sql::fits`).
-    Ok(!used_up(&limits) && limits.max_budget_usd.is_none_or(|max| limits.spend_usd + usd <= max + 0.000_001))
+    Ok(!used_up(&limits) && !no_room(&limits, limits.spend_usd, usd))
+}
+
+/// The most that a request needed which a hard budget turned away, by the
+/// budget's row, with the end of its window.
+type TurnedAway = HashMap<(EntityType, String), (Option<DateTime<Utc>>, f64)>;
+static TURNED_AWAY: LazyLock<Mutex<TurnedAway>> = LazyLock::new(Default::default);
+
+/// What the requests that the hard budget of `limits` turned away needed, `now`
+/// among them: the most of it. Others under way may have held the rest, so
+/// whether the budget is used up shows once they have settled, when nobody may
+/// be asking any more. None once there is room for it beside all that is
+/// `counted`: whoever uses that room later is no reason to alert. And one that
+/// the budget wouldn't cover with nothing spent either says nothing of what is
+/// left: its alert would be the only one of the window.
+fn turned_away(limits: &EntityLimits, counted: f64, now: Option<f64>) -> Option<f64> {
+    let (row, window) = ((limits.entity_type, limits.entity_id.clone()), limits.budget_reset_at);
+    let mut all = TURNED_AWAY.lock().unwrap_or_else(|p| p.into_inner());
+    let before = all.remove(&row).filter(|(ends, _)| *ends == window).map(|(_, usd)| usd);
+    let most = before.into_iter().chain(now).filter(|usd| !no_room(limits, 0.0, *usd)).reduce(f64::max)?;
+    if limits.hard_budget_alerted_at.is_some() || !no_room(limits, counted, most) {
+        return None;
+    }
+    all.insert(row, (window, most));
+    Some(most)
+}
+
+/// Raise the alerts that are due on the budgets of `limits`, whose row has
+/// `counted` so much. That is with all that requests under way may come to, and
+/// they may come to nothing: an alert that went by it said that a budget was used
+/// up when nothing was spent, and was none any more when it was. So it goes by
+/// what is settled. A hard budget alerts when it is used up, or has no room for
+/// what one [`turned_away`] `needed`.
+async fn alert_on_budgets(state: &AppState, store: &dyn ManagementStore, limits: &EntityLimits, counted: f64, needed: Option<f64>) {
+    let due = |spend: f64| {
+        let soft = limits.soft_budget_usd.filter(|_| limits.soft_budget_alerted_at.is_none()).is_some_and(|at| budget::reached(spend, at));
+        let full = limits.max_budget_usd.is_some_and(|max| budget::reached(spend, max)) || needed.is_some_and(|usd| no_room(limits, spend, usd));
+        let hard = full && limits.hard_budget_alerted_at.is_none();
+        [soft.then_some(BudgetKind::Soft), hard.then_some(BudgetKind::Hard)].into_iter().flatten()
+    };
+    // No more is settled than is counted, so nearly every request ends here.
+    if due(counted).next().is_none() {
+        return;
+    }
+    let settled = match state.db.reservations() {
+        None => counted,
+        Some(records) => match records.settled_and_held(limits.entity_type, &limits.entity_id).await {
+            Ok(Some((settled, _))) => settled,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, entity_type = limits.entity_type.as_str(), entity_id = %limits.entity_id, "could not read what is spent of a budget, so no alert tells of it now");
+                return;
+            }
+        },
+    };
+    for budget in due(settled) {
+        if budget == BudgetKind::Hard {
+            TURNED_AWAY.lock().unwrap_or_else(|p| p.into_inner()).remove(&(limits.entity_type, limits.entity_id.clone()));
+        }
+        raise_budget_alert(state, store, limits, budget, settled).await;
+    }
 }
 
 /// Say, once per window, that a budget of `limits` was reached: an audit entry
@@ -774,7 +846,7 @@ async fn raise_budget_alert(state: &AppState, store: &dyn ManagementStore, limit
     if let Err(e) = state.db.insert_audit_log(&entry).await {
         tracing::warn!(error = %e, event, "failed to audit a budget alert");
     }
-    let says = super::alerts::budget_reached(&*state.db, limits, budget == BudgetKind::Hard, spend).await;
+    let says = super::alerts::budget_reached(&*state.db, state.mode, limits, budget == BudgetKind::Hard, spend).await;
     super::alerts::tell(crate::access::present::Presenting::of(state), event, limits.org_id.as_deref(), &says, payload).await;
 }
 
@@ -783,13 +855,15 @@ async fn raise_budget_alert(state: &AppState, store: &dyn ManagementStore, limit
 async fn over_budget(state: &AppState, limits: &EntityLimits, needs: Option<f64>) -> Response {
     let mut now = limits.clone();
     if let Some(store) = state.db.management() {
-        // There is no reaching a budget of nothing.
-        if !closes_the_gateways_keys(limits) {
-            raise_budget_alert(state, store, limits, BudgetKind::Hard, limits.spend_usd).await;
-        }
         // What was spent since the row was read is why there is no room.
         if let Ok(Some(row)) = store.get_limits(limits.entity_type, &limits.entity_id).await {
             now.spend_usd = now.spend_usd.max(row.spend_usd);
+        }
+        // There is no reaching a budget of nothing.
+        if limits.max_budget_usd.is_none_or(|max| max > 0.0) {
+            // Before what is settled is read: whoever settles next knows of it.
+            let needed = turned_away(&now, now.spend_usd, needs);
+            alert_on_budgets(state, store, &now, now.spend_usd, needed).await;
         }
     }
     error(StatusCode::PAYMENT_REQUIRED, "budget_exceeded", &budget_refusal(&now, needs))
@@ -822,17 +896,19 @@ fn budget_refusal(limits: &EntityLimits, needs: Option<f64>) -> String {
 }
 
 /// The 402 for a request that `needs` more than is left of the quota of `key`,
-/// or that comes when nothing is.
+/// or that comes when nothing is. Most who set one take it for a month's: so it
+/// says that it isn't, and what is.
 async fn over_quota(state: &AppState, key: Option<uuid::Uuid>, needs: Option<f64>) -> Response {
     let row = match key {
         Some(key) => state.db.get_api_key(&key).await.ok().flatten(),
         None => None,
     };
-    let of = |quota: f64, used: f64| match needs.filter(|_| used < quota) {
+    let of = |quota: f64, used: f64| match needs.filter(|_| !budget::reached(used, quota)) {
         Some(usd) => format!("this request needs {}, and the API key has {} left of its quota of {}", dollars(usd), dollars(quota - used), dollars(quota)),
         None => format!("the API key's quota of {} is used up", dollars(quota)),
     };
-    let message = row.and_then(|key| Some(of(key.token_quota?, key.tokens_used))).unwrap_or_else(|| "the API key's quota has too little left for this request".to_string());
+    let why = row.and_then(|key| Some(of(key.token_quota?, key.tokens_used))).unwrap_or_else(|| "the API key's quota has too little left for this request".to_string());
+    let message = format!("{why}. A quota is for the key's whole life and doesn't start again: for so much a month, set a budget");
     error(StatusCode::PAYMENT_REQUIRED, "quota_exceeded", &message)
 }
 
@@ -842,8 +918,9 @@ async fn over_quota(state: &AppState, key: Option<uuid::Uuid>, needs: Option<f64
 pub struct Asked<'a> {
     pub model_id: &'a str,
     /// Whether it costs anything, which is all that a budget already spent
-    /// needs to know.
-    pub costs: bool,
+    /// needs to know. None while the cache may yet answer it for nothing
+    /// ([`Admitted::free`]).
+    pub costs: Option<bool>,
     /// Whose vendor keys it may run on.
     pub keys: Keys,
 }
@@ -862,7 +939,7 @@ pub struct Admitted {
 pub async fn admit(state: &AppState, ctx: Option<&KeyContext>, req: &RequestAttribution, asked: Asked<'_>) -> Result<Admitted, Response> {
     let HeldTo { user_id, rows: held_to } = may_use(state, ctx, req.end_user.as_deref(), asked.model_id).await?;
 
-    if asked.costs && ctx.and_then(|c| c.quota_remaining).is_some_and(|left| left <= 0.0) {
+    if asked.costs == Some(true) && ctx.and_then(|c| c.quota_remaining).is_some_and(|left| left <= budget::HAIR) {
         return Err(over_quota(state, ctx.and_then(|c| c.key_id), None).await);
     }
 
@@ -899,7 +976,7 @@ pub async fn admit(state: &AppState, ctx: Option<&KeyContext>, req: &RequestAttr
         // What litegen has no price for a vendor may bill all the same, so that
         // needs something left of the operator's budget as well. The others count
         // what the request is charged: nothing.
-        if asked_of_it && used_up(l) && (asked.costs || of_the_gateway) {
+        if asked_of_it && used_up(l) && asked.costs.is_some_and(|costs| costs || of_the_gateway) {
             return Err(over_budget(state, l, None).await);
         }
     }
@@ -926,6 +1003,12 @@ impl Admitted {
     /// operator lets the org use.
     pub fn own_keys_only(&self) -> bool {
         self.keys == Keys::Either && self.rows.iter().any(|l| l.entity_type == EntityType::OrgCap && used_up(l))
+    }
+
+    /// The guard of a request that costs nobody anything, the cache having had its
+    /// answer: it holds its slots, and nothing of any budget.
+    pub fn free(self) -> LimitGuard {
+        self.guard
     }
 
     /// Hold the most the request may come to on its key's quota and on every row
@@ -999,7 +1082,8 @@ mod tests {
 
     #[test]
     fn bucket_ids_are_stable_and_distinct_per_entity() {
-        assert_eq!(bucket_id(EntityType::Org, "o1"), bucket_id(EntityType::Org, "o1"));
+        // Worked out by hand. A server of another version, on the same Redis, counts in the same one.
+        assert_eq!(bucket_id(EntityType::Key, "k1").to_string(), "cdee32a1-d59c-20de-570b-f12839ba948e");
         assert_ne!(bucket_id(EntityType::Org, "o1"), bucket_id(EntityType::App, "o1"));
         assert_ne!(bucket_id(EntityType::Org, "o1"), bucket_id(EntityType::Org, "o2"));
     }
@@ -1098,6 +1182,7 @@ mod tests {
                 budget_duration: None,
                 spend_usd: 0.0,
                 budget_reset_at: None,
+                budget_day: None,
                 soft_budget_alerted_at: None,
                 hard_budget_alerted_at: None,
                 allowed_models: None,
@@ -1124,7 +1209,7 @@ mod tests {
             org_id: None,
             app_id: None,
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }
     }
 
@@ -1137,7 +1222,7 @@ mod tests {
 
     /// Both steps at once, for a price known from the start.
     async fn begin(state: &AppState, ctx: Option<&KeyContext>, req: &RequestAttribution, model_id: &str, price: f64) -> Result<LimitGuard, Response> {
-        admit(state, ctx, req, Asked { model_id, costs: price > 0.0, keys: Keys::Gateways }).await?.reserve(state, Dearest::on(Keys::Gateways, price)).await
+        admit(state, ctx, req, Asked { model_id, costs: Some(price > 0.0), keys: Keys::Gateways }).await?.reserve(state, Dearest::on(Keys::Gateways, price)).await
     }
 
     #[tokio::test]
@@ -1203,9 +1288,9 @@ mod tests {
         let ctx = KeyContext { org_id: Some(DEFAULT_ORG_ID.to_string()), ..capped_key(&db).await };
         let state = replica(db.clone(), Arc::new(RateLimiter::new())).await;
         let budget = LimitsInput { max_budget_usd: Some(Some(1.0)), ..Default::default() };
-        state.db.management().unwrap().save_limits(EntityType::OrgCap, DEFAULT_ORG_ID, Some(DEFAULT_ORG_ID), &budget, None, Utc::now()).await.unwrap();
+        state.db.management().unwrap().save_limits(EntityType::OrgCap, DEFAULT_ORG_ID, Some(DEFAULT_ORG_ID), &budget, None, Utc::now(), None).await.unwrap();
         for (keys, on_its_own_only) in [(Keys::Own, true), (Keys::Either, false), (Keys::Gateways, false)] {
-            let asked = Asked { model_id: "mock/image-gen", costs: true, keys };
+            let asked = Asked { model_id: "mock/image-gen", costs: Some(true), keys };
             let mut guard = admit(&state, Some(&ctx), &RequestAttribution::default(), asked).await.unwrap().reserve(&state, Dearest::on(keys, 0.5)).await.unwrap();
             assert_eq!(guard.own_keys_only(), on_its_own_only, "{keys:?}");
             guard.settle(&state, Charge::NOTHING).await;
@@ -1230,8 +1315,8 @@ mod tests {
             let ctx = KeyContext { org_id: Some(DEFAULT_ORG_ID.to_string()), ..capped_key(&db).await };
             let store = state.db.management().unwrap();
             let budget = LimitsInput { max_budget_usd: Some(Some(left)), ..Default::default() };
-            store.save_limits(EntityType::OrgCap, DEFAULT_ORG_ID, Some(DEFAULT_ORG_ID), &budget, None, Utc::now()).await.unwrap();
-            let asked = Asked { model_id: "mock/image-gen", costs: true, keys };
+            store.save_limits(EntityType::OrgCap, DEFAULT_ORG_ID, Some(DEFAULT_ORG_ID), &budget, None, Utc::now(), None).await.unwrap();
+            let asked = Asked { model_id: "mock/image-gen", costs: Some(true), keys };
             let admitted = admit(&state, Some(&ctx), &RequestAttribution::default(), asked).await.unwrap();
             assert_eq!(admitted.own_keys_only(), left == 0.0, "${left}: known before the price is");
             let mut guard = admitted.reserve(&state, dearest).await.unwrap();
@@ -1251,7 +1336,7 @@ mod tests {
         let db = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let state = replica(db.clone(), Arc::new(RateLimiter::new())).await;
         let budget = LimitsInput { max_budget_usd: Some(Some(10.0)), ..Default::default() };
-        state.db.management().unwrap().save_limits(EntityType::OrgCap, DEFAULT_ORG_ID, Some(DEFAULT_ORG_ID), &budget, None, Utc::now()).await.unwrap();
+        state.db.management().unwrap().save_limits(EntityType::OrgCap, DEFAULT_ORG_ID, Some(DEFAULT_ORG_ID), &budget, None, Utc::now(), None).await.unwrap();
         let (delivered, on_its_own) = (Charge::of(0.25, true), Charge::of(0.25, false));
         for (came_to, said) in [(delivered.undelivered(), 1), (delivered, 0), (on_its_own.undelivered(), 0), (Charge::NOTHING, 0)] {
             let ctx = KeyContext { org_id: Some(DEFAULT_ORG_ID.to_string()), ..capped_key(&db).await };
@@ -1359,6 +1444,7 @@ mod tests {
                 budget_duration: None,
                 spend_usd: 0.0,
                 budget_reset_at: None,
+                budget_day: None,
                 soft_budget_alerted_at: None,
                 hard_budget_alerted_at: None,
                 allowed_models: None,

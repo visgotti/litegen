@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { Upload } from '@litegen/sdk';
 import { client } from '../sdk-client';
 
@@ -8,8 +8,16 @@ export interface Uploads {
   stop: (id: string) => void;
 }
 
-/** Files of this computer as inputs (`POST /v1/uploads`). Those still on their way are stopped when their field goes. */
+/** Of a form that outlives its fields, a comparison's: its files go on being sent. */
+export const FormsUploads = createContext<Uploads | null>(null);
+
+/** Files of this computer as inputs (`POST /v1/uploads`). Those still on their way are stopped when their field goes, or the form that holds them. */
 export function useUploads(): Uploads {
+  const own = useOwnUploads();
+  return useContext(FormsUploads) ?? own;
+}
+
+export function useOwnUploads(): Uploads {
   const live = useRef(new Map<string, AbortController>());
   useEffect(() => {
     const sending = live.current;

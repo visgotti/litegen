@@ -67,7 +67,7 @@ pub async fn resolve_access_token(state: &AppState, token: &str, surface: Surfac
         org_id: Some(grant.org_id),
         app_id: Some(app_id),
         oauth_grant_id: Some(grant.id),
-        owner_user_id: None,
+        owner: None,
     })
 }
 

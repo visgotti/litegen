@@ -24,9 +24,9 @@ test('the keyboard has a way past the menu, and a chosen page has the keyboard',
   expect(await page.evaluate(() => !!document.activeElement?.closest('main')), 'the first stop is on the page').toBe(true);
 
   // Chosen in the menu, from the keyboard: the next stop is on that page, not the menu's next entry.
-  await page.getByRole('link', { name: 'API Keys' }).focus();
+  await page.getByRole('link', { name: 'API keys' }).focus();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'API Keys' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'API keys' })).toBeVisible();
   await expect(page.getByRole('main')).toBeFocused();
 });
 
@@ -61,7 +61,7 @@ test('every page has a title of its own', async ({ page }) => {
   await page.goto('/account');
   await expect(page).toHaveTitle('Account - LiteGen');
   await page.goto('/no-such-page');
-  await expect(page).toHaveTitle('LiteGen');
+  await expect(page).toHaveTitle('No such page - LiteGen');
 });
 
 test('the menu of whoever is signed in opens, closes and gives the keyboard back', async ({ page }) => {
@@ -110,7 +110,7 @@ test('the bar names what the pages act in, and offers a choice only where there 
   await p.context().close();
   const operator = await withApiKey(browser, MASTER_KEY);
   await operator.goto('/models');
-  await expect(operator.getByTestId('auth-status')).toContainText('admin key');
+  await expect(operator.getByTestId('auth-status')).toContainText('master key');
   await expect(operator.locator('.user-bar'), 'a hosted gateway’s operator acts in none').not.toContainText('Organization');
   await operator.context().close();
 });
@@ -130,8 +130,8 @@ test('what is written can be read: buttons and badges have the contrast for it',
     const box = document.querySelector('main')!.appendChild(document.createElement('div'));
     const found: Record<string, number> = {};
     for (const name of [
-      'btn btn-primary', 'btn btn-secondary', 'btn btn-danger-solid', 'badge failed', 'badge healthy', 'badge pending', 'badge image', 'badge video', 'status-badge failed', 'status-badge cancelled',
-      'role-badge owner', 'role-badge admin', 'role-badge member', 'role-badge viewer', 'key-chip', 'alert alert-error', 'alert alert-success', 'notice notice-bad',
+      'btn', 'btn btn-primary', 'btn btn-danger-solid', 'badge', 'badge failed', 'badge healthy', 'badge pending', 'badge image', 'badge video', 'badge model3d', 'badge role owner', 'badge role admin',
+      'notice notice-bad', 'notice notice-good',
     ]) {
       const el = box.appendChild(document.createElement('span'));
       el.className = name;
@@ -144,7 +144,7 @@ test('what is written can be read: buttons and badges have the contrast for it',
     box.remove();
     return found;
   });
-  expect(Object.keys(ratios).length).toBe(18);
+  expect(Object.keys(ratios).length).toBe(14);
   expect(Object.entries(ratios).filter(([, ratio]) => !(ratio >= 4.5)), 'WCAG’s 4.5 to 1 for text of this size').toEqual([]);
 });
 

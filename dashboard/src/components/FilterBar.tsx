@@ -58,7 +58,8 @@ export default function FilterBar<K extends string>({ testid, list, filters, chi
         </select>
       );
     }
-    if (f.when === 'day') return <input className="input" type="date" data-testid={tid} value={value} onChange={e => change(e.target.value)} />;
+    // Out of a link it may be a time of that day, which the page says where it says what it shows.
+    if (f.when === 'day') return <input className="input" type="date" data-testid={tid} value={value.slice(0, 10)} onChange={e => change(e.target.value)} />;
     if (f.when) {
       const [day = '', time = ''] = value.split('T');
       const at = (d: string, t: string) => change(d && t ? `${d}T${t}` : d);
@@ -77,15 +78,18 @@ export default function FilterBar<K extends string>({ testid, list, filters, chi
     );
   };
 
+  const field = (f: Filter<K>) => <Field key={f.name} label={f.label}>{control(f)}</Field>;
+
   return (
     <>
-      <button type="button" className="btn btn-secondary filter-toggle" data-testid={`${testid}-filters`} aria-expanded={open} onClick={() => setOpen(now => !now)}>Filters{set > 0 ? ` (${set} set)` : ''}</button>
+      <button type="button" className="btn filter-toggle" data-testid={`${testid}-filters`} aria-expanded={open} onClick={() => setOpen(now => !now)}>Filters{set > 0 ? ` (${set} set)` : ''}</button>
       <form className={open ? 'filter-bar open' : 'filter-bar'} onSubmit={submit}>
-        {offered.map(f => <Field key={f.name} small label={f.label}>{control(f)}</Field>)}
+        {offered.filter(f => f.when !== true).map(field)}
+        {offered.some(f => f.when === true) && <div className="filter-times">{offered.filter(f => f.when === true).map(field)}</div>}
         {children}
         <span className="filter-actions">
           <button type="submit" className="btn btn-primary" data-testid={`${testid}-filter-apply`}>Apply</button>
-          <button type="button" className="btn btn-secondary" data-testid={`${testid}-filter-clear`} onClick={() => { list.clear(); setOpen(false); }}>Clear</button>
+          <button type="button" className="btn" data-testid={`${testid}-filter-clear`} onClick={() => { list.clear(); setOpen(false); }}>Clear</button>
         </span>
       </form>
     </>

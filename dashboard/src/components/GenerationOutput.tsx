@@ -4,9 +4,10 @@ import { fileOf } from '../file-route';
 import ModelPreview from './ModelPreview';
 import PackageDownloads from './PackageDownloads';
 import Picture from './Picture';
+import ResultFacts from './ResultFacts';
 import ResultLinks from './ResultLinks';
 import VideoResult from './VideoResult';
-import { filesDeleted } from './generation-output';
+import { filesDeleted, keptUntil } from './generation-output';
 import { assetsOf } from './model3d-assets';
 import { storedFile } from './result-file';
 
@@ -19,12 +20,9 @@ function InFlight({ generation }: { generation: Generation }) {
   const label = generation.status === 'pending' ? 'Pending' : 'Processing';
   return (
     <div data-testid={`generation-output-${generation.status}`} className="notice">
-      <div className="flex-between">
-        <span>{label}…</span>
-        <span className="mg-muted">{pct}%</span>
-      </div>
-      <div className="mg-meter-track" role="progressbar" aria-label={`Generation ${label.toLowerCase()}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-        <div className="mg-meter-fill mg-uncapped" style={{ width: `${pct}%` }} />
+      {label}… <span className="muted">{pct}%</span>
+      <div className="meter-track" role="progressbar" aria-label={`Generation ${label.toLowerCase()}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+        <div className="meter-fill" style={{ width: `${pct}%` }} />
       </div>
     </div>
   );
@@ -44,7 +42,7 @@ function Completed({ generation, mediaTestId }: { generation: Generation; mediaT
     );
   }
   const file = storedFile(generation);
-  if (!file) return <div className="mg-muted">The generation completed but recorded no result URL.</div>;
+  if (!file) return <div className="muted">The generation completed but recorded no result URL.</div>;
   const { url } = file;
   return (
     <>
@@ -73,11 +71,16 @@ function byStatus(generation: Generation, mediaTestId?: string): ReactNode {
       return (
         <div data-testid="generation-output-cancelled" className="notice notice-warn">
           This generation was cancelled.
-          {generation.error_message && <div className="mg-muted">{generation.error_message}</div>}
+          {generation.error_message && <div className="muted">{generation.error_message}</div>}
         </div>
       );
     case 'completed':
-      return <div data-testid="generation-output-completed"><Completed generation={generation} mediaTestId={mediaTestId} /></div>;
+      return (
+        <div data-testid="generation-output-completed">
+          <Completed generation={generation} mediaTestId={mediaTestId} />
+          <ResultFacts keptUntil={keptUntil(generation)} />
+        </div>
+      );
     default:
       // An unknown status must say so rather than render nothing.
       return (

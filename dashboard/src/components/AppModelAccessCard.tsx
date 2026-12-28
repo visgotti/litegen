@@ -1,6 +1,7 @@
 import { useLoad } from '../hooks/useLoad';
 import { usePool } from '../hooks/usePool';
 import { client } from '../sdk-client';
+import Card from './Card';
 import ErrorBanner from './ErrorBanner';
 import ModelChecklist from './ModelChecklist';
 
@@ -19,11 +20,9 @@ export default function AppModelAccessCard({ appId, name, orgModels }: {
   });
 
   return (
-    <section className="mg-card" data-testid="app-models">
-      <div className="mg-card-head"><h3>Models {name} may use</h3></div>
-      <p className="mg-hint">Which of the organization&apos;s models this application&apos;s API keys may call.</p>
+    <Card title={`Models ${name} may use`} testid="app-models" about="Which of the organization’s models this application’s API keys may call.">
       <ErrorBanner error={access.error} testid="app-models-error" onRetry={access.reload} />
-      {access.loading && <div className="mg-muted">Loading…</div>}
+      {access.loading && <div className="muted">Loading…</div>}
       {now && (
         <>
           <div role="radiogroup" aria-label={`Models ${name} may use`} className="form-stack">
@@ -45,12 +44,12 @@ export default function AppModelAccessCard({ appId, name, orgModels }: {
             </>
           )}
           <ErrorBanner error={error} testid="app-models-save-error" />
-          <div className="mg-actions">
-            <button type="button" className="btn btn-primary" data-testid="app-models-save" disabled={busy || !changed} onClick={save}>Save app models</button>
-            {changed && <button type="button" className="btn btn-secondary" data-testid="app-models-discard" disabled={busy} onClick={discard}>Discard</button>}
+          <div className="form-actions">
+            <button type="button" className="btn btn-primary" data-testid="app-models-save" disabled={busy || !changed} onClick={save}>Save models</button>
+            {changed && <button type="button" className="btn" data-testid="app-models-discard" disabled={busy} onClick={discard}>Discard</button>}
           </div>
         </>
       )}
-    </section>
+    </Card>
   );
 }

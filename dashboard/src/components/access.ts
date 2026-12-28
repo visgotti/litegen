@@ -5,10 +5,8 @@
 // (`GatewaySettingsView.limits`); where none are served, a whole number goes
 // as typed and the server's 400 says its range.
 import type { AccessSettings, AppAccessSettings, PutAppAccessRequest, SettingRange } from '@litegen/sdk';
+import { lengthText } from '../dates';
 import { wholeIn } from '../numbers';
-
-/** What a gateway does with files. `local_store_days`: how long its own disk keeps them while nobody has set a time; null once somebody did, and where a bucket has them. */
-export type EffectiveAccess = AccessSettings & { local_store_days?: number | null };
 
 /** The served ranges the form holds to, when the page has them. */
 export interface AccessLimits {
@@ -55,22 +53,15 @@ export function accessBody(form: AccessForm, limits: AccessLimits = {}): { body?
   return { body };
 }
 
-function duration(seconds: number): string {
-  if (seconds % 86_400 === 0) return `${seconds / 86_400} day${seconds === 86_400 ? '' : 's'}`;
-  if (seconds % 3600 === 0) return `${seconds / 3600} h`;
-  if (seconds % 60 === 0) return `${seconds / 60} min`;
-  return `${seconds} s`;
-}
-
 const WHO: Record<AccessSettings['owner_scope'], string> = {
   key: 'the key that made the file',
-  app: 'any key of the app',
-  org: 'any key of the org',
+  app: 'any key of the application',
+  org: 'any key of the organization',
 };
 
 /** One line saying whether files are kept, how links work, who may open
  * them, and when kept files are deleted. */
-export function describeAccess(s: EffectiveAccess): string {
+export function describeAccess(s: AccessSettings): string {
   const parts: string[] = [];
   if (!s.keep_outputs) parts.push('keeps nothing');
   switch (s.mode) {
@@ -78,7 +69,7 @@ export function describeAccess(s: EffectiveAccess): string {
       parts.push(`public links · file route open to ${WHO[s.owner_scope]}`);
       break;
     case 'signed':
-      parts.push(`signed links${s.signed_links === 'litegen' ? ' by litegen' : ''} for ${duration(s.signed_url_ttl_seconds)} · open to ${WHO[s.owner_scope]}`);
+      parts.push(`signed links${s.signed_links === 'litegen' ? ' by LiteGen' : ''} for ${lengthText(s.signed_url_ttl_seconds)} · open to ${WHO[s.owner_scope]}`);
       break;
     case 'private':
       parts.push(`private: the file route only · open to ${WHO[s.owner_scope]}`);
@@ -86,7 +77,7 @@ export function describeAccess(s: EffectiveAccess): string {
     default:
       parts.push(String(s.mode));
   }
-  const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+  const days = (n: number) => lengthText(n * 86_400);
   if (s.retention_days > 0) parts.push(`deleted after ${days(s.retention_days)}`);
   else if (s.local_store_days && s.keep_outputs) parts.push(`deleted from this gateway’s disk after ${days(s.local_store_days)}, as nobody has set a time`);
   return parts.join(' · ');

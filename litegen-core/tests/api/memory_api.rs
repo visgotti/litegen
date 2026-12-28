@@ -228,9 +228,9 @@ async fn answers_nobody_has_read_yet_have_so_much_room() {
     let url = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
     let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect(&url).await.unwrap());
     let app = harness::app_over(db, dir.path(), least).await;
-    // An answer sent again: any size there may be, for nothing.
+    // An answer sent again: any size there may be, for nothing. Of one that keeps nothing its key's record is the answer itself.
     let ask = || {
-        let request = Request::post("/v1/images/generations").header("content-type", "application/json").header("idempotency-key", "a-hill");
+        let request = Request::post("/v1/images/generations").header("content-type", "application/json").header("idempotency-key", "a-hill").header("x-litegen-keep-outputs", "false");
         app.clone().oneshot(request.body(Body::from(json!({ "model": "mock/image-gen", "prompt": "a hill" }).to_string())).unwrap())
     };
     assert_eq!(ask().await.unwrap().status(), StatusCode::OK);

@@ -7,7 +7,8 @@ others, so one model can be there under two or three ids, at each one's price.
 The tables on this page are written from the catalog (`models/*.yaml`) by
 `node scripts/docs/providers.mjs`. A running server knows more: `GET /v1/models` says which of them
 your key can use now, and `GET /v1/models/{id}` every setting a model takes
-([the API](api.md#models)). The dashboard's Models page shows the same.
+([the API](api.md#models)). The dashboard's Models page shows the same, with your markup in the
+prices if you have set one.
 
 **The price** is what a plain request costs, in US dollars: one with the model's own size, quality and
 length, which stands beside it for a clip. What yours costs, ask for:

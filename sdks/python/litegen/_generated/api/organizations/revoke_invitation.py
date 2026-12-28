@@ -30,6 +30,10 @@ def _parse_response(
     if response.status_code == 204:
         response_204 = cast(Any, None)
         return response_204
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -46,6 +50,10 @@ def _parse_response(
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -67,7 +75,7 @@ def sync_detailed(
     id: str,
     invitation_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/invitations/{invitation_id} — Revoke an invitation (requires
     invitation:revoke).
@@ -100,7 +108,7 @@ def sync(
     id: str,
     invitation_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/invitations/{invitation_id} — Revoke an invitation (requires
     invitation:revoke).
@@ -128,7 +136,7 @@ async def asyncio_detailed(
     id: str,
     invitation_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/invitations/{invitation_id} — Revoke an invitation (requires
     invitation:revoke).
@@ -159,7 +167,7 @@ async def asyncio(
     id: str,
     invitation_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """DELETE /v1/orgs/{id}/invitations/{invitation_id} — Revoke an invitation (requires
     invitation:revoke).

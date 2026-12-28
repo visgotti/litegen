@@ -491,6 +491,8 @@ export type ModelCapabilities = components["schemas"]["ModelCapabilities"];
 export type EntityType = components["schemas"]["EntityType"];
 export type EntityLimits = components["schemas"]["EntityLimits"];
 export type LimitsInput = components["schemas"]["LimitsInput"];
+/** What `limits.mine` answers: all that limits the caller. */
+export type LimitsListResponse = components["schemas"]["LimitsListResponse"];
 export type KeyActiveResponse = components["schemas"]["KeyActiveResponse"];
 export type DeletedResponse = components["schemas"]["DeletedResponse"];
 export type EndUser = components["schemas"]["EndUser"];

@@ -36,7 +36,12 @@ class UpdateApiKeyRequest:
             scopes (Union[List[UpdateApiKeyRequestScopesType0Item], Unset, str]): Replace the key's scopes, as a list or as
                 text, `generate,read`: the same values and the same check as on create (an unknown scope is a 400, one the
                 caller may not grant a 403).
-            token_quota (Union[None, Unset, float]): USD budget cap; `null` removes it (no cap).
+            token_quota (Union[None, Unset, float]): The most it may spend in its whole life, in USD: once it has, it stops
+                for good. `null` takes that off. A budget that starts
+                again, each month say, is in its limits (`PUT /v1/keys/{id}/limits`). What somebody else set of your own key,
+                here and in
+                `rpm_limit`, `expires_at` and `scopes`, you can only tighten (`403 limited_by_another`), unless you may write
+                every key.
             webhook_url (Union[None, Unset, str]): The key's webhook URL, held to the same address rules as on create;
                 `null` or `""` removes it (the key then shows `webhook_url: null`).
     """

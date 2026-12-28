@@ -255,30 +255,26 @@ pub async fn get_model3d_asset_bytes(
     // Only litegen's own result files: never anything else under the asset
     // directory or in the bucket, and never a published reference, whose own
     // route checks its expiry.
-    let prefix = crate::store::RESULT_PREFIXES.into_iter().find(|p| key.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')));
-    let Some(prefix) = prefix else { return not_found() };
+    // Every file lives under its generation's id, and the generation names
+    // the app whose access mode decides who may open it.
+    let Some(generation_id) = crate::store::generation_of(&key) else { return not_found() };
     if key.split('/').any(|part| part == ".." || part.is_empty()) {
         return not_found();
     }
-    // Every file lives under its generation's id, and the generation names
-    // the app whose access mode decides who may open it.
-    let Some(generation_id) = key[prefix.len() + 1..].split('/').next().filter(|id| !id.is_empty()) else {
-        return not_found();
-    };
     // The generation's app, that app's access settings and the files it names,
     // in one read (review 2026-11-11, P14): an unsigned request needs them
     // whatever the order, since the mode that decides whether a signature is
     // needed is the app's.
     let access = match state.db.generation_file_access(generation_id).await {
-        // Anyone can build such a path from a generation's id. What a cancelled
-        // job's delivery stored, or what its owner had deleted, is nobody's to
-        // open, though the file may still be there for a moment.
+        // Who knows an address isn't known: it was handed out once, and the
+        // names of earlier versions' files follow from the generation's id. So
+        // what a cancelled job's delivery stored, or what its owner had deleted,
+        // is nobody's to open, though the file may still be there for a moment.
         Ok(Some(found)) if found.files.iter().any(|file| file.has_key(&key)) => found,
         // Nor is a file of a generation that is gone (its app or org deleted).
         Ok(_) => return not_found(),
         Err(e) => {
-            error!(generation_id = %generation_id, error = %e, "could not look up a stored file's generation");
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "could not check who may open this file");
+            return internal_error_response(&format!("could not look up the generation {generation_id} of a stored file"), &e);
         }
     };
     let policy = crate::access::effective(&state.router.config.storage_access, &state.router.overrides().gateway, access.settings.as_ref());

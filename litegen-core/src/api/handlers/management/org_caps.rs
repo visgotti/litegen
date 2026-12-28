@@ -17,6 +17,7 @@ use super::limits::{do_delete, do_get, do_put, do_reset, org_exists};
 use super::{ctx_of, internal, require_gateway_admin, store, DeletedResponse};
 use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::api::middleware::{AppState, KeyContext};
+use crate::api::narrow::said;
 use crate::api::pagination::{clamp_page, clamp_per_page, page_of, MAX_PER_PAGE};
 use crate::management::enforce::in_force;
 use crate::management::runtime;
@@ -46,6 +47,8 @@ async fn admin_for<'a>(state: &'a AppState, ctx: Option<Extension<KeyContext>>, 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListOrgCapsQuery {
+    /// Only organizations with this in their name, or whose id begins with it, in any case
+    pub q: Option<String>,
     /// Page number (default 1).
     pub page: Option<u32>,
     /// Organizations on a page: 500 unless you say otherwise, and at most.
@@ -56,7 +59,7 @@ pub struct ListOrgCapsQuery {
 /// GET /v1/admin/orgs/limits — Every organization, newest first, a page at a
 /// time, with what the gateway lets it use: limits of its own, the gateway's
 /// default (`follows_default`), or null when nothing holds it. And whether it
-/// is suspended.
+/// is suspended. `q` finds one by its name or by the beginning of its id.
 #[utoipa::path(
     operation_id = "admin_list_org_limits",
     get,
@@ -74,7 +77,7 @@ pub async fn list_org_caps(State(state): State<Arc<AppState>>, ctx: Option<Exten
     // Every database has an organization for a single-tenant deployment to run
     // on. Where nobody belongs to it, limits of its would hold nobody.
     let nobodys = (state.mode == crate::config::Mode::Hosted).then_some(crate::api::middleware::DEFAULT_ORG_ID);
-    let (orgs, total) = match store.list_organizations(nobodys, page, per_page).await { Ok(o) => o, Err(e) => return internal(e) };
+    let (orgs, total) = match store.list_organizations(said(&q.q), nobodys, page, per_page).await { Ok(o) => o, Err(e) => return internal(e) };
     let ids: Vec<String> = orgs.iter().map(|(id, _)| id.clone()).collect();
     let rows = match store.limits_of(T, &ids).await { Ok(l) => l, Err(e) => return internal(e) };
     let mut rows: std::collections::HashMap<String, EntityLimits> = rows.into_iter().map(|l| (l.entity_id.clone(), l)).collect();

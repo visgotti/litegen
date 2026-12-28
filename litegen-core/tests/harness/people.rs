@@ -32,6 +32,8 @@ pub struct Reply {
     pub status: u16,
     pub headers: HeaderMap,
     pub body: Value,
+    /// As it came: an export is no JSON.
+    pub text: String,
 }
 
 impl Reply {
@@ -138,7 +140,8 @@ impl Gateway {
         let resp = self.app.clone().oneshot(req.unwrap()).await.unwrap();
         let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
         let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
-        Reply { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        Reply { status, headers, body: serde_json::from_str(&text).unwrap_or(Value::Null), text }
     }
 
     /// The operator, with the master key.
@@ -154,6 +157,13 @@ impl Gateway {
     /// `who`, signed in to the dashboard, acting in their organization.
     pub async fn person(&self, who: &Person, method: &str, path: &str, body: Option<Value>) -> Reply {
         self.browser(&who.sign_in, Some(&who.org), method, path, body).await
+    }
+
+    /// `who`, signed in, acting in application `app` of their organization.
+    pub async fn in_app(&self, who: &Person, app: &str, method: &str, path: &str, body: Option<Value>) -> Reply {
+        let cookies = format!("litegen_session={}; litegen_csrf={}", who.sign_in.session, who.sign_in.csrf);
+        let headers = [("cookie", cookies.as_str()), ("x-csrf-token", who.sign_in.csrf.as_str()), ("x-litegen-org-id", who.org.as_str()), ("x-litegen-app-id", app)];
+        self.send(method, path, body, &headers).await
     }
 
     /// Whoever is signed in with `sign_in`, acting in `org`, or where litegen puts them.

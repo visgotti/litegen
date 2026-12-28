@@ -5,7 +5,7 @@
 //! (docs/superpowers/specs/2026-11-07-engine-boundary-design.md D2).
 
 mod kept;
-pub(crate) use kept::hand_out;
+pub(crate) use kept::{hand_out, hand_out_sent};
 pub use kept::{keep_image, kept_files, locate, record_places, KeptFile, Place};
 
 /// What a store needs to sign a link to a file it serves itself: the query
@@ -35,8 +35,24 @@ pub trait DeleteLater: Send + Sync {
 pub enum ImageStoreError {
     #[error("the file store failed: {0}")]
     UploadFailed(String),
+    /// A bucket turned a request down, or wasn't reached. `said` can become a
+    /// generation's error, which its caller reads; `of` is the bucket, where
+    /// litegen looks for it and what the network says of that, for the log and
+    /// for litegen's operator ([`Self::in_full`]).
+    #[error("the file store failed: {said}")]
+    Bucket { said: String, of: String },
     #[error("Storage not configured")]
     NotConfigured,
+}
+
+impl ImageStoreError {
+    /// The error with all that is known of it: never for a caller.
+    pub fn in_full(&self) -> String {
+        match self {
+            Self::Bucket { of, .. } => format!("{self}, {of}"),
+            _ => self.to_string(),
+        }
+    }
 }
 
 /// One byte range a reader asked for (an HTTP `Range: bytes=…` with a single
@@ -174,6 +190,11 @@ pub trait ImageStorage: Send + Sync {
     fn id(&self) -> Option<String> {
         None
     }
+    /// Asks the store whether it is there and knows litegen, as far as that can
+    /// be told without writing into it.
+    async fn is_there(&self) -> Result<(), ImageStoreError> {
+        Ok(())
+    }
     /// Whether a file litegen can reach is at `key`.
     async fn has(&self, key: &str) -> Result<bool, ImageStoreError> {
         Ok(self.open(key, Some(ByteRange::FromTo(0, 0))).await?.is_some())
@@ -220,6 +241,12 @@ pub const EARLIER_IMAGE_PATH_PREFIX: &str = "litegen/image-results";
 /// called by its id. Beside them in the same store are uploads and published
 /// references, which have a time and a way out of their own.
 pub const RESULT_PREFIXES: [&str; 4] = [MODEL3D_PATH_PREFIX, VIDEO_PATH_PREFIX, IMAGE_PATH_PREFIX, EARLIER_IMAGE_PATH_PREFIX];
+
+/// The generation whose file is at `key`. `None` for whatever else a store holds.
+pub fn generation_of(key: &str) -> Option<&str> {
+    let in_its_folder = RESULT_PREFIXES.into_iter().find_map(|prefix| key.strip_prefix(prefix)?.strip_prefix('/'))?;
+    in_its_folder.split('/').next().filter(|id| !id.is_empty())
+}
 
 /// What a generation's files are called in a store: in a folder of their own,
 /// called by its id, each with a tag in its name that nobody can work out from

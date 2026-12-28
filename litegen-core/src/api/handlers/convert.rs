@@ -37,13 +37,6 @@ use crate::types::ErrorResponse;
 use crate::util::heavy;
 use crate::api::extract::ApiQuery;
 
-/// The query parameters the converter takes. Anything else is refused, so a
-/// caller learns an option does not exist rather than having it ignored.
-const PARAMS: [&str; 15] = [
-    "from", "to", "units", "up", "from_units", "from_up", "fbx_color_space", "package", "ktx2_textures", "fbx_light_units", "usd_light_units", "dae_morphs", "usdz_root",
-    "usd_clips", "fbx_encoding",
-];
-
 /// Containers with no units or up axis of their own, whose numbers mean what
 /// the caller says they mean: `units`/`up` (writing) and
 /// `from_units`/`from_up` (reading) apply to these alone.
@@ -201,7 +194,7 @@ pub async fn list_model3d_convert_formats() -> Json<Model3dConvertFormats> {
 /// which keeps them. A USD file (`.usda`, `.usdc`, or a `.usd` holding either)
 /// is read with `from=usda` or `from=usdc`, whichever encoding it is in.
 ///
-/// Live: `curl --data-binary @fox.glb "https://app.litegen.ai/api/v1/utils/models3d/convert?from=glb&to=obj" -H "Authorization: Bearer sk_live_..." -o fox.obj`
+/// Live: `curl --data-binary @fox.glb "http://localhost:4000/v1/utils/models3d/convert?from=glb&to=obj" -H "Authorization: Bearer sk_live_..." -o fox.obj`
 #[utoipa::path(
     post,
     path = "/v1/utils/models3d/convert",
@@ -227,7 +220,7 @@ pub async fn list_model3d_convert_formats() -> Json<Model3dConvertFormats> {
         (status = 200, description = "The converted file, with the target container's Content-Type (e.g. model/obj); with `package=zip`, a zip of it and its sidecars (`application/zip`)", content((inline(MeshFileBytes) = "application/octet-stream"), (inline(MeshFileBytes) = "application/zip")),
             headers(("X-Litegen-Conversion-Warnings" = String, description = "What reading the input itself dropped or approximated, in prose, joined by `; `: a material library or texture that didn't come with it (send a zip of the model and its files), a glTF extension litegen does not carry (material variants, animation pointers, …), cubic and NURBS curves, a Gaussian splat's extra attributes, an FBX animation layer's Mute or Solo. Non-ASCII characters are replaced by `?`. Absent when the reader had nothing to say."),
                 ("X-Litegen-Conversion-Losses" = String, description = "Comma-separated kinds of content in the input that the target container could not hold, in alphabetical order and deduplicated: animation, skins, morph_targets, normals, uvs, vertex_colors, textures, image_formats, materials, alpha, hierarchy, meshes, texture_sampling, texture_transforms, geometry, lights, cameras, points, lines. Judged from what the input actually contains: a mesh with no normals, materials or UVs loses nothing to STL, while one that has them names them. `points` and `lines` name point and line primitives (a point cloud, a wireframe) in a container that has none: STL, 3MF and FBX hold neither, Collada holds no points, and PLY holds points only in a file with no faces or edges. Absent when nothing was lost."))),
-        (status = 400, description = "`from` or `to` missing, repeated or not convertible, an unknown parameter, or `units`/`up`/`from_units`/`from_up` for a container that declares its own, or `fbx_color_space` or `fbx_light_units` with no fbx end, or `usd_light_units` with no usdz, usda or usdc end, or `fbx_encoding` when `to` is not fbx, or `dae_morphs` when `to` is not dae, or `usdz_root` when `to` is not usdz, or `usd_clips` when `to` is not usda, usdc or usdz (`param_required`, `param_repeated`, `param_unsupported`, `format_unsupported`); a `units`, `up`, `fbx_color_space`, `fbx_light_units`, `fbx_encoding`, `usd_light_units`, `dae_morphs`, `usdz_root`, `usd_clips`, `package` or `ktx2_textures` value the converter does not take (`param_invalid`); the body is not a `from` file, or a zip with none in it (`format_mismatch`); or the upload broke off (`body_unreadable`)", body = ErrorResponse),
+        (status = 400, description = "`from` or `to` missing, repeated or not convertible, or `units`/`up`/`from_units`/`from_up` for a container that declares its own, or `fbx_color_space` or `fbx_light_units` with no fbx end, or `usd_light_units` with no usdz, usda or usdc end, or `fbx_encoding` when `to` is not fbx, or `dae_morphs` when `to` is not dae, or `usdz_root` when `to` is not usdz, or `usd_clips` when `to` is not usda, usdc or usdz (`param_required`, `param_repeated`, `param_unsupported`, `format_unsupported`); a `units`, `up`, `fbx_color_space`, `fbx_light_units`, `fbx_encoding`, `usd_light_units`, `dae_morphs`, `usdz_root`, `usd_clips`, `package` or `ktx2_textures` value the converter does not take (`param_invalid`); the body is not a `from` file, or a zip with none in it (`format_mismatch`); or the upload broke off (`body_unreadable`)", body = ErrorResponse),
         (status = 408, description = "The upload took longer than 120 s (`body_timeout`)", body = ErrorResponse),
         (status = 413, description = "Body over `max_input_bytes` (`body_too_large`)", body = ErrorResponse),
         (status = 422, description = "The file is `from` but unreadable, past a converter limit, names a buffer that didn't come with it, is a zip in which nothing says which of several is the model, or takes more memory to convert than litegen has for it (`mesh_malformed`, `mesh_unsupported`, `mesh_empty`)", body = ErrorResponse),
@@ -429,17 +422,9 @@ fn warnings_header(warnings: &[String]) -> String {
     }
 }
 
-/// `from` and `to`, each exactly once, and nothing else.
+/// `from` and `to`, each exactly once, and the others once at most.
 fn parse_query(pairs: &[(String, String)]) -> Result<ConvertQuery, Response> {
     for (i, (k, _)) in pairs.iter().enumerate() {
-        if !PARAMS.contains(&k.as_str()) {
-            return Err(reject(
-                StatusCode::BAD_REQUEST,
-                "param_unsupported",
-                format!("`{k}` is not a parameter of the converter; it takes {}", PARAMS.join(", ")),
-                Some(k),
-            ));
-        }
         if pairs[..i].iter().any(|(earlier, _)| earlier == k) {
             return Err(reject(StatusCode::BAD_REQUEST, "param_repeated", format!("`{k}` is given more than once"), Some(k)));
         }

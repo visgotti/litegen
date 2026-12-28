@@ -220,11 +220,9 @@ pub(crate) fn entry_name(index: usize, path: Option<&str>) -> String {
 }
 
 /// The entry at `index` of `hooks:`, as config-rs read it, or the error that
-/// refuses it, naming the entry. config-rs adds the key only to its own type
-/// errors, so a message from litegen's checks or from serde (an unknown key)
-/// would name nothing: each entry is read on its own and its error named.
+/// refuses it, naming the entry: each is read on its own.
 fn entry(index: usize, value: ::config::Value) -> Result<HookConfig, String> {
-    value.clone().try_deserialize::<HookConfig>().map_err(|e| {
+    crate::config::read::<HookConfig>(value.clone()).map_err(|e| {
         let path = value.into_table().ok().and_then(|t| t.get("path").cloned()).and_then(|p| p.into_string().ok());
         format!("{}: {e}", entry_name(index, path.as_deref()))
     })
@@ -417,9 +415,14 @@ mod tests {
             second("    routes: [costs]\n"),
             r#"hooks[1] (hooks/tag.mjs): routes: no route group is named "costs"; the groups are generations, cost, status, convert, files, jobs"#
         );
-        // serde's (an unknown key) and config-rs's (an unknown runtime, a
-        // number that isn't one), each in its own words after the entry.
-        for (lines, says) in [("    timout_ms: 50\n", "unknown field `timout_ms`"), ("    runtime: cobol\n", "cobol"), ("    timeout_ms: lots\n", "`timeout_ms`")] {
+        // serde's (an unknown key), config-rs's (a number that isn't one), and
+        // of a choice those there are, each after the entry.
+        for (lines, says) in [
+            ("    timout_ms: 50\n", "unknown field `timout_ms`"),
+            ("    runtime: cobol\n", "runtime must be python, node or bun, not \"cobol\""),
+            ("    on_error: alow\n", "on_error must be refuse or allow, not \"alow\""),
+            ("    timeout_ms: lots\n", "`timeout_ms`"),
+        ] {
             let err = second(lines);
             assert!(err.starts_with("hooks[1] (hooks/tag.mjs): ") && err.contains(says), "{lines}: {err}");
         }

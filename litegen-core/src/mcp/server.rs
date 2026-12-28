@@ -72,6 +72,7 @@ impl LiteGenMcp {
                 let asked_again = spec.def.method == Http::Get || plan.binary_in;
                 let rooms = if asked_again { caller.rooms.clone() } else { Rooms::default() };
                 let reply = dispatch::send(&self.shared.api, req, &rooms, content::MAX_EMBEDDED_BYTES as u64).await;
+                let reply = dispatch::as_it_stands(&self.shared, caller, spec, reply).await;
                 tracing::debug!(status = reply.status.as_u16(), "mcp tool replied");
                 content::to_result(&self.shared, caller, spec, args, &reply).await
             }
@@ -130,7 +131,7 @@ impl ServerHandler for LiteGenMcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let caller = caller(&context)?;
+        let caller = caller(&context)?.for_one_call();
         let name = request.name.to_string();
         let args = request.arguments.unwrap_or_default();
         let surface = match self.surface {
@@ -157,7 +158,8 @@ impl ServerHandler for LiteGenMcp {
             span.record("requested", name.chars().take(64).collect::<String>().as_str());
         }
         let progress = context.meta.get_progress_token().map(|token| ProgressSink::new(token, context.peer.clone()));
-        async move {
+        let request = caller.request.clone();
+        let work = async move {
             let result = match spec {
                 None => CallToolResult::error(vec![ContentBlock::text(format!("Unknown tool: {name}"))]),
                 Some(spec) => match &spec.kind {
@@ -179,8 +181,7 @@ impl ServerHandler for LiteGenMcp {
             }
             metrics::counter!("litegen_mcp_tool_calls_total", "tool" => tool, "surface" => surface, "outcome" => outcome).increment(1);
             Ok(result.into())
-        }
-        .instrument(span)
-        .await
+        };
+        request.over(work.instrument(span)).await
     }
 }

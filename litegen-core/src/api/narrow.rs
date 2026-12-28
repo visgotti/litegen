@@ -71,15 +71,6 @@ pub(crate) fn media_type(media_type: Option<&str>) -> Result<Option<MediaType>, 
     }
 }
 
-/// How a medium is written in the database.
-pub(crate) fn stored(media_type: MediaType) -> &'static str {
-    match media_type {
-        MediaType::Image => "image",
-        MediaType::Video => "video",
-        MediaType::Model3d => "model3d",
-    }
-}
-
 /// The refusal of a provider that litegen doesn't have.
 pub(crate) fn no_such_provider(name: &str) -> Response {
     refused("unknown_provider", &format!("litegen has no provider '{name}'. It has: {}", all_provider_names().join(", ")), "provider")

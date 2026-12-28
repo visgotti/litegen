@@ -192,7 +192,32 @@ async fn generate_only_key_has_no_management_reads() {
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}: {:?}", r.body);
     }
     for path in ["/v1/logs", "/v1/stats"] {
-        assert_eq!(get_with_key(&app, &key, path).await.body["error"]["code"], "forbidden_scope", "{path}");
+        let r = get_with_key(&app, &key, path).await;
+        assert_eq!((r.body["error"]["code"].as_str(), message(&r)), (Some("forbidden_scope"), "read or admin scope required"), "{path}");
+    }
+    let r = get_with_key(&app, &key, "/v1/audit").await;
+    assert_eq!((r.status, message(&r)), (StatusCode::FORBIDDEN, "admin scope required"), "{:?}", r.body);
+}
+
+/// A key that manages is told that it may read the logs (`org:read` in `GET /v1/auth/key`), and it reads the spend and the
+/// limits. The logs themselves and the statistics refused it.
+#[tokio::test]
+async fn admin_only_key_reads_the_logs_and_the_statistics() {
+    let (app, _dir) = app().await;
+    let owner = owner(&app).await;
+    let (_, maker) = owner.create_key(&app, "generate").await;
+    let (_, key) = owner.create_key(&app, "admin").await;
+    let made = send(&app, "POST", "/v1/images/generations", Some(json!({ "model": "mock/image-gen", "prompt": "a fox" })), &[("authorization", &format!("Bearer {maker}"))]).await;
+    assert_eq!(made.status, StatusCode::OK, "{:?}", made.body);
+    let log = format!("/v1/logs/{}", made.body["id"].as_str().unwrap());
+    for path in MANAGEMENT_READS.iter().copied().chain(["/v1/logs?format=csv", &log, &format!("{log}/artifact")]) {
+        let r = get_with_key(&app, &key, path).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {:?}", r.body);
+    }
+    // What it is told nothing of stays closed: the generations, and the state of the gateway's vendors.
+    for path in ["/v1/generations", "/health"] {
+        let r = get_with_key(&app, &key, path).await;
+        assert_eq!((r.status, r.body["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden_scope")), "{path}: {:?}", r.body);
     }
 }
 

@@ -21,7 +21,7 @@ path = "src/lib.rs"
 axum = { version = "0.8", features = ["json", "multipart"] }
 tower = { version = "0.5", features = ["util"] }
 rmcp = { version = "3.8", default-features = false, features = ["base64", "server", "transport-streamable-http-server"] }
-tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip", "timeout"] }
+tower-http = { version = "0.6", features = ["cors"] }
 tokio = { version = "1", features = ["full"] }
 hyper = { version = "1", features = ["full"] }
 # The server loop (src/serve.rs) builds hyper's connections itself, as
@@ -108,7 +108,6 @@ aws-lc-rs = "1"
 # Password hashing (user accounts)
 argon2 = { version = "0.5", features = ["password-hash", "rand"] }
 subtle = "2"
-once_cell = "1"
 
 # Random / weights
 rand = "0.8"

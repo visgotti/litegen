@@ -158,8 +158,7 @@ test('management pages drive budgets, end users, spend and gateway config', asyn
   expect(created.ok()).toBeTruthy();
   const { id: keyId, key: rawKey } = await created.json();
 
-  await page.goto('/budgets');
-  await page.getByTestId('key-select').selectOption(keyId);
+  await page.goto(`/budgets?key=${keyId}`);
   const editor = page.getByTestId('key-limits');
   await expect(editor.getByTestId('key-limits-state')).toHaveText('no limits');
   await page.getByTestId('key-limits-soft').fill('9');
@@ -179,7 +178,6 @@ test('management pages drive budgets, end users, spend and gateway config', asyn
   expect((await refused.json()).error.code).toBe('budget_exceeded');
 
   await page.reload();
-  await page.getByTestId('key-select').selectOption(keyId);
   await expect(page.getByTestId('key-limits-meter-spend')).toHaveText('$2.00');
   await expect(page.getByTestId('key-limits-alerted')).toBeVisible();
   await page.getByTestId('key-limits-reset').click();
@@ -297,8 +295,21 @@ test('the Overview shows its total and its per-provider cost with every digit th
   });
 
   await openAsMaster(page, '/');
-  await expect(page.locator('.stat-card').filter({ hasText: 'Total Cost' }).locator('.value')).toHaveText('$0.00033', { timeout: 10_000 });
+  await expect(page.locator('.stat-card').filter({ hasText: 'Total cost' }).locator('.value')).toHaveText('$0.00033', { timeout: 10_000 });
   await expect(page.getByTestId('overview-provider-mock')).toContainText('$0.00033');
+});
+
+test('with the master key a page is of one application throughout, the one that it names', async ({ page }) => {
+  const reported = (by: string) => page.waitForRequest(r => new URL(r.url()).pathname === '/v1/spend/report' && new URL(r.url()).searchParams.get('group_by') === by);
+  for (const [path, by, what] of [
+    ['/', 'day', 'the chart, as the figures over it'],
+    ['/logs', 'model', 'the models to narrow the log by'],
+    ['/generations', 'provider', 'the providers to narrow the generations by'],
+  ]) {
+    const asked = reported(by);
+    await openAsMaster(page, path);
+    expect.soft(new URL((await asked).url()).searchParams.get('app_id'), what).toBe('00000000-0000-0000-0000-000000000002');
+  }
 });
 
 test("clearing a key's quota, RPM limit and webhook on the Keys page clears them", async ({ page, request }) => {
@@ -360,7 +371,7 @@ test("an API key with the admin scope is offered only the pages it can use, and 
       await page.goto(path);
       await page.waitForLoadState('networkidle');
       await expect(page.locator('.page-title').first(), path).toBeVisible();
-      await expect(page.locator('.alert-error'), path).toHaveCount(0);
+      await expect(page.locator('.notice-bad'), path).toHaveCount(0);
     }
     // No page's refusals: no limits set; a blank prompt's quote.
     expect(refused.filter(r => !/^(404 GET .*\/limits|400 POST .*\/cost)$/.test(r))).toEqual([]);

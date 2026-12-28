@@ -10,19 +10,38 @@
 
    | You run it with | Do this |
    |---|---|
-   | [Compose](deploying.md#compose) | `git pull && docker compose up -d --build` |
-   | [One container](deploying.md#one-container) | `git pull && docker build -t litegen .`, then `docker stop litegen && docker rm litegen` and the same `docker run …` as before, on the same volume |
+   | [Compose](deploying.md#compose), 2.24.4 or later | `git pull && docker compose up -d --build`. If you have changed `docker-compose.yml`, [first this](#a-docker-composeyml-you-have-changed) |
+   | [One container](deploying.md#one-container) | `git pull && docker build -t litegen .`, then `docker stop litegen && docker rm litegen` and the same `docker run …` as before, on the same volume and with the same `.env`. If its keys stand in no file, read them before you remove the container: `docker exec litegen printenv LITEGEN__MASTER_KEY LITEGEN__SECRETS_KEY` |
    | [`deploy.js`](deploying.md#a-droplet-by-script) | `git pull && npm ci && node deploy.js proxy`, then `node deploy.js web` for the dashboard. It saves the database itself. |
    | [From source](development.md#run-it-from-source) | `git pull`, stop it, build, start |
 
    With Compose, `--build` matters: without it `docker compose up -d` says "Running" and goes on with the version it
    has built before.
-4. **See that it runs.** The log names the version, with its commit, in its first lines: `docker compose logs litegen`.
+4. **See that it runs.** `docker compose images litegen` says when its image was made, and `docker compose logs litegen` how the start went. The log's first
+   line names the version. It names the commit too if you build with it: `LITEGEN_COMMIT=$(git rev-parse --short HEAD) docker compose up -d --build`.
 
 **How long it takes.** The database is changed in seconds, unless it is very large ([SQLite](#a-large-request-log-on-sqlite),
 [Postgres](#large-tables-on-postgres)). A server that is told to stop finishes the requests it has first, for up to two and a half minutes. Then nobody is
 served until the new one is up, a few seconds. With [several servers](#several-servers-one-after-the-other)
 somebody always is.
+
+## A docker-compose.yml you have changed
+
+`git pull` then stops, with `Your local changes to the following files would be overwritten by merge: docker-compose.yml`.
+Until 23 December 2026 that file was the place for vendor keys. Now every setting goes into the file `.env` beside it:
+
+1. Keep your file, for [the way back](#back-to-the-version-before): `cp docker-compose.yml docker-compose.before.yml`.
+2. Copy what you had added under `environment:` into `.env`, a line for each: `OPENAI_API_KEY=sk-…`. A key that your shell
+   gave it goes there too. Another port outside is `LITEGEN_PORT=8080` there. One that only this computer may reach is `LITEGEN_PORT=127.0.0.1:4000`,
+   with `LITEGEN__SERVER__PUBLIC_BASE_URL` beside it, since LiteGen makes its address of the port otherwise. Not with the
+   [HTTPS](deploying.md#https) file: that keeps the port to this computer by itself, and takes a number alone.
+3. The master key is `LITEGEN__MASTER_KEY` now, with two underscores after `LITEGEN`. A line `LITEGEN_MASTER_KEY=…` in `.env`
+   still works.
+4. `git checkout docker-compose.yml && git pull` takes your changes out and brings the new file. If you mount a `litegen.yaml`, take the `#` away from its
+   line there again. Without it LiteGen starts as if there were no such file: no hooks, no private files, no routes.
+5. `docker compose up -d --build`.
+
+`docker compose config` shows what the container will be given.
 
 ## Back to the version before
 
@@ -33,19 +52,40 @@ docker compose stop litegen
 docker compose exec -T db dropdb -U litegen --force litegen
 docker compose exec -T db createdb -U litegen litegen
 docker compose exec -T db pg_restore -U litegen -d litegen --no-owner --exit-on-error < backups/litegen.dump
-git checkout <the commit you ran before>
+git checkout docker-compose.yml && git checkout <the commit you ran before>
+[ ! -e docker-compose.before.yml ] || cp docker-compose.before.yml docker-compose.yml
 docker compose up -d --build
 ```
 
-With one container, put the backup in its place ([how](deploying.md#with-one-container)) and run the older image. With
-`deploy.js`, [the runbook](RUNBOOK.md#rolling-a-deploy-back) goes through it.
+The first `git checkout` takes out what you changed in the new `docker-compose.yml`: git goes to no other version over it, and what follows would start the
+new one again, on the database you have just put back. The line after it brings [your own file from before](#a-docker-composeyml-you-have-changed), if you had
+one: the file from before 23 December passes nothing of `.env` on but what it names itself, so without yours LiteGen starts without your vendor keys. It wants
+`LITEGEN_MASTER_KEY`, with one underscore after `LITEGEN`, in `.env` or from your shell, as it did then.
+
+Going back to a version after 23 December, leave that line out, since the file from before isn't for it, and take the `#` away from its `litegen.yaml` line
+again if you mount one. And if `.env` has a `COMPOSE_FILE` for [HTTPS](deploying.md#https) by now, take that out before you go back over 23 December: there
+was no such file then.
+
+With [one container](deploying.md#with-one-container), and its backup `litegen.db` in the folder:
+
+```bash
+docker stop litegen && docker rm litegen
+docker run --rm -v litegen-data:/app/data -v "$PWD:/from:ro" --entrypoint sh litegen \
+  -c 'rm -f /app/data/litegen.db-wal /app/data/litegen.db-shm && cp /from/litegen.db /app/data/litegen.db'
+git checkout <the commit you ran before> && docker build -t litegen .
+docker run …    # the same as you ran it then
+```
+
+With `deploy.js`, [the runbook](RUNBOOK.md#rolling-a-deploy-back) goes through it.
 
 Kept files aren't in the database's backup, and going back leaves them as they are.
 
 ## When the new version doesn't start
 
-The last lines of its log say why, and what to do. Two that come with an upgrade:
+The last lines of its log say why, and what to do. Three that come with an upgrade:
 
+- **`services.litegen.env_file.0 must be a string`:** Compose is older than 2.24, and can't read these files. `docker compose version` says which it is.
+  Take 2.24.4 or later: the ones between leave port 4000 open to everybody with the [HTTPS](deploying.md#https) file.
 - **A migration this version doesn't contain** (`a newer litegen has used this database`): a newer LiteGen has used
   this database. Run that version, or go back as above.
 - **A setting it no longer takes.** Since December 2026 LiteGen refuses to start on a setting that can't be right, where it
@@ -70,7 +110,7 @@ beside every later one.
 
 | Your version is from before | What to look at |
 |---|---|
-| the one that is next (nothing published yet: see the [changelog](../CHANGELOG.md#unreleased)) | [Keys that were revoked](#keys-that-were-revoked). A retention you set, if files lie on litegen's own disk: [it holds there now](#files-on-litegens-own-disk). With an S3 bucket: [leftovers in it](#leftovers-in-an-s3-bucket), once. A large request log: [a standstill on SQLite](#a-large-request-log-on-sqlite), and [pictures in the database](RUNBOOK.md#pictures-in-the-database) to be rid of. With several servers: [new models first off](#jobs-in-flight-across-an-upgrade), and [statements to run after](#after-the-last-old-server-has-stopped). A backup that copies the SQLite file: [it is three files now](RUNBOOK.md#a-sqlite-databases-files). A large Postgres: [indexes before](#large-tables-on-postgres). |
+| the one that is next (nothing published yet: see the [changelog](../CHANGELOG.md#unreleased)) | [Keys that were revoked](#keys-that-were-revoked). A `docker-compose.yml` with your vendor keys in it: [they go into `.env` now](#a-docker-composeyml-you-have-changed). A program that lists or opens generations with the key of a Member: [it finds fewer](#keys-of-members-and-viewers). A server without a master key that others reach: [it has to know its address](#a-server-without-a-master-key). Limits on the keys of Members: [who can take them off](#limits-on-the-keys-of-members), and [webhook addresses](#webhook-addresses-in-old-audit-entries) that the audit log had kept. A retention you set, if files lie on litegen's own disk: [it holds there now](#files-on-litegens-own-disk). A script that asks with a parameter LiteGen doesn't have: [it is refused now](#parameters-that-a-route-doesnt-take). A proxy with its password in the `api_base` of fal or BFL, or a program that reads litegen's own notes in `metadata`: [what answers no longer tell](#what-answers-no-longer-tell-of-a-job). With an S3 bucket: [leftovers in it](#leftovers-in-an-s3-bucket), once. A large request log: [a standstill on SQLite](#a-large-request-log-on-sqlite), and [pictures in the database](RUNBOOK.md#pictures-in-the-database) to be rid of. With several servers: [new models first off](#jobs-in-flight-across-an-upgrade), and [statements to run after](#after-the-last-old-server-has-stopped). A backup that copies the SQLite file: [it is three files now](RUNBOOK.md#a-sqlite-databases-files). A large Postgres: [indexes before](#large-tables-on-postgres). |
 | 2026-11-16 | Everybody [signs in again](#sessions-across-the-044-upgrade), once. [Reset links](#reset-and-invitation-links-across-the-041-upgrade) handed out before stop working. [Header tokens](#provider-header-tokens-in-old-audit-entries) that the audit log had kept: change them in hosted mode. In hosted mode, [the operator's entries](#operator-entries-in-the-default-orgs-audit-log) move out of the default organization's log. A large Postgres: [indexes before](#large-tables-on-postgres). |
 | 2026-11-13 | API keys act for the person who made them: [find the ones that stop](#keys-whose-owner-has-left). |
 
@@ -107,6 +147,68 @@ be paused:
 ```sql
 SELECT id, name, revoked_at FROM api_keys WHERE NOT is_active ORDER BY name;
 ```
+
+## Keys of Members and Viewers
+
+A key reads what the person it acts for may read. A key that a Member had made used to find everybody's generations and
+requests. Now it finds those that this Member made, signed in or with any key of theirs, in the lists and by an id, and the
+same goes for a Viewer's. Keys of Owners and Admins, and those made with the master key, read as before.
+
+So a program that shows all generations of its application, and has a Member's key, shows fewer. Give it a key of an
+Owner's or an Admin's: they make a new one, or rotate the one it has, which makes it theirs. Either way the program needs
+the new secret. The keys in question:
+
+```sql
+SELECT k.id, k.name, k.scopes, u.email, m.role FROM api_keys k
+JOIN users u ON u.id = k.owner_user_id
+JOIN organization_members m ON m.user_id = k.owner_user_id
+  AND m.org_id = COALESCE(k.org_id, '00000000-0000-0000-0000-000000000001')
+WHERE k.is_active AND m.role IN ('member', 'viewer') ORDER BY u.email, k.name;
+```
+
+A key of any role is held to its application by an id too, as its lists always were: a generation of another application of
+the organization is a 404 to it. To let the organization's other keys in, set that application's
+[owner scope](storage-access.md#who-may-open-a-file-the-owner-scope) to `org`.
+
+## Parameters that a route doesn't take
+
+A name in a query that a route doesn't know used to be passed over, so `GET /v1/generations?provider=fal` brought every
+generation. It is a 400 `unknown_field` now, and the message lists the names the route takes. Look for it in what your scripts
+ask, and in the log after the upgrade: each refused request has a line there, with its route and its code
+([one request](monitoring.md#one-request)). A hook that reads a name of its own in the query takes it out, or begins it with `_`
+([what a hook gets](hooks.md#what-a-hook-gets)). Links to files take whatever is added to them, as before.
+On MCP, `?toolset=keys` gave an agent every tool: the name is `toolsets`.
+
+## What answers no longer tell of a job
+
+Beside what was asked for and what was made, the `metadata` of a generation held litegen's own notes on its job: whose vendor key it ran on
+(`vendor_account`, `vendor_key`), how to go on with it (`image_job`, `stage_context`), and so on. Answers and webhooks have them no more, and nothing in
+their place.
+
+**If your gateway asks fal or BFL through a proxy whose address holds a user name and a password** (`api_base: https://user:pass@…`), change that
+password. The notes on a picture that took long had this address, so whoever could read the generation, or got its webhook, could read it. In the
+database the old rows still have it.
+
+## Limits on the keys of Members
+
+A Member could take off a budget, a model list, a quota or a rate that an Owner or an Admin had put on their key. Now they can only tighten it
+([the rule](management-api.md#limits-that-somebody-else-set)). For the keys there are, the upgrade reads from the audit log who set these
+last (migration 065): where that was somebody else, it holds from now on. Where the log doesn't say, or the Member themselves had the last
+word, the key is as free as before: set the limit again. An expiry and scopes hold once somebody sets them anew.
+
+## Webhook addresses in old audit entries
+
+The audit log kept all of a key's webhook address, secret included, wherever the key had been changed. The upgrade leaves the host alone in those
+entries (migration 066). Who read the log until now may know the rest: Owners, Admins, `admin` keys, and in hosted mode the operator. If that is
+somebody who shouldn't, have the receiver give out another address, and set that.
+
+## A server without a master key
+
+A server without a master key does whatever is asked of it. It no longer does it for web pages: what a page of another site sends is
+refused (403 `forbidden_origin`), and so is what comes to a name that isn't litegen's (403 `forbidden_host`,
+[how it knows](configuration.md#how-values-are-read)). On your own computer nothing changes. If others reach it (`LITEGEN__ALLOW_NO_AUTH=true`), set
+`LITEGEN__SERVER__PUBLIC_BASE_URL` to the address they use, unless it is set already, and name the sites whose pages may call it in
+`LITEGEN__CORS__ALLOWED_ORIGINS`.
 
 ## Files on litegen's own disk
 
@@ -203,7 +305,8 @@ model, or has no key for its vendor, leaves the job to the others. **The version
 once**, `Model not supported: …`, though its vendor goes on to make it. So when you upgrade from one of those:
 
 1. **Turn the new models off** until every server runs the new version (dashboard, Gateway → Models, or `PATCH /v1/admin/models/{id}`
-   with `{"disabled": true}`): TokenHub's and MiniMax's, which the older ones can't ask about.
+   with `{"disabled": true}`), if you come from before 2026-12-23: TokenHub's and MiniMax's, which those versions can't ask about. `b18f578` itself can ask
+   about every model that has come since.
 2. **Let the jobs of models that are gone finish first.** `tokenhub/yt-video-2.0` is gone since `b18f578`:
    `SELECT count(*) FROM generations WHERE model = 'tokenhub/yt-video-2.0' AND status IN ('pending', 'processing')` should say 0
    before you upgrade.
@@ -229,7 +332,16 @@ FROM request_logs l WHERE l.id = g.id AND l.user_id IS NOT NULL AND g.user_id IS
 
 An old server also goes on keeping prompts where 054 cleared them: a cancelled job's in the audit log, and a deleted one's in what
 its webhook sent. Run the three statements of 054 once more too
-([the file](../litegen-core/migrations/postgres/20240101000054_prompts_out_of_the_logs.sql)).
+([the file](../litegen-core/migrations/postgres/20240101000054_prompts_out_of_the_logs.sql)). And from any version before 066, the statement of that one:
+the old server went on writing [whole webhook addresses](#webhook-addresses-in-old-audit-entries) into the audit log
+([the file](../litegen-core/migrations/postgres/20240101000066_webhook_addresses_out_of_the_audit_log.sql)).
+
+A limit, a quota or a rate that somebody set on a Member's key through an old server holds nobody: the Member can take it off. Set it again on a new
+one, or have the audit log tell it: the statement of 065
+([the file](../litegen-core/migrations/postgres/20240101000065_fill_in_what_others_set.sql)) with `AND api_keys.set_by_others IS NULL` added to its last
+`WHERE`. Without that it would write over what the new servers have noted since.
+
+**Delete no application and no organization through an old server.** It is gone from the reports, what it cost included. A new one [keeps the sums](management-api.md#what-stays-of-a-deleted-application).
 
 ## Reset and invitation links across the 041 upgrade
 

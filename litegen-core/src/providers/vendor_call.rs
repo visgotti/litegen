@@ -43,6 +43,44 @@ fn keys_on(request: &reqwest::Request) -> Vec<String> {
     secrets.filter_map(|value| value.to_str().ok()?.rsplit(' ').next().filter(|key| key.len() >= 8).map(str::to_string)).collect()
 }
 
+/// `text`, a vendor's words, without any of the `keys` it was sent: whole, or as
+/// OpenAI repeats one, with its middle hidden (`sk-proj-****0000`). They go to
+/// whoever asked, who may be nobody to know how the operator's key begins and
+/// ends, and to the log, which is not to know it of a customer's.
+pub(crate) fn without_keys(keys: &[String], text: &str) -> String {
+    keys.iter().fold(text.to_string(), |text, key| without_what_is_left_of(key, &text.replace(key.as_str(), "[key]")))
+}
+
+/// `text` without `key` where only its beginning, its end or both are left of it, beside what hides the rest.
+fn without_what_is_left_of(key: &str, text: &str) -> String {
+    // As a word of its own: "a risk..." has nothing of a key that begins with "sk".
+    let apart = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    let (mut out, mut rest) = (String::with_capacity(text.len()), text);
+    while let Some((from, hides)) = rest.char_indices().find(|(_, c)| matches!(c, '*' | '•' | '…' | '.')) {
+        let to = rest[from..].find(|c| c != hides).map_or(rest.len(), |len| from + len);
+        let (before, after) = (&rest[..from], &rest[to..]);
+        let begins = |at: &usize| key.get(..*at).and_then(|begins| before.strip_suffix(begins)).is_some_and(|before| apart(before.chars().next_back()));
+        let ends = |at: &usize| key.get(*at..).and_then(|ends| after.strip_prefix(ends)).is_some_and(|after| apart(after.chars().next()));
+        // The end of a sentence hides nothing, nor do two stars about a word.
+        let (begins, ends) = if hides == '…' || rest[from..to].chars().count() >= 3 {
+            ((1..=key.len()).rev().find(begins).unwrap_or(0), (0..key.len()).find(ends).map_or(0, |at| key.len() - at))
+        } else {
+            (0, 0)
+        };
+        // One letter may be any word's.
+        if begins + ends >= 2 {
+            out.push_str(&before[..before.len() - begins]);
+            out.push_str("[key]");
+            rest = &after[ends..];
+        } else {
+            out.push_str(&rest[..to]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `request` with `body` as its JSON: how every adapter sends one that it needn't
 /// sign (those that do sign the text, and write it themselves). It may carry
 /// a file, a picture, a clip or a mesh of up to 100 MB, so it is written off the
@@ -322,7 +360,7 @@ impl Answer {
     }
 
     fn without_keys(&self, text: &str) -> String {
-        self.keys.iter().fold(text.to_string(), |text, key| text.replace(key.as_str(), "[key]"))
+        without_keys(&self.keys, text)
     }
 
     /// What the vendor says went wrong, else its answer as it came, cut short:
@@ -528,6 +566,31 @@ mod tests {
         assert_eq!(send(request, "Acme", Call::Free).await.unwrap().json().unwrap(), made);
     }
 
+    /// OpenAI hides the middle of a key it repeats, and xAI all but its beginning. What was left told whoever asked how the
+    /// operator's key begins and ends, and the log of a hosted gateway the same of a customer's.
+    #[tokio::test]
+    async fn nor_do_they_hold_what_is_left_of_one_whose_middle_is_hidden() {
+        let key = "sk-proj-0123456789abcdef7x9z";
+        let creds = crate::providers::ProviderCredentials { api_key: Some(key.into()), ..Default::default() };
+        let stars = "*".repeat(43);
+        for (said, left) in [
+            (format!("Incorrect API key provided: sk-proj-{stars}7x9z. Find yours"), "Incorrect API key provided: [key]. Find yours".to_string()),
+            ("Incorrect API key provided: sk***.".into(), "Incorrect API key provided: [key].".into()),
+            ("The key 'sk-p...7x9z' and the key …7x9z are one".into(), "The key '[key]' and the key [key] are one".into()),
+            // Somebody else's, and no key at all.
+            (format!("Not to be mistaken for sk-live-{stars}0000"), format!("Not to be mistaken for sk-live-{stars}0000")),
+            ("Please wait... and send it again, *** or a **bold** word …".into(), "Please wait... and send it again, *** or a **bold** word …".into()),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": said } }))).mount(&server).await;
+            let request = crate::providers::auth::apply(&AuthSpec::bearer(), &creds, reqwest::Client::new().post(server.uri())).unwrap();
+            let refused = send(request, "Acme", Call::Billed).await.expect("answered").json().unwrap_err();
+            assert_eq!(refused.words(), format!("Acme answered HTTP 401: {left}"));
+            let ProviderError::RequestFailed { provider_error, .. } = refused else { panic!("{refused:?}") };
+            assert_eq!(provider_error, Some(json!({ "error": { "message": left } })), "what the caller reads as the vendor's own");
+        }
+    }
+
     #[tokio::test]
     async fn the_status_is_read_before_the_body() {
         let page = || ResponseTemplate::new(200).set_body_string("<html>back soon</html>");
@@ -630,16 +693,23 @@ mod tests {
     /// submit waited as long as both took.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn sending_a_large_file_in_json_leaves_the_runtime_free() {
-        let file = vec![7u8; 24 * 1024 * 1024];
+        let mut file = vec![7u8; 24 * 1024 * 1024];
         let written = |file: &[u8]| {
             let body = json!({ "prompt": "x", "video": { "url": crate::util::content::data_uri("video/mp4", file) } });
             with_json(reqwest::Client::new().post("http://vendor.test"), body).build().unwrap().body().unwrap().as_bytes().unwrap().len()
         };
-        let started = std::time::Instant::now();
-        let length = written(&file);
-        let alone = started.elapsed();
+        // As large as it has to be to show a stall: how fast this is depends on the machine, and on how the libraries were built.
+        let (length, alone) = loop {
+            let started = std::time::Instant::now();
+            let length = written(&file);
+            let alone = started.elapsed();
+            if alone >= std::time::Duration::from_millis(200) {
+                break (length, alone);
+            }
+            assert!(file.len() < 256 * 1024 * 1024, "too light to show a stall: {alone:?}");
+            file.resize(file.len() * 2, 7);
+        };
         assert!(length > file.len() * 4 / 3, "the whole file is in the body: {length}");
-        assert!(alone >= std::time::Duration::from_millis(200), "too light to show a stall: {alone:?}");
         let (again, stall) = crate::util::blocking::longest_stall_while(async move { written(&file) }).await;
         assert_eq!(again, length);
         assert!(stall < alone / 4, "the runtime stalled {stall:?} while writing it (the writing alone takes {alone:?})");

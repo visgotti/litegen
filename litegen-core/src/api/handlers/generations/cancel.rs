@@ -12,7 +12,7 @@ pub struct CancelGenerationBody {
 }
 
 /// PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
-/// Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"status":"cancelled"}'`
+/// Live: `curl -X PATCH http://localhost:4000/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"status":"cancelled"}'`
 #[utoipa::path(
     patch,
     path = "/v1/generations/{id}",
@@ -21,8 +21,8 @@ pub struct CancelGenerationBody {
     responses(
         (status = 200, description = "Cancelled generation, and whether its vendor took the cancel", body = crate::types::CancelledGeneration),
         (status = 400, description = "`invalid_status`: `status` is not `cancelled`", body = ErrorResponse),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
-        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: somebody else made it, and the caller may change only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `not_file_owner`: a key outside the app's owner scope", body = ErrorResponse),
+        (status = 404, description = "`generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org`", body = ErrorResponse),
         (status = 409, description = "`generation_finishing`: its vendor is done and litegen is storing the result, so read the generation again in a moment. `generation_finished`: it had ended already.", body = ErrorResponse),
     ),
     tag = "Generations"
@@ -37,28 +37,15 @@ pub async fn cancel_generation(
         let message = format!("status can only be set to 'cancelled', not '{}'", body.status);
         return field_error(StatusCode::BAD_REQUEST, "invalid_status", &message, Some("status"));
     }
-    // Tenant scope: require an active org; a row in another org (or absent) → 404.
-    let ctx_org = match ctx.org_id.as_deref() {
-        Some(o) => o,
-        None => return no_active_org_response(),
-    };
-    // First fetch the generation to verify it belongs to the caller's org. What
-    // was asked for is in the answer, which has the row as it is by then.
-    let gen = match state.db.generation_without_request(&id).await {
-        Ok(Some(g)) if g.org_id.as_deref() == Some(ctx_org) => g,
-        Ok(_) => return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found"),
-        Err(e) => {
-            return internal_error_response("Failed to get generation for cancel", &e);
-        }
-    };
-
     // Cancelling changes the job (row, refund, vendor cancel, webhook), so it
-    // is checked as a change (SEC-CANCEL): the route wants `generate`, a
-    // session generation:cancel:any (or :own for its own), and an API key the
-    // app's owner scope, as deleting it does.
-    if let Err(resp) = authorize_generation_change(&state, Some(&ctx), &gen, GenerationChange::Cancel).await {
-        return resp;
-    }
+    // is checked as a change (SEC-CANCEL): the route wants `generate`, a person
+    // generation:cancel:any (or :own for their own), and an API key the app's
+    // owner scope, as deleting it does. What was asked for is in the answer,
+    // which has the row as it is by then.
+    let gen = match generation_for(&state, Some(&ctx), &id, GenerationUse::Cancel).await {
+        Ok(gen) => gen,
+        Err(resp) => return resp,
+    };
 
     // From here on it runs to its end, whatever the caller does: the vendor is
     // asked, and the audit row written, for a caller who hung up too.
@@ -85,7 +72,7 @@ async fn cancel_job(state: Arc<AppState>, ctx: KeyContext, gen: crate::types::Ge
         Ok(JobEnded::Before(_)) => {
             return error(StatusCode::CONFLICT, "generation_finished", "Generation cannot be cancelled: not in pending or processing state");
         }
-        Ok(JobEnded::Missing) => return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found"),
+        Ok(JobEnded::Missing) => return generation_not_found(),
         Err(e) => return internal_error_response("Failed to cancel generation", &e),
     };
     // This replica lets go of the job: a poll it is still making would see the
@@ -104,14 +91,7 @@ async fn cancel_job(state: Arc<AppState>, ctx: KeyContext, gen: crate::types::Ge
                 "video" => cancel_video_at_vendor(state, gen).await,
                 _ => None,
             };
-            // The vendor says what it made of the job. What the row says of it is
-            // as old as the poller's last look, and it may have begun, or ended,
-            // since.
-            if outcome.is_some_and(|(_, made)| made == Made::Nothing) {
-                crate::management::enforce::let_go_by_its_vendor(&*db, billed_to.as_ref(), refunded_usd).await;
-            } else {
-                crate::management::enforce::say_undelivered_job(&id, billed_to.as_ref(), refunded_usd);
-            }
+            counts_unless_nothing_was_made(&*db, &id, billed_to.as_ref(), refunded_usd, outcome).await;
             outcome.map(|(outcome, _)| outcome)
         }
     });
@@ -122,6 +102,19 @@ async fn cancel_job(state: Arc<AppState>, ctx: KeyContext, gen: crate::types::Ge
     audit(&state, &ctx, None, "generation.cancel", "generation", &id, Some(left));
     let answer = crate::types::CancelledGeneration { generation: *row, vendor_cancelled };
     (StatusCode::OK, Json(answer)).into_response()
+}
+
+/// Whether job `id`, which was cancelled and gave its price back, `usd`, goes on
+/// counting against what the gateway's operator lets its org use (`billed_to` is
+/// its row's metadata). Its vendor says what it made of the job, if it said
+/// anything (`outcome`): what the row says of it is as old as the poller's last
+/// look, and it may have begun, or ended, since.
+async fn counts_unless_nothing_was_made(db: &dyn crate::db::DatabaseStore, id: &str, billed_to: Option<&serde_json::Value>, usd: f64, outcome: Option<(CancelOutcome, Made)>) {
+    use crate::management::enforce::{let_go_by_its_vendor, say_undelivered_job};
+    match outcome {
+        Some((_, Made::Nothing)) => let_go_by_its_vendor(db, billed_to, usd).await,
+        _ => say_undelivered_job(id, billed_to, usd),
+    }
 }
 
 /// How long `PATCH /v1/generations/{id}` waits on the vendor's cancel before
@@ -308,14 +301,20 @@ pub(crate) async fn jobs_left_running(state: &AppState, org_id: &str, app_id: Op
 /// replica's next read finds no row and lets go too), and each vendor is asked
 /// to stop its job in the background, best effort, on the credential the job
 /// ran on, so it stops working and billing for a tenant that is gone.
-pub(crate) async fn stop_jobs_left_running(state: &Arc<AppState>, jobs: JobsLeftRunning) {
+///
+/// Those that an app's delete `cancelled`, by their ids, still count against what
+/// the gateway's operator lets the app's org use, as any cancelled job does
+/// unless its vendor says that it made nothing.
+pub(crate) async fn stop_jobs_left_running(state: &Arc<AppState>, jobs: JobsLeftRunning, cancelled: &[String]) {
     let mut videos = Vec::new();
     let mut meshes = Vec::new();
     for (gen, creds) in jobs.0 {
+        let counts = cancelled.contains(&gen.id).then(|| Counts { id: gen.id.clone(), billed_to: gen.metadata.clone(), usd: gen.cost_usd.max(0.0) });
         match gen.media_type.as_str() {
-            "video" => videos.push((state.router.take_video_job(&gen.id).await, gen, creds)),
-            "model3d" => meshes.push((state.router.forget_model3d_job(&gen.id).await, gen, creds)),
-            _ => {}
+            "video" => videos.push((state.router.take_video_job(&gen.id).await, gen, creds, counts)),
+            "model3d" => meshes.push((state.router.forget_model3d_job(&gen.id).await, gen, creds, counts)),
+            // Nobody asks the vendor of an image to stop.
+            _ => settle(state, counts, None).await,
         }
     }
     if videos.is_empty() && meshes.is_empty() {
@@ -323,13 +322,26 @@ pub(crate) async fn stop_jobs_left_running(state: &Arc<AppState>, jobs: JobsLeft
     }
     let state = state.clone();
     tokio::spawn(async move {
-        for (tracked, gen, creds) in videos {
-            cancel_video_on(state.clone(), gen, tracked, creds).await;
+        for (tracked, gen, creds, counts) in videos {
+            settle(&state, counts, cancel_video_on(state.clone(), gen, tracked, creds).await).await;
         }
-        for (tracked, gen, creds) in meshes {
-            cancel_model3d_on(state.clone(), gen, tracked, creds).await;
+        for (tracked, gen, creds, counts) in meshes {
+            settle(&state, counts, cancel_model3d_on(state.clone(), gen, tracked, creds).await).await;
         }
     });
+
+    /// A job whose price still counts: the row that says so is gone.
+    struct Counts {
+        id: String,
+        billed_to: Option<serde_json::Value>,
+        usd: f64,
+    }
+
+    async fn settle(state: &AppState, counts: Option<Counts>, outcome: Option<(CancelOutcome, Made)>) {
+        if let Some(Counts { id, billed_to, usd }) = counts {
+            counts_unless_nothing_was_made(&*state.db, &id, billed_to.as_ref(), usd, outcome).await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -637,7 +649,7 @@ mod model3d_vendor_cancel_tests {
             org_id: Some(crate::api::middleware::DEFAULT_ORG_ID.into()),
             app_id: Some(crate::api::middleware::DEFAULT_APP_ID.into()),
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         };
         let body = ApiJson(CancelGenerationBody { status: "cancelled".into() });
         let call = cancel_generation(State(state.clone()), Extension(ctx), ApiPath("litegen-vid-left".into()), body);

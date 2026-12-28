@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { X } from 'lucide-react';
+import Picture from '../components/Picture';
+import Upload from '../components/Upload';
 import { errorText } from '../errors';
 import { newId } from '../ids';
 import type { MergedRole, RefEntry } from './types';
@@ -95,27 +97,27 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
   };
 
   return (
-    <div className="pg-refs" data-testid="pg-refs">
-      <div className="pg-refs-title">
-        Reference images
-        {maxTotal != null && <span className="pg-param-applies" data-testid="pg-refs-total">{shown.length}/{maxTotal}</span>}
+    <div className="nested form-stack" data-testid="pg-refs">
+      <div className="field-head">
+        <strong>Reference images</strong>
+        {maxTotal != null && <span className="muted small" data-testid="pg-refs-total">{shown.length}/{maxTotal}</span>}
       </div>
       {roles.map(r => {
         const tid = `pg-ref-${r.role}`;
         const mine = refs.filter(x => x.role === r.role);
-        const canAdd = !disabled && !atTotalCap && mine.length < r.maxCount;
+        const canAdd = !atTotalCap && mine.length < r.maxCount;
         const applies = appliesTo(r.models, totalSelected);
         const requiredFor = r.requiredBy.length === totalSelected
           ? 'required'
           : r.requiredBy.length ? `required by ${r.requiredBy.map(m => m.split('/').pop()).join(', ')}` : '';
         return (
-          <div key={r.role} className="pg-ref-role" data-testid={tid}>
-            <div className="pg-param-head">
-              <span className="pg-param-label">
-                {roleLabel(r.role)} <code className="pg-ref-key">{r.role}</code>
-                {requiredFor && <span className="pg-ref-required" data-testid={`${tid}-required`}>{requiredFor}</span>}
+          <div key={r.role} className="field" data-testid={tid}>
+            <div className="field-head">
+              <span className="field-label">
+                {roleLabel(r.role)} <code>{r.role}</code>
+                {requiredFor && <span className="badge pending" data-testid={`${tid}-required`}>{requiredFor}</span>}
               </span>
-              {applies && <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>}
+              {applies && <span data-testid={`${tid}-applies`}>{applies}</span>}
             </div>
             {mine.length > 0 && (
               <ul className="pg-ref-list">
@@ -124,7 +126,7 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
                     {/* Of an upload from an earlier visit, or a generation, there is only the id. */}
                     {(x.type === 'upload' || x.type === 'generation') && !x.preview
                       ? <span className="pg-ref-thumb" />
-                      : <img src={x.preview ?? x.value} alt="" className="pg-ref-thumb" loading="lazy" />}
+                      : <Picture url={x.preview ?? x.value} alt="" className="pg-ref-thumb" />}
                     <span className="pg-ref-name" title={x.type === 'url' ? x.value : x.name}>
                       {x.type === 'url' ? x.value : x.name ?? (x.type === 'generation' ? `the image of ${x.value}` : 'an uploaded image')}
                       {x.type === 'upload' && !x.value && ' · sending…'}
@@ -141,7 +143,7 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
                         s
                       </label>
                     )}
-                    <button type="button" className="pg-ref-remove" aria-label={`Remove ${roleLabel(r.role).toLowerCase()} ${i + 1}`}
+                    <button type="button" className="pg-remove" aria-label={`Remove ${roleLabel(r.role).toLowerCase()} ${i + 1}`}
                       data-testid={`${tid}-remove-${i}`} disabled={disabled}
                       onClick={() => remove(x)}>
                       <X size={12} aria-hidden="true" />
@@ -151,34 +153,30 @@ export default function RefImagesField({ roles, refs, maxTotal, maxRequestBytes,
               </ul>
             )}
             {canAdd && (
-              <div className="pg-ref-add">
+              <div className="with-button">
                 {!r.inline && (
                   <>
                     <input type="url" className="input" placeholder="https://… image URL" data-testid={`${tid}-url`}
                       aria-label={`${roleLabel(r.role)} URL`}
-                      value={drafts[r.role] ?? ''}
+                      value={drafts[r.role] ?? ''} disabled={disabled}
                       onChange={e => setDrafts(prev => ({ ...prev, [r.role]: e.target.value }))}
                       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addUrl(r.role); } }} />
-                    <button type="button" className="btn btn-secondary" data-testid={`${tid}-add-url`}
-                      disabled={!(drafts[r.role] ?? '').trim()} onClick={() => addUrl(r.role)}>Add</button>
+                    <button type="button" className="btn" data-testid={`${tid}-add-url`}
+                      disabled={disabled || !(drafts[r.role] ?? '').trim()} onClick={() => addUrl(r.role)}>Add</button>
                   </>
                 )}
-                <label className="btn btn-secondary pg-ref-upload">
-                  Upload
-                  <input type="file" accept="image/*" data-testid={`${tid}-file`} className="pg-ref-file"
-                    aria-label={`${roleLabel(r.role)} file`} onChange={e => void addFile(r, e)} />
-                </label>
+                <Upload accept="image/*" data-testid={`${tid}-file`} aria-label={`${roleLabel(r.role)} file`} disabled={disabled} onChange={e => void addFile(r, e)}>Upload</Upload>
               </div>
             )}
             {/* Only where the count says something: a single optional slot
                 (each multiview view) needs no "0/1" under it. */}
             {(r.maxCount > 1 || r.minCount > 0) && (
-              <span className="pg-param-description" data-testid={`${tid}-count`}>
+              <span data-testid={`${tid}-count`}>
                 {mine.length}/{r.maxCount}
                 {r.minCount > 0 && ` · at least ${r.minCount}`}
               </span>
             )}
-            {errors[r.role] && <span className="pg-ref-error" role="alert" data-testid={`${tid}-error`}>{errors[r.role]}</span>}
+            {errors[r.role] && <span className="said-no" role="alert" data-testid={`${tid}-error`}>{errors[r.role]}</span>}
           </div>
         );
       })}

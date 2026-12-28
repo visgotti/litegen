@@ -4,7 +4,7 @@ import type { AuthConfigResponse } from '@litegen/sdk';
 
 /** The config as a page holds it: on a failed read, the fallback below, which
  *  knows no password length (the server's 400 says it), no mode and no address. */
-export type SignInConfig = Omit<AuthConfigResponse, 'password_min_length' | 'mode' | 'api_url'> & { password_min_length?: number; api_url?: string };
+export type SignInConfig = Omit<AuthConfigResponse, 'password_min_length' | 'mode' | 'api_url'> & Partial<Pick<AuthConfigResponse, 'password_min_length' | 'api_url'>>;
 
 /** Shown when the config can't be read: the password form and both providers. */
 export const SIGN_IN_FALLBACK: SignInConfig = { password_enabled: true, providers_enabled: ['github', 'google'], signup_open: false };

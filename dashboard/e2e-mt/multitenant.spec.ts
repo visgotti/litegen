@@ -53,7 +53,7 @@ test('hosted multi-tenant: signup, apps, keys, BYO creds, invites, isolation, re
 
   // ─── 3. Create an API key ────────────────────────────────────────────────────
   await page.goto('/keys');
-  await expect(page.locator('table')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('no-keys-msg')).toBeVisible({ timeout: 15_000 });
   await page.locator('[data-testid="new-key-name"]').fill('prod-key');
   await page.locator('[data-testid="new-key-scopes"]').fill('generate,read');
   await page.locator('[data-testid="create-key-btn"]').click();
@@ -161,7 +161,7 @@ test('hosted multi-tenant: signup, apps, keys, BYO creds, invites, isolation, re
 
     // Org B has no keys.
     await pb.goto('http://127.0.0.1:5274/keys');
-    await expect(pb.locator('table')).toBeVisible({ timeout: 15_000 });
+    await expect(pb.getByTestId('no-keys-msg')).toBeVisible({ timeout: 15_000 });
     await expect(pb.locator('[data-testid^="key-row-"]')).toHaveCount(0);
   } finally {
     await ctxB.close();
@@ -189,7 +189,6 @@ test('hosted multi-tenant: signup, apps, keys, BYO creds, invites, isolation, re
   await expect(appSwitcher.locator('option:checked')).toHaveText('staging');
 
   await page.goto('/keys');
-  await expect(page.locator('table')).toBeVisible({ timeout: 15_000 });
   await page.locator('[data-testid="new-key-name"]').fill('staging-key');
   await page.locator('[data-testid="new-key-scopes"]').fill('generate,read');
   await page.locator('[data-testid="create-key-btn"]').click();

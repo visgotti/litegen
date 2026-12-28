@@ -18,8 +18,10 @@ export default function SidePanel({ title, testid, closeTestid, actions, onClose
       <div className="side-panel-body" data-testid={testid}>
         <div className="side-panel-head">
           <h3 id={titleId} className="side-panel-title">{title}</h3>
-          {actions}
-          <button type="button" className="btn btn-secondary btn-small" data-testid={closeTestid} data-autofocus onClick={onClose}>Close</button>
+          <div className="row-actions">
+            {actions}
+            <button type="button" className="btn btn-small" data-testid={closeTestid} data-autofocus onClick={onClose}>Close</button>
+          </div>
         </div>
         {children}
       </div>

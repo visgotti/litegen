@@ -25,7 +25,7 @@ test('a wrong current password is said on the form and keeps the sign-in', async
   await expect(page.getByTestId('account-password-error')).toContainText('incorrect');
   await expect(page).toHaveURL(/\/account$/);
   await change(PW);
-  await expect(page.getByText('Password updated')).toBeVisible();
+  await expect(page.getByText('Password changed')).toBeVisible();
 });
 
 test("a hook's 401 on a quote signs nobody out; a refused session does", async ({ page, browser }) => {
@@ -117,7 +117,7 @@ test('a tab still asking who is signed in takes the sign-in another tab has just
   await page.goto('/');
   await page.evaluate(k => localStorage.setItem('litegen_api_key', k), MASTER_KEY);
   answer();
-  await expect(page.getByTestId('auth-status')).toContainText('admin key');
+  await expect(page.getByTestId('auth-status')).toContainText('master key');
   expect(await stored(page), 'the old session’s end takes no key with it').toContain('litegen_api_key');
 });
 
@@ -280,9 +280,10 @@ test('after signing in over a live session, the first change works', async ({ pa
 test('an API key is offered the pages it may open, starts on one, and is named', async ({ page, browser }) => {
   const owner = await newOwner(page, 'Key Login Co');
   const kinds = [
-    { name: 'Web app', scopes: 'generate', start: /\/playground$/, pages: ['Models', 'Health', 'Connect', 'Playground', 'Generations'] },
-    { name: 'Reports', scopes: 'read', start: /\/$/, pages: ['Overview', 'Logs', 'Models', 'Health', 'Connect', 'Generations', 'Budgets', 'Spend', 'End users'] },
-    { name: 'Ops', scopes: 'generate,read,admin', start: /\/$/, pages: ['Overview', 'Logs', 'Models', 'Health', 'API Keys', 'Connect', 'Playground', 'Generations', 'Audit', 'Budgets', 'Spend', 'End users'] },
+    { name: 'Web app', scopes: 'generate', start: /\/playground$/, pages: ['Playground', 'Generations', 'Models', 'Connect', 'Health'] },
+    { name: 'Reports', scopes: 'read', start: /\/$/, pages: ['Overview', 'Generations', 'Models', 'Connect', 'Logs', 'Spend', 'Health', 'Budgets', 'End users'] },
+    { name: 'Manages', scopes: 'admin', start: /\/$/, pages: ['Overview', 'Connect', 'Logs', 'Spend', 'Health', 'Audit', 'API keys', 'Budgets', 'End users'] },
+    { name: 'Ops', scopes: 'generate,read,admin', start: /\/$/, pages: ['Overview', 'Playground', 'Generations', 'Models', 'Connect', 'Logs', 'Spend', 'Health', 'Audit', 'API keys', 'Budgets', 'End users'] },
   ];
   for (const { name, scopes, start, pages } of kinds) {
     const { key } = await owner.call<{ key: string }>('POST', '/v1/keys', { name, scopes });
@@ -300,7 +301,7 @@ test('an API key is offered the pages it may open, starts on one, and is named',
       await link.click();
       await expect(p.locator('.page-title').first()).toBeVisible();
       await answered();
-      await expect(p.locator('.alert-error'), `${name}: ${await link.innerText()}`).toHaveCount(0);
+      await expect(p.locator('.notice-bad'), `${name}: ${await link.innerText()}`).toHaveCount(0);
     }
     if (scopes === 'generate') {
       await p.goto('/logs');
@@ -340,7 +341,7 @@ test('a gateway that does not answer is not a sign-out', async ({ page }) => {
   down = false;
   await page.getByTestId('auth-unreachable-retry').click();
   await expect(page.getByTestId('user-menu-email')).toContainText(owner.email);
-  await expect(page.locator('.page-title')).toHaveText('API Keys');
+  await expect(page.locator('.page-title')).toHaveText('API keys');
 });
 
 test('active sessions can be told apart, and the role shown is the one held here', async ({ page, browser }) => {
@@ -356,7 +357,7 @@ test('active sessions can be told apart, and the role shown is the one held here
   await expect(rows.filter({ has: page.getByTestId('account-session-current') }).getByRole('button'), 'this browser signs out from the menu').toHaveCount(0);
   await expect(page.getByTestId('account-role')).toContainText('owner');
   await expect(page.getByTestId('account-role')).toContainText('Sessions Co');
-  await rows.filter({ hasText: 'Firefox' }).getByRole('button', { name: 'Revoke' }).click();
+  await rows.filter({ hasText: 'Firefox' }).getByRole('button', { name: 'Sign out' }).click();
   await expect(rows).toHaveCount(1);
   expect((await other.request.get(`${DASHBOARD}/v1/auth/me`)).status()).toBe(401);
   await other.close();

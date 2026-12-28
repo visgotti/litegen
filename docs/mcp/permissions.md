@@ -9,7 +9,7 @@ a tool you cannot see answers `Unknown tool`.
 
 ## Keys: AI, management, or both
 
-An API key holds one or more of three scopes. The dashboard's **Keys** page
+An API key holds one or more of three scopes. The dashboard's **API keys** page
 offers them as presets, the way LiteLLM offers key types:
 
 | Preset | Scopes | LiteLLM key type | Use it for |
@@ -24,18 +24,21 @@ What each scope opens:
 
 | Scope | Tools it opens |
 |---|---|
-| `generate` | Generating images, video and 3D, cost quotes, job status, `wait_for_generation`, mesh conversion, the model catalog, and every generation of the key's app, prompts included. Which of them it may cancel or delete, and whose files it may open through LiteGen, is the app's [file access](../storage-access.md): by default, its own |
-| `read` | The model catalog, every generation of the key's app, prompts included, and `wait_for_generation` (it follows the job's stored record, which LiteGen refreshes every few seconds), plus request logs, usage stats, spend reports and logs, limits and end users; in single-tenant mode, in the deployment's org, also provider health |
-| `admin` | Creating, editing, rotating, blocking and revoking keys; setting and resetting limits; managing end users; the audit log; in single-tenant mode, in the deployment's org, also clearing the cache, the gateway's models, providers, routes and settings, and what the gateway lets each organization use |
+| `generate` | Generating images, video and 3D, cost quotes, job status, `wait_for_generation`, mesh conversion, the model catalog, and the generations of the key's app, prompts included. Which of them it may cancel or delete, and whose files it may open through LiteGen, is the app's [file access](../storage-access.md): by default, its own |
+| `read` | The model catalog, the generations of the key's app, prompts included, and `wait_for_generation` (it follows the job's stored record, which LiteGen refreshes every few seconds), plus request logs, usage stats, spend reports and logs, limits and end users; in single-tenant mode, in the deployment's org, also provider health |
+| `admin` | Creating, editing, rotating, blocking and revoking keys; setting and resetting limits; managing end users; the audit log; request logs, usage stats, spend and limits, as `read` has them; in single-tenant mode, in the deployment's org, also clearing the cache, the gateway's models, providers, routes and settings, and what the gateway lets each organization use |
 
-A key is bound to one organization and app, and never sees another
-organization's data. Owners, admins and `admin`-scope keys can give a key any
+A key is bound to one organization and app. It never sees another
+organization's data, and finds no generation or request of another app, unless
+that app's [owner scope](../storage-access.md#who-may-open-a-file-the-owner-scope)
+is `org`. Owners, admins and `admin`-scope keys can give a key any
 scope; a member, `generate` and `read`; a key without `admin`, only what it
 holds itself. LiteGen checks that when a key is created and when its scopes
 are edited. A key acts for the person who made it, so it
 holds `admin` only while they're an owner or admin, and `generate` only
 while they're not a viewer: the key of someone made a viewer sees at most
-the tools `read` opens.
+the tools `read` opens. It also reads what they may: a member's or a viewer's
+key finds only the generations and requests which that person made.
 
 ## OAuth
 
@@ -97,7 +100,7 @@ stolen.
 
 **Keys outlive sign-ins.** An API key created through a sign-in (with
 `admin:write`) is an ordinary key of the organization: revoking the sign-in
-leaves it working. Revoke it on the **Keys** page.
+leaves it working. Revoke it on the **API keys** page.
 
 ## The master key
 
@@ -109,9 +112,12 @@ The deployment's master key is the platform admin.
   model catalog, because every other AI tool acts inside an organization;
   on `/admin/mcp` it sees the gateway, user and organization tools, clears
   the cache every tenant shares, and can block, unblock or revoke any
-  organization's key by its id. It can't list or change keys or read request
-  logs, which are an organization's: use that organization's key, or sign in,
-  for those and to generate.
+  organization's key by its id. With an `org_id` it reads an organization's
+  request log and usage: whose each request was, its model, cost and end, and at
+  most 2 KB of why it failed, but [no prompt, metadata or
+  file](../management-api.md#spend). It can't list or change keys, which are an
+  organization's: use that organization's key, or sign in, for those and to
+  generate.
 
 ## Which tool needs what
 
@@ -120,8 +126,8 @@ kinds:
 
 | Requirement | Who passes |
 |---|---|
-| a scope (`generate`, `read`, `admin`) | a credential holding it; for `generate`, a signed-in person also needs `generation:create`, which viewers don't have |
-| a scope in an org | the same, acting in an organization: everyone but the hosted master key (listing, making and changing keys, and request logs) |
+| a scope (`generate`, `read`, `admin`) | a credential holding it, and for request logs and usage stats `read` or `admin`; for `generate`, a signed-in person also needs `generation:create`, which viewers don't have |
+| a scope in an org | the same, acting in an organization: everyone but the hosted master key (listing, making and changing keys, and what was asked in a logged request) |
 | `generate` or `read` | either |
 | org read access | the platform admin; a key with `read` or `admin` in that org; a member whose role may read it |
 | org write access | the platform admin; a key with `admin` in that org; a member whose role may change it |

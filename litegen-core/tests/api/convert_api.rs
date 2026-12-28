@@ -365,7 +365,7 @@ async fn repeated_and_unknown_parameters_get_litegen_errors() {
     let (app, _db) = harness::app_with_mock_3d().await;
     for (query, code, param) in [
         ("?from=glb&from=obj&to=stl", "param_repeated", "from"),
-        ("?from=glb&to=stl&self_contained=false", "param_unsupported", "self_contained"),
+        ("?from=glb&to=stl&self_contained=false", "unknown_field", "self_contained"),
     ] {
         let resp = convert(&app, query, cube_glb()).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{query}");

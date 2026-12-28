@@ -50,7 +50,10 @@ use crate::providers::{
     ImageProvider, JobKey, PoolKey, ProviderCredentials, ProviderInstanceConfig, VideoProvider, parse_api_keys,
 };
 use crate::providers::key_check::{KeyCheck, KeyVerdict};
-use crate::types::{ApiKeyEntry, KeyHealth, MediaType, ProviderHealth};
+use crate::providers::KeyTrouble;
+use crate::proxy::key_rests::{self, KeyRests, Rest};
+use crate::management::stored_keys::StoredKeys;
+use crate::types::{ApiKeyEntry, KeyHealth, KeyLeftAlone, KeysOf, MediaType, ProviderHealth};
 
 /// What a refused call is told of a provider its operator turned off.
 const TURNED_OFF: &str = "this gateway's operator has turned it off";
@@ -162,9 +165,61 @@ fn worth(check: &KeyCheck) -> u8 {
     }
 }
 
-/// What the `checks` of a provider's `keys` make of it for one `modality`: it
-/// is as good as the best of them, since that one serves.
-fn health_of(provider: &str, modality: MediaType, keys: &[PoolKey], checks: &[KeyCheck], now: chrono::DateTime<chrono::Utc>) -> Option<ProviderHealth> {
+/// `check` of a key that a request met trouble on in the last minutes, `met`.
+/// A vendor takes many a key that it is only asked about, whatever its account
+/// can pay, so what it said to a request is the better word. What passes by
+/// itself is no trouble of the key's.
+fn with_what_was_met(check: KeyCheck, met: Option<&Rest>) -> KeyCheck {
+    let known = |verdict, no_credit, but: &str| KeyCheck { verdict, no_credit, message: format!("{}. But in the last minutes {but}", check.message), ..check.clone() };
+    match met.map(|rest| rest.why) {
+        _ if check.verdict == KeyVerdict::Refused || check.no_credit => check,
+        Some(KeyTrouble::Refused) => known(KeyVerdict::Refused, false, "it refused the key for a request"),
+        Some(KeyTrouble::NoCredit) => known(KeyVerdict::Accepted, true, "it turned a request on it down, since the account has no credit"),
+        _ => check,
+    }
+}
+
+/// The keys of a provider that a health report asks about.
+struct Asked {
+    provider: String,
+    whose: KeysOf,
+    /// The adapters that run on them.
+    own: Adapters,
+    keys: Vec<PoolKey>,
+    /// What is set beside them: Alibaba's hosts are named by a workspace.
+    beside: HashMap<String, String>,
+    /// Why nobody can be asked: they can't be opened.
+    unopened: Option<&'static str>,
+}
+
+impl Asked {
+    /// Whether `other` asks the same vendor the same: about these keys,
+    /// whatever they are called there.
+    fn is_as(&self, other: &Self) -> bool {
+        let keys = |asked: &Self| asked.keys.iter().map(|key| key.whole.clone()).collect::<Vec<_>>();
+        (&self.provider, self.unopened, &self.beside, keys(self)) == (&other.provider, other.unopened, &other.beside, keys(other))
+    }
+
+    /// What the vendor says of each of them, with what requests met on it in
+    /// the last minutes, which `rests` knows, and how each rests now.
+    async fn check(&self, rests: &dyn KeyRests) -> (Vec<KeyCheck>, Vec<Option<Rest>>) {
+        let checks = match self.unopened {
+            Some(why) => vec![KeyCheck::unknown(why)],
+            None => self.own.check_keys(&self.keys).await,
+        };
+        let names: Vec<String> = self.keys.iter().map(|key| key_rests::name_of(&self.provider, key)).collect();
+        let at_rest = rests.resting(&names).await;
+        // The mock has an answer and no key.
+        let met = at_rest.iter().map(Option::as_ref).chain(std::iter::repeat(None));
+        (checks.into_iter().zip(met).map(|(check, met)| with_what_was_met(check, met)).collect(), at_rest)
+    }
+}
+
+/// What the `checks` of the keys `asked` about make of their provider for one
+/// `modality`: it is as good as the best of them, since that one serves.
+/// `at_rest` says how each of them rests now.
+fn health_of(asked: &Asked, modality: MediaType, checks: &[KeyCheck], at_rest: &[Option<Rest>], now: chrono::DateTime<chrono::Utc>) -> Option<ProviderHealth> {
+    let Asked { provider, whose, keys, .. } = asked;
     let best = checks.iter().max_by_key(|check| worth(check))?;
     let bad: Vec<String> = keys.iter().zip(checks).filter(|(_, check)| !check.is_good()).map(|(key, check)| format!("{}: {}", key.name, check.message)).collect();
     let message = if checks.len() == 1 || bad.is_empty() {
@@ -172,15 +227,22 @@ fn health_of(provider: &str, modality: MediaType, keys: &[PoolKey], checks: &[Ke
     } else {
         format!("{} of {} keys can be used. {}", checks.len() - bad.len(), checks.len(), bad.join("; "))
     };
-    let each = |(key, check): (&PoolKey, &KeyCheck)| KeyHealth {
+    let message = match whose {
+        KeysOf::Organization => format!("Saved under Providers: {message}"),
+        KeysOf::Gateway => message,
+    };
+    let seconds = |left: std::time::Duration| u64::try_from(left.as_millis()).unwrap_or(u64::MAX).div_ceil(1000);
+    let each = |((key, check), rest): ((&PoolKey, &KeyCheck), &Option<Rest>)| KeyHealth {
         name: key.name.clone(),
         key: check.verdict,
         no_credit: check.no_credit,
         message: check.message.clone(),
-        left_alone: None,
+        // One alone is asked all the same.
+        left_alone: rest.filter(|_| keys.len() > 1).map(|rest| KeyLeftAlone { why: rest.why, for_seconds: seconds(rest.left) }),
     };
     Some(ProviderHealth {
-        provider: provider.to_string(),
+        provider: provider.clone(),
+        whose: *whose,
         modality,
         healthy: best.is_good(),
         key: best.verdict,
@@ -188,7 +250,7 @@ fn health_of(provider: &str, modality: MediaType, keys: &[PoolKey], checks: &[Ke
         message: Some(message),
         latency_ms: best.latency_ms,
         last_checked: Some(now),
-        keys: keys.iter().zip(checks).map(each).collect(),
+        keys: keys.iter().zip(checks).zip(at_rest).map(each).collect(),
         recent: None,
     })
 }
@@ -521,36 +583,66 @@ impl ProviderRegistry {
     /// waiting writer, so a guard held across a slow vendor call would stall a
     /// provider change and, behind it, every request's lookup (P1, code review
     /// 2026-11-11).
-    async fn serving(&self) -> Vec<(String, Adapters, Vec<PoolKey>)> {
+    async fn serving(&self) -> Vec<Asked> {
         let providers = self.providers.read().await;
         let serving = providers.iter().filter(|(_, p)| !p.own.media().is_empty());
-        let mut serving: Vec<_> = serving.map(|(name, p)| (name.clone(), p.own.clone(), PoolKey::all_of(&p.config))).collect();
-        serving.sort_by(|a, b| a.0.cmp(&b.0));
+        let asked = |(name, p): (&String, &Provider)| Asked {
+            provider: name.clone(),
+            whose: KeysOf::Gateway,
+            own: p.own.clone(),
+            keys: PoolKey::all_of(&p.config),
+            beside: p.config.credentials.extra.clone(),
+            unopened: None,
+        };
+        let mut serving: Vec<_> = serving.map(asked).collect();
+        serving.sort_by(|a, b| a.provider.cmp(&b.provider));
+        serving
+    }
+
+    /// The same of the keys that an organization `saved`, on the operator's
+    /// settings, as its requests go out on them. None of a provider that is out
+    /// of service.
+    async fn serving_on(&self, saved: Vec<StoredKeys>) -> Vec<Asked> {
+        let mut serving = Vec::with_capacity(saved.len());
+        for StoredKeys { provider, credentials } in saved {
+            let (credentials, unopened) = match credentials {
+                Ok(credentials) => (credentials, None),
+                Err(unopened) => (ProviderCredentials::default(), Some(unopened.said)),
+            };
+            let Some(config) = self.org_config(&provider, credentials).await else { continue };
+            let keys = if unopened.is_some() { Vec::new() } else { PoolKey::all_of(&config) };
+            serving.push(Asked { whose: KeysOf::Organization, own: Adapters::of(&provider, &config), keys, beside: config.credentials.extra, unopened, provider });
+        }
         serving
     }
 
     /// The providers configured with the gateway's own keys, by name, sorted.
     /// No vendor is called.
     pub async fn configured_provider_names(&self) -> Vec<String> {
-        self.serving().await.into_iter().map(|(name, ..)| name).collect()
+        self.serving().await.into_iter().map(|own| own.provider).collect()
     }
 
     /// Run the health check of every provider configured with the gateway's
-    /// own keys: the image entries, then video, then 3D, each naming its
-    /// modality. A vendor is asked once about each key, and its answer stands
-    /// for each modality ([`Adapters::check_key`]). The checks run side by
-    /// side: a sweep takes the slowest vendor's time, not the sum.
-    pub async fn health_check_all(&self) -> Vec<ProviderHealth> {
-        let checked = futures::future::join_all(self.serving().await.into_iter().map(|(name, own, keys)| async move {
-            let checks = own.check_keys(&keys).await;
-            (name, own.media(), keys, checks)
-        }))
-        .await;
+    /// own keys, and of those that the operator's own organization has `saved`
+    /// keys for: the image entries, then video, then 3D, each naming its
+    /// modality, by provider, the saved keys before the gateway's. A vendor is
+    /// asked once about each key, and its answer stands for each modality
+    /// and each place the key is in. (Kling answers one such question a second.)
+    /// The checks run side by side: a sweep takes the slowest vendor's time, not
+    /// the sum.
+    pub async fn health_check_all(&self, saved: Vec<StoredKeys>, rests: &dyn KeyRests) -> Vec<ProviderHealth> {
+        let mut serving = self.serving_on(saved).await;
+        serving.extend(self.serving().await);
+        serving.sort_by(|a, b| (&a.provider, a.whose).cmp(&(&b.provider, b.whose)));
+        // A key that is saved and in the environment as well: the two are neighbours here.
+        let each: Vec<&[Asked]> = serving.chunk_by(Asked::is_as).collect();
+        let answers = futures::future::join_all(each.iter().map(|same| same[0].check(rests))).await;
+        let checked: Vec<_> = each.iter().zip(&answers).flat_map(|(same, answer)| same.iter().map(move |asked| (asked, answer))).collect();
         let now = chrono::Utc::now();
         let mut health = Vec::new();
         for modality in [MediaType::Image, MediaType::Video, MediaType::Model3d] {
-            let serving = checked.iter().filter(|(_, media, ..)| media.contains(&modality));
-            health.extend(serving.filter_map(|(provider, _, keys, checks)| health_of(provider, modality, keys, checks, now)));
+            let serving = checked.iter().filter(|(asked, _)| asked.own.media().contains(&modality));
+            health.extend(serving.filter_map(|(asked, (checks, at_rest))| health_of(asked, modality, checks, at_rest, now)));
         }
         health
     }
@@ -1536,7 +1628,7 @@ mod tests {
 
         let registry = ProviderRegistry::new();
         registry.register_mock_model3d(Arc::new(Only3d)).await;
-        let health = registry.health_check_all().await;
+        let health = registry.health_check_all(Vec::new(), &key_rests::LocalKeyRests::default()).await;
         assert_eq!(health.len(), 1, "{health:?}");
         assert!(!health[0].healthy);
         assert_eq!(health[0].message.as_deref(), Some("3d key revoked"));
@@ -1592,7 +1684,7 @@ mod tests {
         reg.register_mock_image(Arc::new(HeldCheck(Hold::Until { started: started.clone(), release: release.clone() }))).await;
         let sweep = tokio::spawn({
             let reg = reg.clone();
-            async move { reg.health_check_all().await }
+            async move { reg.health_check_all(Vec::new(), &key_rests::LocalKeyRests::default()).await }
         });
         started.notified().await;
         // An operator changes a provider while the vendor is slow.
@@ -1621,7 +1713,7 @@ mod tests {
         let together = Arc::new(tokio::sync::Barrier::new(2));
         reg.register_image_provider_named("a", Arc::new(HeldCheck(Hold::Together(together.clone())))).await;
         reg.register_image_provider_named("b", Arc::new(HeldCheck(Hold::Together(together)))).await;
-        let health = tokio::time::timeout(std::time::Duration::from_secs(2), reg.health_check_all())
+        let health = tokio::time::timeout(std::time::Duration::from_secs(2), reg.health_check_all(Vec::new(), &key_rests::LocalKeyRests::default()))
             .await
             .expect("health checks ran one after another: a sweep took the sum of its vendors' latencies");
         assert_eq!(health.len(), 2, "{health:?}");
@@ -1633,7 +1725,7 @@ mod tests {
     async fn health_entries_name_their_modality() {
         let reg = ProviderRegistry::new();
         reg.set_provider("mock", ProviderInstanceConfig::default(), true).await;
-        let health = serde_json::to_value(reg.health_check_all().await).unwrap();
+        let health = serde_json::to_value(reg.health_check_all(Vec::new(), &key_rests::LocalKeyRests::default()).await).unwrap();
         let mut seen: Vec<(String, String)> = health
             .as_array()
             .unwrap()
@@ -1664,10 +1756,57 @@ mod tests {
         let mut cfg = cfg_with_key("K");
         cfg.api_base = Some(vendor.uri());
         reg.set_provider("runway", cfg, true).await;
-        let health = reg.health_check_all().await;
+        let health = reg.health_check_all(Vec::new(), &key_rests::LocalKeyRests::default()).await;
         assert!(health.iter().all(|h| h.healthy && h.provider == "runway"), "{health:?}");
         assert_eq!(health.iter().map(|h| h.modality).collect::<Vec<_>>(), [MediaType::Image, MediaType::Video, MediaType::Model3d]);
         assert_eq!(vendor.received_requests().await.unwrap().len(), 1);
+    }
+
+    /// Somebody put a key into the environment and saved it under Providers as well. The report has it in both places, and its
+    /// vendor is asked about it once: Kling answers one such question a second, and a second one at the same moment would read
+    /// as trouble.
+    #[tokio::test]
+    async fn a_key_that_is_in_two_places_is_asked_about_once() {
+        use crate::types::KeysOf::{Gateway, Organization};
+        use crate::types::MediaType::{Image, Model3d, Video};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        for (saved, questions) in [("the-same-key", 1), ("another-key", 2)] {
+            let vendor = MockServer::start().await;
+            let answer = ResponseTemplate::new(200).set_body_json(serde_json::json!({ "creditBalance": 10 }));
+            Mock::given(wiremock::matchers::any()).respond_with(answer).mount(&vendor).await;
+            let reg = ProviderRegistry::new();
+            let mut cfg = cfg_with_key("the-same-key");
+            cfg.api_base = Some(vendor.uri());
+            reg.set_provider("runway", cfg, true).await;
+            let credentials = Ok(ProviderCredentials::from_json(&serde_json::json!({ "api_keys": [{ "key": saved, "label": "ours" }] })));
+            let health = reg.health_check_all(vec![StoredKeys { provider: "runway".into(), credentials }], &key_rests::LocalKeyRests::default()).await;
+            let entries: Vec<_> = health.iter().map(|h| (h.modality, h.whose, h.healthy)).collect();
+            let both = |modality| [(modality, Organization, true), (modality, Gateway, true)];
+            assert_eq!(entries, [both(Image), both(Video), both(Model3d)].concat(), "{health:?}");
+            assert_eq!((health[0].keys[0].name.as_str(), health[1].keys[0].name.as_str()), ("ours", "…-key"), "each by its own name");
+            assert_eq!(vendor.received_requests().await.unwrap().len(), questions, "{saved}");
+        }
+    }
+
+    /// A pair with the right id and a mistyped secret is as good as a wrong key, and what a vendor says of it is no word on the
+    /// right pair that stands behind it.
+    #[tokio::test]
+    async fn a_pair_with_another_secret_is_another_key() {
+        use crate::types::KeysOf::{Gateway, Organization};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let vendor = MockServer::start().await;
+        Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({}))).mount(&vendor).await;
+        let pair = |secret: &str| ProviderCredentials::from_json(&serde_json::json!({ "credential_sets": [{ "key_id": "AKIAEXAMPLE1234", "key_secret": secret }] }));
+        let reg = ProviderRegistry::new();
+        reg.set_provider("bedrock", ProviderInstanceConfig { api_base: Some(vendor.uri()), credentials: pair("the-right-secret"), ..Default::default() }, true).await;
+        let (mistyped, rests) = (pair("a-mistyped-secret"), key_rests::LocalKeyRests::default());
+        // A request met this on the saved pair.
+        let met = PoolKey::all_of(&ProviderInstanceConfig::default().with_credentials(mistyped.clone()));
+        rests.rest(&key_rests::name_of("bedrock", &met[0]), Rest { why: KeyTrouble::Refused, left: std::time::Duration::from_secs(300) }).await;
+        let health = reg.health_check_all(vec![StoredKeys { provider: "bedrock".into(), credentials: Ok(mistyped) }], &rests).await;
+        let entries: Vec<_> = health.iter().map(|h| (h.whose, h.healthy)).collect();
+        assert_eq!(entries, [(Organization, false), (Gateway, true), (Organization, false), (Gateway, true)], "pictures, then videos: {health:?}");
+        assert_eq!(vendor.received_requests().await.unwrap().len(), 2, "two keys, two questions");
     }
 
     /// P8 (code review 2026-11-11): an org's own key builds an adapter for

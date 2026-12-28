@@ -30,7 +30,7 @@ const meta = {
   title: 'Playground/ParamField',
   component: ParamField,
   render: args => <Controlled {...args} />,
-  decorators: [Story => <div className="pg-params" style={{ maxWidth: 360 }}><Story /></div>],
+  decorators: [Story => <div className="form-stack" style={{ maxWidth: 360 }}><Story /></div>],
   args: field('steps', { kind: 'int', min: 1, max: 50, default: 28 }),
 } satisfies Meta<typeof ParamField>;
 export default meta;

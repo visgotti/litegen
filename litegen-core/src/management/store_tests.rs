@@ -25,6 +25,7 @@ fn limits(t: EntityType, id: &str, org: &str) -> EntityLimits {
         budget_duration: Some("1d".into()),
         spend_usd: 0.0,
         budget_reset_at: Some(now + Duration::days(1)),
+        budget_day: None,
         soft_budget_alerted_at: None,
         hard_budget_alerted_at: None,
         allowed_models: Some(vec!["mock/image-gen".into()]),
@@ -94,12 +95,13 @@ async fn limits_contract(db: &dyn DatabaseStore) {
     // Window roll is conditional on the expected reset time.
     let current = store.get_limits(EntityType::Key, &key).await.unwrap().unwrap();
     let next = Some(now + Duration::days(2));
-    assert!(!store.roll_limits_window(EntityType::Key, &key, Some(now - Duration::days(9)), next).await.unwrap());
-    assert!(store.roll_limits_window(EntityType::Key, &key, current.budget_reset_at, next).await.unwrap());
+    assert!(!store.roll_limits_window(EntityType::Key, &key, Some(now - Duration::days(9)), next, None).await.unwrap());
+    assert!(store.roll_limits_window(EntityType::Key, &key, current.budget_reset_at, next, Some(31)).await.unwrap());
     let rolled = store.get_limits(EntityType::Key, &key).await.unwrap().unwrap();
     assert_eq!(rolled.spend_usd, 0.0);
     assert_eq!((rolled.soft_budget_alerted_at, rolled.hard_budget_alerted_at), (None, None));
-    assert!(!store.roll_limits_window(EntityType::Key, &key, current.budget_reset_at, next).await.unwrap(), "second roller loses");
+    assert_eq!(rolled.budget_day, Some(31), "the day that the window goes by is kept with its end");
+    assert!(!store.roll_limits_window(EntityType::Key, &key, current.budget_reset_at, next, Some(31)).await.unwrap(), "second roller loses");
 
     // A lifetime budget (NULL reset time) still rolls NULL-safely.
     let life = uid("app");
@@ -107,7 +109,7 @@ async fn limits_contract(db: &dyn DatabaseStore) {
     lifetime.budget_duration = None;
     lifetime.budget_reset_at = None;
     store.insert_limits(&lifetime).await.unwrap();
-    assert!(store.roll_limits_window(EntityType::App, &life, None, None).await.unwrap());
+    assert!(store.roll_limits_window(EntityType::App, &life, None, None, None).await.unwrap());
 
     // Unlimited rows still track spend.
     let open = uid("member");
@@ -143,29 +145,29 @@ async fn limits_contract(db: &dyn DatabaseStore) {
     let before = store.get_limits(EntityType::Key, &key).await.unwrap().unwrap();
     let asked = |max, soft, duration: Option<&str>| LimitsInput { max_budget_usd: Some(max), soft_budget_usd: soft, budget_duration: duration.map(str::to_string), ..Default::default() };
     let later = at + Duration::days(3);
-    let kept = store.save_limits(EntityType::Key, &key, Some(&org), &asked(Some(9.0), Some(7.0), Some("1d")), Some(later), at).await.unwrap();
+    let kept = store.save_limits(EntityType::Key, &key, Some(&org), &asked(Some(9.0), Some(7.0), Some("1d")), Some(later), at, None).await.unwrap();
     assert_eq!((kept.spend_usd, kept.budget_reset_at), (7.5, before.budget_reset_at), "the same window goes on");
     assert_eq!((kept.max_budget_usd, kept.soft_budget_usd, kept.allowed_models.clone(), kept.rpm_limit), (Some(9.0), Some(7.0), None, None));
     assert!(kept.soft_budget_alerted_at.is_some() && kept.hard_budget_alerted_at.is_some(), "neither budget was raised: {kept:?}");
     assert_eq!(kept, store.get_limits(EntityType::Key, &key).await.unwrap().unwrap(), "it answers the row");
-    let raised = store.save_limits(EntityType::Key, &key, Some(&org), &asked(Some(20.0), Some(8.0), Some("1d")), Some(later), at).await.unwrap();
+    let raised = store.save_limits(EntityType::Key, &key, Some(&org), &asked(Some(20.0), Some(8.0), Some("1d")), Some(later), at, None).await.unwrap();
     assert_eq!((raised.soft_budget_alerted_at, raised.hard_budget_alerted_at), (None, None), "higher budgets alert again");
-    let fresh = store.save_limits(EntityType::Key, &key, Some(&org), &asked(Some(20.0), None, Some("1w")), Some(later), at).await.unwrap();
+    let fresh = store.save_limits(EntityType::Key, &key, Some(&org), &asked(Some(20.0), None, Some("1w")), Some(later), at, None).await.unwrap();
     assert_eq!(fresh.spend_usd, 0.0, "a new window starts with nothing spent");
     assert!((fresh.budget_reset_at.unwrap() - later).num_seconds().abs() < 1);
     let new = uid("key");
-    let made = store.save_limits(EntityType::Key, &new, Some(&org), &asked(None, None, None), None, at).await.unwrap();
+    let made = store.save_limits(EntityType::Key, &new, Some(&org), &asked(None, None, None), None, at, None).await.unwrap();
     assert_eq!((made.spend_usd, made.budget_reset_at, made.max_budget_usd), (0.0, None, None), "a row is made where there is none");
 
     // A reset is one statement too, for the duration it was worked out from.
     store.charge_limits_spend(EntityType::Key, &key, 2.0).await.unwrap();
-    assert!(store.restart_limits(EntityType::Key, &key, Some("1d"), Some(later), at).await.unwrap().is_none(), "its duration is 1w now");
-    let reset = store.restart_limits(EntityType::Key, &key, Some("1w"), Some(later), at).await.unwrap().unwrap();
+    assert!(store.restart_limits(EntityType::Key, &key, Some("1d"), Some(later), at, None).await.unwrap().is_none(), "its duration is 1w now");
+    let reset = store.restart_limits(EntityType::Key, &key, Some("1w"), Some(later), at, None).await.unwrap().unwrap();
     assert_eq!((reset.spend_usd, reset.max_budget_usd), (0.0, Some(20.0)));
-    assert!(store.restart_limits(EntityType::Key, &uid("nope"), None, None, at).await.unwrap().is_none());
+    assert!(store.restart_limits(EntityType::Key, &uid("nope"), None, None, at, None).await.unwrap().is_none());
 
-    assert!(store.delete_limits(EntityType::Key, &key).await.unwrap());
-    assert!(!store.delete_limits(EntityType::Key, &key).await.unwrap());
+    assert!(store.delete_limits(EntityType::Key, &key, None).await.unwrap());
+    assert!(!store.delete_limits(EntityType::Key, &key, None).await.unwrap());
 }
 
 /// Whoever has no limits of its own follows the gateway's default: one
@@ -201,7 +203,7 @@ async fn default_contract(db: &dyn DatabaseStore) {
     assert_eq!((rows.len(), total), (0, 0));
 
     // Limits somebody sets end it, and are nobody's to change by default.
-    let own = store.save_limits(t, &org, Some(&org), &LimitsInput { max_budget_usd: Some(Some(50.0)), ..Default::default() }, None, at).await.unwrap();
+    let own = store.save_limits(t, &org, Some(&org), &LimitsInput { max_budget_usd: Some(Some(50.0)), ..Default::default() }, None, at, None).await.unwrap();
     assert_eq!((own.max_budget_usd, own.spend_usd, own.follows_default), (Some(50.0), 4.0, false));
     assert!(store.follow_default(t, &org, &org, &default(1.0, None), None, at).await.unwrap().is_none());
     assert_eq!(store.get_limits(t, &org).await.unwrap().unwrap(), own);
@@ -220,12 +222,13 @@ async fn default_contract(db: &dyn DatabaseStore) {
 
     // The gateway's organizations, a page at a time, newest first.
     let newer = seed_org(db).await;
-    let (first, total) = store.list_organizations(None, 1, 500).await.unwrap();
+    let (first, total) = store.list_organizations(None, None, 1, 500).await.unwrap();
     let place = |id: &str| first.iter().position(|(listed, _)| listed == id).expect("a new organization is on the first page");
     assert!(place(&newer) < place(&org) && total >= 2, "newest first");
     assert_eq!(first[place(&org)].1.row, "Store Test");
-    let (one, all) = store.list_organizations(None, 1, 1).await.unwrap();
-    assert!(one.len() == 1 && all >= total, "{one:?} of {all}");
+    // It counts them all, and not the page. More can't be said on a Postgres where other tests delete theirs meanwhile.
+    let (one, all) = store.list_organizations(None, None, 1, 1).await.unwrap();
+    assert!(one.len() == 1 && all >= 2, "{one:?} of {all}");
 }
 
 /// A job gives its price back to everyone its submit charged, and to what the
@@ -334,10 +337,10 @@ async fn spend_contract(db: &dyn DatabaseStore) {
 
     let f = SpendFilter { org_id: Some(org.clone()), ..Default::default() };
     let (by_key, _) = store.spend_report(&f, SpendGroupBy::Key).await.unwrap();
-    assert_eq!(by_key[0], SpendReportRow { group: Some("k1".into()), name: None, requests: 2, failed_requests: 0, cost_usd: 3.0 });
-    assert_eq!(by_key[1], SpendReportRow { group: Some("k2".into()), name: None, requests: 1, failed_requests: 1, cost_usd: 0.0 });
+    assert_eq!(by_key[0], SpendReportRow { group: Some("k1".into()), name: None, requests: 2, failed_requests: 0, cost_usd: 3.0, ..Default::default() });
+    assert_eq!(by_key[1], SpendReportRow { group: Some("k2".into()), name: None, requests: 1, failed_requests: 1, cost_usd: 0.0, ..Default::default() });
     let (by_tag, _) = store.spend_report(&f, SpendGroupBy::Tag).await.unwrap();
-    assert_eq!(by_tag[0], SpendReportRow { group: Some("y".into()), name: None, requests: 2, failed_requests: 0, cost_usd: 3.0 });
+    assert_eq!(by_tag[0], SpendReportRow { group: Some("y".into()), name: None, requests: 2, failed_requests: 0, cost_usd: 3.0, ..Default::default() });
     let (by_day, _) = store.spend_report(&f, SpendGroupBy::Day).await.unwrap();
     assert_eq!(by_day.len(), 1);
     assert_eq!(by_day[0].group.as_deref(), Some(Utc::now().format("%Y-%m-%d").to_string().as_str()));
@@ -348,7 +351,7 @@ async fn spend_contract(db: &dyn DatabaseStore) {
     assert_eq!(store.spend_totals(&f).await.unwrap(), (3, 3.0));
     assert_eq!(store.spend_totals(&SpendFilter { tag: Some("nope".into()), ..f.clone() }).await.unwrap(), (0, 0.0));
     let (eu, _) = store.spend_report(&SpendFilter { end_user: Some("eu-b".into()), ..f.clone() }, SpendGroupBy::Model).await.unwrap();
-    assert_eq!(eu, vec![SpendReportRow { group: Some("mock/a".into()), name: None, requests: 1, failed_requests: 0, cost_usd: 2.0 }]);
+    assert_eq!(eu, vec![SpendReportRow { group: Some("mock/a".into()), name: None, requests: 1, failed_requests: 0, cost_usd: 2.0, ..Default::default() }]);
     let (tagged, _) = store.spend_report(&SpendFilter { tag: Some("x".into()), ..f.clone() }, SpendGroupBy::Status).await.unwrap();
     assert_eq!(tagged.iter().map(|r| r.requests).sum::<u64>(), 1);
     let (future, _) = store

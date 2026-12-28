@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { RouteSpec, RoutesDocument } from '@litegen/sdk';
+import Card from '../../components/Card';
 import ErrorBanner from '../../components/ErrorBanner';
 import { useConfirm } from '../../components/confirm';
 import { same } from '../../components/over-newest';
@@ -18,20 +19,15 @@ const DOCS_URL = 'https://github.com/visgotti/litegen/blob/main/docs/gateway-set
 export default function RoutesTab() {
   const routes = useLoad('routes', signal => client.admin.routes.get(signal));
   return (
-    <div className="mg-card">
-      <div className="mg-card-head">
-        <h3 id="routes">Model routes</h3>
-        {routes.data && <span className="badge" data-testid="gateway-routes-source">{routes.data.source}</span>}
-      </div>
-      <p className="mg-hint">
-        Fallbacks and load balancing. Each route matches a model id (exact, <code>prefix/*</code> or <code>*</code>) and lists
-        deployments; strategy is <code>fallback</code>, <code>weighted_round_robin</code>, <code>lowest_cost</code> or <code>lowest_latency</code>.
-        The first matching route wins. <a className="text-link" href={DOCS_URL} target="_blank" rel="noreferrer">Every field of a route</a>
-      </p>
-      {routes.loading && <div className="mg-muted">Loading…</div>}
+    <Card title="Model routes" titleId="routes" beside={routes.data && <span className="badge" data-testid="gateway-routes-source">{routes.data.source}</span>} about={<>
+      Where a model’s requests go, and where else when that fails. Each route matches a model id (exact, <code>prefix/*</code> or <code>*</code>) and lists
+      deployments; its strategy is <code>fallback</code>, <code>weighted_round_robin</code>, <code>lowest_cost</code> or <code>lowest_latency</code>.
+      The first matching route wins. <a href={DOCS_URL} target="_blank" rel="noreferrer">Every field of a route</a>
+    </>}>
+      {routes.loading && <div className="muted">Loading…</div>}
       {!routes.data && <ErrorBanner error={routes.error} testid="gateway-routes-error" onRetry={routes.reload} />}
       {routes.data && <RoutesForm routes={routes} stored={routes.data} />}
-    </div>
+    </Card>
   );
 }
 
@@ -74,12 +70,12 @@ function RoutesForm({ routes, stored }: { routes: Loaded<RoutesDocument>; stored
 
   return (
     <form onSubmit={e => void save(e)}>
-      <textarea className="input mg-code" aria-labelledby="routes" spellCheck={false} readOnly={change.busy} value={draft} data-testid="gateway-routes-json" onChange={e => setDraft(e.target.value)} />
+      <textarea className="input code" aria-labelledby="routes" spellCheck={false} readOnly={change.busy} value={draft} data-testid="gateway-routes-json" onChange={e => setDraft(e.target.value)} />
       <ErrorBanner error={change.error} testid="gateway-routes-error" />
-      <div className="mg-actions">
+      <div className="form-actions">
         <button type="submit" className="btn btn-primary" data-testid="gateway-routes-save" disabled={change.busy}>Save routes</button>
         {/^\s*(\[\s*\])?\s*$/.test(draft) && (
-          <button type="button" className="btn btn-secondary" data-testid="gateway-routes-example" onClick={() => setDraft(EXAMPLE)}>Insert an example</button>
+          <button type="button" className="btn" data-testid="gateway-routes-example" onClick={() => setDraft(EXAMPLE)}>Insert an example</button>
         )}
         {stored.source === 'runtime' && (
           <button type="button" className="btn btn-danger" data-testid="gateway-routes-reset" disabled={change.busy} onClick={() => void reset()}>Reset to config</button>

@@ -1328,6 +1328,7 @@ mod tests {
             metadata: None,
             org_id: None,
             app_id: None,
+            files_kept_until: None,
             files_deleted_at: None,
             files_deleted_reason: None,
             files_left: None,
@@ -2198,8 +2199,8 @@ mod tests {
             key
         }
 
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.update_api_key(id, req).await
+        async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<crate::types::ApiKey>, crate::db::KeyRefusal> {
+            self.inner.update_api_key(id, req, by).await
         }
 
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {

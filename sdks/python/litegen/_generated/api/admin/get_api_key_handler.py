@@ -31,6 +31,10 @@ def _parse_response(
         response_200 = ApiKeyDetail.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -43,6 +47,14 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -66,7 +78,7 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ApiKeyDetail, ErrorResponse]]:
     r"""GET /v1/keys/:id — Get a single API key by ID.
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (UUID):
@@ -96,7 +108,7 @@ def sync(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ApiKeyDetail, ErrorResponse]]:
     r"""GET /v1/keys/:id — Get a single API key by ID.
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (UUID):
@@ -121,7 +133,7 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ApiKeyDetail, ErrorResponse]]:
     r"""GET /v1/keys/:id — Get a single API key by ID.
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (UUID):
@@ -149,7 +161,7 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ApiKeyDetail, ErrorResponse]]:
     r"""GET /v1/keys/:id — Get a single API key by ID.
-    Live: `curl https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (UUID):

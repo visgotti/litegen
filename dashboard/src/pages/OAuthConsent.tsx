@@ -9,18 +9,17 @@ import { useAction } from '../hooks/useAction';
 import { useLoad } from '../hooks/useLoad';
 import { client } from '../sdk-client';
 import { approveBody, choiceForOrg, consentTitle, initialChoice, isOver, scopeRows, selectableOrgs, toggleScope } from './oauth-consent';
-import './oauth-consent.css';
 
 /** Who vouches for the app's name: its metadata document's host, or nobody. */
 function provenance({ client: app }: OAuthRequestView): string {
-  if (app.registration !== 'cimd') return "This app registered itself, so LiteGen can't vouch for its name.";
+  if (app.registration !== 'cimd') return "This app registered itself, so LiteGen can’t vouch for its name.";
   return URL.canParse(app.client_id) ? `Published by ${new URL(app.client_id).host}.` : '';
 }
 
 /**
  * The MCP OAuth consent page. An app (ChatGPT, Claude, an IDE) sent the
- * person's browser here to ask for access to LiteGen; they pick the org and
- * app it acts in and the scopes it gets, then approve or deny, and go back to
+ * person's browser here to ask for access to LiteGen; they pick the organization and
+ * application it acts in and the scopes it gets, then approve or deny, and go back to
  * the app.
  */
 export default function OAuthConsent() {
@@ -55,7 +54,7 @@ export default function OAuthConsent() {
   if (!request.data) {
     return (
       <AuthCard title="Connect an app">
-        {request.loading && <p className="mg-hint">Loading…</p>}
+        {request.loading && <p className="hint">Loading…</p>}
         <ErrorBanner error={request.error} testid="consent-error" onRetry={request.reload} />
       </AuthCard>
     );
@@ -88,12 +87,12 @@ function Decision({ view, onOver }: { view: OAuthRequestView; onOver: () => void
       {view.client.logo_uri && <img className="consent-logo" src={view.client.logo_uri} alt="" referrerPolicy="no-referrer" />}
       <span data-testid="consent-title">{consentTitle(view)}</span>
     </>}>
-      <p className="mg-hint">
+      <p className="hint">
         {provenance(view)} After you decide, you go back to <strong data-testid="consent-redirect-host">{view.client.redirect_host}</strong>.
       </p>
       <div className="form-stack">
         {!choice ? (
-          <p className="notice notice-warn" data-testid="consent-no-org">Your role in your organizations can&apos;t grant what this app asks for.</p>
+          <p className="notice notice-warn" data-testid="consent-no-org">Your role in your organizations can’t grant what this app asks for.</p>
         ) : (
           <>
             <Field label="Organization">
@@ -102,22 +101,22 @@ function Decision({ view, onOver }: { view: OAuthRequestView; onOver: () => void
               </select>
             </Field>
             {org && org.apps.length > 0 && (
-              <Field label="App it acts in">
+              <Field label="Application">
                 <select className="input" data-testid="consent-app" value={choice.appId ?? ''} onChange={e => setChoice({ ...choice, appId: e.target.value })}>
                   {org.apps.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
               </Field>
             )}
-            <ul className="consent-scopes" aria-label="What it may do">
+            <ul className="choices" aria-label="What it may do">
               {scopeRows(view, choice.orgId).map(row => (
                 <li key={row.scope}>
-                  <label className="consent-scope">
+                  <label className="choice">
                     <input type="checkbox" data-testid={`consent-scope-${row.scope}`} checked={choice.scopes.includes(row.scope)}
                       disabled={!row.grantable || busy} onChange={e => setChoice(toggleScope(view, choice, row.scope, e.target.checked))} />
                     <span>
-                      {row.description}
+                      <strong>{row.description}</strong>
                       <code>{row.scope}</code>
-                      {!row.grantable && <em>Your role in this org can&apos;t grant this</em>}
+                      {!row.grantable && <span className="note-warn">Your role in this organization can’t grant this</span>}
                     </span>
                   </label>
                 </li>
@@ -133,7 +132,7 @@ function Decision({ view, onOver }: { view: OAuthRequestView; onOver: () => void
               {busy ? 'Working…' : 'Approve'}
             </button>
           )}
-          <button type="button" className="btn btn-secondary" data-testid="consent-deny" disabled={busy} onClick={() => void send(() => client.oauth.denyRequest(view.id))}>Deny</button>
+          <button type="button" className="btn" data-testid="consent-deny" disabled={busy} onClick={() => void send(() => client.oauth.denyRequest(view.id))}>Deny</button>
         </div>
       </div>
     </AuthCard>

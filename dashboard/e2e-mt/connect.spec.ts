@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import crypto from 'node:crypto';
-import { asks, backToClient } from './support';
+import { asks, backToClient, newMember, newOwner, withApiKey } from './support';
 
 // The dashboard's Connect AI tools page on the hosted stack: the deployment's
 // MCP endpoints, per-client setup, a key made for MCP, and the apps the person
@@ -69,4 +69,22 @@ test('Connect shows the endpoints and client setup, makes an MCP key, and lists 
   await expect(row).toContainText('ai:read');
   await asks(page, row.getByRole('button', { name: 'Revoke' }), ['E2E connect client'], 'DELETE', /^\/v1\/oauth\/grants\/[^/]+$/);
   await expect(page.getByTestId('connected-apps-empty')).toBeVisible();
+});
+
+test('whoever may make no key is told who does, and is led to no page they don’t have', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Who Makes Keys Co');
+  const viewer = await newMember(browser, owner, 'viewer');
+  const app = await withApiKey(browser, (await owner.call<{ key: string }>('POST', '/v1/keys', { name: 'web', scopes: 'generate' })).key);
+  for (const p of [viewer.page, app]) {
+    await p.goto('/connect');
+    await expect(p.getByTestId('connect-ai-url')).toBeVisible();
+    await expect(p.getByTestId('connect-create-key')).toHaveCount(0);
+    await expect(p.getByTestId('connect-key-from')).toHaveText('LITEGEN_API_KEY: ask an owner or admin for one, and set it in your environment.');
+    await expect(p.locator('main').getByRole('link', { name: 'a key of its own' })).toHaveCount(0);
+  }
+  await page.goto('/connect');
+  await expect(page.getByTestId('connect-key-from')).toContainText('create one below');
+  await expect(page.locator('main').getByRole('link', { name: 'a key of its own' })).toHaveAttribute('href', '/keys');
+  await viewer.close();
+  await app.context().close();
 });

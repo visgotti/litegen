@@ -528,6 +528,21 @@ async fn another_keys_webhook_deliveries_hold_no_working_link_to_its_files() {
     for url in delivered_links(&app, &hooked_id, MASTER, 3).await.iter().flatten() {
         assert_eq!(fetch_anonymously(&app, url).await.0, StatusCode::OK, "the master key reads the webhook as sent: {url}");
     }
+
+    // A key of another application reads none of what this one made, though it manages the organization's keys: only that
+    // something was sent. Unless the owner scope lets the whole organization in.
+    use litegen::api::middleware::DEFAULT_ORG_ID;
+    let elsewhere = new_app(&db, DEFAULT_ORG_ID, "elsewhere").await;
+    let kp = litegen::auth::secrets::generate_key_pair();
+    db.create_api_key_scoped(DEFAULT_ORG_ID, &elsewhere, &kp.public_id, "ops", &kp.secret_hash, &kp.prefix, None, None, "read,admin", None, None).await.unwrap();
+    for (mode, scope, told) in [("signed", "key", false), ("public", "key", false), ("private", "app", false), ("signed", "org", true)] {
+        set_access(&db, DEFAULT_APP_ID, Some(mode), Some(scope), Some(900)).await;
+        let (status, page) = get_json_as(&app, &format!("/v1/keys/{hooked_id}/webhook-deliveries"), Some(&kp.secret)).await;
+        let sent = page["data"].as_array().unwrap_or_else(|| panic!("{status}: {page}"));
+        assert!(!sent.is_empty() && sent.iter().all(|d| (d["payload_json"] != "{}") == told), "{mode}, {scope}: {page}");
+        let (_, one) = get_json_as(&app, &format!("/v1/keys/{hooked_id}/webhook-deliveries/{}", sent[0]["id"].as_str().unwrap()), Some(&kp.secret)).await;
+        assert_eq!(one["payload_json"] != "{}", told, "{mode}, {scope}: {one}");
+    }
 }
 
 // ─── The file route's owner scope ───────────────────────────────────────────
@@ -591,9 +606,9 @@ async fn the_file_route_follows_the_owner_scope() {
         set_access(&db, DEFAULT_APP_ID, Some("private"), Some(scope), None).await;
         assert_eq!(status(a1.clone()).await, StatusCode::OK, "{scope}: the key that made it");
         assert_eq!(status(MASTER.into()).await, StatusCode::OK, "{scope}: the master key");
-        let expect = |may: bool| if may { StatusCode::OK } else { StatusCode::FORBIDDEN };
-        assert_eq!(status(a2.clone()).await, expect(a2_may), "{scope}: another key of the app");
-        assert_eq!(status(b1.clone()).await, expect(b1_may), "{scope}: a key of another app");
+        let expect = |may: bool, otherwise| if may { StatusCode::OK } else { otherwise };
+        assert_eq!(status(a2.clone()).await, expect(a2_may, StatusCode::FORBIDDEN), "{scope}: another key of the app");
+        assert_eq!(status(b1.clone()).await, expect(b1_may, StatusCode::NOT_FOUND), "{scope}: a key of another app, which doesn't find it either");
         assert_eq!(status(c1.clone()).await, StatusCode::NOT_FOUND, "{scope}: another org never learns it exists");
     }
 
@@ -878,7 +893,7 @@ async fn a_file_whose_generation_is_gone_is_not_served() {
     let (app, db) = app().await;
     let (_, key) = mesh(&app).await;
     assert_eq!(get(&app, &asset_uri(&key)).await.status(), StatusCode::OK, "public while its row exists");
-    assert!(db.delete_application(DEFAULT_APP_ID).await.unwrap());
+    assert!(db.delete_application(DEFAULT_APP_ID).await.unwrap().is_some());
     assert_eq!(get(&app, &asset_uri(&key)).await.status(), StatusCode::NOT_FOUND);
 }
 
@@ -1195,8 +1210,8 @@ async fn invited_member(app: &Router, owner: &Session) -> Session {
 /// A person's cache hits follow what they may read (security fix 5, review
 /// round 2). Under `public`, keys share the app's cached images, but a Member
 /// reads only their own generations, so a key's cached image never comes
-/// back to them as a hit. The Owner, who may read every generation, still
-/// gets it.
+/// back to them as a hit, nor to a key that acts for them. The Owner, who may
+/// read every generation, still gets it.
 #[tokio::test]
 async fn a_member_gets_no_cached_image_made_by_a_key() {
     let (app, db) = keyed_app(|c| {
@@ -1218,6 +1233,17 @@ async fn a_member_gets_no_cached_image_made_by_a_key() {
     assert_eq!(cache(&h).as_deref(), Some("miss"), "a Member gets its own generation, never the key's");
     let (s, h, _) = member.call(&app, "POST", "/v1/images/generations", Some(body.clone())).await;
     assert_eq!((s, cache(&h).as_deref()), (StatusCode::OK, Some("hit")), "then hits its own");
+    let two = serde_json::json!({ "model": "mock/image-gen", "prompt": "two owls" });
+    let (s, _, _) = call(&app, "POST", "/v1/images/generations", Some(&key), Some(two.clone())).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, _, made) = member.call(&app, "POST", "/v1/keys", Some(serde_json::json!({ "name": "theirs" }))).await;
+    let theirs = serde_json::from_slice::<serde_json::Value>(&made).unwrap()["key"].as_str().expect("a Member's key").to_string();
+    for (asked, found) in [(&body, "hit"), (&two, "miss")] {
+        let (s, h, b) = call(&app, "POST", "/v1/images/generations", Some(&theirs), Some(asked.clone())).await;
+        assert_eq!((s, cache(&h).as_deref()), (StatusCode::OK, Some(found)), "a Member's key finds what the Member made: {asked}");
+        let id = serde_json::from_slice::<serde_json::Value>(&b).unwrap()["id"].as_str().unwrap().to_string();
+        assert_eq!(get_json_as(&app, &format!("/v1/generations/{id}"), Some(&theirs)).await.0, StatusCode::OK, "and may read what it was given");
+    }
     let (s, h, _) = owner.call(&app, "POST", "/v1/images/generations", Some(body)).await;
     assert_eq!((s, cache(&h).as_deref()), (StatusCode::OK, Some("hit")), "the Owner may read the key's image, so it hits");
 }

@@ -5,14 +5,14 @@ pub mod connections;
 mod dot_env;
 pub mod load;
 mod memory;
-mod unread;
+mod reading;
 
 pub use dot_env::{dot_env, DotEnv};
 pub(crate) use dot_env::settings_of as dot_env_settings;
 pub use load::{config_file, load_config_from, load_config_with, parse_args, Args, ConfigFile, USAGE};
 pub use memory::{Fitted, RequestMemory};
 pub(crate) use load::settings_in;
-pub(crate) use unread::setting_names;
+pub(crate) use reading::{read, setting_names};
 
 /// Runtime tenancy mode.
 /// `SingleTenant` (default) preserves the original single-deployment behavior;
@@ -211,6 +211,11 @@ pub struct AppConfig {
     /// startup (`main` logs each).
     #[serde(skip)]
     pub startup_warnings: Vec<String>,
+    /// Each setting that the config file or a variable sets, by its path
+    /// (`cache.max_items`), and which of them: the file's name, or the
+    /// variable's.
+    #[serde(skip)]
+    pub set_by: std::collections::BTreeMap<String, String>,
     /// The config file read ([`config_file`]), or `None` when there was none.
     #[serde(skip)]
     pub config_file: Option<std::path::PathBuf>,
@@ -323,6 +328,7 @@ impl Default for AppConfig {
             redis: None,
             database_named_by: String::new(),
             startup_warnings: Vec::new(),
+            set_by: Default::default(),
             config_file: None,
         }
     }
@@ -340,7 +346,14 @@ pub enum StartupSecurityCheck {
     /// The same, where the public could reach it, and `reach` says how
     /// ([`AppConfig::public_reach`]): the entire admin API would be anyone's.
     UnauthenticatedExposure { reach: String },
+    /// The master key is one of [`PRINTED_MASTER_KEYS`], where the public could
+    /// reach it: anyone's as well.
+    PrintedMasterKey { reach: String },
 }
+
+/// The master keys that LiteGen's own pages and example files have ever printed for people to set: all of them, by the
+/// repository's history.
+const PRINTED_MASTER_KEYS: [&str; 3] = ["your-secret-key", "your-secret-master-key", "sk-change-me"];
 
 /// True when `host` binds only the loopback interface (not reachable off-box).
 fn host_is_loopback(host: &str) -> bool {
@@ -350,6 +363,12 @@ fn host_is_loopback(host: &str) -> bool {
     // Tolerate bracketed IPv6 literals like "[::1]".
     let h = host.trim().trim_start_matches('[').trim_end_matches(']');
     matches!(h.parse::<std::net::IpAddr>(), Ok(ip) if ip.is_loopback())
+}
+
+/// Whether `text` is an address that a browser, or a program, opens as it stands: `https://…` or `http://…`. Of a scheme
+/// written twice, as `https://$DOMAIN` has it when the domain came with one, the second is the host's name.
+pub(crate) fn is_of_the_web(text: &str) -> bool {
+    reqwest::Url::parse(text).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && !matches!(url.host_str(), Some("http" | "https")))
 }
 
 /// Whether the host of `url` is the computer that opens it.
@@ -363,6 +382,13 @@ pub(crate) fn is_plain_and_local(url: &str) -> bool {
 }
 
 impl AppConfig {
+    /// What sets the setting at `path`, or something in it: the config file, by
+    /// its name, or a variable ([`Self::set_by`]).
+    pub fn who_sets(&self, path: &str) -> Option<&str> {
+        let within = |of: &str| of.strip_prefix(path).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+        self.set_by.range(path.to_string()..).take_while(|(of, _)| of.starts_with(path)).find(|(of, _)| within(of)).map(|(_, by)| by.as_str())
+    }
+
     /// How a Postgres database is opened.
     pub fn postgres_settings(&self) -> crate::db::PostgresSettings {
         crate::db::PostgresSettings { other_tables: self.database_allows_other_tables, max_connections: self.database_max_connections }
@@ -433,19 +459,24 @@ impl AppConfig {
     }
 
     /// What's wrong with the providers' config, one line each, naming the
-    /// provider: today, `extra_headers` that can't be sent. `main` refuses to
-    /// start on any.
+    /// provider: `extra_headers` that can't be sent, and an `api_base` that is no
+    /// address, which every call would fail on. `main` refuses to start on any.
     pub fn provider_config_errors(&self) -> Vec<String> {
         let mut names: Vec<&String> = self.providers.keys().collect();
         names.sort();
-        names
-            .into_iter()
-            .filter_map(|name| {
-                crate::providers::check_extra_headers(&self.providers[name].extra_headers)
-                    .err()
-                    .map(|e| format!("providers.{name}.extra_headers: {e}"))
-            })
-            .collect()
+        let of = |name: &String| {
+            let provider = &self.providers[name];
+            let headers = crate::providers::check_extra_headers(&provider.extra_headers).err().map(|e| format!("providers.{name}.extra_headers: {e}"));
+            let path = format!("providers.{name}.api_base");
+            let no_address = provider.api_base.as_deref().map(str::trim).is_some_and(|base| !base.is_empty() && !is_of_the_web(base));
+            // It may hold a password, so it isn't shown.
+            let base = no_address.then(|| {
+                let written_in = self.who_sets(&path).unwrap_or("the configuration");
+                format!("{path} must be an http(s) address, such as https://proxy.example/v1, and what {written_in} says is none")
+            });
+            [headers, base]
+        };
+        names.into_iter().flat_map(of).flatten().collect()
     }
 
     /// Provider credentials that no longer authenticate anything, one line
@@ -478,8 +509,13 @@ impl AppConfig {
     pub fn startup_security_check(&self) -> StartupSecurityCheck {
         // A blank key is no key. The loader drops one; this holds for a config
         // made any other way.
-        let has_master_key = self.master_key.as_deref().is_some_and(|k| !k.trim().is_empty());
-        if self.mode != Mode::SingleTenant || has_master_key {
+        let master_key = self.master_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+        if master_key.is_some_and(|key| PRINTED_MASTER_KEYS.contains(&key)) {
+            if let Some(reach) = self.public_reach() {
+                return StartupSecurityCheck::PrintedMasterKey { reach };
+            }
+        }
+        if self.mode != Mode::SingleTenant || master_key.is_some() {
             return StartupSecurityCheck::Ok;
         }
         match self.public_reach() {
@@ -1274,7 +1310,8 @@ fn default_cache_max_bytes() -> u64 {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ObservabilityConfig {
     /// Log level (trace, debug, info, warn, error or off), or a filter in
-    /// `RUST_LOG`'s form (`info,tower_http=debug`).
+    /// `RUST_LOG`'s form (`info,tower_http=debug`). `RUST_LOG` itself is this
+    /// setting too, and beats every other source of it.
     #[serde(default = "default_log_level", deserialize_with = "log_level")]
     pub log_level: String,
     /// Enable JSON structured logging.
@@ -1314,20 +1351,26 @@ impl ObservabilityConfig {
     }
 }
 
-/// `observability.log_level`. The filter reads any other word as the name of
-/// a module to log, so a misspelt level would switch the rest of the log off.
-fn log_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    const LEVELS: [&str; 6] = ["trace", "debug", "info", "warn", "error", "off"];
-    let text = String::deserialize(d)?;
+/// What the log's filter takes, for whoever wrote something else.
+const LOG_FILTERS: &str = "trace, debug, info, warn, error or off, or a filter such as info,litegen=debug";
+
+/// Whether the log's filter takes `text` as it is meant: levels, and
+/// `litegen=debug` for one part of the program. It reads any other word as the
+/// name of a module to log, so a misspelt level would switch the rest of the
+/// log off.
+fn is_a_log_filter(text: &str) -> bool {
+    use tracing_subscriber::filter::{EnvFilter, LevelFilter};
     let mut directives = text.split(',').map(str::trim).filter(|d| !d.is_empty()).peekable();
-    let known = directives.peek().is_some()
-        && directives.all(|d| d.contains('=') || LEVELS.iter().any(|level| d.eq_ignore_ascii_case(level)))
-        && tracing_subscriber::EnvFilter::try_new(&text).is_ok();
-    if !known {
-        return Err(serde::de::Error::custom(format!(
-            "observability.log_level must be {}, or a filter such as info,tower_http=debug, not {text:?}",
-            LEVELS.join(", ")
-        )));
+    directives.peek().is_some()
+        && directives.all(|d| d.contains(['=', '[']) || d.split("::").next() == Some("litegen") || d.parse::<LevelFilter>().is_ok())
+        && EnvFilter::try_new(text).is_ok()
+}
+
+/// `observability.log_level`: see [`is_a_log_filter`].
+fn log_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = String::deserialize(d)?;
+    if !is_a_log_filter(&text) {
+        return Err(serde::de::Error::custom(format!("observability.log_level must be {LOG_FILTERS}, not {text:?}")));
     }
     Ok(text)
 }
@@ -1544,7 +1587,7 @@ pub fn storage_access_in(file: Option<&ConfigFile>, mut env: impl Iterator<Item 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ImageStorageConfig {
     /// Storage backend: "local" (return base64 inline) or "s3" (upload to S3-compatible storage).
-    #[serde(default = "default_storage_backend")]
+    #[serde(default = "default_storage_backend", deserialize_with = "storage_backend")]
     pub backend: String,
     /// S3 configuration (required when backend = "s3").
     #[serde(default)]
@@ -1561,7 +1604,8 @@ pub struct ImageStorageConfig {
     pub local_dir: Option<String>,
     /// Days the local backend keeps a stored asset that nobody set a time for
     /// (`storage_access.retention_days`, the gateway setting, an app's own).
-    /// Never below 7: a smaller value is raised to 7.
+    /// From 7 to 36500: a smaller value is taken for 7, and a larger one, which
+    /// no calendar may reach, for 36500.
     #[serde(default)]
     pub retention_days: Option<u32>,
 }
@@ -1591,10 +1635,11 @@ impl ImageStorageConfig {
         }
     }
 
-    /// Days litegen's own disk keeps an asset that nobody set a time for,
-    /// raised to the 7-day floor.
+    /// Days litegen's own disk keeps an asset that nobody set a time for, within
+    /// the 7-day floor and the hundred years that bound every retention: the
+    /// sweep and every answer about a file reckon a date with it.
     pub fn retention_days(&self) -> u32 {
-        self.retention_days.unwrap_or(MIN_ASSET_RETENTION_DAYS).max(MIN_ASSET_RETENTION_DAYS)
+        self.retention_days.unwrap_or(MIN_ASSET_RETENTION_DAYS).clamp(MIN_ASSET_RETENTION_DAYS, crate::access::MAX_RETENTION_DAYS)
     }
 
     /// The same, where litegen keeps files on its own disk; `None` where it
@@ -1618,6 +1663,22 @@ fn default_local_dir() -> std::path::PathBuf {
 
 fn default_storage_backend() -> String {
     "local".to_string()
+}
+
+/// `image_storage.backend`, as everybody who asks for it compares it: `s3` or
+/// `local`, which is also what a blank one is. Any other word would keep the
+/// files on litegen's own disk, and delete them after a week, though a bucket
+/// is set up beside it.
+fn storage_backend<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let word = String::deserialize(d)?;
+    match word.trim().to_ascii_lowercase().as_str() {
+        "s3" => Ok("s3".to_string()),
+        "local" | "" => Ok(default_storage_backend()),
+        _ => Err(serde::de::Error::custom(format!(
+            "image_storage.backend must be local or s3, not {word:?}. Every store that speaks S3 (MinIO, R2, Spaces) is s3, with its address in \
+             LITEGEN_S3_ENDPOINT_URL (image_storage.s3.endpoint_url)"
+        ))),
+    }
 }
 
 /// S3-compatible storage configuration.
@@ -1849,6 +1910,26 @@ mod tests {
         let errors = cfg.provider_config_errors();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].contains("fal") && errors[0].contains("Host"), "{errors:?}");
+    }
+
+    /// `OPENAI_API_BASE=proxy.example/v1` was taken, and every request answered `relative URL without a base`. It may hold a
+    /// password, so it isn't shown.
+    #[test]
+    fn a_vendors_address_that_is_none_is_refused_and_not_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let errors = |base: &str| {
+            let env = [("OPENAI_API_KEY".to_string(), "k".to_string()), ("OPENAI_API_BASE".to_string(), base.to_string())].into();
+            load_config_from(dir.path(), None, &env).unwrap().provider_config_errors()
+        };
+        for none in ["proxy.example/v1", "me:hush@proxy.example/v1", "localhost:8080/v1", "ftp://proxy.example/v1"] {
+            let said = errors(none);
+            let [one] = &said[..] else { panic!("{none}: {said:?}") };
+            assert!(one.contains("providers.openai.api_base") && one.contains("OPENAI_API_BASE") && one.contains("https://"), "{none}: {one}");
+            assert!(!one.contains("hush"), "{one}");
+        }
+        for one in ["https://proxy.example/v1", "http://me:hush@10.0.0.7:8080/openai", " "] {
+            assert_eq!(errors(one), Vec::<String>::new(), "{one}");
+        }
     }
 
     /// Kling takes an API key since 2026-11-03 ("API Key authentication must
@@ -2119,6 +2200,23 @@ mod tests {
     fn setting_master_key_makes_startup_safe() {
         let cfg = AppConfig { master_key: Some("a-long-random-master-secret".to_string()), ..Default::default() };
         assert!(matches!(cfg.startup_security_check(), StartupSecurityCheck::Ok));
+    }
+
+    /// A key that LiteGen's own pages have printed keeps nobody out. An early README had it in the line to copy.
+    #[test]
+    fn a_master_key_that_was_printed_is_one_that_everybody_knows() {
+        let check = |key: &str, mode: Mode, host: &str| {
+            let mut cfg = AppConfig { master_key: Some(key.into()), mode, ..Default::default() };
+            cfg.server.host = host.into();
+            cfg.startup_security_check()
+        };
+        for mode in [Mode::SingleTenant, Mode::Hosted] {
+            for key in ["your-secret-key", "your-secret-master-key", "sk-change-me", " sk-change-me "] {
+                assert!(!matches!(check(key, mode, "0.0.0.0"), StartupSecurityCheck::Ok), "{key:?} in {mode:?}");
+            }
+        }
+        assert!(matches!(check("sk-change-me", Mode::SingleTenant, "127.0.0.1"), StartupSecurityCheck::Ok), "on one's own computer it does no harm");
+        assert!(matches!(check("sk-change-me-7f3a", Mode::SingleTenant, "0.0.0.0"), StartupSecurityCheck::Ok), "a key of one's own");
     }
 
     #[test]

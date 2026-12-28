@@ -12,6 +12,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,6 +37,8 @@ from litegen import (
 from litegen.async_client import _AsyncModels3d
 from litegen._core import _parse_dropped_params, _retry_after_seconds
 from litegen.client import _Models3dNamespace
+
+from .clients import Both
 
 BASE = "http://localhost:4000"
 JOB_ID = "litegen-3d-abc123"
@@ -674,6 +677,21 @@ def test_convert_posts_raw_bytes_with_from_and_to_in_the_query() -> None:
         "losses": ["materials", "uvs"],
         "warnings": [],
     }
+
+
+@respx.mock
+@pytest.mark.parametrize("as_text", [False, True], ids=["Path", "str"])
+def test_convert_reads_the_file_a_path_names(both: Both, tmp_path: Path, as_text: bool):
+    # `bytes()` of a Path is its name: that went out as the mesh, "not a glb file: 8 bytes".
+    route = respx.post(f"{BASE}/v1/utils/models3d/convert").mock(return_value=Response(200, content=b"solid", headers={"content-type": "model/stl"}))
+    mesh = tmp_path / "mesh.glb"
+    mesh.write_bytes(GLB_BYTES)
+    out = both(lambda c: c.models3d.convert(str(mesh) if as_text else mesh, from_format="glb", to_format="stl"))
+    assert out["content"] == b"solid"
+    assert route.calls.last.request.content == GLB_BYTES
+    with pytest.raises(FileNotFoundError):
+        both(lambda c: c.models3d.convert(tmp_path / "gone.glb", from_format="glb", to_format="stl"))
+    assert route.call_count == 1
 
 
 @respx.mock

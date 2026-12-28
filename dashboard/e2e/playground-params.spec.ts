@@ -254,7 +254,7 @@ test.describe('Playground: structured params', () => {
     await expect(page.getByTestId('playground-image')).toHaveAttribute('src', firstImage(answer));
     // Every side is shown, each under its name.
     await expect(page.getByTestId('playground-image-1')).toHaveAttribute('src', `data:image/png;base64,${data[1].b64_json}`);
-    await expect(page.locator('.playground-image-area figcaption')).toHaveText(['front, 0°', 'back, 180°']);
+    await expect(page.locator('.stage figcaption')).toHaveText(['front, 0°', 'back, 180°']);
   });
 });
 
@@ -457,7 +457,7 @@ test.describe('Playground: segmentation', () => {
     const refused = nextCall(page, 'POST', /^\/v1\/images\/segmentations$/);
     await page.getByTestId('playground-generate').click();
     expect((await refused).status()).toBe(400);
-    await expect(page.locator('.alert-error')).toContainText('cannot be mixed with point or box prompts');
+    await expect(page.locator('.notice-bad')).toContainText('cannot be mixed with point or box prompts');
     await page.getByTestId('pg-param-prompts-type-1').selectOption('box');
     // A box goes as typed once its four numbers are (N4): one with no area
     // is the server's to refuse, in its words, not the page's to drop.
@@ -470,7 +470,7 @@ test.describe('Playground: segmentation', () => {
     expect(emptyAnswer.request().postDataJSON().prompts[1]).toEqual({ type: 'box', x: 96, y: 96, w: 0, h: 64 });
     expect(emptyAnswer.status()).toBe(400);
     const said = ((await emptyAnswer.json()) as { error: { message: string } }).error.message;
-    await expect(page.locator('.alert-error')).toContainText(said);
+    await expect(page.locator('.notice-bad')).toContainText(said);
     await page.getByTestId('pg-param-prompts-1-w').fill('64');
     const { wire, answer } = await generateAndCapture(page, /^\/v1\/images\/segmentations$/);
     expect(wire.prompts).toEqual([{ type: 'point', x: 128, y: 128 }, { type: 'box', x: 96, y: 96, w: 64, h: 64 }]);

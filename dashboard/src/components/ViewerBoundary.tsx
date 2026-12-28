@@ -29,13 +29,9 @@ export default class ViewerBoundary extends Component<Props, { failed: boolean }
         role="alert"
         data-testid={testId ? `${testId}-fallback` : undefined}
         data-reason="import"
-        style={{
-          display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8,
-          minHeight: 160, padding: 16, textAlign: 'center', boxSizing: 'border-box', width: '100%',
-          background: '#0d1117', border: '1px dashed #30363d', borderRadius: 6, color: '#8b949e', fontSize: 13,
-        }}
+        className="stage"
       >
-        <span>The 3D viewer could not be loaded — reload the page to try again.</span>
+        <span>The 3D viewer could not be loaded. Reload the page to try again.</span>
         {mesh && (
           <FileLink url={mesh.url} name={`mesh.${mesh.format?.toLowerCase() || 'glb'}`} testid={testId && `${testId}-fallback-link`}>Download mesh</FileLink>
         )}

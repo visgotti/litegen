@@ -44,6 +44,7 @@ const backendGeneration = {
   metadata: { source: "dashboard" },
   org_id: "org-1",
   app_id: "app-1",
+  files_kept_until: "2026-06-08T00:00:00Z",
 };
 
 describe("Generation type matches the backend struct", () => {
@@ -75,6 +76,7 @@ describe("Generation type matches the backend struct", () => {
     expect(gen.org_id).toBe("org-1");
     expect(gen.app_id).toBe("app-1");
     expect(gen.result_url).toBeNull();
+    expect(gen.files_kept_until).toBe("2026-06-08T00:00:00Z");
 
     // Compile-time assertions: these property types must exist on Generation.
     const _errType: string | null | undefined = gen.error_message;

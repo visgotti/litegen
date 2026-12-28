@@ -1,11 +1,11 @@
 import { useSearchParams } from 'react-router-dom';
+import PageHead from '../components/PageHead';
 import Tabs from '../components/Tabs';
 import ModelsTab from './gateway/ModelsTab';
 import OrganizationsTab from './gateway/OrganizationsTab';
 import ProvidersTab from './gateway/ProvidersTab';
 import RoutesTab from './gateway/RoutesTab';
 import SettingsTab from './gateway/SettingsTab';
-import '../management.css';
 
 const TABS = [
   { value: 'models', label: 'Models' },
@@ -21,8 +21,7 @@ export default function Gateway() {
   const tab = TABS.find(t => t.value === params.get('tab'))?.value ?? 'models';
   return (
     <div>
-      <h2 className="page-title">Gateway</h2>
-      <p className="mg-hint">Change models, provider keys, routing and pricing at runtime. Changes apply to the next request and survive restarts.</p>
+      <PageHead about="The models, provider keys, routes and settings of the whole gateway. A change holds from the next request on, and stays after a restart." />
       <Tabs label="Gateway settings" testid="gateway-tab" tabs={TABS} value={tab} onChange={t => setParams({ tab: t }, { replace: true })} />
       {tab === 'models' && <ModelsTab />}
       {tab === 'providers' && <ProvidersTab />}

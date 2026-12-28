@@ -26,6 +26,10 @@ def _parse_response(
         response_201 = UploadLink.from_dict(response.json())
 
         return response_201
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -34,6 +38,10 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -67,7 +75,7 @@ def sync_detailed(
     `source_video` or `source_model` with its `format`. Only your own app can
     use it, and litegen deletes it 24 hours later.
 
-    Live: `curl -X POST https://app.litegen.ai/api/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl -X POST http://localhost:4000/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -98,7 +106,7 @@ def sync(
     `source_video` or `source_model` with its `format`. Only your own app can
     use it, and litegen deletes it 24 hours later.
 
-    Live: `curl -X POST https://app.litegen.ai/api/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl -X POST http://localhost:4000/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -125,7 +133,7 @@ async def asyncio_detailed(
     `source_video` or `source_model` with its `format`. Only your own app can
     use it, and litegen deletes it 24 hours later.
 
-    Live: `curl -X POST https://app.litegen.ai/api/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl -X POST http://localhost:4000/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -154,7 +162,7 @@ async def asyncio(
     `source_video` or `source_model` with its `format`. Only your own app can
     use it, and litegen deletes it 24 hours later.
 
-    Live: `curl -X POST https://app.litegen.ai/api/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
+    Live: `curl -X POST http://localhost:4000/v1/uploads -H \"Authorization: Bearer sk_live_...\"`
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

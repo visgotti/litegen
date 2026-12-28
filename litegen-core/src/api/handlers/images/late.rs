@@ -118,12 +118,13 @@ pub(super) async fn accept_late_image(
         metadata: serde_json::json!({ "image_job": { "resume": late.resume, "response_format": late.response_format } }),
     };
     // A job litegen could not record is delivered to nobody: its caller hears
-    // the timeout it would have.
-    if let Err(err) = record_submitted(state, key_ctx, job, limits).await {
-        tracing::error!(generation_id = %id, error = %err, "a late image's row could not be written");
+    // the timeout it would have. (No vendor of images takes a cancel.)
+    let recorded = record_submitted(state, key_ctx, job, limits, async {}).await;
+    if recorded == Err(Unrecorded::Never) {
         return generation_error_response(state.mode, &crate::proxy::router::ProxyError::VendorTimeout { model, provider, vendor_job_id: Some(late.job) }, Some(&id));
     }
-    let mut resp = match late.prefer {
+    // One that isn't recorded yet can't be asked about yet, so nobody is told that it was accepted.
+    let mut resp = match late.prefer.filter(|_| recorded.is_ok()) {
         Some((_, applied)) => {
             let body = crate::types::ImageGenerationAccepted {
                 id: id.clone(),

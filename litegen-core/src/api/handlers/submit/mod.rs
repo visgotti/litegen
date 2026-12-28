@@ -1,6 +1,7 @@
 use super::*;
 use crate::api::errors::{error, error_with};
 use crate::config::Mode;
+use crate::management::stored_keys;
 mod refs;
 pub use refs::*;
 mod record;
@@ -11,11 +12,6 @@ pub(crate) use sources::*;
 /// A 400 `validation_error` whose `code` says which rule refused it.
 pub(super) fn validation_rejection_with_code(code: &str, message: &str, model: &str) -> axum::response::Response {
     (StatusCode::BAD_REQUEST, Json(crate::api::middleware::validator::err_body(code, message, None, model))).into_response()
-}
-
-pub(super) fn validation_rejection_response(message: &str, status: u16, model: &str) -> axum::response::Response {
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-    (status, Json(crate::api::middleware::validator::err_body("validation_error", message, None, model))).into_response()
 }
 
 /// 400 `option_needs_keeping`: a request that keeps nothing (`keep_outputs:
@@ -149,9 +145,11 @@ fn provider_not_configured_response(mode: Mode, provider: &str, detail: Option<&
 /// - `Ok(Some(creds))` — the org has a stored BYO credential (use it per-request).
 /// - `Ok(None)` — the org has none (the caller should fall back to the platform
 ///   default, or surface `provider_not_configured` if there is none).
-/// - `Err(response)` — a server-side error (no/invalid secrets key, corrupt or
-///   un-decryptable stored credential, DB failure). These are 500s, never 400s:
-///   the request was well-formed; the server is misconfigured.
+/// - `Err(response)` — it has one that can't be used: litegen has no secrets
+///   key, or another than it was stored with, or it can't be read or looked up.
+///   These are 500s, never 400s: the request was well-formed; the server is
+///   misconfigured. And never `Ok(None)`: what is asked for on that key is the
+///   org's to pay, not the gateway's.
 pub(super) async fn resolve_org_provider_credential(
     state: &AppState,
     key_ctx: &Option<KeyContext>,
@@ -165,22 +163,14 @@ pub(super) async fn resolve_org_provider_credential(
 
 /// The credential that `org_id` has stored for `provider`, as [`resolve_org_provider_credential`] answers it.
 pub(in crate::api::handlers) async fn own_credential_of(state: &AppState, org_id: &str, provider: &str) -> Result<Option<crate::providers::ProviderCredentials>, axum::response::Response> {
-    let secrets_key = match state.secrets_key {
-        Some(k) => k,
-        None => return Ok(None),
-    };
-    let unusable = |what: &str, cause: &dyn std::fmt::Display| {
-        tracing::error!(org_id, provider, error = %cause, "an organization's own vendor key can't be used: {what}");
-        error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", what)
-    };
     match state.db.get_org_provider_credential(org_id, provider).await {
-        Ok(Some((ct, nonce))) => {
-            let plaintext = crate::auth::secrets::decrypt(&secrets_key, &ct, &nonce).map_err(|e| unusable("the key stored for this provider can't be opened any more: store it again", &e))?;
-            let val: serde_json::Value = serde_json::from_slice(&plaintext).map_err(|e| unusable("the key stored for this provider can't be read: store it again", &e))?;
-            Ok(Some(crate::providers::ProviderCredentials::from_json(&val)))
-        }
+        Ok(Some((ciphertext, nonce))) => stored_keys::open(state.secrets_key, &ciphertext, &nonce).map(Some).map_err(|unopened| {
+            tracing::error!(org_id, provider, error = %unopened.cause, "an organization's own vendor key can't be used: {}", unopened.said);
+            error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", unopened.said)
+        }),
         Ok(None) => Ok(None),
-        Err(e) => Err(unusable("provider credential lookup failed", &e)),
+        // No vendor has been asked for anything yet.
+        Err(e) => Err(crate::api::errors::not_looked_up(&e)),
     }
 }
 
@@ -230,7 +220,18 @@ pub(super) async fn org_credentials_for<R>(
             creds.insert(provider, c);
         }
     }
-    Ok(creds)
+    Ok(whose(state, key_ctx, creds))
+}
+
+/// [`org_credentials_for`] a request that goes to `provider` alone, by no route.
+pub(super) async fn org_credentials_at(state: &AppState, key_ctx: &Option<KeyContext>, provider: &str) -> Result<crate::proxy::router::OrgCredentials, axum::response::Response> {
+    let own = resolve_org_provider_credential(state, key_ctx, provider).await?;
+    Ok(whose(state, key_ctx, crate::proxy::router::OrgCredentials::of(provider, own)))
+}
+
+/// `creds`, which know whether the caller's organization is its operator's.
+fn whose(state: &AppState, key_ctx: &Option<KeyContext>, creds: crate::proxy::router::OrgCredentials) -> crate::proxy::router::OrgCredentials {
+    creds.of_the_operator(stored_keys::are_the_operators(state.mode, key_ctx.as_ref().and_then(|c| c.org_id.as_deref())))
 }
 
 /// The keys a quote of `plan` for `schema` goes by, of the caller whose org

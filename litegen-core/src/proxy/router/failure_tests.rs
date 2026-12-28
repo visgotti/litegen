@@ -272,19 +272,23 @@ fn an_account_in_trouble_is_not_the_callers_to_fix() {
         (limited(1200, "rate_limit_exceeded"), KeyTrouble::Busy, 429, true, Some(2)),
     ] {
         let shown = format!("{error:?}");
-        let e = failure("m", "openai", Some(error), None, false).on(true);
-        assert_eq!(e.account(), Some(Account { trouble, gateways: true }), "{shown}");
+        let e = failure("m", "openai", Some(error), None, false).on(OnKey::Gateways);
+        assert_eq!(e.account(), Some(&Account { trouble, on: OnKey::Gateways }), "{shown}");
         assert_eq!((e.status_code(), e.retryable(), e.retry_after_secs(), e.is_the_last_word()), (status, again, wait, false), "{shown}: {e:?}");
         let theirs = e.for_a_customer().expect("the gateway's account");
         assert!(theirs.to_string().contains("the gateway's account at openai") && !theirs.to_string().contains(": m"), "{theirs}");
         assert_eq!((theirs.status_code(), theirs.code(), theirs.retry_after_secs()), (status, e.code(), wait), "{theirs:?}");
     }
     // An org's own key is the org's to read about, and so is a request that was refused.
-    let own = failure("m", "openai", Some(failed(401, "invalid_api_key")), None, false).on(false);
+    let own = failure("m", "openai", Some(failed(401, "invalid_api_key")), None, false).on(OnKey::Saved("…dkey".into()));
     assert!(own.for_a_customer().is_none(), "{own:?}");
-    let refused = failure("m", "openai", Some(failed(400, "moderation_blocked")), None, false).on(true);
+    assert_eq!(own.logged_message(), "openai rejected the request for model m: m. The request ran on the key saved under Providers (…dkey)");
+    assert!(!own.to_string().contains("dkey"), "the server's log prints this: {own}");
+    let refused = failure("m", "openai", Some(failed(400, "moderation_blocked")), None, false).on(OnKey::Saved("…dkey".into()));
+    assert!(!refused.logged_message().contains("Providers"), "it says nothing of the key: {}", refused.logged_message());
+    let refused = failure("m", "openai", Some(failed(400, "moderation_blocked")), None, false).on(OnKey::Gateways);
     assert!(refused.account().is_none() && refused.for_a_customer().is_none() && refused.is_the_last_word(), "{refused:?}");
     // Asked about a job it had taken, a vendor may have made it all the same.
-    let taken = failure("m", "openai", Some(failed(401, "invalid_api_key")), Some("j1".into()), false).on(true);
+    let taken = failure("m", "openai", Some(failed(401, "invalid_api_key")), Some("j1".into()), false).on(OnKey::Gateways);
     assert!(taken.account().is_none() && taken.is_the_last_word(), "{taken:?}");
 }

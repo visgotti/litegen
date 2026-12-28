@@ -15,11 +15,16 @@ management API the way LiteLLM's key types do.
 
 | Scope | Opens |
 |---|---|
-| `generate` | Generating images, video and 3D; cost quotes; job status; mesh conversion; the model catalog (`/v1/models`, `/v1/providers`, `/v1/utils/models3d/formats`) and every generation of the key's app, prompts included (`/v1/generations…`); cancelling, deleting and revoking the links of the generations its app's owner scope lets it change (by default, its own) |
+| `generate` | Generating images, video and 3D; cost quotes; job status; mesh conversion; the model catalog (`/v1/models`, `/v1/providers`, `/v1/utils/models3d/formats`) and the generations of the key's app, prompts included (`/v1/generations…`, [whose](#whose-requests-a-key-reads)); cancelling, deleting and revoking the links of the generations its app's owner scope lets it change (by default, its own) |
 | `read` | Reads only: the model catalog and generations too, plus request logs, stats, spend, limits and end users; in single-tenant mode, in the deployment's org, also provider health (`GET /health`, which checks the gateway's own vendor keys; in hosted mode only the master key reads it) |
-| `admin` | Managing keys, budgets and limits, end users, the audit log and the cache; in single-tenant mode also the gateway's models, providers, routes and settings, and what it lets each organization use |
+| `admin` | Managing keys, budgets and limits, end users, the audit log and the cache; reading the request logs, stats, spend and limits; in single-tenant mode also the gateway's models, providers, routes and settings, and what it lets each organization use |
 
-The Keys page offers them as presets:
+No scope opens an organization's people, applications and vendor keys, nor the
+accounts: `/v1/orgs…`, `/v1/apps…` and `/v1/users…` take the sign-in of a person or
+the master key, and answer a key `403 session_required`. Only their `/limits` are a
+key's to manage.
+
+The dashboard's API keys page offers them as presets:
 
 | Preset | Scopes | LiteLLM key type |
 |---|---|---|
@@ -41,7 +46,7 @@ its creator could not grant: only owners and admins, the master key, or an
 are edited. An unknown scope is a 400.
 
 A key can have its [limits](#limits-and-budgets) from the start: `limits` in
-`POST /v1/keys` is what `PUT /v1/keys/{id}/limits` takes. Both are written
+`POST /v1/keys` is what `PUT /v1/keys/{id}/limits` takes, and every answer that shows a key has them, with what it has spent. Both are written
 together or not at all, so there is never a key without them:
 
 ```sh
@@ -49,6 +54,20 @@ curl http://localhost:4000/v1/keys \
   -H "Authorization: Bearer $LITEGEN_MASTER_KEY" -H "Content-Type: application/json" \
   -d '{"name": "website", "scopes": ["generate"], "limits": {"max_budget_usd": 50, "budget_duration": "1mo"}}'
 ```
+
+### Whose requests a key reads
+
+- **Those of its application.** Its lists have no other's, and by an id it finds none: a
+  generation of another application is a 404. An application whose [owner
+  scope](storage-access.md#who-may-open-a-file-the-owner-scope) is `org` lets the keys of the whole organization read
+  its generations by their ids.
+- **As far as the person it acts for may.** A key of an Owner or an Admin reads everybody's, and so does one of the
+  organization's own (made with the master key). A Member's or a Viewer's key reads what that person made, signed in or
+  with any key of theirs: in the lists, by an id, and as the input of a new job. So a program that shows all of an
+  application's generations needs a key of an Owner's or an Admin's.
+
+`GET /v1/auth/key` says which it is: `generation:read:any`, or `generation:read:own` alone. What was spent is for
+everybody: the [spend reports and the spend log](#spend) have every request of the key's application.
 
 ### A key is an id and a secret
 
@@ -217,9 +236,9 @@ which its Owner can't change
 
 | Field | Meaning |
 |---|---|
-| `max_budget_usd` | Hard cap for the current window. A request that would exceed it gets **402 `budget_exceeded`**. The first one writes a `budget.hard_limit_reached` audit entry and POSTs to `alert_webhook_url` too, once per window. |
-| `soft_budget_usd` | Alert threshold. Crossing it writes a `budget.soft_limit_reached` audit entry and sends an [alert](#alerts), once per window. |
-| `budget_duration` | Window length: `30s`, `30m`, `12h`, `30d`, `1w`, `1mo`. Leave it out for a lifetime cap. Windows roll forward from when the budget was set. Changing it starts a fresh window, with nothing spent; any other edit leaves the spend as it is. |
+| `max_budget_usd` | Hard cap for the current window. A request that would exceed it gets **402 `budget_exceeded`**: what requests under way may come to counts too, so that they can't pass it together. Once so much is really spent that a request finds no room, a `budget.hard_limit_reached` audit entry is written and an [alert](#alerts) sent, once per window. |
+| `soft_budget_usd` | Alert threshold. Once so much is spent, a `budget.soft_limit_reached` audit entry is written and an [alert](#alerts) sent, once per window. |
+| `budget_duration` | Window length: `30s`, `30m`, `12h`, `30d`, `1w`, `1mo`. Leave it out for a lifetime cap. Windows roll forward from when the budget was set: those of months end on that day of the month, or on the last day of a shorter one. Changing it starts a fresh window, with nothing spent; any other edit leaves the spend as it is. |
 | `allowed_models` | Model allowlist. Any other model gets **403 `model_not_allowed`**. |
 | `rpm_limit` | Generations per minute. Over it: **429** with `Retry-After`. (An API key's own `rpm_limit`, set on the key itself, [counts more](#a-keys-rpm_limit).) |
 | `max_parallel_requests` | Cap on requests in flight. Over it: **429 `parallel_limit_exceeded`**. |
@@ -235,7 +254,7 @@ user, a budget already spent, the rpm and parallel limits. Then the price is
 reserved on every row before dispatch (on a [model
 route](gateway-settings.md#model-routes), the most any of its deployments may
 cost), and each row is settled to the actual cost after it. If any row refuses, the reservations already taken are rolled
-back. The key's older `token_quota` (a lifetime USD cap) still applies as well:
+back. The key's older `token_quota` (a cap in USD for its whole life, not for a month) still applies as well:
 a key that spent it gets **402 `quota_exceeded`** for a new generation, and
 still reads, polls and cancels what it made. A row's `spend_usd` includes what
 requests in flight hold. A request whose replica crashed holds its
@@ -263,27 +282,37 @@ listed to be added back). An org's pool has a `mode`: `all`, or
 | Endpoint | |
 |---|---|
 | `GET /v1/limits?entity_type=` | The limits rows in the caller's org, newest first, a page at a time, each with the name of whom it holds (`entity_name`) |
-| `GET /v1/limits/me` | The rows that apply to the caller (LiteLLM `/key/info`) |
+| `GET /v1/limits/me` | Everything that limits the caller (LiteLLM `/key/info`): the rows that apply to it, its key's own quota, spend and requests a minute (`key`), and whether its organization or application allows some models only (`models_restricted_by`) |
 | `GET/PUT/DELETE /v1/keys/{id}/limits`, `POST …/reset` | Key limits; `reset` zeroes the window's spend |
 | `POST /v1/keys/{id}/block`, `/unblock` | Block or unblock a key ([below](#blocking-and-revoking-a-key)) |
 | `GET/PUT/DELETE /v1/orgs/{id}/limits`, `POST …/reset` | Org budget |
 | `GET/PUT/DELETE /v1/apps/{app_id}/limits`, `POST …/reset` | App (team) budget |
 | `GET/PUT/DELETE /v1/orgs/{id}/members/{user_id}/limits`, `POST …/reset` | Member budget: covers the member's session requests and every key they own |
 | `GET/PUT/DELETE /v1/admin/orgs/{id}/limits`, `POST …/reset` | What the operator lets an org use (gateway admin only) |
-| `GET /v1/admin/orgs/limits` | Every organization, newest first, with what the operator lets it use and whether it is suspended, a page at a time (gateway admin only) |
+| `GET /v1/admin/orgs/limits?q=` | Every organization, newest first, with what the operator lets it use and whether it is suspended, a page at a time (gateway admin only). `q` finds one by its name or by the beginning of its id, in any case |
 | `POST /v1/admin/orgs/{id}/suspend`, `…/resume` | [Stop an organization](#suspending-an-organization), and let it go on (gateway admin only) |
 
 A `PUT` clears every field left out, but for the few whose loss would open a
 door (`PUT /v1/admin/settings` names them), so a field the request doesn't have is
 refused, here and on the end-user and gateway endpoints below: 400
 `unknown_field`, with its path in `param`. LiteLLM's `max_budget`, say, would
-otherwise take the budget off. What a `GET` answered can be changed and sent
-back whole: the fields only the answer has, such as `spend_usd`, are then
-ignored. In a body that isn't all of an answer they are refused like any other:
-a key's `status` sent with its new name would revoke nothing.
-Two show what was set inside a field of their own, and that field is what to
-send back: `GET /v1/admin/settings` its `settings`, `GET /v1/apps/{app_id}/access`
-its `overrides`.
+otherwise take the budget off.
+
+What a `GET` answered can be changed and sent back whole. A request sets only
+the fields it takes, so a change anywhere else in the answer is refused and not
+lost in silence: another budget in a key's `limits`, say, which
+`PUT /v1/keys/{id}/limits` sets, or another `slug` for an organization. That is
+a 400 `unknown_field` too, with the field in `param`, and the message names the
+route that sets it, if there is one. Passed over, whatever they say, are sums and
+times, which nobody sets (`spend_usd`, `created_at`, `last_used_at`), and what
+follows from something else: whether a key is `expired`, how its secret begins,
+whether a provider is `active`. In a body that isn't all of an answer, each of
+these fields is refused: a key's `status` sent with its new name would revoke
+nothing.
+
+Two answers show what was set inside a field of their own, and that field is
+what to send back: `GET /v1/admin/settings` its `settings`, and
+`GET /v1/apps/{app_id}/access` its `overrides`.
 
 ### A key's `rpm_limit`
 
@@ -299,23 +328,27 @@ for. A key may do it ten times as often as its `rpm_limit` says.
 
 The gateway tells its operator what needs them at `alert_webhook_url`: set it on
 the dashboard (Gateway → Settings) or with `PUT /v1/admin/settings`. The URL of a
-Slack or a Discord webhook works as it is. `POST /v1/admin/alerts/test` sends a test
-alert there and answers what the receiver said.
+Slack or a Discord webhook works as it is. `POST /v1/admin/alerts/test`, or "Send a test
+alert" beside the address, sends a test alert there and answers what the receiver said.
 
 | `type` | What it tells | Fields beside it |
 |---|---|---|
-| `budget.soft_limit_reached`, `budget.hard_limit_reached` | A budget reached its alert threshold, or refuses requests from now on. Once per window. | `entity_type`, `entity_id`, `org_id`, `spend_usd`, both budgets, `budget_reset_at` |
+| `budget.soft_limit_reached`, `budget.hard_limit_reached` | A budget reached its alert threshold, or refuses requests from now on, so much of it is spent. Once per window. (A request that costs more than the whole budget is refused without an alert, and so is any under a budget of $0.) | `entity_type`, `entity_id`, `org_id`, `spend_usd`, both budgets, `budget_reset_at` |
 | `vendor.key_refused` | A vendor doesn't take a key of the gateway's own, or, with a `model`, doesn't let it use that one. | `provider`, `key` (its label or last four characters), `model`, `error` |
 | `vendor.no_credit` | The account of a key of the gateway's own can't pay. | `provider`, `key`, `error` |
-| `vendor.failing` | A model kept failing at its vendor, and litegen leaves it alone for a while ([circuit breaker](gateway-settings.md#the-vendor-timeout-and-the-circuit-breaker)). Without a `model`: the vendor takes no more requests on the gateway's own key. | `provider`, `model`, `failures`, `for_seconds`, `error` |
+| `vendor.failing` | A model kept failing at its vendor, and litegen leaves it alone for a while ([circuit breaker](gateway-settings.md#the-vendor-timeout-and-the-circuit-breaker)). Without a `model`: the vendor takes no more requests on the gateway's own key. What the vendor said isn't here, since it may repeat what a customer asked for: the server's log has it, under `request_id`. | `provider`, `model`, `failures`, `for_seconds`, and of the last one `status` (the vendor's, `null` where it gave no answer), `code` ([litegen's](errors.md)) and `request_id` |
 | `webhook.failing` | The receiver of a job's [webhook](#key-webhooks) never took it, and it isn't sent again. | `org_id`, `key_id`, `generation_id`, `delivery_id`, `host`, `attempts`, `error` |
 | `storage.failing` | litegen's own store takes no files, so results can't be kept. | `error` |
 | `alert.test` | You asked for one. | |
 
 **Budget alerts** come once a window, and the others once an hour at most for the same
-key, model, organization or store, from all replicas together. An organization's own vendor keys are its own
-matter: no alert tells of them. More types will come, so a receiver has to ignore the
+key, model, organization or store, from all replicas together. More types will come, so a receiver has to ignore the
 ones it doesn't know.
+
+**On a single-tenant gateway** the keys that the deployment's own organization saved under
+Providers count as the gateway's own: they are the operator's too, and the alert says `saved under Providers` of
+one. Any other organization's vendor keys are its own matter, and on a hosted gateway all of them are: no alert tells
+of them.
 
 An alert is a `POST` of JSON, with its `type` in the `X-Litegen-Event` header too, and
 `at`, when it was raised. In `text`, and again in `content`, it says all of it in a
@@ -325,6 +358,9 @@ sentence for people:
 { "type": "budget.hard_limit_reached", "entity_type": "key", "spend_usd": 0.5, "max_budget_usd": 0.75,
   "text": "litegen: the key 'shop' has spent $0.50 of its $0.75 budget; requests that cost more than is left are now refused." }
 ```
+
+On a [hosted](hosted.md) gateway the sentence also says which organization a key,
+an application, a member or an end user is of.
 
 (Some fields left out. `allowed_mentions` keeps Discord from calling anybody whom a
 name in it seems to mean.) No alert holds a prompt or a key. It is delivered as a [key's webhook](#key-webhooks)
@@ -503,10 +539,27 @@ which suspends and resumes one too. Both are in the organization's audit log
 (`org.suspend`, `org.resume`). The organization a deployment runs on can't be
 suspended. Over MCP these are the tools `suspend_org` and `resume_org`.
 
+### Limits that somebody else set
+
+An Owner or an Admin can limit a Member's key: its budget and models, its `token_quota` and `rpm_limit`, its expiry, its scopes. The Member
+manages the key, and may tighten what somebody else set of it, and go back up to that, but not loosen it, take it off or start the budget
+anew: 403 `limited_by_another`, with the field in `param`. The Owner or an Admin of the organization can, and so can whoever has the
+master key. The dashboard says so at the field.
+
+What the Member set themselves stays theirs, also when somebody else saves the key. Only what a save changes counts as set by whoever sends
+it: an Owner who renames the key with all of its answer, or adds a note to its limits, sets nothing else of it, and what others had set holds
+as before. Saving a value that the Member chose doesn't hold them to it. An amount is held together with its `budget_duration`, and whoever
+changes that sets both amounts.
+
+That holds one key, and a Member can make another. What a person may spend in all, signed in and with every key they own, is their
+[member budget](#limits-and-budgets).
+
 ### Blocking and revoking a key
 
 A **block** stops a key until someone lifts it: `POST /v1/keys/{id}/block`, or
 `PATCH /v1/keys/{id}` with `is_active: false`. litegen remembers who made it.
+(A PATCH that sends the `false` of a key that is blocked already blocks nothing
+anew. `POST …/block` does: the block is yours then.)
 On your own key you lift only a block of your own: somebody else's answers
 `403 blocked_by_another`, unless you are the org's Owner. On a key that isn't
 yours you lift any block, if you may write it: the Owner and the Admins of the
@@ -527,7 +580,9 @@ your customers. An id is 1 to 256 characters of any alphabet, sent as UTF-8
 (`josé` and `jose` are two end users), and is registered the first time it is
 seen. A blocked end user gets **403 `end_user_blocked`**. `x-litegen-tags: a,b`
 tags a request for spend reporting: at most 20 tags, each at most 64
-characters. A header litegen can't read, or one over these limits, is a **400
+characters. Your app's own key may send both. Setting a customer up beforehand,
+with a budget, or blocking one takes a key with the `admin` scope, and reading them
+`read`. A header litegen can't read, or one over these limits, is a **400
 `invalid_end_user`** or **`invalid_tags`** before anything runs, never left
 out: a request that seemed to be for nobody would pass its end user's block
 and budget.
@@ -569,7 +624,9 @@ Both under `/v1/spend` take `from`/`to` (RFC 3339 or `YYYY-MM-DD`) and filters o
 the log also `id`, one request. Results are scoped to the caller's org, and an
 app-bound API key only sees its own app. The platform admin (the hosted master
 key) sees every org, or one org via `org_id`. `GET /v1/logs` takes the same
-filters but `app_id`, and `media_type` and `metadata[<key>]` too.
+filters but `app_id`, and `media_type` and `metadata[<key>]` too. `GET /v1/stats`
+takes `metadata[<key>]`: for somebody who reads only their own requests, it then
+counts those alone.
 
 A filter that can match nothing is refused with 400, so that a misspelt one never
 reads as "nothing failed", and the message says what there is: `status=error` is
@@ -577,6 +634,10 @@ reads as "nothing failed", and the message says what there is: `status=error` is
 doesn't have is `unknown_model`. A provider or model it no longer has is found as
 long as a request names it. `key_id` and `user_id` take the `id` that the rows have;
 a key's public id is `invalid_key_id`, a person's e-mail address `invalid_user_id`.
+
+**Over every organization** (the hosted master key, without `org_id`), a row by `app`, `key`,
+`user` or `end_user` says whose it is: `org_id`, and `org_name`. Two organizations may each
+have an end user `42`, and then each has a row.
 
 **Names beside ids.** A report by `key`, `user`, `app` or `org` has the `name` of
 each group beside its id, one by `end_user` the end user's alias. The logs have
@@ -593,25 +654,50 @@ and once what it names is gone:
 
 **Why a request failed** can repeat a few words of it. So the spend log, which
 everybody in the organization reads, has the `error` only of requests that its
-reader finds in `GET /v1/logs`: a Member and a Viewer, their own. It has at most
-2 KB of it.
+reader finds in `GET /v1/logs`: a Member, a Viewer and a key of theirs, their own.
+It has at most 2 KB of it.
 
 **The operator of a hosted gateway** names the organization: `org_id` on `GET
 /v1/logs`, `GET /v1/logs/{id}`, `GET /v1/stats` and `GET /v1/generations` reads its
 rows with the master key: whose each was, when, for what model, what it cost, how
 it ended and at most 2 KB of why it failed. What was asked for and what came of it
 stay the customer's: no prompt, no parameters, no `metadata`, no picture and no
-link to one. `GET /v1/spend/logs?id=` finds a request by the id a customer quotes,
+link to one. Nor does `metadata[<key>]` narrow those rows, or count them, for the
+master key (403 `forbidden`). `GET /v1/spend/logs?id=` finds a request by the id a customer quotes,
 whichever organization's it is.
+
+### What stays of a deleted application
+
+Its requests leave the logs, with what they asked for and who asked. What they came to stays
+in `GET /v1/spend/report`, added up by day, model, provider, medium and status, and a whole
+deleted organization's stays for the operator. `GET /v1/stats` has it for the operator, who
+asks by `org_id`; anybody else reads one application's figures there.
+
+- A report by one of those, or by `org`, has them in its rows. One by `hour`, `app`, `key`,
+  `user`, `end_user` or `tag` has them in a row of its own, with `group: null` and
+  `deleted: true`.
+- A filter on an application, a key, a person, an end user or a tag leaves them out, since
+  nobody knows any more whose they were. So a report can count more requests than the logs
+  still list.
+- Only their day is known, not the hour. A report that begins or ends within a day (days in
+  another time zone, say) has all of that day if its noon, in UTC, is within the report, and
+  none of it otherwise.
+- `logs.retention_days` deletes them too, that many days after their day.
+
+A job that still runs when its application is deleted is cancelled, and gives back what it was
+charged, as [any other](api.md#cancel). A request that ends after the delete counts at what it
+was charged.
+
+### The request log
 
 A request's log row, and its artifact (`GET /v1/logs/{id}/artifact`), are
 written before it answers, on a task a caller who hangs up can't cut: a
 process that stops or dies after answering keeps the record of every request
 it billed. An image answered from the cache has a row of its own too, at what
 it was charged (the cached answer's price, or nothing with `cache_charge_hits:
-false`), and its `cache_hit` is true, in `GET /v1/logs` and `GET
-/v1/spend/logs` alike; on every other row it is false ([gateway
-settings](gateway-settings.md)). The artifact holds no copy of an image: it links
+false`), and its `cache_hit` is true, in `GET /v1/logs`, its CSV (the last
+column) and `GET /v1/spend/logs` alike; on every other row it is false
+([gateway settings](gateway-settings.md)). The artifact holds no copy of an image: it links
 to the file that litegen kept (`output_kind: "url"`), or names the generation that
 an answer from the cache came from (`output_kind: "generation"`, the id in
 `output_value`), and `DELETE /v1/generations/{id}` of that generation deletes it
@@ -623,7 +709,8 @@ too. Only of an image that no file could be kept of does it hold up to 2 MiB
 the database's clock:
 
 - a request's log row, with its spend tags, `logs.retention_days` after the
-  request (`LITEGEN__LOGS__RETENTION_DAYS`);
+  request (`LITEGEN__LOGS__RETENTION_DAYS`), and what [deleted applications](#what-stays-of-a-deleted-application)
+  came to on that day;
 - its artifact (prompt, params and the link to the output) after
   `logs.artifact_retention_days` (`LITEGEN__LOGS__ARTIFACT_RETENTION_DAYS`),
   or else after `logs.retention_days`. `GET /v1/logs/{id}/artifact` then
@@ -660,7 +747,8 @@ A change's audit entry says what it left (`after_json`) and what it replaced
 provider change's entry keeps each extra header's name, with `[redacted]` for its value. A
 settings change's entry shows `[redacted]` for `alert_webhook_url`, since a
 webhook URL can carry its secret in the path or in the host. Only
-`GET /v1/admin/settings` shows the whole URL. An `api_base`'s user info
+`GET /v1/admin/settings` shows the whole URL. Of a key's `webhook_url`, whose webhooks are signed, an entry has the
+host; whoever may read the key sees all of it there. An `api_base`'s user info
 (`https://user:pass@host`), and that of a URL in `options`, shows as
 `[redacted]` in the provider view and in the entry. A settings save that
 switches `encrypt_provider_credentials`, or stores configs again, adds a
@@ -694,7 +782,9 @@ deleted generation's model, and who owned an organization before a transfer. An
 entry from before litegen did so has the id alone.
 
 An export holds up to 10,000 entries, the newest first; with more, `X-Litegen-Truncated`
-says how many there are, and `page=2` has the next. What is large isn't in a
+says how many there are, and `page=2` has the next. In this one and the request log's, a
+text that a spreadsheet would take for a formula (it begins with `=`, `+`, `-` or `@`) has
+an apostrophe before it: what a customer calls a key isn't to run on your computer. What is large isn't in a
 list's row nor in an export's, whose column `left_out` names it
 ([lists](#lists)): `GET /v1/audit/{id}` reads one entry whole. A
 signed-in person needs `audit:read` (Owners and Admins); a key needs the

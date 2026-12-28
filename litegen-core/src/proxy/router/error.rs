@@ -111,11 +111,19 @@ pub enum ProxyError {
 }
 
 /// The account at a vendor that a call went out on, and what is wrong with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub trouble: KeyTrouble,
-    /// Whether it is the gateway's own, and not the caller's organization's.
-    pub gateways: bool,
+    pub on: OnKey,
+}
+
+/// Whose key a call went out on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnKey {
+    /// One of the gateway's own. Which, is its operator's to know.
+    Gateways,
+    /// One that the caller's organization saved, by its label or its last characters.
+    Saved(String),
 }
 
 /// Why every vendor a request may go to is being left alone.
@@ -173,17 +181,30 @@ impl ProxyError {
         }
     }
 
-    /// The error as a record a tenant can read keeps it (a failed request's
-    /// log row and error artifact, `/v1/logs`): its own text, except an
-    /// internal error's, which can carry a panic's (its file, line and
-    /// message). That one is kept as "internal server error", as the answer
-    /// says it; the server log has the detail (handlers review #7, the
-    /// SEC-DBERR class).
+    /// The error as its caller reads it, in the answer and in every record a
+    /// tenant can read (a failed request's log row and error artifact,
+    /// `/v1/logs`): its own text, except an internal error's, which can carry a
+    /// panic's (its file, line and message). That one is kept as "internal
+    /// server error", as the answer says it; the server log has the detail
+    /// (handlers review #7, the SEC-DBERR class).
+    ///
+    /// Of a key that their organization saved it says which one that was:
+    /// somebody who put another into the environment sees no other sign that it
+    /// isn't the one in use. The server's log prints the error's own text, which
+    /// has no word of it, since that key may be a customer's.
     pub fn logged_message(&self) -> String {
-        match self {
-            Self::Internal(_) => "internal server error".to_string(),
-            other => other.to_string(),
+        if let Self::Internal(_) = self {
+            return "internal server error".to_string();
         }
+        let mut said = self.to_string();
+        if let Some(OnKey::Saved(key)) = self.account().map(|account| &account.on) {
+            said.truncate(said.trim_end_matches('.').len());
+            said.push_str(". The request ran on the key saved under Providers");
+            if !key.is_empty() {
+                said.push_str(&format!(" ({key})"));
+            }
+        }
+        said
     }
 
     /// The level the log says it at, by whose matter it is: its caller's own (they asked for what can't be had, or what the
@@ -266,18 +287,17 @@ impl ProxyError {
     }
 
     /// The account at the vendor whose trouble this is, if it is one's.
-    pub fn account(&self) -> Option<Account> {
+    pub fn account(&self) -> Option<&Account> {
         match self {
-            Self::VendorRejected { account, .. } | Self::VendorFailed { account, .. } => *account,
+            Self::VendorRejected { account, .. } | Self::VendorFailed { account, .. } => account.as_ref(),
             _ => None,
         }
     }
 
-    /// This, of a call that went out on one of the `gateways` own keys, or of
-    /// the caller's organization's.
-    pub(super) fn on(mut self, gateways: bool) -> Self {
+    /// This, of a call that went out on that key.
+    pub(super) fn on(mut self, key: OnKey) -> Self {
         if let Self::VendorRejected { account: Some(account), .. } | Self::VendorFailed { account: Some(account), .. } = &mut self {
-            account.gateways = gateways;
+            account.on = key;
         }
         self
     }
@@ -286,7 +306,7 @@ impl ProxyError {
     /// gateway's own account at a vendor: whose that is, what it has left and
     /// what it may do is its operator's to know. `None`: as it is.
     pub fn for_a_customer(&self) -> Option<Self> {
-        let trouble = self.account().filter(|account| account.gateways)?.trouble;
+        let trouble = self.account().filter(|account| account.on == OnKey::Gateways)?.trouble;
         let told = |provider: &str, vendor: &VendorError| VendorError {
             status: vendor.status,
             code: None,
@@ -303,7 +323,7 @@ impl ProxyError {
                 vendor: told(provider, vendor),
                 vendor_job_id: vendor_job_id.clone(),
                 made: *made,
-                account: *account,
+                account: account.clone(),
             }),
             Self::VendorFailed { model, provider, vendor, vendor_job_id, retryable, made, account, retry_after_secs } => Some(Self::VendorFailed {
                 model: model.clone(),
@@ -312,7 +332,7 @@ impl ProxyError {
                 vendor_job_id: vendor_job_id.clone(),
                 retryable: *retryable,
                 made: *made,
-                account: *account,
+                account: account.clone(),
                 retry_after_secs: *retry_after_secs,
             }),
             _ => None,
@@ -427,10 +447,11 @@ pub(super) fn failure(model: &str, provider: &str, last: Option<ProviderError>, 
         };
     }
     let made = err.made(taken);
-    let account = KeyTrouble::of(&provider, &err).filter(|_| !taken).map(|trouble| Account { trouble, gateways: false });
+    // Whose it is, whoever knows says ([`ProxyError::on`]).
+    let account = KeyTrouble::of(&provider, &err).filter(|_| !taken).map(|trouble| Account { trouble, on: OnKey::Gateways });
     match &err {
         ProviderError::Timeout { .. } => ProxyError::VendorTimeout { model, provider, vendor_job_id },
-        _ if account.is_some_and(|account| !account.trouble.passes()) => {
+        _ if account.as_ref().is_some_and(|account| !account.trouble.passes()) => {
             ProxyError::VendorRejected { model, provider, vendor: VendorError::from_provider(&err), vendor_job_id, made, account }
         }
         ProviderError::RequestFailed { status_code: Some(s), .. } | ProviderError::Verdict { status_code: Some(s), .. }
@@ -492,9 +513,9 @@ pub(super) fn retry_delay(retry: u32, err: &ProviderError, settings: &crate::man
 #[derive(Default)]
 pub(super) struct Attempts {
     skipped: Vec<(String, Skip)>,
-    /// With the job its vendor had taken, if it had one, and whether it went
-    /// out on a key of the gateway's.
-    last_reached: Option<(String, ProviderError, Option<String>, bool)>,
+    /// With the job its vendor had taken, if it had one, and the key it went
+    /// out on.
+    last_reached: Option<(String, ProviderError, Option<String>, OnKey)>,
     last_refused: Option<(String, ProviderError)>,
 }
 
@@ -536,12 +557,11 @@ impl Attempts {
     /// `provider`'s deployment failed with `err`: its adapter's own refusal, or
     /// its vendor's word, on `job` if it had taken one, that nothing was made.
     pub(super) fn failed(&mut self, provider: &str, err: ProviderError, job: Option<String>) {
-        self.failed_on(false, provider, err, job);
+        self.failed_on(OnKey::Gateways, provider, err, job);
     }
 
-    /// [`failed`](Self::failed), of a call on one of the `gateways` own keys, or
-    /// on the caller's organization's.
-    pub(super) fn failed_on(&mut self, gateways: bool, provider: &str, err: ProviderError, job: Option<String>) {
+    /// [`failed`](Self::failed), of a call that went out on the key `on`.
+    pub(super) fn failed_on(&mut self, on: OnKey, provider: &str, err: ProviderError, job: Option<String>) {
         // An adapter that finds no usable credential says what the registry
         // says when it has no instance: the deployment is not configured
         // (E8: one condition, one answer).
@@ -552,7 +572,7 @@ impl Attempts {
         if err.before_any_call() {
             self.last_refused = Some((provider.to_string(), err));
         } else {
-            self.last_reached = Some((provider.to_string(), err, job, gateways));
+            self.last_reached = Some((provider.to_string(), err, job, on));
         }
     }
 
@@ -575,8 +595,8 @@ impl Attempts {
     ///
     /// None of these but the first reached a vendor.
     pub(super) fn into_error(self, model: &str) -> ProxyError {
-        if let Some((provider, err, job, gateways)) = self.last_reached {
-            return failure(model, &provider, Some(err), job, false).on(gateways);
+        if let Some((provider, err, job, on)) = self.last_reached {
+            return failure(model, &provider, Some(err), job, false).on(on);
         }
         let named = self
             .skipped

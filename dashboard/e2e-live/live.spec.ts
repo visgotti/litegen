@@ -43,7 +43,7 @@ test('LIVE hosted multi-tenant: signup -> org -> app -> id/secret key -> BYO cre
 
   // ─── 3. Mint an id/secret API key ────────────────────────────────────────────
   await page.goto('/keys');
-  await expect(page.locator('table')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('no-keys-msg')).toBeVisible({ timeout: 20_000 });
   await page.locator('[data-testid="new-key-name"]').fill('prod-key');
   await page.locator('[data-testid="new-key-scopes"]').fill('generate,read');
   await page.locator('[data-testid="create-key-btn"]').click();
@@ -103,7 +103,7 @@ test('LIVE hosted multi-tenant: signup -> org -> app -> id/secret key -> BYO cre
     await expect(orgSwitcherB, 'and no other to choose').toHaveText(orgBName);
 
     await pb.goto('/keys');
-    await expect(pb.locator('table')).toBeVisible({ timeout: 20_000 });
+    await expect(pb.getByTestId('no-keys-msg')).toBeVisible({ timeout: 20_000 });
     await expect(pb.locator('[data-testid^="key-row-"]')).toHaveCount(0);
   } finally {
     await ctxB.close();

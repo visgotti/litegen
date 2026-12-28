@@ -10,7 +10,7 @@ export const PRESETS: Record<NamedPreset, { label: string; scopes: string; descr
   ai: {
     label: 'AI',
     scopes: 'generate',
-    description: 'Generate images, video and 3D, and read models and every generation of its application, prompts included. No management access.',
+    description: 'Generate images, video and 3D, and read models and the generations of its application, prompts included: a Member’s key finds that Member’s own. No management access.',
     needsAdmin: false,
   },
   management: {
@@ -22,13 +22,13 @@ export const PRESETS: Record<NamedPreset, { label: string; scopes: string; descr
   ai_management: {
     label: 'AI + management',
     scopes: 'generate,read,admin',
-    description: "Everything this key's org allows.",
+    description: "Everything this key’s organization allows.",
     needsAdmin: true,
   },
   read_only: {
     label: 'Read-only',
     scopes: 'read',
-    description: 'Read models, generations, logs, spend and limits. Changes nothing.',
+    description: 'Read models, generations, logs, spend and limits; of generations and logs, a Member’s key finds that Member’s own. Changes nothing.',
     needsAdmin: false,
   },
 };

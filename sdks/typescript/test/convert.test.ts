@@ -53,6 +53,16 @@ describe("models3d.convert", () => {
     expect(seen[0]!.body).toBe(GLB);
   });
 
+  it("refuses the name of a file in the file's place, before anything is sent", async () => {
+    const { client, seen } = clientReturning(() => objResponse());
+    for (const input of ["mesh.glb", undefined, { path: "mesh.glb" }]) {
+      const err = await client.models3d.convert(input as unknown as Uint8Array, { from: "glb", to: "obj" }).catch((e: unknown) => e as Error);
+      expect(err).toBeInstanceOf(TypeError);
+      expect((err as Error).message).toContain("await readFile(");
+    }
+    expect(seen).toEqual([]);
+  });
+
   it("passes units and up axes for unitless containers only when set", async () => {
     const { client, seen } = clientReturning(() => objResponse());
     await client.models3d.convert(GLB, { from: "glb", to: "stl", units: "mm", up: "z" });

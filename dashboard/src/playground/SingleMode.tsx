@@ -4,8 +4,9 @@ import type { ParamSpec } from '@litegen/sdk';
 import ErrorBanner from '../components/ErrorBanner';
 import Field from '../components/Field';
 import ModelUse from '../components/ModelUse';
-import { firstChoice } from '../components/model-list';
+import { opensOn } from '../components/model-list';
 import { useTenant } from '../context/tenant';
+import { calendarDay } from '../dates';
 import { retryWaitMs } from '../errors';
 import { useAction } from '../hooks/useAction';
 import { useInAddress } from '../hooks/useInAddress';
@@ -23,9 +24,10 @@ import {
   docsUrlOf, extraFromBody, fileNames, filesOnTheirWay, paramsFromBody, promptLength, promptMaxLength, promptUsage, refsFromBody, schemaInputs, sizeEnumOptions,
 } from './params';
 import { refsOfRoles, withoutInlineImage, withoutInlineMasks } from './ref-images';
-import { CANCELLED, kindOfAnswer, runKindOf, runOne } from './run';
+import { CANCELLED, cancelledText, kindOfAnswer, runKindOf, runOne } from './run';
 import { buildGenerationBody, buildSegmentationBody, effectiveSize, resendable, segmentImageRole, type FormState } from './single-request';
 import type { ModeProps, Start } from './types';
+import { useResultInView } from './useResultInView';
 import { useServerChecks } from './useServerCheck';
 import { useUnifiedParams } from './useUnifiedParams';
 
@@ -33,9 +35,9 @@ import { useUnifiedParams } from './useUnifiedParams';
 const DEDICATED = new Set(['seed', 'negative_prompt', 'size']);
 
 const NO_SIZE = {
-  model3d: 'Size doesn’t apply to 3D models — one job returns one mesh.',
-  video: 'Size doesn’t apply to video models — they take a resolution or aspect ratio.',
-  segment: 'Size doesn’t apply to segmentation — the image comes back as masks.',
+  model3d: 'Size doesn’t apply to 3D models: one job returns one mesh.',
+  video: 'Size doesn’t apply to video models: they take a resolution or an aspect ratio.',
+  segment: 'Size doesn’t apply to segmentation: the image comes back as masks.',
 };
 
 /** What the page keeps of the form; the model is in the address, and the prompt is both modes'. */
@@ -76,6 +78,7 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
   const [history, setHistory] = useState(() => singleHistory.read(owner));
   const [paused, pause] = usePause();
   const run = useAction();
+  const made = useResultInView(run.busy);
 
   // Leaving Single mode stops the waiting, not the job: it is found under Generations.
   const current = useRef<AbortController | null>(null);
@@ -83,7 +86,7 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
 
   // In the address, so that a link can choose it, and a reload or Back finds it chosen.
   const { get, put } = useInAddress();
-  const first = useMemo(() => firstChoice(models), [models]);
+  const first = useMemo(() => opensOn(models), [models]);
   const model = get('model') || text(from?.body.model) || first;
   const selected = models.find(m => m.id === model);
   const kind = runKindOf(selected);
@@ -111,7 +114,7 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
   const segmentation = kind === 'segment' ? buildSegmentationBody(model, declared?.prompts, unified.form) : null;
   const quoted = kind !== 'segment' ? { kind, body: { ...buildGenerationBody({ ...form, model, prompt, size }, kind, usage, declared), ...schemaInputs(schema, unified.form) } } : null;
   const body = segmentation?.body ?? quoted!.body;
-  const check = useServerChecks(schema && quoted && !run.busy ? [{ lane: 'single', ...quoted }] : []).single ?? { problems: [], checking: false };
+  const check = useServerChecks(schema && quoted ? [{ lane: 'single', ...quoted }] : [], run.busy).single ?? { problems: [], checking: false };
   const sending = filesOnTheirWay({ refs: refsOfRoles(unified.form.refs, roles), params: unified.form.params });
   const problems = [
     ...(segmentation?.problems.length ? [`This model ${segmentation.problems.join(', ')}.`] : []),
@@ -142,6 +145,8 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
         signal: ctrl.signal,
         onJob: dropped => setShown(now => now && { ...now, dropped }),
         onProgress: setProgress,
+        // Unless a newer run is shown by then.
+        onCancelled: said => setShown(now => (now?.request === request ? { ...now, cancelled: said } : now)),
       });
       const tookMs = Math.round(performance.now() - began);
       setShown(now => now && { ...now, answer, tookMs });
@@ -153,7 +158,7 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
       });
       setHistory(singleHistory.read(owner));
     } catch (e) {
-      if (ctrl.signal.aborted) return setShown(now => now && { ...now, cancelled: true });
+      if (ctrl.signal.aborted) return setShown(now => now && { ...now, cancelled: now.cancelled ?? cancelledText(what) });
       const wait = retryWaitMs(e);
       if (wait !== undefined) pause(wait);
       throw e;
@@ -187,7 +192,6 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
 
   return (
     <>
-      <ErrorBanner error={run.error} testid="playground-error" />
       <ErrorBanner intoView error={unified.unreadWhy && `What ${model} takes could not be read, so nothing can be made with it yet. ${unified.unreadWhy}`} testid="playground-schema-error" onRetry={unified.retry} />
 
       <div className="playground-layout">
@@ -200,25 +204,25 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
           {model && !selected && models.length > 0 && <p className="note-warn" data-testid="playground-model-gone">{model} is not offered here.</p>}
           {selected?.retires_at && (
             <p className="note-warn" data-testid="playground-model-ends">
-              It ends on {selected.retires_at}.
+              It ends on {calendarDay(selected.retires_at)}.
               {selected.replaced_by && <> Its provider names <button type="button" className="link-button" onClick={() => choose(selected.replaced_by!)}>{selected.replaced_by}</button> in its place.</>}
             </p>
           )}
-          {selected?.description && <p className="pg-param-description" data-testid="playground-model-description">{selected.description}</p>}
-          {docsUrl && <a href={docsUrl} target="_blank" rel="noreferrer" data-testid="playground-model-docs" className="pg-docs-link">Provider API reference ↗</a>}
+          {(selected?.description || docsUrl) && (
+            <p className="muted small">
+              {selected?.description && <span data-testid="playground-model-description">{selected.description}</span>}{' '}
+              {docsUrl && <a href={docsUrl} target="_blank" rel="noreferrer" data-testid="playground-model-docs">Provider API reference ↗</a>}
+            </p>
+          )}
 
           {usage === 'unused' ? (
-            <p className="pg-param-description" data-testid="playground-prompt-unused">This model takes no prompt — it generates from the input image.</p>
+            <p className="muted small" data-testid="playground-prompt-unused">This model takes no prompt: it works from the input image.</p>
           ) : (
-            <div>
-              <Field label={usage === 'optional' ? 'Prompt (optional)' : 'Prompt'}>
-                <textarea className="input" data-testid="playground-prompt" rows={3} value={prompt} onChange={e => onPrompt(e.target.value)}
-                  placeholder={kind === 'model3d' ? 'Describe the 3D model…' : kind === 'video' ? 'Describe the clip…' : 'Describe the image…'} />
-              </Field>
-              {promptMax != null && (
-                <span className="pg-param-description" data-testid="playground-prompt-count">{promptLength(prompt).toLocaleString()} / {promptMax.toLocaleString()} characters</span>
-              )}
-            </div>
+            <Field label={usage === 'optional' ? 'Prompt (optional)' : 'Prompt'}>
+              <textarea className="input" data-testid="playground-prompt" rows={3} value={prompt} onChange={e => onPrompt(e.target.value)}
+                placeholder={kind === 'model3d' ? 'Describe the 3D model…' : kind === 'video' ? 'Describe the clip…' : 'Describe the image…'} />
+              {promptMax != null && <span data-testid="playground-prompt-count">{promptLength(prompt).toLocaleString()} / {promptMax.toLocaleString()} characters</span>}
+            </Field>
           )}
 
           <RefImagesField roles={roles} refs={unified.form.refs} maxTotal={kind === 'segment' ? 1 : unified.maxRefs} totalSelected={1} disabled={run.busy}
@@ -243,10 +247,10 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
               )}
             </Field>
           </div>
-          {kind !== 'image' && <p className="pg-param-description" data-testid="playground-3d-param-note">{NO_SIZE[kind]}</p>}
+          {kind !== 'image' && <p className="muted small" data-testid="playground-3d-param-note">{NO_SIZE[kind]}</p>}
 
           {unified.merged.length > 0 && (
-            <div className="pg-params" data-testid="playground-params">
+            <div className="form-stack" data-testid="playground-params">
               {unified.merged.map(p => (
                 // Keyed by model too: a model switch starts every control
                 // afresh, a source picker's list of generations included.
@@ -260,21 +264,23 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
 
           <label className="toggle-row">
             <input type="checkbox" data-testid="playground-strict" checked={form.strict} onChange={e => set({ strict: e.target.checked })} />
-            Strict mode: refuse what the model can&apos;t take, instead of dropping it
+            Strict mode: refuse what the model can’t take, instead of dropping it
           </label>
-          {'costUsd' in check && check.costUsd != null && <div className="pg-cost" data-testid="playground-cost">Est. cost: {formatCost(check.costUsd)}</div>}
-          <button type="button" className="btn btn-primary" data-testid="playground-generate" disabled={!schema || run.busy || paused || problems.length > 0}
+          {'costUsd' in check && check.costUsd != null && <div data-testid="playground-cost">Estimated cost: <strong>{formatCost(check.costUsd)}</strong></div>}
+          <button type="button" className="btn btn-primary btn-wide" data-testid="playground-generate" disabled={!schema || run.busy || paused || problems.length > 0}
             // The server has not judged this body yet: nothing holds it back meanwhile.
             data-checking={check.checking || undefined} onClick={() => void start(model, prompt, body, fileNames(unified.form))}>
             {!run.busy ? 'Generate' : progress != null ? `Generating… ${progress}%` : 'Generating…'}
           </button>
-          {run.busy && <button type="button" className="btn btn-danger" data-testid="playground-cancel" onClick={() => current.current?.abort(CANCELLED)}>Cancel</button>}
+          {run.busy && <button type="button" className="btn btn-danger btn-wide" data-testid="playground-cancel" onClick={() => current.current?.abort(CANCELLED)}>Cancel</button>}
           {problems.length > 0 && !run.busy && (
-            <div className="pg-problems-inline" data-testid="playground-problems">{problems.map((p, i) => <p key={i}>{p}</p>)}</div>
+            <div className={prompt.trim() ? 'note-warn' : 'hint'} data-testid="playground-problems">{problems.map((p, i) => <div key={i}>{p}</div>)}</div>
           )}
         </div>
 
-        <div className="card">
+        <div ref={made} className="card">
+          {/* Not over the form: it goes as the next run begins, and would take the button with it. */}
+          <ErrorBanner error={run.error} testid="playground-error" />
           <SingleResult shown={shown} kind={kind} busy={run.busy} progress={progress} tab={tab} onTab={setTab} />
         </div>
       </div>
@@ -282,7 +288,7 @@ export default function SingleMode({ models, prompt, onPrompt, start: from }: Mo
       <HistoryRows title="History" tid="playground-history" entries={history} busy={run.busy} about={e => e.model} onOpen={open}
         onDelete={e => { singleHistory.remove(owner, e.id); setHistory(singleHistory.read(owner)); }}
         more={(entry, i) => (
-          <button type="button" className="btn btn-secondary btn-small" data-testid={`playground-history-resubmit-${i}`} aria-label="Run this again" title="Run this again"
+          <button type="button" className="btn btn-small" data-testid={`playground-history-resubmit-${i}`} aria-label="Run again" title="Run again"
             disabled={run.busy || paused} onClick={e => { e.stopPropagation(); again(entry); }}>
             <RotateCcw size={12} aria-hidden="true" />
           </button>

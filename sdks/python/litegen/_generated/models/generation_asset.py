@@ -21,9 +21,9 @@ T = TypeVar("T", bound="GenerationAsset")
 @_attrs_define
 class GenerationAsset:
     """One stored file of a generation of any kind, as
-    `GET /v1/generations/{id}/assets` lists it. litegen keeps every result for
-    at least 7 days; `GET /v1/generations/{id}/assets/{index}` streams it with
-    a litegen key alone, whatever the vendor's own URL did.
+    `GET /v1/generations/{id}/assets` lists it, with how long litegen keeps it
+    (`files_kept_until`). `GET /v1/generations/{id}/assets/{index}` streams it
+    with a litegen key alone, whatever the vendor's own URL did.
 
         Attributes:
             format_ (str): Lowercase container or image format, without a dot.

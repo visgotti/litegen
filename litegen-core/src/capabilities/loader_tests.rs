@@ -632,6 +632,14 @@ models:
     }
 
     #[test]
+    fn a_row_has_no_markup_of_its_own() {
+        // It would say so, and be charged without.
+        let row = "models:\n  - id: x/m\n    provider: x\n    media_type: image\n    display_name: M\n    pricing: { base_cost_usd: 0.01, markup_percent: 20 }\n    capabilities: { text_to_image: true }\n    prompt: { required: true }\n";
+        let err = yaml(row).unwrap_err().to_string();
+        assert!(err.contains("'x/m'") && err.contains("cost_markup_percent"), "{err}");
+    }
+
+    #[test]
     fn for_provider_groups_correctly() {
         let r = CapabilityRegistry::from_yaml_strs(&[
             ("a.yaml", "models:\n  - id: x/a\n    provider: x\n    media_type: image\n    display_name: A\n    pricing: { base_cost_usd: 0.01 }\n    capabilities: { text_to_image: true }\n    prompt: { required: true }\n  - id: x/b\n    provider: x\n    media_type: image\n    display_name: B\n    pricing: { base_cost_usd: 0.01 }\n    capabilities: { text_to_image: true }\n    prompt: { required: true }\n"),

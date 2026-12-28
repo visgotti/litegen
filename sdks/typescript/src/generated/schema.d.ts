@@ -35,8 +35,13 @@ export interface paths {
         /**
          * GET /health — Health check for all providers.
          * @description Asks each vendor about each of the gateway's own keys, side by side, with a
-         *     request that costs nothing, and reports what it answered. A vendor may take
-         *     the key and make nothing all the same: `circuits` is what kept failing and is
+         *     request that costs nothing, and reports what it answered. In single-tenant
+         *     mode those that the deployment's own org saved under Providers count as the
+         *     gateway's: its requests run on them, so they have an entry of their own
+         *     (`whose`: `organization`). No other org's are asked about. Many a vendor
+         *     takes a key that it is only asked about and makes nothing on it: so what it
+         *     said to a request in the last minutes counts too, that it refuses the key or
+         *     that the account has no credit. `circuits` is what kept failing and is
          *     left alone now, and each provider's `recent` how many of the last 15 minutes'
          *     requests failed. It reads the deployment's own state, so it takes the master
          *     key, or, in single-tenant mode, the `read` scope in the deployment's org.
@@ -76,13 +81,15 @@ export interface paths {
         };
         /**
          * GET /health/ready — Readiness probe.
-         *     Returns 200 when the DB is reachable (the instance can accept requests).
+         *     Returns 200 when the DB answers and, as far as one question to it tells,
+         *     takes writes: nearly every request changes something, if only a budget.
          *     Provider availability is resolved per-request — globally configured creds OR
          *     org-scoped BYO credentials — so it does NOT gate readiness. No vendor is
          *     called: the body lists the providers configured with the gateway's own
          *     keys, by name, and `GET /health` checks them.
-         *     Returns 503 only when the DB doesn't answer within 5 s. No auth required.
-         *     Live: `curl https://app.litegen.ai/api/health/ready`
+         *     Returns 503 only when the DB doesn't answer within 5 s, or says that it
+         *     takes no writes. No auth required.
+         *     Live: `curl http://localhost:4000/health/ready`
          */
         get: operations["readiness"];
         put?: never;
@@ -269,7 +276,7 @@ export interface paths {
          * GET /v1/admin/orgs/limits — Every organization, newest first, a page at a
          *     time, with what the gateway lets it use: limits of its own, the gateway's
          *     default (`follows_default`), or null when nothing holds it. And whether it
-         *     is suspended.
+         *     is suspended. `q` finds one by its name or by the beginning of its id.
          */
         get: operations["admin_list_org_limits"];
         put?: never;
@@ -720,7 +727,7 @@ export interface paths {
          *     What a change found or left (`before_json`, `after_json`) isn't in a list
          *     when it is over 16 KiB: its entry says so in `left_out`, and `GET
          *     /v1/audit/{id}` has it.
-         *     Live: `curl https://app.litegen.ai/api/v1/audit -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl http://localhost:4000/v1/audit -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["list_audit"];
         put?: never;
@@ -1149,9 +1156,10 @@ export interface paths {
         /**
          * GET /v1/generations — Paginated list of generations. A person who may read
          *     only their own (a Member or a Viewer) finds those they made, signed in or
-         *     with an API key they own. What is large isn't in a list: a row whose request
-         *     is over 16 KiB says so in `left_out`, and `GET /v1/generations/{id}` has it.
-         *     Live: `curl "https://app.litegen.ai/api/v1/generations?status=failed&per_page=50" -H "Authorization: Bearer sk_live_..."`
+         *     with an API key they own, and so does such a key. What is large isn't in a
+         *     list: a row whose request is over 16 KiB says so in `left_out`, and `GET
+         *     /v1/generations/{id}` has it.
+         *     Live: `curl "http://localhost:4000/v1/generations?status=failed&per_page=50" -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["list_generations"];
         put?: never;
@@ -1171,7 +1179,7 @@ export interface paths {
         };
         /**
          * GET /v1/generations/{id} — Poll DB-backed generation status.
-         *     Live: `curl https://app.litegen.ai/api/v1/generations/litegen-vid-... -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl http://localhost:4000/v1/generations/litegen-vid-... -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["get_generation"];
         put?: never;
@@ -1182,7 +1190,7 @@ export interface paths {
         head?: never;
         /**
          * PATCH /v1/generations/{id} — Cancel a generation, and give back what it was charged.
-         *     Live: `curl -X PATCH https://app.litegen.ai/api/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"status":"cancelled"}'`
+         *     Live: `curl -X PATCH http://localhost:4000/v1/generations/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"status":"cancelled"}'`
          */
         patch: operations["cancel_generation"];
         trace?: never;
@@ -1388,7 +1396,7 @@ export interface paths {
         };
         /**
          * GET /v1/keys/:id — Get a single API key by ID.
-         *     Live: `curl https://app.litegen.ai/api/v1/keys/{id} -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl http://localhost:4000/v1/keys/{id} -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["get_api_key_handler"];
         put?: never;
@@ -1402,7 +1410,7 @@ export interface paths {
         head?: never;
         /**
          * PATCH /v1/keys/:id — Update an API key's quota/rpm/scopes/etc.
-         *     Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"rpm_limit":120}'`
+         *     Live: `curl -X PATCH http://localhost:4000/v1/keys/{id} -H "Authorization: Bearer sk_live_..." -H "Content-Type: application/json" -d '{"rpm_limit":120}'`
          */
         patch: operations["patch_api_key_handler"];
         trace?: never;
@@ -1486,7 +1494,7 @@ export interface paths {
         /**
          * POST /v1/keys/{id}/rotate — Issue a new secret for an existing key in place.
          *     Keeps the same row id and all settings; the new `sk_live_` secret is returned once.
-         *     Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/rotate -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl -X POST http://localhost:4000/v1/keys/{id}/rotate -H "Authorization: Bearer sk_live_..."`
          */
         post: operations["rotate_api_key"];
         delete?: never;
@@ -1506,7 +1514,7 @@ export interface paths {
         put?: never;
         /**
          * POST /v1/keys/{id}/test-webhook — Fire one synthetic webhook and return the result.
-         *     Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/test-webhook -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl -X POST http://localhost:4000/v1/keys/{id}/test-webhook -H "Authorization: Bearer sk_live_..."`
          */
         post: operations["test_webhook"];
         delete?: never;
@@ -1541,7 +1549,7 @@ export interface paths {
         };
         /**
          * GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
-         *     Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl http://localhost:4000/v1/keys/{id}/webhook-deliveries -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["list_webhook_deliveries"];
         put?: never;
@@ -1585,7 +1593,7 @@ export interface paths {
         put?: never;
         /**
          * POST /v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver — Send one of the key's webhook deliveries again.
-         *     Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl -X POST http://localhost:4000/v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver -H "Authorization: Bearer sk_live_..."`
          */
         post: operations["redeliver_webhook_delivery"];
         delete?: never;
@@ -1624,9 +1632,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * GET /v1/limits/me — The limits that apply to the calling key or session:
-         *     its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
-         *     and what the gateway's operator lets its organization use (`org_cap`).
+         * GET /v1/limits/me — Everything that limits the calling key or session: its
+         *     key, org, app and member rows (LiteLLM's `/key/info` for the caller), what
+         *     the gateway's operator lets its organization use (`org_cap`), the key's own
+         *     quota and requests a minute (`key`), and whether its organization or
+         *     application allows some models only (`models_restricted_by`).
          */
         get: operations["my_limits"];
         put?: never;
@@ -1649,7 +1659,7 @@ export interface paths {
          * @description Each says whose it was: the key, the person, the end user and the tags,
          *     and any of them narrows the list. A person who may read only their own (a
          *     Member or a Viewer) finds the requests they made, signed in or with an API
-         *     key they own.
+         *     key they own, and so does such a key.
          *
          *     `metadata[<key>]=<value>` (repeatable) keeps the requests whose `metadata`
          *     holds every pair. An `error` over 16 KiB isn't in a list: its row says so
@@ -1690,7 +1700,7 @@ export interface paths {
         };
         /**
          * GET /v1/logs/{id}/artifact — Retrieve the stored artifact for a request log.
-         *     Live: `curl https://app.litegen.ai/api/v1/logs/{id}/artifact -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl http://localhost:4000/v1/logs/{id}/artifact -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["get_log_artifact"];
         put?: never;
@@ -2215,7 +2225,7 @@ export interface paths {
         /**
          * GET /v1/providers — Catalog of supported providers and the credential fields
          *     each one needs. Drives the dashboard's dynamic credential form.
-         *     Live: `curl https://app.litegen.ai/api/v1/providers -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl http://localhost:4000/v1/providers -H "Authorization: Bearer sk_live_..."`
          */
         get: operations["list_providers"];
         put?: never;
@@ -2279,7 +2289,9 @@ export interface paths {
          *     `latency_percentiles` the last hour's.
          *
          *     `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
-         *     `metadata` holds every pair: spend per project, per asset.
+         *     `metadata` holds every pair: spend per project, per asset. For somebody who
+         *     may read only their own requests (a Member, a Viewer, a key that acts for
+         *     one) they are then of those alone.
          */
         get: operations["get_stats"];
         put?: never;
@@ -2307,7 +2319,7 @@ export interface paths {
          *     `source_video` or `source_model` with its `format`. Only your own app can
          *     use it, and litegen deletes it 24 hours later.
          *
-         *     Live: `curl -X POST https://app.litegen.ai/api/v1/uploads -H "Authorization: Bearer sk_live_..."`
+         *     Live: `curl -X POST http://localhost:4000/v1/uploads -H "Authorization: Bearer sk_live_..."`
          */
         post: operations["create_upload"];
         delete?: never;
@@ -2330,7 +2342,7 @@ export interface paths {
          *     permission, so no key is sent. It takes one file: a try that fails (the
          *     connection broke, the file was too large) leaves it good for another.
          *
-         *     Live: `curl -T photo.png "https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=..."`
+         *     Live: `curl -T photo.png "http://localhost:4000/v1/uploads/{id}?owner=...&expires=...&signature=..."`
          */
         put: operations["put_upload"];
         post?: never;
@@ -2438,7 +2450,7 @@ export interface paths {
          *     which keeps them. A USD file (`.usda`, `.usdc`, or a `.usd` holding either)
          *     is read with `from=usda` or `from=usdc`, whichever encoding it is in.
          *
-         *     Live: `curl --data-binary @fox.glb "https://app.litegen.ai/api/v1/utils/models3d/convert?from=glb&to=obj" -H "Authorization: Bearer sk_live_..." -o fox.obj`
+         *     Live: `curl --data-binary @fox.glb "http://localhost:4000/v1/utils/models3d/convert?from=glb&to=obj" -H "Authorization: Bearer sk_live_..." -o fox.obj`
          */
         post: operations["convert_model3d"];
         delete?: never;
@@ -2668,6 +2680,11 @@ export interface components {
              *     of it.
              */
             key: string;
+            /**
+             * @description The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+             *     application, its organization and its owner may spend holds it too.
+             */
+            limits: null | components["schemas"]["EntityLimits"];
             name: string;
             /** @description How the secret begins, to tell the key by. */
             prefix: string;
@@ -2682,7 +2699,7 @@ export interface components {
             scopes: string;
             /**
              * Format: double
-             * @description The most it may spend, in USD. Null: no limit.
+             * @description The most it may spend in its whole life, in USD, beside what `limits` say. Null: no such cap.
              */
             token_quota?: number | null;
         };
@@ -2701,6 +2718,11 @@ export interface components {
             is_active: boolean;
             /** @description How its secret begins, to tell it by. */
             key_prefix: string;
+            /**
+             * @description The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+             *     application, its organization and its owner may spend holds it too.
+             */
+            limits: null | components["schemas"]["EntityLimits"];
             name: string;
             /**
              * Format: date-time
@@ -2717,7 +2739,7 @@ export interface components {
             status: components["schemas"]["KeyStatus"];
             /**
              * Format: double
-             * @description The most it may spend, in USD. Null: no limit.
+             * @description The most it may spend in its whole life, in USD, beside what `limits` say. Null: no such cap.
              */
             token_quota?: number | null;
             /**
@@ -2755,6 +2777,11 @@ export interface components {
              *     end in `…`, and `GET /v1/keys/{id}` has them whole. Absent when none is.
              */
             left_out?: string[];
+            /**
+             * @description The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+             *     application, its organization and its owner may spend holds it too.
+             */
+            limits: null | components["schemas"]["EntityLimits"];
             name: string;
             /**
              * @description Null for a key that belongs to its organization: one made with the master
@@ -2780,7 +2807,7 @@ export interface components {
             status: components["schemas"]["KeyStatus"];
             /**
              * Format: double
-             * @description The most it may spend, in USD. Null: no limit.
+             * @description The most it may spend in its whole life, in USD, beside what `limits` say. Null: no such cap.
              */
             token_quota?: number | null;
             /**
@@ -3125,6 +3152,15 @@ export interface components {
              */
             base_cost_usd: number;
             /**
+             * Format: double
+             * @description What the gateway adds to the vendor's price, in percent: a request is
+             *     quoted and charged its price times `1 + markup_percent / 100`. Absent
+             *     where nothing is added. `GET /v1/models/{id}` says it. It is a setting
+             *     of the gateway's, not of a model: a catalog row that has it is refused,
+             *     and the admin API reads and ignores it.
+             */
+            readonly markup_percent?: number | null;
+            /**
              * @description How the price follows the request: rules applied in
              *     order to a running price that starts at `base_cost_usd`. The quote,
              *     the quota reservation and the charge all come from them.
@@ -3212,11 +3248,13 @@ export interface components {
              *     stop a key, block it); None = unlimited.
              */
             rpm_limit?: number | null;
-            /** @description What the key may do: `["generate", "read"]`, or as text, `generate,read`, which it is when left out. `generate`: create generations, quote costs, and read the model catalog and every generation of the key's app, prompts included, so a `generate` key is an AI-only key. `read`: read the catalog, generations, request logs, stats, spend, limits and end users. `admin`: manage keys, budgets, end users and settings. A key gets only scopes its creator may grant. */
+            /** @description What the key may do: `["generate", "read"]`, or as text, `generate,read`, which it is when left out. `generate`: create generations, quote costs, and read the model catalog and the generations of the key's app, prompts included, so a `generate` key is an AI-only key. `read`: read the catalog, generations, request logs, stats, spend, limits and end users. `admin`: manage keys, budgets, end users and settings, and read the request logs, stats, spend and limits. A key gets only scopes its creator may grant, and reads what its creator may: made by a Member, their own generations and requests alone. */
             scopes?: ("generate" | "read" | "admin")[] | string;
             /**
              * Format: double
-             * @description USD budget cap; None = unlimited.
+             * @description The most the key may spend in its whole life, in USD: once it has, it
+             *     stops for good. For a budget that starts again, each month say, use
+             *     `limits`. Left out, there is no such cap.
              */
             token_quota?: number | null;
             /** @description Webhook URL for async callbacks; `""` or none sets no webhook. */
@@ -3446,9 +3484,10 @@ export interface components {
             /**
              * Format: double
              * @description Hard cap in USD for the current window. Requests that would exceed it
-             *     are refused with 402 `budget_exceeded`. The first one records a
-             *     `budget.hard_limit_reached` audit entry and fires the gateway's alert
-             *     webhook, once per window. None = unlimited.
+             *     are refused with 402 `budget_exceeded`. Once it is used up, or has too
+             *     little left for a request, a `budget.hard_limit_reached` audit entry says
+             *     so and the gateway's alert webhook is told, once per window. A request
+             *     that costs more than all of it is refused without. None = unlimited.
              */
             max_budget_usd?: number | null;
             /**
@@ -3504,6 +3543,7 @@ export interface components {
              *     processing`, on an image's `vendor_timeout`, the vendor still runs the
              *     job, and litegen delivers it to this generation when it finishes
              *     (`GET /v1/generations/{id}`, the key's webhook; docs/async-images.md).
+             *     So it does on `generation_record_failed`, once it could record the job.
              */
             generation_id?: string | null;
             /** @description Human-readable; not for matching on — use `code` and `param`. */
@@ -3651,7 +3691,8 @@ export interface components {
             circuit_breaker_threshold?: number | null;
             /**
              * Format: double
-             * @description Percent added on top of provider cost when billing. Overrides the config value.
+             * @description Percent added on top of provider cost when billing. Overrides the config
+             *     value. Whoever lists the models reads it there, beside each one's price.
              */
             cost_markup_percent?: number | null;
             /**
@@ -3822,6 +3863,17 @@ export interface components {
              */
             files_deleted_reason?: string | null;
             /**
+             * Format: date-time
+             * @description Until when litegen keeps this generation's files: the first of its hourly
+             *     sweeps after that deletes them. That is the `retention_days` after
+             *     `created_at` that somebody set for the app or the gateway, or in
+             *     `litegen.yaml`, or where nobody did, the days litegen's own disk keeps a
+             *     file (`local_store_days` in the app's access settings). Absent where they
+             *     stay until somebody deletes them, where litegen kept none, and once they
+             *     are gone (`files_deleted_at`).
+             */
+            files_kept_until?: string | null;
+            /**
              * Format: int32
              * @description How many of its kept files litegen couldn't delete with the rest,
              *     because no store it uses now holds them: they are in a bucket the app
@@ -3840,12 +3892,17 @@ export interface components {
              *     `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
              *     when the rest of it is over 32 KiB, or `error_message`, `result_url` or
              *     `provider_job_id` over 16 KiB. Or it found no room on a page, which
-             *     brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
-             *     nothing was left out.
+             *     brings 4 MiB of them. Without `metadata` nobody can tell which files were
+             *     kept, so `files_kept_until` is left out with it. `GET
+             *     /v1/generations/{id}` has it all. Absent when nothing was left out.
              */
             left_out?: string[];
             media_type: string;
-            /** @description Arbitrary JSON metadata. */
+            /**
+             * @description What was asked for and what was made, as JSON: `request`, with your own labels in its `metadata`; `end_user`, whom it was
+             *     for; `source`, the mesh it was made from; a clip's `segments`; `keep_outputs`, false where litegen kept no copy; and
+             *     `assets`, its files.
+             */
             metadata?: unknown;
             model: string;
             /** @description Owning tenant (organization). None for pre-tenancy / untenanted rows. */
@@ -3861,9 +3918,9 @@ export interface components {
         };
         /**
          * @description One stored file of a generation of any kind, as
-         *     `GET /v1/generations/{id}/assets` lists it. litegen keeps every result for
-         *     at least 7 days; `GET /v1/generations/{id}/assets/{index}` streams it with
-         *     a litegen key alone, whatever the vendor's own URL did.
+         *     `GET /v1/generations/{id}/assets` lists it, with how long litegen keeps it
+         *     (`files_kept_until`). `GET /v1/generations/{id}/assets/{index}` streams it
+         *     with a litegen key alone, whatever the vendor's own URL did.
          */
         GenerationAsset: {
             /**
@@ -3919,6 +3976,20 @@ export interface components {
         /** @description `GET /v1/generations/{id}/assets`. */
         GenerationAssetList: {
             data: components["schemas"]["GenerationAsset"][];
+            /**
+             * Format: date-time
+             * @description When litegen deleted the files, so that no link to one opens any more
+             *     (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+             *     while they are kept.
+             */
+            files_deleted_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Until when litegen keeps the files: it deletes them after that. Absent
+             *     where they stay until somebody deletes them, where it kept none, and once
+             *     they are gone.
+             */
+            files_kept_until?: string | null;
             generation_id: string;
         };
         /** @enum {string} */
@@ -3950,7 +4021,7 @@ export interface components {
             image: string[];
             /**
              * Format: binary
-             * @description Which part of the first picture to edit: a PNG of the same size that is transparent there. One in black and white, as `POST          /v1/images/generations` takes it, is refused.
+             * @description Which part of the first picture to edit: a PNG of the same size that is transparent there. One in black and white, as `POST /v1/images/generations` takes it, is refused.
              */
             mask?: string;
             /** @description The model, by its id: one that edits a picture (`GET /v1/models?supports=image_to_image`). */
@@ -4117,6 +4188,13 @@ export interface components {
             created: number;
             /** @description Array of generated images. */
             data: components["schemas"]["ImageResult"][];
+            /**
+             * Format: date-time
+             * @description Until when litegen keeps the files: it deletes them after that. Absent
+             *     where they stay until somebody deletes them, where it kept none, and once
+             *     they are gone.
+             */
+            files_kept_until?: string | null;
             /** @description Unique request ID for tracking. */
             id: string;
             /** @description The request's `metadata`, as sent. */
@@ -4149,6 +4227,20 @@ export interface components {
             data: components["schemas"]["ImageResult"][];
             /** @description Why it failed, when it did. */
             error?: string | null;
+            /**
+             * Format: date-time
+             * @description When litegen deleted the files, so that no link to one opens any more
+             *     (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+             *     while they are kept.
+             */
+            files_deleted_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Until when litegen keeps the files: it deletes them after that. Absent
+             *     where they stay until somebody deletes them, where it kept none, and once
+             *     they are gone.
+             */
+            files_kept_until?: string | null;
             id: string;
             /** @description The request's `metadata`, as sent. */
             metadata?: {
@@ -4183,7 +4275,8 @@ export interface components {
         ImageResult: {
             /**
              * @description The image itself, base64-encoded: always with `response_format:
-             *     b64_json`, and with `url` too when litegen has no object storage.
+             *     b64_json`, and with `url` too when litegen has no object storage, or
+             *     couldn't record the image yet: the URL works as soon as it has.
              */
             b64_json?: string | null;
             /** @description Content type of the image (e.g. "image/png"). */
@@ -4402,9 +4495,30 @@ export interface components {
             id: string;
             is_active: boolean;
         };
-        /** @description One of the gateway's keys at a provider, in `GET /health`. */
+        /** @description What a key was given itself, beside the limits set for it. */
+        KeyAllowance: {
+            /**
+             * Format: int32
+             * @description Requests a minute. Null: any number.
+             */
+            rpm_limit?: number | null;
+            /**
+             * Format: double
+             * @description What it may spend in all its life, in USD. Null: any amount.
+             */
+            token_quota?: number | null;
+            /**
+             * Format: double
+             * @description What it has spent, in USD, and what its running requests may come to.
+             */
+            tokens_used: number;
+        };
+        /** @description One of an entry's keys, in `GET /health`. */
         KeyHealth: {
-            /** @description What the vendor said about it. */
+            /**
+             * @description What the vendor said about it, when it was asked or, refusing it, to a
+             *     request in the last minutes.
+             */
             key: components["schemas"]["KeyVerdict"];
             /**
              * @description Null, unless requests go out on the provider's other keys for now, since
@@ -4440,7 +4554,9 @@ export interface components {
             /**
              * @description What it may do, in the words `GET /v1/auth/me` has for a person: `org:read`
              *     for the logs, the spend and the limits, `generation:create`,
-             *     `key:write:any`… What only a signed-in person may do isn't among them.
+             *     `key:write:any`… Without `generation:read:any` it finds only the requests
+             *     and generations of whoever it belongs to. What only a signed-in person may
+             *     do isn't among them.
              */
             permissions: string[];
             /**
@@ -4479,6 +4595,11 @@ export interface components {
          * @enum {string}
          */
         KeyframeTiming: "any" | "even";
+        /**
+         * @description Whose vendor keys an entry of `GET /health` is about.
+         * @enum {string}
+         */
+        KeysOf: "organization" | "gateway";
         /** @description Latency percentiles for the last N minutes. */
         LatencyPercentiles: {
             /**
@@ -4538,7 +4659,7 @@ export interface components {
          *     no vendor clips to them.
          */
         LayoutItem: {
-            /** @description Where on the canvas. */
+            /** @description Where on the canvas, in fractions of it: 0 to 1, from its top left. */
             box: components["schemas"]["LayoutBox"];
             /**
              * @description What it holds: an `object`, or `text` to render. The model says which it
@@ -4598,10 +4719,22 @@ export interface components {
         };
         /**
          * @description Response for `GET /v1/limits` (a page, newest first) and `GET
-         *     /v1/limits/me` (every row that applies to the caller, on one page).
+         *     /v1/limits/me` (every row that applies to the caller, on one page, and what
+         *     limits it beside them).
          */
         LimitsListResponse: {
             data: components["schemas"]["EntityLimits"][];
+            /**
+             * @description `GET /v1/limits/me` alone: what the key that asks was given itself.
+             *     Absent for anybody else, the master key included.
+             */
+            key?: null | components["schemas"]["KeyAllowance"];
+            /**
+             * @description `GET /v1/limits/me` alone: who lets the caller generate with some models
+             *     only, beside the `allowed_models` of a row: `org`, `app` or both. Empty
+             *     when neither does. `GET /v1/models` lists the models that are left.
+             */
+            models_restricted_by?: components["schemas"]["EntityType"][] | null;
             /** Format: int32 */
             page: number;
             /** Format: int32 */
@@ -5119,6 +5252,20 @@ export interface components {
              */
             error?: string | null;
             /**
+             * Format: date-time
+             * @description When litegen deleted the files, so that no link to one opens any more
+             *     (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+             *     while they are kept.
+             */
+            files_deleted_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Until when litegen keeps the files: it deletes them after that. Absent
+             *     where they stay until somebody deletes them, where it kept none, and once
+             *     they are gone.
+             */
+            files_kept_until?: string | null;
+            /**
              * @description `litegen-3d-…`. Poll it at `GET /v1/models3d/{id}`; it is also the
              *     generation's id under `/v1/generations`.
              */
@@ -5460,6 +5607,13 @@ export interface components {
              *     an edit that is as long as its source.
              */
             default_seconds?: number | null;
+            /**
+             * Format: double
+             * @description What the gateway adds to its vendors' prices, which the others here are,
+             *     in percent: a request is quoted and charged its price times
+             *     `1 + markup_percent / 100`. Absent where nothing is added.
+             */
+            markup_percent?: number | null;
             /**
              * Format: double
              * @description A video model that costs so much a second: what a second costs, at the
@@ -5890,6 +6044,17 @@ export interface components {
                  */
                 files_deleted_reason?: string | null;
                 /**
+                 * Format: date-time
+                 * @description Until when litegen keeps this generation's files: the first of its hourly
+                 *     sweeps after that deletes them. That is the `retention_days` after
+                 *     `created_at` that somebody set for the app or the gateway, or in
+                 *     `litegen.yaml`, or where nobody did, the days litegen's own disk keeps a
+                 *     file (`local_store_days` in the app's access settings). Absent where they
+                 *     stay until somebody deletes them, where litegen kept none, and once they
+                 *     are gone (`files_deleted_at`).
+                 */
+                files_kept_until?: string | null;
+                /**
                  * Format: int32
                  * @description How many of its kept files litegen couldn't delete with the rest,
                  *     because no store it uses now holds them: they are in a bucket the app
@@ -5908,12 +6073,17 @@ export interface components {
                  *     `metadata.request` (what was asked for) over 16 KiB, all of `metadata`
                  *     when the rest of it is over 32 KiB, or `error_message`, `result_url` or
                  *     `provider_job_id` over 16 KiB. Or it found no room on a page, which
-                 *     brings 4 MiB of them. `GET /v1/generations/{id}` has it. Absent when
-                 *     nothing was left out.
+                 *     brings 4 MiB of them. Without `metadata` nobody can tell which files were
+                 *     kept, so `files_kept_until` is left out with it. `GET
+                 *     /v1/generations/{id}` has it all. Absent when nothing was left out.
                  */
                 left_out?: string[];
                 media_type: string;
-                /** @description Arbitrary JSON metadata. */
+                /**
+                 * @description What was asked for and what was made, as JSON: `request`, with your own labels in its `metadata`; `end_user`, whom it was
+                 *     for; `source`, the mesh it was made from; a clip's `segments`; `keep_outputs`, false where litegen kept no copy; and
+                 *     `assets`, its files.
+                 */
                 metadata?: unknown;
                 model: string;
                 /** @description Owning tenant (organization). None for pre-tenancy / untenanted rows. */
@@ -6745,17 +6915,18 @@ export interface components {
         };
         ProviderHealth: {
             /**
-             * @description Whether the vendor takes a key of the gateway's, on an account that can
+             * @description Whether the vendor takes one of these keys, on an account that can
              *     pay. It says nothing of any one model: see `circuits` and `recent`.
              */
             healthy: boolean;
             /**
-             * @description What the vendor said about the key, of several the best. `unknown`: it
+             * @description What the vendor said about the key, of several the best: when it was
+             *     asked, or, refusing it, to a request in the last minutes. `unknown`: it
              *     couldn't be asked, or didn't say (an outage, a timeout, a proxy that
              *     doesn't route the check), so the key may well be good.
              */
             key: components["schemas"]["KeyVerdict"];
-            /** @description Each of the gateway's keys at the provider. */
+            /** @description Each of these keys at the provider. */
             keys: components["schemas"]["KeyHealth"][];
             /** Format: date-time */
             last_checked?: string | null;
@@ -6767,12 +6938,13 @@ export interface components {
             message?: string | null;
             /**
              * @description What this entry checked: `image`, `video` or `model3d`. A provider
-             *     that serves several has one entry for each.
+             *     that serves several has an entry for each.
              */
             modality: components["schemas"]["MediaType"];
             /**
              * @description The vendor takes the key, and its account can't pay: nothing is made on
-             *     it until somebody tops it up.
+             *     it until somebody tops it up. The vendor says so when it is asked, or
+             *     said so to a request in the last minutes.
              */
             no_credit: boolean;
             provider: string;
@@ -6781,6 +6953,11 @@ export interface components {
              *     in this modality. Null when the request log can't be read.
              */
             recent: null | components["schemas"]["RecentRequests"];
+            /**
+             * @description Whose keys this entry is about. Where there are both, there is an entry
+             *     for each, the `organization`'s first.
+             */
+            whose: components["schemas"]["KeysOf"];
         };
         /**
          * @description What an import did, or on a dry run would do, with one provider's key.
@@ -6979,7 +7156,7 @@ export interface components {
             key_secret?: string | null;
         };
         ReadinessChecks: {
-            /** @description Whether the database answers. */
+            /** @description Whether the database answers, and a Postgres takes writes. */
             db: boolean;
             /**
              * @description The providers configured with the gateway's own keys, by name, each
@@ -6991,8 +7168,8 @@ export interface components {
         ReadinessResponse: {
             checks: components["schemas"]["ReadinessChecks"];
             /**
-             * @description "ready"; "not_ready" when the database doesn't answer; or "stopping"
-             *     once this replica was told to stop.
+             * @description "ready"; "not_ready" when the database doesn't answer, or takes no
+             *     writes; or "stopping" once this replica was told to stop.
              */
             status: string;
         };
@@ -7297,6 +7474,11 @@ export interface components {
             id: string;
             /** @description The new secret, e.g. "sk_live_…". Shown only at rotation time. */
             key: string;
+            /**
+             * @description The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+             *     application, its organization and its owner may spend holds it too.
+             */
+            limits: null | components["schemas"]["EntityLimits"];
             name: string;
             /** @description How the new secret begins, to tell the key by. */
             prefix: string;
@@ -7311,7 +7493,7 @@ export interface components {
             scopes: string;
             /**
              * Format: double
-             * @description The most it may spend, in USD, as before. Null: no limit.
+             * @description The most it may spend in its whole life, in USD, as before. Null: no such cap.
              */
             token_quota?: number | null;
             /** @description Where litegen reports its finished jobs, as before. Null: nowhere. */
@@ -7718,7 +7900,7 @@ export interface components {
             /**
              * @description Why it failed, at most 2 KB of it: `GET /v1/logs/{id}` has it all. Null
              *     for a request that didn't, and for one whose log the caller may not read:
-             *     a Member and a Viewer read their own.
+             *     a Member, a Viewer and a key that acts for one read their own.
              */
             error: string | null;
             id: string;
@@ -7795,6 +7977,14 @@ export interface components {
         SpendReportRow: {
             /** Format: double */
             cost_usd: number;
+            /**
+             * @description Whether these are the requests of applications that have been deleted, in
+             *     a report by what nobody knows of those any more: `hour`, `app`, `key`,
+             *     `user`, `end_user` or `tag`. `group` is null then. What such requests add
+             *     up to stays, by day, model, provider, medium and status, and a report by
+             *     one of those has them in its rows. Absent on every other row.
+             */
+            deleted?: boolean;
             /** Format: int64 */
             failed_requests: number;
             /**
@@ -7812,6 +8002,14 @@ export interface components {
              *     not read it, and where `group` says it all.
              */
             name: string | null;
+            /**
+             * @description Whose it is, in a report over every organization by `app`, `key`, `user`
+             *     or `end_user`: the organization's id. Two organizations may have an end
+             *     user of the same id, and then each has a row. Absent in any other report.
+             */
+            org_id?: string | null;
+            /** @description That organization's name. Absent once it is gone. */
+            org_name?: string | null;
             /** Format: int64 */
             requests: number;
         };
@@ -7905,7 +8103,9 @@ export interface components {
             scopes?: ("generate" | "read" | "admin")[] | string;
             /**
              * Format: double
-             * @description USD budget cap; `null` removes it (no cap).
+             * @description The most it may spend in its whole life, in USD: once it has, it stops for good. `null` takes that off. A budget that starts
+             *     again, each month say, is in its limits (`PUT /v1/keys/{id}/limits`). What somebody else set of your own key, here and in
+             *     `rpm_limit`, `expires_at` and `scopes`, you can only tighten (`403 limited_by_another`), unless you may write every key.
              */
             token_quota?: number | null;
             /**
@@ -8129,6 +8329,20 @@ export interface components {
             created: number;
             /** @description Error message if failed. */
             error?: string | null;
+            /**
+             * Format: date-time
+             * @description When litegen deleted the files, so that no link to one opens any more
+             *     (`files_deleted_reason` in `GET /v1/generations/{id}` says why). Absent
+             *     while they are kept.
+             */
+            files_deleted_at?: string | null;
+            /**
+             * Format: date-time
+             * @description Until when litegen keeps the files: it deletes them after that. Absent
+             *     where they stay until somebody deletes them, where it kept none, and once
+             *     they are gone.
+             */
+            files_kept_until?: string | null;
             /** @description Unique generation ID for polling. */
             id: string;
             /** @description What came back, read from the finished video. */
@@ -8321,6 +8535,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     health_check: {
@@ -8332,13 +8555,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Every provider answered healthy and nothing is left alone, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys */
+            /** @description Every provider answered healthy and nothing is left alone, or none is configured with the gateway's own keys: one entry per provider and modality, each checked with the gateway's own keys, and in single-tenant mode another for the keys that the deployment's own org saved there (`whose`) */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
@@ -8350,8 +8582,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Provider health covers the gateway's own vendor keys, so it is the deployment's: the master key, or, in single-tenant mode, the `read` scope in the deployment's org */
+            /** @description Provider health covers the gateway's own vendor keys, so it is the deployment's: the master key, or, in single-tenant mode, the `read` scope in the deployment's org. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8408,7 +8649,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReadinessResponse"];
                 };
             };
-            /** @description Send requests elsewhere: the database didn't answer (`not_ready`), or this replica was told to stop (`stopping`) and still serves for `server.drain_delay_secs` */
+            /** @description Send requests elsewhere: the database didn't answer or, a Postgres, takes no writes (`not_ready`), or this replica was told to stop (`stopping`) and still serves for `server.drain_delay_secs` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -8435,6 +8676,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AccountUser"];
+                };
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Not authenticated */
@@ -8464,6 +8714,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     patch_account: {
@@ -8479,7 +8738,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links you issued are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, this doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want. */
+            /** @description Changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links that were made for you, or that you issued, are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, this doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8488,7 +8747,7 @@ export interface operations {
                     "application/json": components["schemas"]["AccountUser"];
                 };
             };
-            /** @description `wrong_password`: the current password isn't right; `password_too_short`; `invalid_email`; `no_changes`, `current_password_required`, or `no_password_set` for an account that signs in with GitHub or Google only. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `wrong_password`: the current password isn't right; `password_too_short`; `invalid_email`; `no_changes`, `current_password_required`, or `no_password_set` for an account that signs in with GitHub or Google only. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8578,7 +8837,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again. `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -8610,6 +8869,15 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectionStart"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated */
             401: {
                 headers: {
@@ -8637,6 +8905,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     disconnect_provider: {
@@ -8657,6 +8934,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
             /** @description Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran, and nothing changed */
             401: {
@@ -8694,6 +8980,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     accept_invitation_signed_in: {
@@ -8717,7 +9012,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgSummary"];
                 };
             };
-            /** @description `invitation_already_used`, `invitation_expired`, or `invitation_revoked`: whoever sent it may no longer invite to its role, so ask for a new one */
+            /** @description `invitation_already_used`, `invitation_expired`, or `invitation_revoked`: whoever sent it may no longer invite to its role, so ask for a new one. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8746,6 +9041,15 @@ export interface operations {
             };
             /** @description `invitation_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8783,6 +9087,15 @@ export interface operations {
                     "application/json": components["schemas"]["SessionInfo"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated */
             401: {
                 headers: {
@@ -8801,7 +9114,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -8831,6 +9144,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated */
             401: {
                 headers: {
@@ -8858,6 +9180,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     admin_test_alert: {
@@ -8878,7 +9209,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookTestResult"];
                 };
             };
-            /** @description `no_alert_webhook`: the gateway settings have no `alert_webhook_url` */
+            /** @description `no_alert_webhook`: the gateway settings have no `alert_webhook_url`. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8889,6 +9220,33 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8925,7 +9283,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminModelListResponse"];
                 };
             };
-            /** @description `unknown_provider`, `invalid_media_type`, `invalid_source`: there is none like that; the message lists those there are */
+            /** @description `unknown_provider`, `invalid_media_type`, `invalid_source`: there is none like that; the message lists those there are. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8943,7 +9301,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8952,7 +9310,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -8985,7 +9352,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminModelView"];
                 };
             };
-            /** @description Invalid model */
+            /** @description Invalid model. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8996,6 +9363,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9048,7 +9424,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9080,6 +9465,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminModelView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9089,8 +9483,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Unknown model */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9125,7 +9546,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminModelView"];
                 };
             };
-            /** @description Invalid model, or id mismatch */
+            /** @description Invalid model, or id mismatch. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9136,6 +9557,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9197,7 +9627,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9229,8 +9668,26 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9249,6 +9706,24 @@ export interface operations {
             };
             /** @description Catalog models are read-only */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9283,7 +9758,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminModelView"];
                 };
             };
-            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`) */
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9294,6 +9769,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9346,7 +9830,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9360,6 +9853,8 @@ export interface operations {
     admin_list_org_limits: {
         parameters: {
             query?: {
+                /** @description Only organizations with this in their name, or whose id begins with it, in any case */
+                q?: string;
                 /** @description Page number (default 1). */
                 page?: number;
                 /** @description Organizations on a page: 500 unless you say otherwise, and at most. */
@@ -9380,6 +9875,15 @@ export interface operations {
                     "application/json": components["schemas"]["OrgCapListResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9389,7 +9893,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9398,7 +9902,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9430,6 +9943,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9439,7 +9961,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9450,6 +9972,24 @@ export interface operations {
             };
             /** @description `org_not_found`. `limits_not_found`: nothing holds it, no default either */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9484,7 +10024,7 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description `invalid_limits`, for a request without `max_budget_usd` too while the gateway has a default budget for organizations. `unknown_model` in `allowed_models`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_limits`, for a request without `max_budget_usd` too while the gateway has a default budget for organizations. `unknown_model` in `allowed_models`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9502,7 +10042,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9556,7 +10096,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9588,6 +10137,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9597,7 +10155,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9608,6 +10166,24 @@ export interface operations {
             };
             /** @description `org_not_found`. `limits_not_found`: none were set for it */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9638,6 +10214,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9647,7 +10232,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9658,6 +10243,24 @@ export interface operations {
             };
             /** @description `org_not_found`. `limits_not_found`: nothing holds it, no default either */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9688,6 +10291,15 @@ export interface operations {
                     "application/json": components["schemas"]["OrgView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9697,7 +10309,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9708,6 +10320,24 @@ export interface operations {
             };
             /** @description `org_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9742,7 +10372,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgView"];
                 };
             };
-            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9760,7 +10390,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9823,7 +10453,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9852,6 +10491,15 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderConfigListResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9861,8 +10509,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9894,7 +10560,7 @@ export interface operations {
                     "application/json": components["schemas"]["ImportProviderKeysResponse"];
                 };
             };
-            /** @description Nothing was imported. `key_file_required`: several files are listed, so name one. `key_file_unreadable`: a directory, over 1 MiB, not text, or not in the format its name says. `unknown_provider`, `unknown_provider_field`, `variable_not_found`: `providers` or `variables` names something that isn't there. `variable_not_importable`: `variables` names a setting of litegen's own. `secrets_key_missing`: litegen has no key to encrypt with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Nothing was imported. `key_file_required`: several files are listed, so name one. `key_file_unreadable`: a directory, over 1 MiB, not text, or not in the format its name says. `unknown_provider`, `unknown_provider_field`, `variable_not_found`: `providers` or `variables` names something that isn't there. `variable_not_importable`: `variables` names a setting of litegen's own. `secrets_key_missing`: litegen has no key to encrypt with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9912,7 +10578,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `key_import_disabled`: the operator listed no file. `key_file_not_allowed`: not a file they listed. Also when the caller isn't the gateway's admin. */
+            /** @description `key_import_disabled`: the operator listed no file. `key_file_not_allowed`: not a file they listed. Also when the caller isn't the gateway's admin. `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9957,7 +10623,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9989,6 +10664,15 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderConfigView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -9998,8 +10682,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Unknown provider */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10034,7 +10745,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderConfigView"];
                 };
             };
-            /** @description `invalid_provider_config`: a URL, a header or a setting beside the key (a region, a workspace, a bucket) that can't work; the message says which. `secrets_key_missing`: litegen has no key to encrypt the provider's with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_provider_config`: a URL, a header or a setting beside the key (a region, a workspace, a bucket) that can't work; the message says which. `secrets_key_missing`: litegen has no key to encrypt the provider's with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10045,6 +10756,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10097,7 +10817,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10129,6 +10858,15 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderConfigView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -10138,8 +10876,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Unknown provider or no runtime config */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10174,7 +10939,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderConfigView"];
                 };
             };
-            /** @description `invalid_provider_config`: a URL, a header or a setting beside the key (a region, a workspace, a bucket) that can't work; the message says which. `secrets_key_missing`: litegen has no key to encrypt the provider's with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_provider_config`: a URL, a header or a setting beside the key (a region, a workspace, a bucket) that can't work; the message says which. `secrets_key_missing`: litegen has no key to encrypt the provider's with. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10185,6 +10950,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10237,7 +11011,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10269,6 +11052,15 @@ export interface operations {
                     "application/json": components["schemas"]["StoredKeyCheck"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -10278,7 +11070,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Gateway admin required */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10289,6 +11081,24 @@ export interface operations {
             };
             /** @description `provider_not_found`. `credential_not_found`: the gateway has no key of its own for this provider */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10316,6 +11126,15 @@ export interface operations {
                     "application/json": components["schemas"]["LinksRevoked"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -10325,8 +11144,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10354,8 +11191,44 @@ export interface operations {
                     "application/json": components["schemas"]["RoutesDocument"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10387,7 +11260,7 @@ export interface operations {
                     "application/json": components["schemas"]["RoutesDocument"];
                 };
             };
-            /** @description `invalid_routes`: the message names the route and says why it can't work. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_routes`: the message names the route and says why it can't work. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10398,6 +11271,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10441,7 +11323,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10470,8 +11361,44 @@ export interface operations {
                     "application/json": components["schemas"]["RoutesDocument"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10499,8 +11426,44 @@ export interface operations {
                     "application/json": components["schemas"]["GatewaySettingsView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10532,7 +11495,7 @@ export interface operations {
                     "application/json": components["schemas"]["GatewaySettingsView"];
                 };
             };
-            /** @description `invalid_settings`, for the window of a default budget without its amount too. `secrets_key_missing`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_settings`, for the window of a default budget without its amount too. `secrets_key_missing`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10543,6 +11506,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10586,7 +11558,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10618,6 +11599,15 @@ export interface operations {
                     "application/json": components["schemas"]["Application"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -10627,7 +11617,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10638,6 +11628,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10659,12 +11658,21 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Deleted */
+            /** @description Deleted, with its keys, budgets, logs, generations and their files. Its running jobs are cancelled, and give back what they were charged. What its requests cost stays in the organization's spend reports, added up by day, model, provider, medium and status: nothing of who asked for what */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
@@ -10675,7 +11683,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10695,6 +11703,15 @@ export interface operations {
             };
             /** @description `cannot_delete_default_app`: in single-tenant mode, the application the deployment runs on */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10729,7 +11746,7 @@ export interface operations {
                     "application/json": components["schemas"]["Application"];
                 };
             };
-            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10747,7 +11764,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10801,7 +11818,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10833,6 +11850,15 @@ export interface operations {
                     "application/json": components["schemas"]["AppAccessSettings"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -10842,7 +11868,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10853,6 +11879,15 @@ export interface operations {
             };
             /** @description No such app */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10887,7 +11922,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppAccessSettings"];
                 };
             };
-            /** @description `invalid_mode`, `invalid_owner_scope`, `invalid_ttl` (outside 60 seconds to 7 days), `invalid_keep_outputs`, `invalid_retention` or `invalid_signed_links`: the message says what the field takes. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_mode`, `invalid_owner_scope`, `invalid_ttl` (outside 60 seconds to 7 days), `invalid_keep_outputs`, `invalid_retention` or `invalid_signed_links`: the message says what the field takes. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -10905,7 +11940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10959,7 +11994,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10991,6 +12026,15 @@ export interface operations {
                     "application/json": components["schemas"]["LinksRevoked"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11000,7 +12044,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11011,6 +12055,15 @@ export interface operations {
             };
             /** @description No such app */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11041,6 +12094,15 @@ export interface operations {
                     "application/json": components["schemas"]["AppModelAccess"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11050,7 +12112,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11061,6 +12123,15 @@ export interface operations {
             };
             /** @description App not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11095,7 +12166,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppModelAccess"];
                 };
             };
-            /** @description `invalid_mode`: `mode` is neither `all` nor `select`; `model_not_in_org_pool`: a model the organization doesn't allow; `unknown_model`: an id litegen has no model by, unless the app lists it already. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_mode`: `mode` is neither `all` nor `select`; `model_not_in_org_pool`: a model the organization doesn't allow; `unknown_model`: an id litegen has no model by, unless the app lists it already. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11113,7 +12184,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11167,7 +12238,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11199,6 +12270,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11208,8 +12288,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description App or limits not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11244,7 +12351,7 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11255,6 +12362,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11307,7 +12423,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11339,6 +12464,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11348,8 +12482,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description App or limits not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11380,6 +12541,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11389,8 +12559,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description App or limits not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11421,6 +12618,15 @@ export interface operations {
                     "application/json": components["schemas"]["AppStorageInfo"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11430,7 +12636,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11441,6 +12647,15 @@ export interface operations {
             };
             /** @description `app_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11475,7 +12690,7 @@ export interface operations {
                     "application/json": components["schemas"]["AppStorageInfo"];
                 };
             };
-            /** @description `secrets_key_missing`: the deployment has no secrets key to encrypt the credentials with. `invalid_backend`, `invalid_bucket`, `invalid_region`, `invalid_storage_endpoint`, `invalid_public_url`, `invalid_credential_mode`, `invalid_role_arn`. `credentials_required`, `credentials_incomplete`: the key pair, or half of it, is missing. `assume_role_failed`: litegen could not assume the role; the message says why. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `secrets_key_missing`: the deployment has no secrets key to encrypt the credentials with. `invalid_backend`, `invalid_bucket`, `invalid_region`, `invalid_storage_endpoint`, `invalid_public_url`, `invalid_credential_mode`, `invalid_role_arn`. `credentials_required`, `credentials_incomplete`: the key pair, or half of it, is missing. `assume_role_failed`: litegen could not assume the role; the message says why. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11493,7 +12708,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11547,7 +12762,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11577,6 +12792,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11586,7 +12810,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11597,6 +12821,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11654,7 +12887,7 @@ export interface operations {
                     "application/json": components["schemas"]["PaginatedResponse_AuditLogEntry"];
                 };
             };
-            /** @description `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to` */
+            /** @description `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to`. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11672,7 +12905,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (audit:read required, or `org_id` names another organization) */
+            /** @description `forbidden_permission`: a role that doesn't read the audit log. `forbidden`: `org_id` names another organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11681,7 +12914,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11719,6 +12961,15 @@ export interface operations {
                     "application/json": components["schemas"]["AuditLogEntry"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -11728,7 +12979,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (audit:read required, or `org_id` names another organization) */
+            /** @description `forbidden_permission`: a role that doesn't read the audit log. `forbidden`: `org_id` names another organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11739,6 +12990,24 @@ export interface operations {
             };
             /** @description `audit_entry_not_found`: no such entry in the caller's log */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11766,6 +13035,24 @@ export interface operations {
                     "application/json": components["schemas"]["AuthConfigResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     csrf_token: {
@@ -11786,6 +13073,15 @@ export interface operations {
                     "application/json": components["schemas"]["CsrfResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran */
             401: {
                 headers: {
@@ -11797,6 +13093,15 @@ export interface operations {
             };
             /** @description `session_required`: an API key asked, and this answers a signed-in person */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11827,7 +13132,7 @@ export interface operations {
                     "application/json": components["schemas"]["InvitationView"];
                 };
             };
-            /** @description Expired or already used */
+            /** @description Expired or already used. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11838,6 +13143,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11872,7 +13186,7 @@ export interface operations {
                     "application/json": components["schemas"]["AcceptedInvitation"];
                 };
             };
-            /** @description Invalid, expired or already used; `invitation_revoked` when whoever sent it may no longer invite to its role (demoted, removed or deactivated since it was sent: ask for a new invitation); `account_inactive` when the invited email's account is deactivated; or (an invitation made before addresses were checked) `invalid_email`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Invalid, expired or already used; `invitation_revoked` when whoever sent it may no longer invite to its role (demoted, removed or deactivated since it was sent: ask for a new invitation); `account_inactive` when the invited email's account is deactivated; or (an invitation made before addresses were checked) `invalid_email`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11953,7 +13267,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again. `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11982,6 +13296,15 @@ export interface operations {
                     "application/json": components["schemas"]["KeyIdentity"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: no key, or none that works */
             401: {
                 headers: {
@@ -11993,6 +13316,24 @@ export interface operations {
             };
             /** @description `key_required`: a signed-in person asked, whom `GET /v1/auth/me` answers */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12024,7 +13365,7 @@ export interface operations {
                     "application/json": components["schemas"]["AuthResponse"];
                 };
             };
-            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12096,7 +13437,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again. `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12123,8 +13464,35 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12152,6 +13520,15 @@ export interface operations {
                     "application/json": components["schemas"]["MeResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated */
             401: {
                 headers: {
@@ -12170,7 +13547,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: this person has asked many times at once, is answered two at a time, and this one had no turn within 30 s */
+            /** @description `server_at_capacity`: this person has asked many times at once, is answered two at a time, and this one had no turn within 30 s. `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12202,6 +13579,24 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     google_start: {
@@ -12225,6 +13620,24 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     password_reset_confirm: {
@@ -12247,7 +13660,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Invalid, expired or already used token (`invalid_token`, `token_expired`), a link whose issuer may no longer issue it (`invalid_token`: no longer active, no longer above the account in every organization, or no longer allowed to reactivate it), or a short password (`password_too_short`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Invalid, expired or already used token (`invalid_token`, `token_expired`), a link whose issuer may no longer issue it (`invalid_token`: no longer active, no longer above the account in every organization, or no longer allowed to reactivate it), or a short password (`password_too_short`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12310,7 +13723,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again. `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12341,7 +13754,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12404,7 +13817,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12437,7 +13850,7 @@ export interface operations {
                     "application/json": components["schemas"]["SignupResponse"];
                 };
             };
-            /** @description Bad request (`password_too_short`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Bad request (`password_too_short`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12509,7 +13922,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again */
+            /** @description `sign_in_busy`: too many passwords are being checked at once; `Retry-After` says when to try again. `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12538,6 +13951,15 @@ export interface operations {
                     "application/json": components["schemas"]["CacheClearedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -12547,7 +13969,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (tenant principals cannot flush the global cache) */
+            /** @description `forbidden`, `forbidden_permission`: the cache is every organization's, so this is for whoever runs the gateway. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12556,7 +13978,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `cache_clear_incomplete`: this replica's cache was emptied, but the shared cache in Redis could not be cleared, so the other replicas keep their answers; retry once Redis answers (`Retry-After` is set). */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `cache_clear_incomplete`: this replica's cache was emptied, but the shared cache in Redis could not be cleared, so the other replicas keep their answers; retry once Redis answers (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12592,6 +14023,15 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserListResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -12601,7 +14041,25 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12637,7 +14095,7 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
-            /** @description `invalid_end_user`. `invalid_limits`, for `limits` without `max_budget_usd` too while the gateway has a default budget for end users. `unknown_model` in `allowed_models`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_end_user`. `invalid_limits`, for `limits` without `max_budget_usd` too while the gateway has a default budget for end users. `unknown_model` in `allowed_models`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12648,6 +14106,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12700,7 +14167,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12735,6 +14211,15 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -12744,8 +14229,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12779,6 +14291,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -12788,8 +14309,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12827,7 +14375,7 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
-            /** @description `invalid_end_user`: `metadata` is no JSON object. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_end_user`: `metadata` is no JSON object. `unknown_field`: a field that isn't set here, or, in an answer that is sent back whole, one that isn't as it is now, such as `limits`, which `PUT /v1/end-users/{end_user_id}/limits` sets. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -12838,6 +14386,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12890,7 +14447,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12925,8 +14491,44 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -12960,6 +14562,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -12969,8 +14580,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13008,7 +14646,7 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description `invalid_limits`, for a request without `max_budget_usd` too while the gateway has a default budget for end users. `unknown_model` in `allowed_models`. `invalid_end_user`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_limits`, for a request without `max_budget_usd` too while the gateway has a default budget for end users. `unknown_model` in `allowed_models`. `invalid_end_user`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13019,6 +14657,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13062,7 +14709,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -13097,6 +14753,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -13106,8 +14771,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13141,6 +14833,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -13150,8 +14851,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13185,8 +14913,44 @@ export interface operations {
                     "application/json": components["schemas"]["EndUserView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13214,8 +14978,12 @@ export interface operations {
                 model?: string;
                 /** @description Only what was made with this API key, by the key's id */
                 key_id?: string;
+                /** @description Only what this person made, signed in or with a key that was theirs, by the account's id */
+                user_id?: string;
                 /** @description Only what was made for this end user (`X-Litegen-End-User`), as far back as the request log goes */
                 end_user?: string;
+                /** @description Only what was made with this tag (`X-Litegen-Tags`), as far back as the request log goes */
+                tag?: string;
                 /** @description From when: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) from its start */
                 from?: string;
                 /** @description Until when, included: an RFC 3339 time, or a day (`YYYY-MM-DD`, in UTC) to its end */
@@ -13229,7 +14997,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Paginated generations. The master key reads another organization's without what was asked for and what came of it (`metadata`, `result_url`), and at most 2 KB of an `error_message` */
+            /** @description Paginated generations. The master key reads another organization's without what was asked for and what came of it (`metadata`, `result_url`, `files_kept_until`), and at most 2 KB of an `error_message` */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13238,7 +15006,7 @@ export interface operations {
                     "application/json": components["schemas"]["PaginatedResponse_Generation"];
                 };
             };
-            /** @description `invalid_status`, `invalid_media_type`: no generation can have that one; the message lists them. `unknown_model`: litegen has none by that name, and nothing was made with one. `invalid_key_id`: it is a public id, and not the id. `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to` */
+            /** @description `invalid_status`, `invalid_media_type`: no generation can have that one; the message lists them. `unknown_model`: litegen has none by that name, and nothing was made with one. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id. `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to`. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13256,7 +15024,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13265,7 +15033,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -13297,6 +15074,15 @@ export interface operations {
                     "application/json": components["schemas"]["Generation"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -13306,7 +15092,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_permission`: somebody else made it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13315,8 +15101,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not found */
+            /** @description `generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13347,6 +15151,15 @@ export interface operations {
                     "application/json": components["schemas"]["Generation"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -13356,7 +15169,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_permission`: somebody else made it, and the caller may change only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `not_file_owner`: a key outside the app's owner scope. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13365,7 +15178,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not found */
+            /** @description `generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -13383,8 +15196,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `files_delete_failed`: a file could not be deleted; nothing was marked, so try again */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13419,7 +15250,7 @@ export interface operations {
                     "application/json": components["schemas"]["CancelledGeneration"];
                 };
             };
-            /** @description `invalid_status`: `status` is not `cancelled`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_status`: `status` is not `cancelled`. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13437,7 +15268,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_permission`: somebody else made it, and the caller may change only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `not_file_owner`: a key outside the app's owner scope. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13446,7 +15277,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not found */
+            /** @description `generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -13500,7 +15331,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -13523,13 +15363,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The generation's stored files, in order. Kept for at least 7 days. */
+            /** @description The generation's stored files, in order. `files_kept_until` says how long litegen keeps them */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["GenerationAssetList"];
+                };
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
@@ -13541,7 +15390,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_permission`: somebody else made it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13550,8 +15399,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not found */
+            /** @description `generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13612,7 +15479,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key or sign-in holds neither the `generate` nor the `read` scope; `no_active_org`: the caller acts in no organization; `forbidden_permission`: no permission to read the generation; `not_file_owner`: the file belongs to a key, app or org outside the app's owner scope; `refused_by_hook`: an operator's hook refused (403 unless the hook names another status from 400 to 599) */
+            /** @description `forbidden_scope`: the key or sign-in holds neither the `generate` nor the `read` scope; `no_active_org`: the caller acts in no organization; `forbidden_permission`: somebody else made it, and the caller may read only their own; `not_file_owner`: the file belongs to a key, app or org outside the app's owner scope; `refused_by_hook`: an operator's hook refused (403 unless the hook names another status from 400 to 599) */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13621,7 +15488,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description No such generation or asset, or the file is no longer in its store */
+            /** @description The caller has no such generation (an API key has its application's alone, unless another one's owner scope is `org`), it has no such file, or the file is no longer in its store */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -13648,6 +15515,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description The generation could not be read; retry shortly */
             500: {
                 headers: {
@@ -13666,7 +15542,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `hook_failed`: an operator's hook on this route (its `file_access`, or a `pre_call` or `post_call` whose `routes` name `files`) failed, and its `on_error` is `refuse` */
+            /** @description `hook_failed`: an operator's hook on this route (its `file_access`, or a `pre_call` or `post_call` whose `routes` name `files`) failed, and its `on_error` is `refuse`. `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -13773,6 +15649,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     revoke_generation_links: {
@@ -13796,6 +15681,15 @@ export interface operations {
                     "application/json": components["schemas"]["LinksRevoked"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -13805,7 +15699,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_permission`: somebody else made it, and the caller may change only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `not_file_owner`: a key outside the app's owner scope. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13814,8 +15708,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not found */
+            /** @description `generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13855,7 +15767,7 @@ export interface operations {
                     "application/json": components["schemas"]["CostEstimate"];
                 };
             };
-            /** @description Bad request (validation failed). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            /** @description Bad request (validation failed). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13873,7 +15785,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13927,7 +15839,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. Nothing was sent to a vendor. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -14019,7 +15940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14055,7 +15976,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor */
+            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor. `files_deleted`: a request with this `Idempotency-Key` was answered with a picture that has been deleted since (`generation_id` names it). Nothing ran; a new key has another made. */
             410: {
                 headers: {
                     [name: string]: unknown;
@@ -14100,6 +16021,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. Nothing was sent to a vendor. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
             502: {
                 headers: {
@@ -14109,7 +16039,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -14216,7 +16146,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14252,7 +16182,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor */
+            /** @description `model_retired`: the model is past its retirement; `replaced_by` names its successor. `files_deleted`: a request with this `Idempotency-Key` was answered with a picture that has been deleted since (`generation_id` names it). Nothing ran; a new key has another made. */
             410: {
                 headers: {
                     [name: string]: unknown;
@@ -14297,6 +16227,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. Nothing was sent to a vendor. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
             502: {
                 headers: {
@@ -14306,7 +16245,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -14359,7 +16298,7 @@ export interface operations {
                     "application/json": components["schemas"]["ImageSegmentationResponse"];
                 };
             };
-            /** @description Refused before anything is billed. `param_unsupported`: a field the request has no such name for (`prompt` for `prompts`, say), when `strict` is true (the default). `param_required`: no prompts, or an empty text prompt. `param_too_long`: a text prompt over 4,000 characters. `capability_unsupported`: a prompt type the model does not take (its `segmentation_prompts`). `param_out_of_range`: more prompts than the model takes, more than one text prompt, a point label other than 0 or 1, or a box with no area. `param_conflict`: a text prompt mixed with point or box prompts, or only label-0 points. `prompt_out_of_bounds`: a point or box outside the image. `image_unreadable`: not base64 of a PNG, JPEG, WebP or GIF. `model_task_mismatch`: not a segmentation model. `model_media_type_mismatch`: not an image model. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            /** @description Refused before anything is billed. `param_unsupported`: a field the request has no such name for (`prompt` for `prompts`, say), when `strict` is true (the default). `param_required`: no prompts, or an empty text prompt. `param_too_long`: a text prompt over 4,000 characters. `capability_unsupported`: a prompt type the model does not take (its `segmentation_prompts`). `param_out_of_range`: more prompts than the model takes, more than one text prompt, a point label other than 0 or 1, or a box with no area. `param_conflict`: a text prompt mixed with point or box prompts, or only label-0 points. `prompt_out_of_bounds`: a point or box outside the image. `image_unreadable`: not base64 of a PNG, JPEG, WebP or GIF. `model_task_mismatch`: not a segmentation model. `model_media_type_mismatch`: not an image model. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14386,7 +16325,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `end_user_blocked`: the end user named is blocked. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `end_user_blocked`: the end user named is blocked. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14458,6 +16397,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. Nothing was sent to a vendor. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Provider error. `vendor_error`: the vendor failed (its 5xx, or no answer at all); the body's provider_error holds the vendor's own status, code and message, `vendor_job_id` the job it had taken, and `retryable` says whether the same request may work later (never once the vendor took the job). `provider_error`: on a model route, no deployment's vendor was called, since some were left alone for now (a circuit breaker open, a file that can't be read just now) and the others refused the request or aren't set up; the message names why each did not serve it, and `retryable` is true. */
             502: {
                 headers: {
@@ -14467,7 +16415,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description litegen is at capacity (`server_at_capacity`: as many requests running as `backpressure.max_in_flight` allows, or as many request bodies held as it may; `Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description litegen is at capacity (`server_at_capacity`: as many requests running as `backpressure.max_in_flight` allows, or as many request bodies held as it may; `Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -14508,6 +16456,15 @@ export interface operations {
                     "application/json": components["schemas"]["ImageGenerationState"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -14517,7 +16474,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `no_active_org`: the caller acts in no organization. `forbidden_permission`: somebody else made it, and the caller may read only their own */
+            /** @description `no_active_org`: the caller acts in no organization. `forbidden_permission`: somebody else made it, and the caller may read only their own. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14526,8 +16483,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `generation_not_found`: no such generation, or it isn't an image */
+            /** @description `generation_not_found`: the caller has none by that id (an API key has its application's alone, unless another one's owner scope is `org`), or it isn't an image */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14569,7 +16544,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyListResponse"];
                 };
             };
-            /** @description `invalid_status`: no key has that status; the message lists them */
+            /** @description `invalid_status`: no key has that status; the message lists them. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14587,7 +16562,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: a role that reads no keys. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_permission`: a role that reads no keys. `no_active_org`: the caller acts in no organization. `no_active_app`: that has no application, and so no keys. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14596,7 +16571,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -14629,7 +16613,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyCreatedResponse"];
                 };
             };
-            /** @description An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it), a `token_quota` below 0, or `limits` that can't be; `unknown_model` in their `allowed_models`; `invalid_expires_at`: an `expires_at` that has passed; or `invalid_webhook_url`: a `webhook_url` that is no http or https address, or one this key may not use. It must be a public address unless, in single-tenant mode, the key is the deployment's own (made with the master key, or by an Owner or Admin of its org; `webhooks.internal_targets`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it), a `token_quota` below 0, or `limits` that can't be; `unknown_model` in their `allowed_models`; `invalid_expires_at`: an `expires_at` that has passed; or `invalid_webhook_url`: a `webhook_url` that is no http or https address, or one this key may not use. It must be a public address unless, in single-tenant mode, the key is the deployment's own (made with the master key, or by an Owner or Admin of its org; `webhooks.internal_targets`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14647,7 +16631,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: a scope the caller may not grant. An Owner, an Admin, the master key and a key with the `admin` scope grant every scope; a Member, `generate` and `read`. `forbidden_permission`: a Viewer makes no keys. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden`: a scope the caller may not grant. An Owner, an Admin, the master key and a key with the `admin` scope grant every scope; a Member, `generate` and `read`. `forbidden_permission`: a Viewer makes no keys. `no_active_org`: the caller acts in no organization. `no_active_app`: that has no application, and a key is one's. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14692,7 +16676,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -14724,6 +16717,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyDetail"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -14733,7 +16735,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may read */
+            /** @description `forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14744,6 +16746,24 @@ export interface operations {
             };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14774,6 +16794,15 @@ export interface operations {
                     "application/json": components["schemas"]["RevokeKeyResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -14783,7 +16812,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may revoke */
+            /** @description `forbidden_permission`: not a key the caller may revoke. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14794,6 +16823,24 @@ export interface operations {
             };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14828,7 +16875,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiKeyDetail"];
                 };
             };
-            /** @description An unknown scope; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it) or a `token_quota` below 0; `invalid_expires_at`: a new `expires_at` that has passed; or `invalid_webhook_url`: a new `webhook_url` that is no http or https address, or one the key may not use (a public address unless, in single-tenant mode, the key's owner is an Owner or Admin of the deployment's org, or it has none). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description An unknown scope; `unknown_field`: a field that isn't set here, or, in an answer that is sent back whole, one that isn't as it is now, such as `limits`, which `PUT /v1/keys/{id}/limits` sets; `invalid_limits` for an `rpm_limit` of 0 (to stop a key, block it) or a `token_quota` below 0; `invalid_expires_at`: a new `expires_at` that has passed; or `invalid_webhook_url`: a new `webhook_url` that is no http or https address, or one the key may not use (a public address unless, in single-tenant mode, the key's owner is an Owner or Admin of the deployment's org, or it has none). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14846,7 +16893,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may edit; `forbidden`: they may not grant a scope it lists, or the key's owner can't hold one (`admin` unless their role can grant it, `generate` for a Viewer), since a key acts for its owner; `blocked_by_another`: `is_active: true` for a key of the caller's own that somebody else blocked, unless the caller is the organization's Owner. The key is unchanged. */
+            /** @description `no_active_org`: the caller acts in no organization. `forbidden_permission`: not a key the caller may edit; `forbidden`: they may not grant a scope it lists, or the key's owner can't hold one (`admin` unless their role can grant it, `generate` for a Viewer), since a key acts for its owner; `blocked_by_another`: `is_active: true` for a key of the caller's own that somebody else blocked, unless the caller is the organization's Owner; `limited_by_another`: it would loosen what somebody else set of the caller's own key, which is theirs to tighten alone unless they may write every key. The key is unchanged. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14909,7 +16956,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -14941,6 +16997,15 @@ export interface operations {
                     "application/json": components["schemas"]["KeyActiveResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -14950,7 +17015,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may write */
+            /** @description `forbidden_permission`: not a key the caller may write. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14961,6 +17026,24 @@ export interface operations {
             };
             /** @description Key not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -14991,6 +17074,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -15000,8 +17092,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_permission`: not a key the caller may read. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key or limits not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15036,7 +17155,7 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15047,6 +17166,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `limited_by_another`: the key is the caller's own, and this would loosen what somebody else set of its limits; they may only tighten that, unless they may write every key. `forbidden_permission`: not a key the caller may write. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15099,7 +17227,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15131,6 +17268,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -15140,8 +17286,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `limited_by_another`: the key is the caller's own, and this would loosen what somebody else set of its limits; they may only tighten that, unless they may write every key. `forbidden_permission`: not a key the caller may write. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key or limits not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15172,6 +17345,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -15181,8 +17363,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `limited_by_another`: the key is the caller's own, and this would loosen what somebody else set of its limits; they may only tighten that, unless they may write every key. `forbidden_permission`: not a key the caller may write. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Key or limits not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15213,6 +17422,15 @@ export interface operations {
                     "application/json": components["schemas"]["RotatedKeyResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -15222,7 +17440,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may rotate */
+            /** @description `forbidden_permission`: not a key the caller may rotate. `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15242,6 +17460,24 @@ export interface operations {
             };
             /** @description `key_revoked`: the key was revoked, so it gets no new secret */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15272,7 +17508,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookTestResult"];
                 };
             };
-            /** @description `no_webhook_configured`: the key has no webhook_url; or `invalid_webhook_url`: one the key may not use any more (its owner was demoted or left) */
+            /** @description `no_webhook_configured`: the key has no webhook_url; or `invalid_webhook_url`: one the key may not use any more (its owner was demoted or left). `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15290,7 +17526,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may test. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_permission`: not a key the caller may test. `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15301,6 +17537,24 @@ export interface operations {
             };
             /** @description `key_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15331,6 +17585,15 @@ export interface operations {
                     "application/json": components["schemas"]["KeyActiveResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -15340,7 +17603,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `blocked_by_another`: the key is the caller's own and somebody else blocked it, so its organization's Owner or another Admin unblocks it. (The Owner unblocks their own, whoever blocked it.) `forbidden_permission`: not a key the caller may write */
+            /** @description `blocked_by_another`: the key is the caller's own and somebody else blocked it, so its organization's Owner or another Admin unblocks it. (The Owner unblocks their own, whoever blocked it.) `forbidden_permission`: not a key the caller may write. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15360,6 +17623,24 @@ export interface operations {
             };
             /** @description `key_revoked`: the key was revoked, which nothing undoes: make a new one */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15389,13 +17670,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Paginated webhook delivery attempts, newest first; `delivery_id` names each attempt's delivery. The payload is kept once per delivery, so every attempt of one delivery shows the payload of its latest attempt (each attempt is built when it is sent, its signed links fresh). That `payload_json` is the webhook as sent when the reader is inside the app's owner scope for its generation (or the app's files are `public`); for any other reader it is the generation as stored now, presented for that reader, or `{}` once it is gone. A text over 16 KiB isn't in the list: its row says so in `left_out`, and `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}` has it. */
+            /** @description Paginated webhook delivery attempts, newest first; `delivery_id` names each attempt's delivery. The payload is kept once per delivery, so every attempt of one delivery shows the payload of its latest attempt (each attempt is built when it is sent, its signed links fresh). That `payload_json` is the webhook as sent when the reader is inside the app's owner scope for its generation (or the app's files are `public`); for any other reader it is the generation as stored now, presented for that reader, or `{}` once it is gone, and to a key of an application that isn't the generation's. A text over 16 KiB isn't in the list: its row says so in `left_out`, and `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}` has it. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["PaginatedResponse_WebhookDelivery"];
+                };
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
@@ -15407,7 +17697,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15425,7 +17715,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15450,13 +17749,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The attempt, with what was sent and what came back, however large. `payload_json` is as in the list: the webhook as sent for a reader inside the app's owner scope for its generation (or where the app's files are `public`); for any other, the generation as stored now, presented for that reader, or `{}` once it is gone. */
+            /** @description The attempt, with what was sent and what came back, however large. `payload_json` is as in the list: the webhook as sent for a reader inside the app's owner scope for its generation (or where the app's files are `public`); for any other, the generation as stored now, presented for that reader, or `{}` once it is gone, and to a key of an application that isn't the generation's. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["WebhookDelivery"];
+                };
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
@@ -15468,7 +17776,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15486,7 +17794,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15520,7 +17837,7 @@ export interface operations {
                     "application/json": components["schemas"]["WebhookDeliveryState"];
                 };
             };
-            /** @description `no_webhook_configured`: the key has no webhook_url; or `invalid_webhook_url`: one the key may not use any more (its owner was demoted or left) */
+            /** @description `no_webhook_configured`: the key has no webhook_url; or `invalid_webhook_url`: one the key may not use any more (its owner was demoted or left). `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15538,7 +17855,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: the caller may not read this key's deliveries or send its webhook (`key:test_webhook:own` for one's own key, `key:test_webhook:any`) */
+            /** @description `forbidden_permission`: the caller may not read this key's deliveries or send its webhook (`key:test_webhook:own` for one's own key, `key:test_webhook:any`). `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15565,8 +17882,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `redeliver_too_soon`: the delivery was redelivered less than a minute ago (`Retry-After` is set) */
+            /** @description `redeliver_too_soon`: the delivery was redelivered less than a minute ago (`Retry-After` is set). `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15606,7 +17932,7 @@ export interface operations {
                     "application/json": components["schemas"]["LimitsListResponse"];
                 };
             };
-            /** @description Bad entity_type */
+            /** @description Bad entity_type. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15624,7 +17950,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15633,7 +17959,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15662,8 +17997,35 @@ export interface operations {
                     "application/json": components["schemas"]["LimitsListResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15732,7 +18094,7 @@ export interface operations {
                     "application/json": components["schemas"]["PaginatedResponse_RequestLog"];
                 };
             };
-            /** @description `invalid_status`, `invalid_media_type`: no request can have that one; the message lists them. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id. `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to`. Or a `metadata[<key>]` filter names a key metadata cannot hold */
+            /** @description `invalid_status`, `invalid_media_type`: no request can have that one; the message lists them. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id. `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to`. Or a `metadata[<key>]` filter names a key metadata cannot hold. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -15750,7 +18112,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's, or the master key narrows another organization's requests by `metadata`, which it isn't shown. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15759,7 +18121,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15794,6 +18165,15 @@ export interface operations {
                     "application/json": components["schemas"]["RequestLog"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -15803,7 +18183,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15814,6 +18194,24 @@ export interface operations {
             };
             /** @description No such request, or not one of the caller's list */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15844,6 +18242,15 @@ export interface operations {
                     "application/json": components["schemas"]["RequestArtifact"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -15853,7 +18260,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: not a request the caller may read. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_permission`: somebody else asked for it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15862,7 +18269,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Artifact not found */
+            /** @description `artifact_not_found`: none by that id in the caller's organization or, for an API key, in its application (unless that one's owner scope is `org`) */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -15871,7 +18278,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15931,7 +18347,25 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -15972,6 +18406,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `model_not_found` */
             404: {
                 headers: {
@@ -15983,6 +18426,24 @@ export interface operations {
             };
             /** @description Retired: `model_retired`, with `replaced_by` naming its successor */
             410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16022,7 +18483,7 @@ export interface operations {
                     "application/json": components["schemas"]["CostEstimate"];
                 };
             };
-            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16040,7 +18501,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16094,7 +18555,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. Nothing was sent to a vendor. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16146,7 +18616,7 @@ export interface operations {
                     "application/json": components["schemas"]["Model3dGenerationResponse"];
                 };
             };
-            /** @description Bad request: a request that fails validation (`param_*`, with `param`), or one that keeps nothing (`X-Litegen-Keep-Outputs: false`) yet asks litegen for something it makes from a file it keeps: a container it converts (`format_needs_keeping`) or an output option it applies (`option_needs_keeping`, naming the option in `param`, e.g. `output_packages`, `ktx2_textures`, `fbx_encoding`, `dae_morphs`, `usdz_root`, `usd_clips`). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            /** @description Bad request: a request that fails validation (`param_*`, with `param`), or one that keeps nothing (`X-Litegen-Keep-Outputs: false`) yet asks litegen for something it makes from a file it keeps: a container it converts (`format_needs_keeping`) or an output option it applies (`option_needs_keeping`, naming the option in `param`, e.g. `output_packages`, `ktx2_textures`, `fbx_encoding`, `dae_morphs`, `usdz_root`, `usd_clips`). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16173,7 +18643,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16254,7 +18724,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. A retry with the same `Idempotency-Key` gets this answer, not a second job. */
+            /** @description `generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. With `status: processing` litegen can't record it just now and does as soon as it can: the job runs on, and `generation_id` names the generation that has it then. A retry with the same `Idempotency-Key` gets this answer, not a second job. `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -16272,7 +18742,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), holds as many request bodies, and files that requests name, as it may, or is reading as many source meshes as it can at once (one per core, 2 to 8, and fewer where there is little memory); retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), holds as many request bodies, and files that requests name, as it may, or is reading as many source meshes as it can at once (one per core, 2 to 8, and fewer where there is little memory); retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16313,6 +18783,15 @@ export interface operations {
                     "application/json": components["schemas"]["Model3dGenerationResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -16322,7 +18801,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_permission`: somebody else made it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16331,8 +18810,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not found */
+            /** @description `generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16372,7 +18869,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectedApp"][];
                 };
             };
-            /** @description The platform admin named no `user_id` */
+            /** @description The platform admin named no `user_id`. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16399,7 +18896,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16431,6 +18928,15 @@ export interface operations {
                     "application/json": components["schemas"]["RevokedGrant"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -16440,8 +18946,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No such connected app of yours */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16470,6 +18994,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OAuthRequestView"];
+                };
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Not signed in */
@@ -16508,7 +19041,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16544,7 +19077,7 @@ export interface operations {
                     "application/json": components["schemas"]["OAuthRedirect"];
                 };
             };
-            /** @description No scopes, or an app outside the org. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description No scopes, or an app outside the org. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16625,7 +19158,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16655,6 +19188,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OAuthRedirect"];
+                };
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Not signed in */
@@ -16693,6 +19235,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     list_orgs: {
@@ -16723,6 +19274,15 @@ export interface operations {
                     "application/json": components["schemas"]["OrgSummary"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated */
             401: {
                 headers: {
@@ -16741,7 +19301,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16774,7 +19334,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgView"];
                 };
             };
-            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16837,7 +19397,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -16869,6 +19429,15 @@ export interface operations {
                     "application/json": components["schemas"]["OrgView"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -16878,7 +19447,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16889,6 +19458,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16910,12 +19488,21 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Deleted */
+            /** @description Deleted, with its applications, keys, members, budgets, logs, generations and their files. What its requests cost stays in the reports of whoever runs the gateway, added up by day, model, provider, medium and status: nothing of who asked for what */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
@@ -16926,7 +19513,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16946,6 +19533,15 @@ export interface operations {
             };
             /** @description `cannot_delete_default_org`: in single-tenant mode, the organization the deployment runs on */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -16980,7 +19576,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgView"];
                 };
             };
-            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -16998,7 +19594,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17052,7 +19648,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17084,6 +19680,15 @@ export interface operations {
                     "application/json": components["schemas"]["OrgAllowedModels"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17093,7 +19698,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17104,6 +19709,15 @@ export interface operations {
             };
             /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17138,7 +19752,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrgAllowedModels"];
                 };
             };
-            /** @description `invalid_mode`: `mode` is neither `all` nor `select`; `models_required`: no `models`, where only `mode: all` goes without; `unknown_model`: an id litegen has no model by, unless the pool holds it already. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_mode`: `mode` is neither `all` nor `select`; `models_required`: no `models`, where only `mode: all` goes without; `unknown_model`: an id litegen has no model by, unless the pool holds it already. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17156,7 +19770,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17210,7 +19824,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17252,6 +19866,15 @@ export interface operations {
                     "application/json": components["schemas"]["ListedApplication"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17261,7 +19884,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17279,7 +19902,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17315,7 +19938,7 @@ export interface operations {
                     "application/json": components["schemas"]["Application"];
                 };
             };
-            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `invalid_name`: the name is empty. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17333,7 +19956,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17387,7 +20010,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17429,6 +20052,15 @@ export interface operations {
                     "application/json": components["schemas"]["PendingInvitation"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17438,7 +20070,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17456,7 +20088,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17488,6 +20120,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17497,7 +20138,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17517,6 +20158,15 @@ export interface operations {
             };
             /** @description `invitation_accepted`: the invitation was already accepted; remove the member instead. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17547,6 +20197,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17556,8 +20215,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17592,7 +20278,7 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17603,6 +20289,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17655,7 +20350,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17687,6 +20391,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17696,8 +20409,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17728,6 +20468,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17737,8 +20486,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -17779,6 +20555,15 @@ export interface operations {
                     "application/json": components["schemas"]["MemberView"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -17788,7 +20573,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17806,7 +20591,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17842,7 +20627,7 @@ export interface operations {
                     "application/json": components["schemas"]["InviteResponse"];
                 };
             };
-            /** @description Bad request (`cannot_invite_owner`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Bad request (`cannot_invite_owner`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17860,7 +20645,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). */
+            /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17914,7 +20699,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -17946,7 +20731,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Cannot remove owner */
+            /** @description Cannot remove owner. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -17964,7 +20749,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: removing someone else takes `member:remove` and a role above theirs. Anyone but the Owner may remove themselves (leave). */
+            /** @description Forbidden: removing someone else takes `member:remove` and a role above theirs. Anyone but the Owner may remove themselves (leave). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17984,6 +20769,15 @@ export interface operations {
             };
             /** @description `changed_meanwhile`: somebody else keeps changing the member at the same moment */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18020,7 +20814,7 @@ export interface operations {
                     "application/json": components["schemas"]["MemberChanged"];
                 };
             };
-            /** @description Cannot change owner via this endpoint. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Cannot change owner via this endpoint. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18038,7 +20832,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: you must outrank the member's current role, and may not grant a role at or above your own. */
+            /** @description Forbidden: you must outrank the member's current role, and may not grant a role at or above your own. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18101,7 +20895,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18135,6 +20929,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -18144,8 +20947,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18182,7 +21012,7 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
-            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Invalid limits. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18193,6 +21023,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18245,7 +21084,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18279,6 +21127,15 @@ export interface operations {
                     "application/json": components["schemas"]["DeletedResponse"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -18288,8 +21145,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18322,6 +21206,15 @@ export interface operations {
                     "application/json": components["schemas"]["EntityLimits"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -18331,8 +21224,35 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `forbidden`: not an organization whose limits the caller manages */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No limits set */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18365,7 +21285,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `user_inactive`: the new Owner's account is deactivated. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `user_inactive`: the new Owner's account is deactivated. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18383,7 +21303,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18437,7 +21357,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18469,6 +21389,15 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderCredentialInfo"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -18478,7 +21407,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18489,6 +21418,15 @@ export interface operations {
             };
             /** @description `org_not_found`: with the master key; anyone else is told `not a member` (403) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18523,7 +21461,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderCredentialInfo"];
                 };
             };
-            /** @description `secrets_key_missing`: the deployment has no secrets key to encrypt it with. `credentials_incomplete`: the provider can't be called with these; the message shows the shape it takes, or says what stands beside the key that can't work (a region, a workspace, a bucket). `invalid_provider`: no provider named. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `secrets_key_missing`: the deployment has no secrets key to encrypt it with. `credentials_incomplete`: the provider can't be called with these; the message shows the shape it takes, or says what stands beside the key that can't work (a region, a workspace, a bucket). `invalid_provider`: no provider named. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18541,7 +21479,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18595,7 +21533,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18627,6 +21565,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -18636,7 +21583,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18647,6 +21594,15 @@ export interface operations {
             };
             /** @description Not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18679,6 +21635,15 @@ export interface operations {
                     "application/json": components["schemas"]["StoredKeyCheck"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -18688,7 +21653,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18715,7 +21680,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `rate_limit_unverifiable`: Redis, which counts the questions, didn't answer; ask again */
+            /** @description `rate_limit_unverifiable`: Redis, which counts the questions, didn't answer; ask again. `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18744,8 +21709,44 @@ export interface operations {
                     "application/json": components["schemas"]["ProviderCatalogEntry"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18805,7 +21806,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpendLogsResponse"];
                 };
             };
-            /** @description `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id */
+            /** @description `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18823,7 +21824,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18832,7 +21833,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -18886,7 +21896,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpendReportResponse"];
                 };
             };
-            /** @description `invalid_group_by`, `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id */
+            /** @description `invalid_group_by`, `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18904,8 +21914,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18945,7 +21973,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProxyStats"];
                 };
             };
-            /** @description `invalid_days`: `days` is not from 1 to 365. Or a `metadata[<key>]` filter names a key metadata cannot hold */
+            /** @description `invalid_days`: `days` is not from 1 to 365. Or a `metadata[<key>]` filter names a key metadata cannot hold. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18963,8 +21991,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's */
+            /** @description `no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's, or the master key narrows another organization's requests by `metadata`, which it isn't shown. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -18992,6 +22038,15 @@ export interface operations {
                     "application/json": components["schemas"]["UploadLink"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description No valid key or session */
             401: {
                 headers: {
@@ -19001,7 +22056,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The key can't generate */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19010,7 +22065,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description This server's store can't hold uploads (`uploads_unavailable`) */
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description This server's store can't hold uploads (`uploads_unavailable`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19126,7 +22190,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The file couldn't be stored (`uploads_unavailable`); try again */
+            /** @description The file couldn't be stored (`uploads_unavailable`); try again. `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19165,6 +22229,15 @@ export interface operations {
                     "application/json": components["schemas"]["PublicUser"][];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
                 headers: {
@@ -19174,7 +22247,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden */
+            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19183,7 +22256,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set) */
+            /** @description `server_at_capacity`: litegen is making as many lists as it makes at once, and had no turn for this one within 30 s, or has no room for it beside the ones that nobody has read yet; ask again shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19216,7 +22289,7 @@ export interface operations {
                     "application/json": components["schemas"]["InviteResponse"];
                 };
             };
-            /** @description Bad request (`cannot_invite_owner`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Bad request (`cannot_invite_owner`, `invalid_email`). `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19234,7 +22307,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). */
+            /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19279,7 +22352,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19310,7 +22383,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description `transfer_owner_per_org`: in hosted mode each organization has its own Owner; transfer one with `POST /v1/orgs/{id}/transfer-owner`. `user_inactive`: the new Owner's account is deactivated. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description `transfer_owner_per_org`: in hosted mode each organization has its own Owner; transfer one with `POST /v1/orgs/{id}/transfer-owner`. `user_inactive`: the new Owner's account is deactivated. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19328,7 +22401,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (not owner) */
+            /** @description Forbidden (not owner). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19382,7 +22455,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19412,7 +22485,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Cannot delete owner */
+            /** @description Cannot delete owner. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19430,7 +22503,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (deactivating needs a role above the user's own, so never your own) */
+            /** @description Forbidden (deactivating needs a role above the user's own, so never your own). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19450,6 +22523,15 @@ export interface operations {
             };
             /** @description `changed_meanwhile`: somebody else keeps changing the user's role at the same moment */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19484,7 +22566,7 @@ export interface operations {
                     "application/json": components["schemas"]["PublicUser"];
                 };
             };
-            /** @description Bad request. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have */
+            /** @description Bad request. `param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19502,7 +22584,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own) */
+            /** @description Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19565,7 +22647,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`) */
+            /** @description There is no room for another body just now; retry shortly (`server_at_capacity`, with `Retry-After`). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19597,6 +22679,15 @@ export interface operations {
                     "application/json": components["schemas"]["PasswordResetLink"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran (a reset, a deactivation or another password change committed), and no link was stored. */
             401: {
                 headers: {
@@ -19606,7 +22697,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: only the master key, or a person who outranks the account in every organization it belongs to; never for your own account (change it with `PATCH /v1/account`, which asks for the current password); for a deactivated account, only one who may reactivate it, since confirming the link reactivates it. */
+            /** @description Forbidden: only the master key, or a person who outranks the account in every organization it belongs to; never for your own account (change it with `PATCH /v1/account`, which asks for the current password); for a deactivated account, only one who may reactivate it, since confirming the link reactivates it. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19617,6 +22708,15 @@ export interface operations {
             };
             /** @description `user_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19685,7 +22785,7 @@ export interface operations {
                     "application/zip": string;
                 };
             };
-            /** @description `from` or `to` missing, repeated or not convertible, an unknown parameter, or `units`/`up`/`from_units`/`from_up` for a container that declares its own, or `fbx_color_space` or `fbx_light_units` with no fbx end, or `usd_light_units` with no usdz, usda or usdc end, or `fbx_encoding` when `to` is not fbx, or `dae_morphs` when `to` is not dae, or `usdz_root` when `to` is not usdz, or `usd_clips` when `to` is not usda, usdc or usdz (`param_required`, `param_repeated`, `param_unsupported`, `format_unsupported`); a `units`, `up`, `fbx_color_space`, `fbx_light_units`, `fbx_encoding`, `usd_light_units`, `dae_morphs`, `usdz_root`, `usd_clips`, `package` or `ktx2_textures` value the converter does not take (`param_invalid`); the body is not a `from` file, or a zip with none in it (`format_mismatch`); or the upload broke off (`body_unreadable`) */
+            /** @description `from` or `to` missing, repeated or not convertible, or `units`/`up`/`from_units`/`from_up` for a container that declares its own, or `fbx_color_space` or `fbx_light_units` with no fbx end, or `usd_light_units` with no usdz, usda or usdc end, or `fbx_encoding` when `to` is not fbx, or `dae_morphs` when `to` is not dae, or `usdz_root` when `to` is not usdz, or `usd_clips` when `to` is not usda, usdc or usdz (`param_required`, `param_repeated`, `param_unsupported`, `format_unsupported`); a `units`, `up`, `fbx_color_space`, `fbx_light_units`, `fbx_encoding`, `usd_light_units`, `dae_morphs`, `usdz_root`, `usd_clips`, `package` or `ktx2_textures` value the converter does not take (`param_invalid`); the body is not a `from` file, or a zip with none in it (`format_mismatch`); or the upload broke off (`body_unreadable`). `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19696,6 +22796,15 @@ export interface operations {
             };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19730,6 +22839,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description The converter failed on this file: a litegen bug, logged (`conversion_failed`) */
             500: {
                 headers: {
@@ -19739,7 +22857,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description All conversion slots are busy, too many uploads are arriving at once, or there is no memory just now for another conversion or for the file it made; retry shortly (`server_at_capacity`, with `Retry-After`). Conversions have slots of their own and never take a generation's; one is taken once the upload has arrived, and is free again once the file is converted */
+            /** @description All conversion slots are busy, too many uploads are arriving at once, or there is no memory just now for another conversion or for the file it made; retry shortly (`server_at_capacity`, with `Retry-After`). Conversions have slots of their own and never take a generation's; one is taken once the upload has arrived, and is free again once the file is converted. `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19768,8 +22886,44 @@ export interface operations {
                     "application/json": components["schemas"]["Model3dConvertFormats"];
                 };
             };
+            /** @description `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description `authentication_error`: the key or the sign-in is missing, wrong, expired or revoked */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19809,7 +22963,7 @@ export interface operations {
                     "application/json": components["schemas"]["CostEstimate"];
                 };
             };
-            /** @description Bad request (validation failed). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            /** @description Bad request (validation failed). `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19827,7 +22981,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the key, app or organization doesn't allow this model, or the gateway doesn't allow it to the organization. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19899,7 +23053,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `source_unavailable`: the `source_video` this price follows can't be read from its storage just now; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. Nothing was sent to a vendor. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `source_unavailable`: the `source_video` this price follows can't be read from its storage just now; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -19951,7 +23114,7 @@ export interface operations {
                     "application/json": components["schemas"]["VideoGenerationResponse"];
                 };
             };
-            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. */
+            /** @description Bad request. `provider_not_configured`: neither the organization nor the gateway has a key for the model's vendor, or the key lacks what the model needs beside it (its `needs_setting`); the message says which, and where it goes. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19978,7 +23141,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `no_active_org`: the credential may not do this, or acts in no organization. */
+            /** @description `model_not_allowed`: the org, the app or a limit doesn't allow the model. `end_user_blocked`: the end user is blocked. Both before anything the request names is read. `forbidden_scope`, `forbidden_permission`, `no_active_org`: the key, or the role of the person, may not do this, or they act in no organization. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20059,7 +23222,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. A retry with the same `Idempotency-Key` gets this answer, not a second job. */
+            /** @description `generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. With `status: processing` litegen can't record it just now and does as soon as it can: the job runs on, and `generation_id` names the generation that has it then. A retry with the same `Idempotency-Key` gets this answer, not a second job. `internal_error`: the vendor key that the organization stored can't be opened or read, and litegen doesn't take the gateway's in its place; the message says what to do. */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -20077,7 +23240,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). */
+            /** @description `source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), or holds as many request bodies, and files that requests name, as it may; retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when). `route_rate_limited`: every deployment of the model's route has been sent as many requests as it may this minute (`rpm_limit`); `Retry-After` says when to retry. `rate_limit_unverifiable`: a limit is counted in Redis, which doesn't answer, and the gateway refuses what it can't count; retry shortly (`Retry-After` is set). `service_unavailable`: litegen can't use its database just now. Ask again after `Retry-After`; where `x-should-retry` is `false`, look first whether the change was made */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -20118,7 +23281,7 @@ export interface operations {
                     "application/json": components["schemas"]["VideoGenerationResponse"];
                 };
             };
-            /** @description `provider_not_configured`: the provider this job runs on has no key here any more */
+            /** @description `provider_not_configured`: the provider this job runs on has no key here any more. `unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -20136,7 +23299,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (no active org, or read:own boundary) */
+            /** @description `forbidden_permission`: somebody else made it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20145,8 +23308,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Not found */
+            /** @description `generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `rate_limit_exceeded`: a requests-per-minute limit (`Retry-After` says when to try again) */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `service_unavailable`: litegen can't use its database just now; ask again after `Retry-After` */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

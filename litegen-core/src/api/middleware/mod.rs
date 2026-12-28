@@ -5,6 +5,7 @@ pub(crate) mod openai_edit;
 pub(crate) mod refusals;
 pub mod idempotency;
 pub mod rate_limit;
+pub mod recorded;
 pub(crate) mod turns;
 pub mod validator;
 #[cfg(test)] mod validator_tests;
@@ -22,7 +23,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::api::errors::{error, field_error, forbidden, internal, missing_permission, not_looked_up, retry_later};
+use crate::api::errors::{error, field_error, forbidden, internal, missing_permission, missing_scope, not_looked_up, retry_later};
 use crate::auth::oauth::OAuthConfig;
 use crate::auth::permissions::{permissions_for, Permission};
 use crate::auth::tokens::constant_time_eq;
@@ -109,6 +110,14 @@ pub struct UserContext {
     pub role: Role,
 }
 
+/// The person an API key acts for: who made it, or who rotated it last.
+#[derive(Debug, Clone)]
+pub struct OwnerContext {
+    pub user_id: String,
+    /// Their role in the key's organization.
+    pub role: Role,
+}
+
 // ─── KeyContext ───────────────────────────────────────────────────────────────
 
 /// Auth context injected into request extensions by `auth_middleware`.
@@ -117,9 +126,9 @@ pub struct UserContext {
 pub struct KeyContext {
     /// None for master key; Some(id) for DB-backed keys.
     pub key_id: Option<Uuid>,
-    /// The person the key acts for: its owner, read with it. None for a key
-    /// of its org's own, and without a key.
-    pub owner_user_id: Option<String>,
+    /// The person the key acts for, read with it. None for a key of its org's
+    /// own, and without a key.
+    pub owner: Option<OwnerContext>,
     pub scopes: Vec<Scope>,
     pub rpm_limit: Option<u32>,
     /// Remaining quota in USD. None = unlimited (either no quota set or master key).
@@ -144,11 +153,54 @@ pub struct KeyContext {
     pub oauth_grant_id: Option<String>,
 }
 
+impl KeyContext {
+    /// The person behind the request, by their account's id, and what their role lets them do there: whoever is signed in,
+    /// or whom the key acts for. What they may do with their own alone, their key may do with theirs alone. `None` for the
+    /// master key, dev mode and a key of its organization's own, which nobody's role holds back.
+    pub(crate) fn person(&self) -> Option<(&str, &[Permission])> {
+        match (&self.user, &self.owner) {
+            (Some(user), _) => Some((&user.user_id, &self.permissions)),
+            (None, Some(owner)) => Some((&owner.user_id, permissions_for(owner.role))),
+            (None, None) => None,
+        }
+    }
+}
+
 /// The principal an in-process caller already resolved (MCP, for an OAuth
 /// access token). Request extensions cannot come from the network, so only
 /// code in this process can set one; [`auth_middleware`] then takes it as is.
 #[derive(Debug, Clone)]
 pub(crate) struct McpPrincipal(pub KeyContext);
+
+/// One call of an MCP tool, on every request it makes through the router. A tool
+/// that replaces something reads what is there first, one that converts a mesh
+/// what made it, and a picture beside an answer is read for that answer: all of
+/// it counts as one of its key's requests a minute, the first of them. Like
+/// [`McpPrincipal`], it can't come from the network.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct OneCall(Arc<std::sync::atomic::AtomicU8>);
+
+impl OneCall {
+    /// What it was counted as: a question about a job, of which a key has more
+    /// ([`QUESTIONS`]), or one of its requests.
+    const A_QUESTION: u8 = 1;
+    const A_REQUEST: u8 = 2;
+
+    /// Whether that covers `request` too. A question covers what is read beside
+    /// its answer, and nothing that is made or changed.
+    fn covers(&self, request: &Request) -> bool {
+        match self.0.load(std::sync::atomic::Ordering::Relaxed) {
+            Self::A_REQUEST => true,
+            Self::A_QUESTION => *request.method() == axum::http::Method::GET,
+            _ => false,
+        }
+    }
+
+    fn count(&self, a_question: bool) {
+        let what = if a_question { Self::A_QUESTION } else { Self::A_REQUEST };
+        self.0.store(what, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Whether `ctx` may act on `org_id`: every principal may try (the handler's
 /// own checks decide), except an OAuth one, which stays in the org its grant
@@ -264,8 +316,9 @@ pub(crate) fn permissions_held_in(mode: Mode, ctx: &KeyContext, org_id: &str, ro
 
 /// What the key `ctx` stands for may do, in the words [`permissions_held_in`]
 /// has for a person: a permission is there when the routes that ask a person for
-/// it let this key through by its scopes. What `GET /v1/auth/key` serves, so that
-/// a client offers no more than will be answered.
+/// it let this key through, by its scopes and by the role of whom it acts for.
+/// What `GET /v1/auth/key` serves, so that a client offers no more than will be
+/// answered.
 pub(crate) fn permissions_of_key(mode: Mode, ctx: &KeyContext) -> Vec<Permission> {
     use Permission::*;
     let has = |scope: Scope| ctx.scopes.contains(&scope);
@@ -287,8 +340,9 @@ pub(crate) fn permissions_of_key(mode: Mode, ctx: &KeyContext) -> Vec<Permission
         | MemberRead | MemberInvite | MemberWrite | MemberRemove | ProviderCredRead | ProviderCredWrite | ProviderCredDelete | StorageCredRead
         | StorageCredWrite | StorageCredDelete => operator,
     };
+    let its_person_may = |p: &Permission| ctx.person().is_none_or(|(_, may)| may.contains(p));
     // An Owner's are all there are.
-    permissions_for(Role::Owner).iter().copied().filter(held).collect()
+    permissions_for(Role::Owner).iter().copied().filter(|p| held(p) && its_person_may(p)).collect()
 }
 
 /// The scopes `ctx` may give an API key it creates or edits. Whoever manages the org's keys may give all three: the
@@ -530,7 +584,7 @@ pub async fn auth_middleware(
                     org_id,
                     app_id,
                     oauth_grant_id: None,
-                    owner_user_id: None,
+                    owner: None,
                 };
                 let mut response = run_as(&state, Acting { ctx, suspended }, request, next).await;
                 // Never over what the handler set: signing out clears them.
@@ -676,11 +730,17 @@ pub(crate) fn missing_credentials_response() -> Response {
     unauthorized_response("Missing API key. Provide via Authorization: Bearer <key>")
 }
 
+/// Whether this is a server that takes whoever reaches it for its operator: a
+/// single-tenant one without a master key. (`api::keyless` says who doesn't.)
+pub(crate) fn asks_for_no_key(state: &AppState) -> bool {
+    state.master_key.is_none() && state.mode == Mode::SingleTenant
+}
+
 /// The context of every request in dev mode (single-tenant, no master key):
 /// all scopes, the default org and app, no credentials needed. `None` in any
 /// other configuration.
 pub(crate) fn dev_bypass_context(state: &AppState) -> Option<KeyContext> {
-    (state.master_key.is_none() && state.mode == Mode::SingleTenant).then(|| KeyContext {
+    asks_for_no_key(state).then(|| KeyContext {
         key_id: None,
         scopes: vec![Scope::Generate, Scope::Read, Scope::Admin],
         rpm_limit: None,
@@ -692,7 +752,7 @@ pub(crate) fn dev_bypass_context(state: &AppState) -> Option<KeyContext> {
         org_id: Some(DEFAULT_ORG_ID.to_string()),
         app_id: Some(DEFAULT_APP_ID.to_string()),
         oauth_grant_id: None,
-        owner_user_id: None,
+        owner: None,
     })
 }
 
@@ -716,7 +776,7 @@ fn master_key_context(state: &AppState) -> KeyContext {
         org_id,
         app_id,
         oauth_grant_id: None,
-        owner_user_id: None,
+        owner: None,
     }
 }
 
@@ -796,9 +856,10 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<Acting, Respo
     // holds `generate` only while that role may start generations (a Viewer
     // only reads, as their sessions and sign-ins do: review 2026-11-12), so
     // removing, deactivating or demoting someone ends what their keys can do.
+    // Where they may read only their own, so does it ([`KeyContext::person`]).
     // Keys made with the master key have no owner: they belong to the org.
-    match owner {
-        crate::db::KeyOwner::None => {}
+    let owner = match owner {
+        crate::db::KeyOwner::None => None,
         crate::db::KeyOwner::Member(role) => {
             if !permissions_for(role).contains(&Permission::KeyWriteAny) {
                 scopes.retain(|s| *s != Scope::Admin);
@@ -806,13 +867,14 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<Acting, Respo
             if !permissions_for(role).contains(&Permission::GenerationCreate) {
                 scopes.retain(|s| *s != Scope::Generate);
             }
+            key.owner_user_id.map(|user_id| OwnerContext { user_id, role })
         }
         crate::db::KeyOwner::Gone => {
             return Err(unauthorized_response(
                 "API key is inactive: the person who made it is no longer an active member of its organization",
             ))
         }
-    }
+    };
 
     let ctx = KeyContext {
         key_id: Some(key.id),
@@ -826,7 +888,7 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<Acting, Respo
         org_id: key.org_id.clone(),
         app_id: key.app_id.clone(),
         oauth_grant_id: None,
-        owner_user_id: key.owner_user_id.clone(),
+        owner,
     };
     Ok(Acting { ctx, suspended })
 }
@@ -866,7 +928,7 @@ pub(crate) const QUESTIONS: u32 = 10;
 
 /// The bucket of those questions, beside the key's own.
 fn questions_of(key_id: Uuid) -> Uuid {
-    Uuid::from_slice(&Sha256::digest(format!("questions about jobs\n{key_id}"))[..16]).unwrap_or(key_id)
+    crate::util::uuid_of(&format!("questions about jobs\n{key_id}"))
 }
 
 /// Run the request as `ctx`, applying a DB key's per-minute rate limit (429
@@ -876,6 +938,10 @@ fn questions_of(key_id: Uuid) -> Uuid {
 /// and get no such headers.
 async fn run_rate_limited(acting: Acting, state: Arc<AppState>, request: Request, next: Next) -> Response {
     let Some((key_id, rpm)) = acting.ctx.key_id.zip(acting.ctx.rpm_limit) else { return run_as(&state, acting, request, next).await };
+    let call = request.extensions().get::<OneCall>().cloned().unwrap_or_default();
+    if call.covers(&request) {
+        return run_as(&state, acting, request, next).await;
+    }
     let route = request.extensions().get::<axum::extract::MatchedPath>().map(axum::extract::MatchedPath::as_str);
     let asks_about_a_job = *request.method() == axum::http::Method::GET && route.is_some_and(|route| JOB_STATES.contains(&route));
 
@@ -893,7 +959,10 @@ async fn run_rate_limited(acting: Acting, state: Arc<AppState>, request: Request
     };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let (mut response, remaining, reset_in) = match taken {
-        Ok(left) => (run_as(&state, acting, request, next).await, left.remaining, left.reset_in.as_secs()),
+        Ok(left) => {
+            call.count(asks_about_a_job);
+            (run_as(&state, acting, request, next).await, left.remaining, left.reset_in.as_secs())
+        }
         Err(rate_limit::LimitRefusal::Unverifiable) => return rate_limit::unverifiable_response(),
         Err(rate_limit::LimitRefusal::Exceeded { retry_after_secs }) => {
             let what = if asks_about_a_job { "Too many questions about jobs: ask less often." } else { "Rate limit exceeded." };
@@ -944,6 +1013,13 @@ pub(crate) fn no_active_org_response() -> Response {
     error(StatusCode::FORBIDDEN, "no_active_org", "No active organization")
 }
 
+/// The refusal of what needs an application, to a caller who acts in none: their organization has none, or they act in no organization either.
+pub(crate) fn no_application_response(ctx: Option<&KeyContext>) -> Response {
+    let Some(org) = ctx.and_then(|ctx| ctx.org_id.as_deref()) else { return no_active_org_response() };
+    let says = format!("Your organization has no application, and an API key belongs to one: make one on the dashboard's Organization page, or with POST /v1/orgs/{org}/apps");
+    error(StatusCode::FORBIDDEN, "no_active_app", &says)
+}
+
 /// The answer of a route that serves a person, to a caller who isn't one: 403 `session_required` to a key, whose
 /// credentials are good but name nobody, and 401 `not_authenticated` to a request with no credentials at all, which dev
 /// mode lets through, so that a browser knows to sign in.
@@ -952,6 +1028,12 @@ pub(crate) fn person_required(state: &AppState, ctx: &KeyContext) -> Response {
         return error(StatusCode::UNAUTHORIZED, "not_authenticated", "Not signed in");
     }
     error(StatusCode::FORBIDDEN, "session_required", "This is for a signed-in person, not an API key")
+}
+
+/// The same answer to a key where the master key would do as well: no scope opens such a route, so naming one, or a
+/// permission, would only send whoever holds the key looking for it.
+pub(crate) fn person_or_master_key_required() -> Response {
+    error(StatusCode::FORBIDDEN, "session_required", "This takes the master key or the sign-in of a person, not an API key")
 }
 
 /// Axum middleware function that checks the `KeyContext` for the required scope.
@@ -966,7 +1048,7 @@ pub async fn check_any_scope(required: &[Scope], request: Request, next: Next) -
     let ctx = request.extensions().get::<KeyContext>().cloned();
     match ctx {
         Some(ctx) if required.iter().any(|s| ctx.scopes.contains(s)) => next.run(request).await,
-        Some(_) => error(StatusCode::FORBIDDEN, "forbidden_scope", "Insufficient scope for this endpoint"),
+        Some(_) => missing_scope(&listed(required.iter().map(|scope| scope.as_str()), "or")),
         None => error(StatusCode::UNAUTHORIZED, "authentication_error", "Not authenticated"),
     }
 }
@@ -1130,7 +1212,7 @@ mod scope_grant_tests {
             org_id: Some("org-1".into()),
             app_id: Some("app-1".into()),
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }
     }
 
@@ -1147,7 +1229,7 @@ mod scope_grant_tests {
             org_id: Some("org-1".into()),
             app_id: Some("app-1".into()),
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }
     }
 
@@ -1251,7 +1333,7 @@ mod deployment_reader_tests {
             org_id: org_id.map(str::to_string),
             app_id: None,
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }
     }
 

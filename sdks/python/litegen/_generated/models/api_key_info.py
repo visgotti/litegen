@@ -11,6 +11,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.api_key_owner import ApiKeyOwner
+    from ..models.entity_limits import EntityLimits
 
 
 T = TypeVar("T", bound="ApiKeyInfo")
@@ -28,6 +29,9 @@ class ApiKeyInfo:
         last_used_at (Union[None, datetime.datetime]): When a generation was last asked for with it, as far back as the
             request
             log goes. Null when none was. What only reads leaves no trace here.
+        limits (Union['EntityLimits', None]): The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent
+            of their budget. Null: none. What its
+            application, its organization and its owner may spend holds it too.
         name (str):
         owner (Union['ApiKeyOwner', None]): Null for a key that belongs to its organization: one made with the master
             key.
@@ -44,7 +48,8 @@ class ApiKeyInfo:
         revoked_at (Union[None, Unset, datetime.datetime]): When the key was revoked, which nothing undoes; `null` while
             it isn't.
         rpm_limit (Union[None, Unset, int]): How many requests a minute it may make. Null: no limit.
-        token_quota (Union[None, Unset, float]): The most it may spend, in USD. Null: no limit.
+        token_quota (Union[None, Unset, float]): The most it may spend in its whole life, in USD, beside what `limits`
+            say. Null: no such cap.
         webhook_url (Union[None, Unset, str]): Where litegen reports its finished jobs. Null: nowhere.
     """
 
@@ -52,6 +57,7 @@ class ApiKeyInfo:
     id: UUID
     is_active: bool
     last_used_at: Union[None, datetime.datetime]
+    limits: Union["EntityLimits", None]
     name: str
     owner: Union["ApiKeyOwner", None]
     prefix: str
@@ -70,6 +76,7 @@ class ApiKeyInfo:
 
     def to_dict(self) -> Dict[str, Any]:
         from ..models.api_key_owner import ApiKeyOwner
+        from ..models.entity_limits import EntityLimits
 
         created_at = self.created_at.isoformat()
 
@@ -82,6 +89,12 @@ class ApiKeyInfo:
             last_used_at = self.last_used_at.isoformat()
         else:
             last_used_at = self.last_used_at
+
+        limits: Union[Dict[str, Any], None]
+        if isinstance(self.limits, EntityLimits):
+            limits = self.limits.to_dict()
+        else:
+            limits = self.limits
 
         name = self.name
 
@@ -157,6 +170,7 @@ class ApiKeyInfo:
                 "id": id,
                 "is_active": is_active,
                 "last_used_at": last_used_at,
+                "limits": limits,
                 "name": name,
                 "owner": owner,
                 "prefix": prefix,
@@ -187,6 +201,7 @@ class ApiKeyInfo:
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
         from ..models.api_key_owner import ApiKeyOwner
+        from ..models.entity_limits import EntityLimits
 
         d = src_dict.copy()
         created_at = isoparse(d.pop("created_at"))
@@ -209,6 +224,21 @@ class ApiKeyInfo:
             return cast(Union[None, datetime.datetime], data)
 
         last_used_at = _parse_last_used_at(d.pop("last_used_at"))
+
+        def _parse_limits(data: object) -> Union["EntityLimits", None]:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                limits_type_1 = EntityLimits.from_dict(data)
+
+                return limits_type_1
+            except:  # noqa: E722
+                pass
+            return cast(Union["EntityLimits", None], data)
+
+        limits = _parse_limits(d.pop("limits"))
 
         name = d.pop("name")
 
@@ -321,6 +351,7 @@ class ApiKeyInfo:
             id=id,
             is_active=is_active,
             last_used_at=last_used_at,
+            limits=limits,
             name=name,
             owner=owner,
             prefix=prefix,

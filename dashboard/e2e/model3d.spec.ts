@@ -150,7 +150,7 @@ test.describe('3D model generation', () => {
     // A real in-flight state: the percentage only appears once the job was
     // accepted and a poll reported progress (the mock advances over three polls).
     await expect(generate).toHaveText(/Generating… \d+%/, { timeout: JOB_TIMEOUT });
-    await expect(page.locator('.playground-image-area')).toContainText(/generating… \d+%/);
+    await expect(page.locator('.stage')).toContainText(/Generating… \d+%/);
 
     const inspector = page.getByTestId('playground-mesh');
     await expect(inspector).toBeVisible({ timeout: JOB_TIMEOUT });
@@ -216,7 +216,7 @@ test.describe('3D model generation', () => {
     // Shown with every digit it has and at least two (`formatCost`); these
     // mocks' prices have two at most.
     await expect(page.getByTestId('pg-cost'))
-      .toHaveText(`Est. cost: $${(meshTotal + expensivePrice).toFixed(2)}`, { timeout: 30_000 });
+      .toHaveText(`Estimated cost: $${(meshTotal + expensivePrice).toFixed(2)}`, { timeout: 30_000 });
 
     // ── Generation: 3D alongside an image model, N = 2 ─────────────────────
     await pickModel(page, 'mock/expensive-image').uncheck();
@@ -230,7 +230,7 @@ test.describe('3D model generation', () => {
     // reported) before it renders.
     const progress = page.getByTestId(`pg-tile-progress-${MESH_MODEL}`);
     await expect(progress).toBeVisible({ timeout: JOB_TIMEOUT });
-    await expect(progress).toContainText(/generating… \d+%/);
+    await expect(progress).toContainText(/Generating… \d+%/);
 
     // N=2 fans the image model out to two tiles but the 3D model to exactly
     // one: n is meaningless for a mesh job.
@@ -357,7 +357,7 @@ test.describe('3D model generation', () => {
     await page.goto('/models');
     await expect(page.getByTestId('model-row-mock/visual-image-gen')).toBeVisible({ timeout: 30_000 });
 
-    await page.getByTestId('models-filter-media-type').getByRole('radio', { name: '3D' }).check();
+    await page.getByTestId('models-filter-type').selectOption({ label: '3D' });
 
     await expect(page.getByTestId(`model-row-${MESH_MODEL}`)).toBeVisible();
     await expect(page.getByTestId(`model-row-${ALL_PARAMS_MODEL}`)).toBeVisible();
@@ -365,12 +365,12 @@ test.describe('3D model generation', () => {
     await expect(page.getByTestId('model-row-mock/visual-image-gen')).toHaveCount(0);
     await expect(page.getByTestId('model-row-mock/image-gen')).toHaveCount(0);
 
-    // Every remaining row is a model3d row.
+    // Every remaining row is a 3D model's.
     const rows = page.locator('[data-testid^="model-row-"]');
     const n = await rows.count();
     expect(n).toBeGreaterThan(0);
     for (let i = 0; i < n; i++) {
-      await expect(rows.nth(i).locator('.badge').first()).toHaveText('model3d');
+      await expect(rows.nth(i).locator('.badge').first()).toHaveText('3D');
     }
   });
 
@@ -413,18 +413,16 @@ test.describe('3D model generation', () => {
 
     // mock/all-params-3d alone: every labelled param shows its label.
     await pickModel(page, ALL_PARAMS_MODEL).check();
-    const row = page.locator('.pg-param-row').filter({ has: page.getByTestId('pg-param-target_polycount') });
+    const row = page.locator('.field').filter({ has: page.getByTestId('pg-param-target_polycount') });
     await expect(row).toHaveCount(1, { timeout: 30_000 });
-    const label = row.locator('.pg-param-label');
+    const label = row.locator('.field-label');
     await expect(label).toContainText(allParams.target_polycount!.label!);
     await expect(label).not.toContainText('target_polycount');
     // One model takes it: there is nothing to tell apart.
     await expect(page.getByTestId('pg-param-target_polycount-applies')).toHaveCount(0);
     for (const [name, spec] of Object.entries(allParams)) {
       if (name === 'seed' || !spec.label) continue; // seed has a dedicated control, not a row
-      await expect(
-        page.locator('.pg-param-row').filter({ has: page.getByTestId(`pg-param-${name}`) }).locator('.pg-param-label'),
-      ).toContainText(spec.label);
+      await expect(page.locator(`[id="pg-param-${name}-label"]`)).toContainText(spec.label);
     }
     const allParamsDesc = allParams.target_polycount!.description;
     if (allParamsDesc) {
@@ -441,9 +439,9 @@ test.describe('3D model generation', () => {
     const help = page.getByTestId('pg-param-target_polycount-description');
     await expect(help).toBeVisible({ timeout: 30_000 });
     await expect(help).toHaveText(meshParams.target_polycount!.description!);
-    await expect(row.locator('.pg-param-label')).toHaveAttribute('title', meshParams.target_polycount!.description!);
+    await expect(row.locator('.field-label')).toHaveAttribute('title', meshParams.target_polycount!.description!);
     if (meshParams.target_polycount!.label) {
-      await expect(row.locator('.pg-param-label')).toContainText(meshParams.target_polycount!.label);
+      await expect(row.locator('.field-label')).toContainText(meshParams.target_polycount!.label);
     }
   });
 });

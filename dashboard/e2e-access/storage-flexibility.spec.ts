@@ -88,7 +88,7 @@ test('keep nothing, revoke links, delete files, and an IAM role for the bucket',
   await page.getByTestId('access-mode').selectOption('signed');
   await page.getByTestId('access-signed-links').selectOption('litegen');
   await saveAccess(page);
-  await expect(page.getByTestId('access-effective')).toContainText('signed links by litegen');
+  await expect(page.getByTestId('access-effective')).toContainText('signed links by LiteGen');
   const mesh = await finished3d(request, secret);
   const link = mesh.assets[0].url;
   expect(link).toContain('/assets/0/signed?');

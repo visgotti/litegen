@@ -26,6 +26,7 @@ use super::discovery::{issuer, resource_allows};
 use super::principal::{grant_app, AccessError};
 use super::store::{AuthRequest, ConsumeOutcome, Grant, McpOAuthStore, OAuthClient, RotateOutcome, TokenKind, TokenRow};
 use super::OAuthShared;
+use crate::api::errors::ASK_AGAIN_SECS;
 use crate::api::middleware::AppState;
 use crate::types::{Role, User};
 
@@ -169,8 +170,16 @@ async fn redeem_code(shared: &OAuthShared, store: &dyn McpOAuthStore, params: &P
     } else {
         None
     };
-    store.touch_client(client_id, now).await?;
+    note_its_visit(store, client_id, now).await;
     Ok(answer(state, access, refresh, &grant.scopes))
+}
+
+/// Note when an app last came, for the clean-up. Its tokens are made by then, and what they took the place of is spent: it gets them
+/// whatever becomes of the note.
+async fn note_its_visit(store: &dyn McpOAuthStore, client_id: &str, now: DateTime<Utc>) {
+    if let Err(e) = store.touch_client(client_id, now).await {
+        tracing::warn!(client_id, error = %e, "recording an OAuth client's use failed");
+    }
 }
 
 /// `grant_type=refresh_token`.
@@ -218,9 +227,18 @@ async fn refresh(shared: &OAuthShared, store: &dyn McpOAuthStore, params: &Param
 
     let (access, access_row) = mint(&grant.id, TokenKind::Access, now, access_ttl(state));
     let (refresh, refresh_row) = mint(&grant.id, TokenKind::Refresh, now, refresh_ttl(state));
-    match store.rotate_refresh(&row.token_hash, &access_row, &refresh_row, now).await? {
+    let rotate = || store.rotate_refresh(&row.token_hash, &access_row, &refresh_row, now);
+    let rotated = match rotate().await {
+        // Nobody knows whether that was done. If it was, the token that the app still has is spent, and it would be taken for a thief.
+        Err(e) if crate::db::may_have_landed(&e) => match rotate().await? {
+            RotateOutcome::Reused { .. } if store.get_token(&refresh_row.token_hash).await?.is_some() => RotateOutcome::Rotated,
+            rotated => rotated,
+        },
+        rotated => rotated?,
+    };
+    match rotated {
         RotateOutcome::Rotated => {
-            store.touch_client(client_id, now).await?;
+            note_its_visit(store, client_id, now).await;
             Ok(answer(state, access, Some(refresh), &grant.scopes))
         }
         RotateOutcome::Reused { grant_id } => {
@@ -344,6 +362,10 @@ impl Params {
             if fields.contains_key(&key) {
                 return Err(TokenError::request(&format!("{key} is given more than once")));
             }
+            // Postgres can't even be asked for one.
+            if value.contains('\0') {
+                return Err(TokenError::request(&format!("{key} holds the character U+0000")));
+            }
             fields.insert(key, value);
         }
         Ok(Params(fields))
@@ -396,6 +418,10 @@ impl TokenError {
 impl From<sqlx::Error> for TokenError {
     fn from(e: sqlx::Error) -> Self {
         tracing::error!(error = %e, "OAuth token endpoint failed");
+        // After a `server_error`, which no trying mends, some apps let their sign-in go.
+        if crate::db::is_away(&e) {
+            return Self::new(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "LiteGen can't use its database just now: try again");
+        }
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "the request could not be completed")
     }
 }
@@ -403,6 +429,10 @@ impl From<sqlx::Error> for TokenError {
 impl IntoResponse for TokenError {
     fn into_response(self) -> Response {
         let body = json!({ "error": self.code, "error_description": self.description });
-        (self.status, [(header::CACHE_CONTROL, "no-store"), (header::PRAGMA, "no-cache")], Json(body)).into_response()
+        let mut answer = (self.status, [(header::CACHE_CONTROL, "no-store"), (header::PRAGMA, "no-cache")], Json(body)).into_response();
+        if self.status == StatusCode::SERVICE_UNAVAILABLE {
+            answer.headers_mut().insert(header::RETRY_AFTER, ASK_AGAIN_SECS.into());
+        }
+        answer
     }
 }

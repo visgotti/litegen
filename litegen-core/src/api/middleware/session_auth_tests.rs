@@ -973,7 +973,7 @@ mod tests {
         port
     }
 
-    /// Nothing ends a statement to a server that has gone without a word, for a quarter of an hour, so its caller waited as
+    /// Nothing ended a statement to a server that had gone without a word, for a quarter of an hour, so its caller waited as
     /// long. (Postgres only: litegen's SQLite is in its own process.)
     #[tokio::test]
     async fn whoever_asks_a_database_that_has_gone_silent_is_told_to_ask_again_too() {

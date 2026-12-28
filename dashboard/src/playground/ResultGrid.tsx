@@ -17,7 +17,7 @@ export default function ResultGrid({ tiles, onRerun, rerunDisabled, onGoOn }: Pr
   // Made again meanwhile, it is not there to be seen.
   const large = tiles.find(t => t.key === opened && t.status === 'done');
   if (tiles.length === 0) {
-    return <div className="pg-grid-empty" data-testid="pg-grid-empty">No results yet</div>;
+    return <div className="stage muted" data-testid="pg-grid-empty">No results yet</div>;
   }
   return (
     <>

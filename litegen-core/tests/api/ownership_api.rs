@@ -1,6 +1,7 @@
 //! Whose a generation and a request are: the person's who made them, signed in or with an API key of theirs
 //! (README, "Roles"; docs/storage-access.md, "Who may open a file"). One rule for the lists, for one by its id, for its
-//! files and for its log, on the real routes.
+//! files and for its log, on the real routes, and the same for the keys that act for that person. A key has only its
+//! application's of it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -21,12 +22,21 @@ use crate::harness;
 const MASTER: &str = "test-master-key";
 const PASSWORD: &str = "a-long-test-password-1";
 const ORG: &str = litegen::api::middleware::DEFAULT_ORG_ID;
+const APP: &str = litegen::api::middleware::DEFAULT_APP_ID;
 
 struct Reply {
     status: u16,
     headers: HeaderMap,
     body: Value,
     text: String,
+}
+
+impl Reply {
+    /// The status, with the code of a refusal and what it says.
+    fn said(&self) -> (u16, &str, &str) {
+        let of = |field: &str| self.body["error"][field].as_str().unwrap_or_default();
+        (self.status, of("code"), of("message"))
+    }
 }
 
 /// How a caller proves who they are: a session's cookies with its CSRF token, or a key.
@@ -112,8 +122,26 @@ impl Server {
 
     /// A key `by` makes for themselves.
     async fn key(&self, by: &Person) -> Caller {
-        let r = self.send(&by.signed_in, "POST", "/v1/keys", Some(json!({ "name": "k" }))).await;
+        self.key_by(&by.signed_in).await
+    }
+
+    /// A key that `by` makes, in the application they act in.
+    async fn key_by(&self, by: &Caller) -> Caller {
+        let r = self.send(by, "POST", "/v1/keys", Some(json!({ "name": "k" }))).await;
         bearer(r.body["key"].as_str().unwrap_or_else(|| panic!("a key: {}", r.text)))
+    }
+
+    /// The job `by` starts at `path`, by its id.
+    async fn job(&self, by: &Caller, path: &str, model: &str) -> String {
+        let r = self.send(by, "POST", path, Some(json!({ "model": model, "prompt": "a job" }))).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        r.body["id"].as_str().unwrap().to_string()
+    }
+
+    /// Which of the application's keys may open a file through litegen: `key`, `app` or `org`.
+    async fn owner_scope(&self, by: &Person, scope: &str) {
+        let r = self.send(&by.signed_in, "PUT", &format!("/v1/apps/{APP}/access"), Some(json!({ "owner_scope": scope }))).await;
+        assert_eq!(r.status, 200, "{}", r.text);
     }
 
     /// An image `by` makes: its generation's id, which is its log row's too.
@@ -134,6 +162,26 @@ impl Server {
 
 fn these<'a>(ids: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
     ids.into_iter().cloned().collect()
+}
+
+/// What somebody may ask of image generation `id`, and the permission it takes for one that somebody else made.
+fn asked_of(id: &str) -> Vec<(&'static str, String, Option<Value>, &'static str)> {
+    let (read, delete) = ("generation:read:any", "generation:delete:any");
+    vec![
+        ("GET", format!("/v1/generations/{id}"), None, read),
+        ("GET", format!("/v1/images/{id}"), None, read),
+        ("GET", format!("/v1/generations/{id}/assets"), None, read),
+        ("GET", format!("/v1/generations/{id}/assets/0"), None, read),
+        ("GET", format!("/v1/logs/{id}/artifact"), None, read),
+        ("PATCH", format!("/v1/generations/{id}"), Some(json!({ "status": "cancelled" })), "generation:cancel:any"),
+        ("POST", format!("/v1/generations/{id}/revoke-links"), None, delete),
+        ("DELETE", format!("/v1/generations/{id}"), None, delete),
+    ]
+}
+
+/// A request for an image that is made from the one of generation `id`.
+fn reuse(id: &str) -> Value {
+    json!({ "model": "mock/base64-refs-image", "prompt": "again", "reference_images": [{ "type": "generation", "value": id, "role": "init" }] })
 }
 
 /// An Owner, two Members, and an image from each way of making one.
@@ -174,37 +222,172 @@ async fn people_list_what_they_made_signed_in_or_with_a_key() {
     assert_eq!((page.body["data"].as_array().unwrap().len(), page.body["total"].as_u64(), page.body["total_pages"].as_u64()), (1, Some(2), Some(2)));
 }
 
-/// By id, for reading, for the files, for the prompt in its log, for deleting and as an input of a new job.
+/// By id, for reading, for the files, for the prompt in its log, for cancelling, for deleting and as an input of a new job.
+/// Whoever is refused hears what it takes: they were told the permission for their own, which they have. A key made by
+/// somebody who reads only their own read everybody's.
 #[tokio::test]
-async fn people_open_change_and_reuse_only_what_they_made() {
-    let t = studio().await;
-    let (s, ann) = (&t.s, &t.ann.signed_in);
-    let reuse = |id: &str| json!({ "model": "mock/base64-refs-image", "prompt": "again", "reference_images": [{ "type": "generation", "value": id, "role": "init" }] });
-    for id in &t.others {
-        for (method, path) in [
-            ("GET", format!("/v1/generations/{id}")),
-            ("GET", format!("/v1/generations/{id}/assets")),
-            ("GET", format!("/v1/generations/{id}/assets/0")),
-            ("GET", format!("/v1/logs/{id}/artifact")),
-            ("POST", format!("/v1/generations/{id}/revoke-links")),
-            ("DELETE", format!("/v1/generations/{id}")),
-        ] {
-            let r = s.send(ann, method, &path, None).await;
-            assert_eq!(r.status, 403, "{method} {path}: {}", r.text);
+async fn people_and_their_keys_open_change_and_reuse_only_what_they_made() {
+    for by_key in [false, true] {
+        let t = studio().await;
+        // As far as the owner scope goes, each key of the application may open every file.
+        t.s.owner_scope(&t.owner, "app").await;
+        let (s, ann) = (&t.s, if by_key { &t.anns_key } else { &t.ann.signed_in });
+        let who = if by_key { "Ann's key" } else { "Ann" };
+        let bos = &t.bo.signed_in;
+        let jobs = [
+            ("GET", format!("/v1/videos/{}", s.job(bos, "/v1/videos/generations", "mock/video-gen").await), None, "generation:read:any"),
+            ("GET", format!("/v1/models3d/{}", s.job(bos, "/v1/models3d/generations", "mock/mesh-3d").await), None, "generation:read:any"),
+        ];
+        for (method, path, body, takes) in t.others.iter().flat_map(|id| asked_of(id)).chain(jobs) {
+            let r = s.send(ann, method, &path, body).await;
+            let (status, code, message) = r.said();
+            assert_eq!((status, code), (403, "forbidden_permission"), "{who}: {method} {path}: {}", r.text);
+            assert!(message.contains(&format!("'{takes}'")), "{who}: {method} {path}: {message}");
         }
-        let r = s.send(ann, "POST", "/v1/images/generations", Some(reuse(id))).await;
-        assert_eq!((r.status, r.body["error"]["code"].as_str()), (404, Some("source_not_found")), "{}", r.text);
-        assert!(s.get(&t.owner.signed_in, &format!("/v1/generations/{id}")).await.body["files_deleted_at"].is_null(), "still there");
+        for id in &t.others {
+            let r = s.send(ann, "POST", "/v1/images/generations", Some(reuse(id))).await;
+            assert_eq!((r.status, r.body["error"]["code"].as_str()), (404, Some("source_not_found")), "{who}: {}", r.text);
+            assert!(s.get(&t.owner.signed_in, &format!("/v1/generations/{id}")).await.body["files_deleted_at"].is_null(), "still there");
+        }
+        for id in &t.anns {
+            for (method, path, ..) in asked_of(id).into_iter().filter(|(method, ..)| *method == "GET") {
+                let r = s.send(ann, method, &path, None).await;
+                assert_eq!(r.status, 200, "{who}: {path}: {}", r.text);
+            }
+            let r = s.send(ann, "POST", "/v1/images/generations", Some(reuse(id))).await;
+            assert_eq!(r.status, 200, "{who}: {}", r.text);
+            let r = s.send(ann, "DELETE", &format!("/v1/generations/{id}"), None).await;
+            assert_eq!(r.status, 200, "{who}: {}", r.text);
+        }
     }
-    for id in &t.anns {
-        for path in [format!("/v1/generations/{id}"), format!("/v1/generations/{id}/assets/0"), format!("/v1/logs/{id}/artifact")] {
-            let r = s.get(ann, &path).await;
-            assert_eq!(r.status, 200, "{path}: {}", r.text);
+}
+
+/// A Member who reads their own requests alone made themselves a key, and read everybody's with it. A key's lists are what
+/// they are for the person it acts for. Those of an Owner's key, and of a key of the organization's own, are its
+/// application's, whoever made it.
+#[tokio::test]
+async fn a_persons_key_lists_what_that_person_made() {
+    let t = studio().await;
+    let (s, ann, owner) = (&t.s, &t.ann.signed_in, &t.owner.signed_in);
+    for who in [ann, &t.bo.signed_in] {
+        let failed = s.send(who, "POST", "/v1/images/generations", Some(json!({ "model": "mock/base64-refs-image", "prompt": "job_ms=1 job_fails" }))).await;
+        assert_ne!(failed.status, 200, "{}", failed.text);
+    }
+    let everybodys = s.listed(owner, "/v1/logs").await;
+    assert_eq!(everybodys.1, 7);
+    // Why a request failed: in the spend log, which everybody reads, for whoever may read that request.
+    let failures = async |who: &Caller| {
+        let log = s.get(who, "/v1/spend/logs").await;
+        assert_eq!((log.status, log.body["total"].as_u64()), (200, Some(7)), "what was spent is everybody's to read: {}", log.text);
+        log.body["data"].as_array().unwrap().iter().filter(|row| !row["error"].is_null()).map(|row| row["id"].as_str().unwrap().to_string()).collect::<BTreeSet<_>>()
+    };
+    let second = s.key(&t.ann).await;
+    for (key, like) in [(&t.anns_key, ann), (&second, ann), (&s.key(&t.owner).await, owner), (&s.key_by(&bearer(MASTER)).await, owner)] {
+        for list in ["/v1/generations", "/v1/logs", "/v1/logs?status=failed", "/v1/logs?tag=nobodys"] {
+            assert_eq!(s.listed(key, list).await, s.listed(like, list).await, "{list}");
         }
-        let r = s.send(ann, "POST", "/v1/images/generations", Some(reuse(id))).await;
+        let lines = async |who| s.get(who, "/v1/logs?format=csv").await.text.lines().count();
+        assert_eq!(lines(key).await, lines(like).await, "the export is the same list");
+        assert_eq!(failures(key).await, failures(like).await);
+        for id in &everybodys.0 {
+            assert_eq!(s.get(key, &format!("/v1/logs/{id}")).await.status, s.get(like, &format!("/v1/logs/{id}")).await.status, "{id}");
+            assert_eq!(s.get(key, &format!("/v1/logs/{id}/artifact")).await.status, s.get(like, &format!("/v1/logs/{id}/artifact")).await.status, "{id}");
+        }
+    }
+    assert_eq!((s.listed(&second, "/v1/logs").await.1, failures(&second).await.len()), (3, 1), "Ann's two images and what failed her");
+}
+
+/// The role is read with the key each time: an Admin's key reads as a Member's from the moment the Admin is one, and is
+/// told so.
+#[tokio::test]
+async fn a_key_reads_by_the_role_its_person_has_now() {
+    let t = studio().await;
+    let ada = t.s.join(&t.owner, "ada@example.com", "admin").await;
+    let key = t.s.key(&ada).await;
+    let hers = t.s.image(&key, "by ada's key").await;
+    let told = async |permission: &str| t.s.get(&key, "/v1/auth/key").await.body["permissions"].as_array().unwrap().iter().any(|p| p == permission);
+    assert_eq!((t.s.listed(&key, "/v1/generations").await.1, told("generation:read:any").await), (6, true));
+    for role in ["member", "viewer"] {
+        let r = t.s.send(&t.owner.signed_in, "PATCH", &format!("/v1/orgs/{ORG}/members/{}", ada.id), Some(json!({ "role": role }))).await;
         assert_eq!(r.status, 200, "{}", r.text);
-        let r = s.send(ann, "DELETE", &format!("/v1/generations/{id}"), None).await;
+        assert_eq!(t.s.listed(&key, "/v1/generations").await, (these([&hers]), 1), "{role}");
+        assert_eq!((told("generation:read:any").await, told("generation:read:own").await), (false, true), "{role}");
+    }
+}
+
+/// A key is an application's. Its lists had nothing of another one, and by an id it read that one's generations, prompts
+/// included. An application whose owner scope is `org` opens what it made to the organization's other keys.
+#[tokio::test]
+async fn a_key_finds_nothing_of_another_application() {
+    let t = studio().await;
+    let (s, owner) = (&t.s, &t.owner.signed_in);
+    let made = s.send(owner, "POST", &format!("/v1/orgs/{ORG}/apps"), Some(json!({ "name": "Shop" }))).await;
+    let mut in_the_shop = owner.clone();
+    in_the_shop.0.push(("x-litegen-app-id", made.body["id"].as_str().unwrap_or_else(|| panic!("an app: {}", made.text)).to_string()));
+    let shops = s.key_by(&in_the_shop).await;
+    let its_own = s.image(&shops, "of the shop").await;
+    let id = &t.others[0];
+    let video = format!("/v1/videos/{}", s.job(owner, "/v1/videos/generations", "mock/video-gen").await);
+    let mesh = format!("/v1/models3d/{}", s.job(owner, "/v1/models3d/generations", "mock/mesh-3d").await);
+    let reads: Vec<String> = asked_of(id).into_iter().filter(|(method, ..)| *method == "GET").map(|(_, path, ..)| path).chain([video, mesh]).collect();
+
+    for (method, path, body, _) in asked_of(id).into_iter().chain(reads.iter().map(|path| ("GET", path.clone(), None, ""))) {
+        let r = s.send(&shops, method, &path, body).await;
+        assert_eq!(r.status, 404, "{method} {path}: {}", r.text);
+    }
+    let r = s.send(&shops, "POST", "/v1/images/generations", Some(reuse(id))).await;
+    assert_eq!((r.status, r.said().1), (404, "source_not_found"), "{}", r.text);
+
+    s.owner_scope(&t.owner, "org").await;
+    for path in &reads {
+        let r = s.get(&shops, path).await;
+        assert_eq!(r.status, 200, "{path}: {}", r.text);
+    }
+    let r = s.send(&shops, "POST", "/v1/images/generations", Some(reuse(id))).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    // Its lists stay its application's, and a request in the log is found where the list has it.
+    let of_the_shop = these([&its_own, &r.body["id"].as_str().unwrap().to_string()]);
+    assert_eq!(s.listed(&shops, "/v1/generations").await.0, of_the_shop);
+    assert_eq!(s.listed(&shops, "/v1/logs").await.0, of_the_shop);
+    assert_eq!(s.get(&shops, &format!("/v1/logs/{id}")).await.status, 404);
+    let r = s.send(&shops, "DELETE", &format!("/v1/generations/{id}"), None).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+
+    // People act in the whole organization, and so does the deployment's master key.
+    for (who, id) in [(&in_the_shop, &t.others[1]), (owner, &its_own), (&bearer(MASTER), &its_own)] {
+        let r = s.get(who, &format!("/v1/generations/{id}")).await;
         assert_eq!(r.status, 200, "{}", r.text);
+    }
+}
+
+/// The same of an API key that is somebody else's. Who may not do it with a key of their own either hears that.
+#[tokio::test]
+async fn somebody_elses_key_is_refused_by_the_permission_it_takes() {
+    let t = studio().await;
+    let made = t.s.send(&t.bo.signed_in, "POST", "/v1/keys", Some(json!({ "name": "bo's" }))).await;
+    let key = format!("/v1/keys/{}", made.body["id"].as_str().unwrap_or_else(|| panic!("a key: {}", made.text)));
+    let rename = || Some(json!({ "name": "another" }));
+    for (method, path, body, takes) in [
+        ("GET", key.clone(), None, "key:read:any"),
+        ("PATCH", key.clone(), rename(), "key:write:any"),
+        ("POST", format!("{key}/rotate"), None, "key:write:any"),
+        ("POST", format!("{key}/test-webhook"), None, "key:test_webhook:any"),
+        ("GET", format!("{key}/webhook-deliveries"), None, "key:read:any"),
+        ("GET", format!("{key}/limits"), None, "key:read:any"),
+        ("PUT", format!("{key}/limits"), Some(json!({ "max_budget_usd": 1 })), "key:write:any"),
+        ("POST", format!("{key}/block"), None, "key:write:any"),
+        ("DELETE", key.clone(), None, "key:delete:any"),
+    ] {
+        let r = t.s.send(&t.ann.signed_in, method, &path, body).await;
+        let (status, code, message) = r.said();
+        assert_eq!((status, code), (403, "forbidden_permission"), "{method} {path}: {}", r.text);
+        assert!(message.contains(&format!("'{takes}'")) && message.contains("somebody else's"), "{method} {path}: {message}");
+    }
+    let r = t.s.send(&t.owner.signed_in, "PATCH", &format!("/v1/orgs/{ORG}/members/{}", t.bo.id), Some(json!({ "role": "viewer" }))).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    for (method, path, body) in [("PATCH", key.clone(), rename()), ("PUT", format!("{key}/limits"), Some(json!({ "max_budget_usd": 1 })))] {
+        let r = t.s.send(&t.bo.signed_in, method, &path, body).await;
+        assert!(r.status == 403 && r.said().2.contains("'key:write:own'"), "a Viewer changes no key: {method} {path}: {}", r.text);
     }
 }
 
@@ -259,9 +442,7 @@ async fn one_log_is_read_by_whoever_the_list_shows_it_to() {
     for id in t.others.iter().chain([&"litegen-img-none".to_string()]) {
         assert_eq!(t.s.get(&t.ann.signed_in, &row(id)).await.status, 404, "not in Ann's list");
     }
-    // A key's list is its app's, whoever made the requests.
     for id in &t.others {
-        assert_eq!(t.s.get(&t.anns_key, &row(id)).await.status, 200);
         assert_eq!(t.s.get(&t.owner.signed_in, &row(id)).await.status, 200);
     }
 }

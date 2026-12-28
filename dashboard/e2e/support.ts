@@ -106,7 +106,7 @@ export async function generateAndCapture(page: Page, route: RegExp, poll?: RegEx
   const done = terminal ? await terminal : undefined;
   if (done) expect(done.status, `the job ended ${done.status}: ${JSON.stringify(done.error ?? '')}`).toBe('completed');
   await expect(button).toHaveText('Generate', { timeout: 120_000 });
-  await expect(page.locator('.alert-error')).toHaveCount(0);
+  await expect(page.locator('.notice-bad')).toHaveCount(0);
   expect(await requestTab(page), 'the Request tab shows what went over the wire').toEqual(wire);
   return { wire, answer, done };
 }

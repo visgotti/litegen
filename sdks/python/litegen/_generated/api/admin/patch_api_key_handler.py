@@ -78,6 +78,10 @@ def _parse_response(
         response_422 = ErrorResponse.from_dict(response.json())
 
         return response_422
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -106,8 +110,8 @@ def sync_detailed(
     body: UpdateApiKeyRequest,
 ) -> Response[Union[ApiKeyDetail, ErrorResponse]]:
     r"""PATCH /v1/keys/:id — Update an API key's quota/rpm/scopes/etc.
-    Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer
-    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
+    Live: `curl -X PATCH http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\" -H
+    \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
 
     Args:
         id (UUID):
@@ -144,8 +148,8 @@ def sync(
     body: UpdateApiKeyRequest,
 ) -> Optional[Union[ApiKeyDetail, ErrorResponse]]:
     r"""PATCH /v1/keys/:id — Update an API key's quota/rpm/scopes/etc.
-    Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer
-    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
+    Live: `curl -X PATCH http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\" -H
+    \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
 
     Args:
         id (UUID):
@@ -177,8 +181,8 @@ async def asyncio_detailed(
     body: UpdateApiKeyRequest,
 ) -> Response[Union[ApiKeyDetail, ErrorResponse]]:
     r"""PATCH /v1/keys/:id — Update an API key's quota/rpm/scopes/etc.
-    Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer
-    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
+    Live: `curl -X PATCH http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\" -H
+    \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
 
     Args:
         id (UUID):
@@ -213,8 +217,8 @@ async def asyncio(
     body: UpdateApiKeyRequest,
 ) -> Optional[Union[ApiKeyDetail, ErrorResponse]]:
     r"""PATCH /v1/keys/:id — Update an API key's quota/rpm/scopes/etc.
-    Live: `curl -X PATCH https://app.litegen.ai/api/v1/keys/{id} -H \"Authorization: Bearer
-    sk_live_...\" -H \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
+    Live: `curl -X PATCH http://localhost:4000/v1/keys/{id} -H \"Authorization: Bearer sk_live_...\" -H
+    \"Content-Type: application/json\" -d '{\"rpm_limit\":120}'`
 
     Args:
         id (UUID):

@@ -12,8 +12,8 @@ pub(super) fn with_dropped(mut resp: axum::response::Response, dropped: &[String
 
 /// [`errors::internal`], with `context` in the log beside the cause.
 #[track_caller]
-pub(super) fn internal_error_response(context: &str, e: &dyn std::fmt::Display) -> axum::response::Response {
-    errors::internal(format_args!("{context}: {e}"))
+pub(super) fn internal_error_response(context: &str, cause: impl Into<errors::Cause>) -> axum::response::Response {
+    errors::internal(cause.into().of(context))
 }
 
 /// The outermost layer of every route: a handler that panics, or a layer

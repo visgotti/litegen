@@ -13,7 +13,7 @@ import { useLoad } from '../hooks/useLoad';
 import { client, leaveToSignIn, sessionClient } from '../sdk-client';
 import { PROVIDER_NAME, socialProviders, socialRefusal } from './sign-in-words';
 
-type Invitation = Awaited<ReturnType<typeof client.auth.getInvitation>> & { org_name?: string | null; invited_by?: string | null };
+type Invitation = Awaited<ReturnType<typeof client.auth.getInvitation>>;
 
 /** An invitation's link (`/invite/:token`): to what, from whom and for whom it is, and the way to join for whoever opened it. */
 export default function AcceptInvite() {
@@ -34,7 +34,7 @@ export default function AcceptInvite() {
   if (invitation.data === null) {
     return (
       <AuthCard title="Invitation not found">
-        <p className="mg-hint">This invitation link is invalid, was already used, or has expired. Ask for a new one.</p>
+        <p className="hint">This invitation link is invalid, was already used, or has expired. Ask for a new one.</p>
         <div className="auth-switch-link"><Link to="/login">Back to sign in</Link></div>
       </AuthCard>
     );
@@ -43,7 +43,7 @@ export default function AcceptInvite() {
   if (invitation.data === undefined || signIn === 'checking') {
     return (
       <AuthCard title="Accept invitation">
-        {!invitation.error && <p className="mg-hint">Loading invitation…</p>}
+        {!invitation.error && <p className="hint">Loading…</p>}
         <ErrorBanner error={invitation.error} testid="invite-load-error" onRetry={invitation.reload} />
       </AuthCard>
     );
@@ -128,7 +128,7 @@ function JoinAsNew({ token }: { token: string }) {
 
   return (
     <>
-      <p className="mg-hint" data-testid="accept-how">{!named ? 'Set the password you will sign in with.' : `Continue with ${named}${config.password_enabled ? ', or set a password' : ' to join'}.`}</p>
+      <p className="hint" data-testid="accept-how">{!named ? 'Set the password you will sign in with.' : `Continue with ${named}${config.password_enabled ? ', or set a password' : ' to join'}.`}</p>
       <ErrorBanner error={refused ? socialRefusal(refused, 'invitation') : ''} testid="invite-error" />
       {providers.length > 0 && (
         <div className="auth-providers">
@@ -141,7 +141,7 @@ function JoinAsNew({ token }: { token: string }) {
         <form className="form-stack" onSubmit={submit}>
           <NewPassword tid="accept" label="Password" confirmLabel="Confirm password" value={password} again={again} onChange={setPassword} onAgain={setAgain} />
           <ErrorBanner error={accept.error} testid="accept-error" />
-          <button className="btn btn-primary" data-testid="accept-submit" type="submit" disabled={accept.busy}>{accept.busy ? 'Setting up account…' : 'Set password & join'}</button>
+          <button className="btn btn-primary" data-testid="accept-submit" type="submit" disabled={accept.busy}>{accept.busy ? 'Setting up account…' : 'Set password and join'}</button>
         </form>
       )}
       <div className="auth-switch-link">

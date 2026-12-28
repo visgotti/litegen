@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { availablePresets, presetFor, scopeLabel } from './key-scopes';
+import { PRESETS, availablePresets, presetFor, scopeLabel } from './key-scopes';
 
 describe('presetFor', () => {
   it('matches a preset regardless of order, spacing and duplicates', () => {
@@ -29,5 +29,12 @@ describe('availablePresets', () => {
   it('offers the admin presets only to someone who can grant admin', () => {
     expect(availablePresets(false)).toEqual(['ai', 'read_only', 'custom']);
     expect(availablePresets(true)).toEqual(['ai', 'management', 'ai_management', 'read_only', 'custom']);
+  });
+});
+
+describe('what a preset says it reads', () => {
+  it('is as much as whoever the key belongs to may: a Member’s key finds no one else’s generations', () => {
+    for (const preset of ['ai', 'read_only'] as const) expect(PRESETS[preset].description, preset).toMatch(/generations.*Member/);
+    expect(PRESETS.ai.description).not.toContain('every generation');
   });
 });

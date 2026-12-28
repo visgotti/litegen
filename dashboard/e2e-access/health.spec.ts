@@ -79,7 +79,7 @@ test("a provider that is down, or refuses its key: the Health page shows /health
     expect(down.map(p => p.provider)).toContain('openai');
     expect(new Set(down.map(p => p.key)), 'nothing answered, so the key is neither accepted nor refused').toEqual(new Set(['unknown']));
 
-    await expect(page.locator('.alert-error')).toHaveCount(0);
+    await expect(page.locator('.notice-bad')).toHaveCount(0);
     await expect(page.getByTestId('health-overall')).toHaveText('degraded');
     await expect(page.getByTestId('health-overall')).toHaveClass(/\bred\b/);
     await expect(page.locator('table tbody tr')).toHaveCount(body.providers.length);
@@ -149,10 +149,17 @@ test('a model that keeps failing is left alone, and Health says so though its ve
     await expect(openai).toContainText(`${codes.length} of ${codes.length} failed`);
 
     await feature('What failed, and why, is one press away');
+    const rows = page.locator('[data-testid^="spend-log-row-"]');
     await page.getByTestId('health-circuits').getByRole('link').click();
-    await expect(page.locator('[data-testid^="logs-row-"]')).toHaveCount(codes.length);
+    await expect(rows).toHaveCount(codes.length);
     // In whatever order: SQLite's log keeps the second a request came in, and all of these may have come in one.
-    await expect(page.locator('[data-testid^="logs-row-"]').filter({ hasText: 'The server had an error' })).toHaveCount(codes.length - 1);
+    await expect(rows.filter({ hasText: 'The server had an error' })).toHaveCount(codes.length - 1);
+
+    await feature('So are the ones that a vendor’s row counts, of its last minutes and by their type');
+    await page.goBack();
+    await openai.getByRole('link').click();
+    await expect(page.getByTestId('spend-report-row').filter({ hasText: 'image' })).toContainText(`${codes.length} (100%)`);
+    await expect(rows).toHaveCount(codes.length);
   } finally {
     vendor.close();
     await request.delete(`${BACKEND}/v1/admin/providers/openai`, { headers: auth });
@@ -171,21 +178,44 @@ test('an account without credit is not shown as healthy, and each of several key
   await expect(circuits).toContainText('40 seconds');
   await expect(circuits).toContainText('every model');
   await expect(circuits).toContainText('about 9 minutes');
-  await expect(circuits.getByRole('link').first()).toHaveAttribute('href', /^\/logs\?provider=openai&model=openai%2Fgpt-image-2&status=failed$/);
+  await expect(circuits.getByRole('link').first()).toHaveAttribute('href', /^\/spend\?provider=openai&model=openai%2Fgpt-image-2&status=failed$/);
 
   await feature('An account without credit is no healthy one, and what failed lately is counted');
   await expect(row('google').locator('.badge.unhealthy')).toHaveText('no credit');
   await expect(page.locator('td:nth-child(3) .badge.healthy'), 'openai and replicate').toHaveCount(2);
   await expect(row('openai')).toContainText('8 of 9 failed');
+  const failed = new URL((await row('openai').getByRole('link').getAttribute('href'))!, 'http://dashboard');
+  expect([failed.pathname, failed.searchParams.get('provider'), failed.searchParams.get('status'), failed.searchParams.get('group')]).toEqual(['/spend', 'openai', 'failed', 'media_type']);
+  const minutes = (Date.now() - Date.parse(failed.searchParams.get('from')!)) / 60_000;
+  expect(minutes, 'since the minutes that the row names').toBeGreaterThan(14.9);
+  expect(minutes).toBeLessThan(16);
   await expect(row('openai')).toContainText('320 ms');
   await expect(row('google')).toContainText('2.2 s');
   await expect(row('google')).toContainText('no requests');
 
   await feature('Of several keys each is named, and the one that is left alone');
-  await expect(row('replicate')).toContainText('left alone for about 9 minutes: the vendor refuses it');
+  await expect(row('replicate')).toContainText('left alone for about 9 minutes: the provider refuses it');
   await expect(row('openai')).not.toContainText('…1234');
 
   await feature('Which litegen this is');
   await expect(page.getByTestId('health-version')).toContainText('9.8.7');
   await expect(page.getByTestId('health-version')).toContainText('abc1234');
+});
+
+test('a key saved under Providers has a row beside the gateway’s own at the same vendor', async ({ page }) => {
+  const said: string[] = [];
+  page.on('console', m => { if (m.type() === 'error' && m.text().includes('same key')) said.push(m.text()); });
+  const own = { ...TROUBLE.providers[0], whose: 'gateway' };
+  const saved = { ...own, whose: 'organization', healthy: false, key: 'refused', message: 'Saved under Providers: OpenAI refused the key (HTTP 401)' };
+  await page.addInitScript(k => localStorage.setItem('litegen_api_key', k), MASTER_KEY);
+  await page.route(u => u.pathname === '/health', route => route.fulfill({ status: 503, json: { ...TROUBLE, circuits: [], providers: [saved, own] } }));
+  await page.goto('/status');
+  const rows = page.locator('table tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText(/key refused.*Saved under Providers/);
+  await expect(rows.nth(1)).toContainText(/healthy.*OpenAI accepted the key/);
+  // Read again, as it is after a change: neither row takes the other's place.
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(rows).toHaveCount(2);
+  expect(said).toEqual([]);
 });

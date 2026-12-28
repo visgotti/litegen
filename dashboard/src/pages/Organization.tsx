@@ -2,14 +2,15 @@ import { useState, type FormEvent } from 'react';
 import type { Application } from '@litegen/sdk';
 import AppAccessCard from '../components/AppAccessCard';
 import AppStorageCard from '../components/AppStorageCard';
+import Card from '../components/Card';
 import ErrorBanner from '../components/ErrorBanner';
 import NewOrganization from '../components/NewOrganization';
+import PageHead from '../components/PageHead';
 import { useConfirm } from '../components/confirm';
 import { useCan } from '../components/useCan';
 import { useTenant } from '../context/tenant';
 import { useAction } from '../hooks/useAction';
 import { client } from '../sdk-client';
-import '../management.css';
 
 // What a single-tenant gateway runs on, made with its database: the server
 // keeps both, so neither is offered for deletion.
@@ -27,28 +28,24 @@ export default function Organization() {
 
   return (
     <div>
-      <h2 className="page-title">Organization</h2>
-      {readOnly && <p data-testid="org-readonly-note" className="mg-hint">Only an owner or an admin can change these settings; your role reads them.</p>}
+      <PageHead testid="org-readonly-note" about={readOnly && 'Only an owner or an admin can change these settings; your role reads them.'} />
 
-      <section className="card">
-        <h3 className="card-title">Name</h3>
+      <Card title="Name">
         {can('org:write') ? <RenameOrganization key={org.name} id={org.id} name={org.name} /> : <div data-testid="org-name">{org.name}</div>}
-      </section>
+      </Card>
       <Applications />
       {app ? (
         <>
           <AppStorageCard appId={app.id} name={app.name} />
           <AppAccessCard appId={app.id} name={app.name} />
         </>
-      ) : <p className="mg-hint">An application has the settings of its storage here: create one first.</p>}
+      ) : <p className="notice">An application has the settings of its storage here: create one first.</p>}
 
       {/* On a single-tenant gateway it is whoever runs it that makes them. */}
       {(hosted || can('system:config')) && (
-        <section className="card">
-          <h3 className="card-title">Another organization</h3>
-          <p className="mg-hint">With its own people, applications, keys and budgets. You become its Owner.</p>
+        <Card title="Another organization" about="With its own people, applications, keys and budgets. You become its Owner.">
           <NewOrganization tid="org-new" />
-        </section>
+        </Card>
       )}
       {can('org:delete') && (hosted || org.id !== DEPLOYMENT_ORG) && <DeleteOrganization id={org.id} name={org.name} onDone={refresh} />}
     </div>
@@ -68,8 +65,8 @@ function RenameOrganization({ id, name }: { id: string; name: string }) {
   };
   return (
     <>
-      <form className="row-actions" onSubmit={submit}>
-        <input className="input" aria-label="Organization name" data-testid="org-name-input" value={typed} onChange={e => setTyped(e.target.value)} />
+      <form className="form-row" onSubmit={submit}>
+        <input className="input find" aria-label="Organization name" data-testid="org-name-input" value={typed} onChange={e => setTyped(e.target.value)} />
         <button type="submit" className="btn btn-primary" data-testid="org-name-save" disabled={save.busy || !typed.trim() || typed.trim() === name}>Save</button>
       </form>
       <ErrorBanner error={save.error} testid="org-name-error" />
@@ -98,30 +95,34 @@ function Applications() {
   const remove = async (a: Application) => {
     const yes = await confirm({
       title: `Delete the application “${a.name}”?`,
-      body: 'Its API keys stop working at once. Its generations, their files in litegen’s store, its logs, uploads and settings are deleted with it. Files in a bucket of its own stay there.',
+      body: (
+        <>
+          <p>Its API keys stop working at once. What is still running is cancelled, and its price given back. Its generations, their files in the gateway’s own store, its logs, uploads and settings are deleted.</p>
+          <p>What its requests cost stays in the spend reports, added up, with nothing of who asked for what. Files in a bucket of its own stay there.</p>
+        </>
+      ),
       action: 'Delete application',
     });
     if (yes) void act(() => client.apps.delete(a.id), 'Application deleted');
   };
 
   return (
-    <section className="card">
-      <h3 className="card-title">Applications</h3>
+    <Card title="Applications" about="Each has API keys, files, logs and a budget of its own.">
       <div className="form-stack">
-        {apps.length === 0 && <div className="mg-muted">No applications yet.</div>}
+        {apps.length === 0 && <div className="muted">No applications yet.{can('app:write') && ' Create the first here: API keys belong to one.'}</div>}
         {apps.map(a => (
           <div key={a.id} className="list-row" data-testid={`app-row-${a.id}`}>
             {renaming?.id === a.id ? (
               <form className="row-actions" onSubmit={rename}>
                 <input className="input" aria-label={`Name of ${a.name}`} data-testid="app-rename-name" autoFocus value={renaming.name} onChange={e => setRenaming({ id: a.id, name: e.target.value })} />
                 <button type="submit" className="btn btn-primary btn-small" data-testid="app-rename-save" disabled={change.busy || !renaming.name.trim()}>Save</button>
-                <button type="button" className="btn btn-secondary btn-small" onClick={() => setRenaming(null)}>Cancel</button>
+                <button type="button" className="btn btn-small" onClick={() => setRenaming(null)}>Cancel</button>
               </form>
             ) : (
               <>
                 <span>{a.name}</span>
                 <span className="row-actions">
-                  {can('app:write') && <button type="button" className="btn btn-secondary btn-small" data-testid={`app-rename-${a.id}`} onClick={() => setRenaming({ id: a.id, name: a.name })}>Rename</button>}
+                  {can('app:write') && <button type="button" className="btn btn-small" data-testid={`app-rename-${a.id}`} onClick={() => setRenaming({ id: a.id, name: a.name })}>Rename</button>}
                   {can('app:delete') && (hosted || a.id !== DEPLOYMENT_APP) && <button type="button" className="btn btn-danger btn-small" data-testid={`app-delete-${a.id}`} disabled={change.busy} onClick={() => void remove(a)}>Delete</button>}
                 </span>
               </>
@@ -129,14 +130,14 @@ function Applications() {
           </div>
         ))}
         {can('app:write') && (
-          <form className="row-actions" onSubmit={create}>
-            <input className="input" aria-label="New application name" data-testid="app-create-name" placeholder="New application name" value={name} onChange={e => setName(e.target.value)} />
-            <button type="submit" className="btn btn-primary" data-testid="app-create-submit" disabled={change.busy || !name.trim()}>Create app</button>
+          <form className="form-row" onSubmit={create}>
+            <input className="input find" aria-label="New application name" data-testid="app-create-name" placeholder="New application name" value={name} onChange={e => setName(e.target.value)} />
+            <button type="submit" className="btn btn-primary" data-testid="app-create-submit" disabled={change.busy || !name.trim()}>Create application</button>
           </form>
         )}
         <ErrorBanner error={change.error} testid="apps-error" />
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -146,18 +147,21 @@ function DeleteOrganization({ id, name, onDone }: { id: string; name: string; on
   const press = async () => {
     const yes = await confirm({
       title: `Delete the organization “${name}”?`,
-      body: 'Everything in it is deleted: its applications and API keys, generations and their files in litegen’s store, logs, budgets, vendor keys and invitations. Its people lose access at once. Nothing of it can be brought back.',
+      body: (
+        <>
+          <p>Everything in it is deleted: its applications and API keys, generations and their files in the gateway’s own store, logs, budgets, provider keys and invitations. Its people lose access at once. Nothing of it can be brought back.</p>
+          <p>Whoever runs this gateway keeps what its requests cost, added up, with nothing of who asked for what.</p>
+        </>
+      ),
       action: 'Delete organization',
       typed: name,
     });
     if (yes) void remove.run(async () => { await client.orgs.delete(id); await onDone(); }, { done: `${name} deleted` });
   };
   return (
-    <section className="card">
-      <h3 className="card-title">Delete this organization</h3>
-      <p className="mg-hint">With everything in it, for everyone, for good.</p>
+    <Card title="Delete this organization" about="With everything in it, for everyone, for good.">
       <ErrorBanner error={remove.error} testid="org-delete-error" />
       <button type="button" className="btn btn-danger" data-testid="org-delete" disabled={remove.busy} onClick={() => void press()}>Delete organization</button>
-    </section>
+    </Card>
   );
 }

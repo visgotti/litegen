@@ -18,7 +18,7 @@ use crate::auth::permissions::Permission;
 use crate::auth::password_check::check_password;
 use crate::db::OwnChange;
 use crate::types::Session;
-use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
+use crate::api::extract::{ApiChange, ApiPath, ApiQuery};
 use crate::api::pagination::{rows_of, RowsQuery};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -159,7 +159,7 @@ pub struct PatchAccountRequest {
     path = "/v1/account",
     request_body = PatchAccountRequest,
     responses(
-        (status = 200, description = "Changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links you issued are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, this doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want.", body = AccountUser),
+        (status = 200, description = "Changed: in the same step your other sessions end, your apps' OAuth sign-ins and their unredeemed codes are revoked, and the unused reset links that were made for you, or that you issued, are deleted; the session that sent this stays signed in. The invitations you sent stay pending (a reset or a deactivation revokes them, this doesn't): `GET /v1/orgs/{id}/invitations` lists them, and `DELETE /v1/orgs/{id}/invitations/{invitation_id}` (or the Members page) revokes one you don't want.", body = AccountUser),
         (status = 400, description = "`wrong_password`: the current password isn't right; `password_too_short`; `invalid_email`; `no_changes`, `current_password_required`, or `no_password_set` for an account that signs in with GitHub or Google only", body = crate::types::ErrorResponse),
         (status = 401, description = "Not authenticated, or `sign_in_ended`: your sign-in ended while the change ran (a reset, a deactivation or another password change committed, or the session is gone), and nothing was written.", body = crate::types::ErrorResponse),
         (status = 403, description = "`session_required`: an API key asked, and this answers a signed-in person. `forbidden_permission`: a role that may not (an account removed from its organization, in single-tenant mode)", body = crate::types::ErrorResponse),
@@ -174,7 +174,7 @@ pub async fn patch_account(
     State(state): State<Arc<AppState>>,
     Extension(ctx): Extension<KeyContext>,
     visitor: Visitor,
-    ApiJson(body): ApiJson<PatchAccountRequest>,
+    ApiChange(body, sent_back): ApiChange<PatchAccountRequest>,
 ) -> Response {
     let user_id = match person_with(&state, &ctx, Permission::UserReadSelf) {
         Ok(user_id) => user_id,
@@ -196,6 +196,10 @@ pub async fn patch_account(
         Ok(None) => return error(StatusCode::NOT_FOUND, "user_not_found", "User not found"),
         Err(e) => return internal(&e),
     };
+    let AccountUser { id, role, is_active, has_password, connected_providers, .. } = AccountUser::from(user.clone());
+    if let Err(resp) = sent_back.still(json!({ "id": id, "role": role, "is_active": is_active, "has_password": has_password, "connected_providers": connected_providers })) {
+        return resp;
+    }
     let email = email.filter(|new| *new != user.email);
     if email.is_none() && body.new_password.is_none() {
         return error(StatusCode::BAD_REQUEST, "no_changes", "No changes requested");

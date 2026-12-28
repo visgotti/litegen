@@ -8,12 +8,14 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The settings of a `.env` file in its order, and what the log should say
 /// about them. No `Debug`: it would print the secrets.
 #[derive(Default)]
 pub struct DotEnv {
+    /// Where it is; `None` when there is none.
+    pub file: Option<PathBuf>,
     pub settings: Vec<(String, String)>,
     pub warnings: Vec<String>,
 }
@@ -30,7 +32,7 @@ pub fn dot_env(cwd: &Path) -> Result<DotEnv, String> {
         return Err(format!("{}, {fault}", path.display()));
     }
     let warnings = set_twice(&settings).iter().map(|name| format!("{} sets {name} more than once: the first one counts", path.display())).collect();
-    Ok(DotEnv { warnings, settings })
+    Ok(DotEnv { warnings, settings, file: Some(path) })
 }
 
 /// The names that stand there more than once, for different values. The first

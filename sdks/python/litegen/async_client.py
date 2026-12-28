@@ -6,7 +6,6 @@ script (``tests/test_sync_client.py`` fails until you do). What isn't a route
 is in ``_core.py``, ``_jobs.py`` and ``polling.py``."""
 from __future__ import annotations
 
-import os
 from typing import Any, AsyncIterator, Awaitable, Callable, Literal, Mapping, Sequence
 from urllib.parse import urlsplit
 
@@ -16,6 +15,8 @@ from typing_extensions import Unpack
 from ._core import (
     DEFAULT_TIMEOUT,
     _OCTET_STREAM,
+    File,
+    Gives,
     OnResponse,
     _api_key,
     _async_hooks,
@@ -294,6 +295,7 @@ class AsyncLiteGenClient:
         headers: Mapping[str, str] | None = None,
         follow_redirects: bool = False,
         answer_on: tuple[int, ...] = (),
+        gives: Gives = "json",
         request_timeout: float | None = None,
         max_retries: int | None = None,
         billed: bool = False,
@@ -302,7 +304,7 @@ class AsyncLiteGenClient:
         what lax mode dropped from them, and a mesh conversion, which also sends
         raw ``content`` instead of JSON, what the file lost. ``answer_on`` names
         error statuses whose body may be the route's documented answer,
-        returned instead of raised.
+        returned instead of raised, and ``gives`` what the route answers with.
 
         A request that failed for the moment is sent again up to ``max_retries``
         times: what is ``billed`` only when asked, and then under one
@@ -329,7 +331,7 @@ class AsyncLiteGenClient:
                         follow_redirects=follow_redirects,
                         timeout=timeout,
                     )
-                return _read_answer(resp, answer_on)
+                return _read_answer(resp, answer_on, gives=gives, base_url=self._base_url, billed=billed)
             except LiteGenError as e:
                 pause = tries.failed(e)
             await _async_sleep(pause)
@@ -655,7 +657,7 @@ class _AsyncModels3d:
 
     async def convert(
         self,
-        data: bytes,
+        data: File,
         *,
         from_format: Model3dFormat,
         to_format: Model3dFormat,
@@ -673,11 +675,11 @@ class _AsyncModels3d:
         usdz_root: str | None = None,
         usd_clips: str | None = None,
     ) -> Model3dConversion:
-        """Convert a mesh file you already have to another container
-        (``POST /v1/utils/models3d/convert``). A standalone utility: no
+        """Convert a mesh file you already have, a path or its bytes, to another
+        container (``POST /v1/utils/models3d/convert``). A standalone utility: no
         provider, no generation, nothing billed::
 
-            out = await client.models3d.convert(glb_bytes, from_format="glb", to_format="stl")
+            out = await client.models3d.convert("mesh.glb", from_format="glb", to_format="stl")
             Path(out["filename"]).write_bytes(out["content"])
 
         A model that comes with other files (an OBJ's ``.mtl`` and textures, a
@@ -757,8 +759,9 @@ class _AsyncModels3d:
                 "usd_light_units": usd_light_units, "fbx_encoding": fbx_encoding, "dae_morphs": dae_morphs,
                 "usdz_root": usdz_root, "usd_clips": usd_clips,
             }),
-            content=bytes(data),
+            content=await _async_read_file(data),
             headers=_OCTET_STREAM,
+            gives="file",
         )
         return _conversion(body, headers, to_format, package)
 
@@ -775,7 +778,7 @@ class _AsyncUploads:
     def __init__(self, client: AsyncLiteGenClient) -> None:
         self._c = client
 
-    async def send(self, file: bytes | str | os.PathLike[str]) -> Upload:
+    async def send(self, file: File) -> Upload:
         """Send a file (a path, or its bytes) to use as an input: makes a link
         (:meth:`create`) and puts the file on it (:meth:`put`). A reference
         image, a source clip or a source mesh names it by its id::
@@ -792,14 +795,15 @@ class _AsyncUploads:
 
         Only your own app can use it, and litegen deletes it 24 hours later.
         """
-        return await self.put(await self.create(), file)
+        content = await _async_read_file(file)
+        return await self.put(await self.create(), content)
 
     async def create(self) -> UploadLink:
         """Make a link that takes one file within 15 minutes
         (``POST /v1/uploads``), to send it from elsewhere."""
         return await self._c._request("POST", "/v1/uploads")
 
-    async def put(self, link: UploadLink, file: bytes | str | os.PathLike[str]) -> Upload:
+    async def put(self, link: UploadLink, file: File) -> Upload:
         """Send ``file``, raw, to a link :meth:`create` made
         (``PUT /v1/uploads/{id}``), at the address this client reaches the
         server by. A try that failed can be made again; a link that has taken
@@ -855,7 +859,8 @@ class _AsyncGenerations:
     async def assets(self, generation_id: str) -> GenerationAssetList:
         """Every file litegen kept for a generation (``GET /v1/generations/{id}/assets``):
         its images, video, meshes, textures and previews, each with its URL, size
-        and SHA-256, kept for at least 7 days whatever the vendor's URLs do."""
+        and SHA-256. They are there whatever the vendor's URLs do, and
+        ``files_kept_until`` says how long."""
         return await self._c._request("GET", f"/v1/generations/{_q(generation_id)}/assets")
 
     async def download_asset(self, generation_id: str, index: int) -> bytes:
@@ -864,7 +869,7 @@ class _AsyncGenerations:
         A signed-mode app answers with a redirect to its bucket, which is followed;
         httpx drops the litegen key on the way to another host."""
         return await self._c._request(
-            "GET", f"/v1/generations/{_q(generation_id)}/assets/{int(index)}", follow_redirects=True
+            "GET", f"/v1/generations/{_q(generation_id)}/assets/{int(index)}", follow_redirects=True, gives="file"
         )
 
     async def download_thumbnail(self, generation_id: str, index: int) -> bytes:
@@ -872,7 +877,7 @@ class _AsyncGenerations:
         and high, a JPEG, or a PNG where part of it is transparent. What has
         none (a clip, a mesh, a picture as small already) comes as it is."""
         return await self._c._request(
-            "GET", f"/v1/generations/{_q(generation_id)}/assets/{int(index)}?thumbnail=true", follow_redirects=True
+            "GET", f"/v1/generations/{_q(generation_id)}/assets/{int(index)}?thumbnail=true", follow_redirects=True, gives="file"
         )
 
     async def cancel(self, generation_id: str) -> CancelledGeneration:
@@ -910,7 +915,7 @@ class _AsyncGenerations:
         (``GET /v1/generations/{id}/assets/{index}/signed?…``), which needs no
         credentials. ``query`` is the link's own query string, as it came."""
         return await self._c._request(
-            "GET", f"/v1/generations/{_q(generation_id)}/assets/{int(index)}/signed?{query.lstrip('?')}", follow_redirects=True
+            "GET", f"/v1/generations/{_q(generation_id)}/assets/{int(index)}/signed?{query.lstrip('?')}", follow_redirects=True, gives="file"
         )
 
 
@@ -1025,7 +1030,7 @@ class _AsyncLogs:
         ``X-Litegen-Truncated`` header (``10000 of 12345``), which
         ``on_response`` sees."""
         params = {"format": "csv", "page": page, **_filters(LogFilters, filters), **_metadata_params(metadata)}
-        return await self._c._request("GET", "/v1/logs", params=_drop_none(params))
+        return await self._c._request("GET", "/v1/logs", params=_drop_none(params), gives="csv")
 
     async def get(self, request_id: str, *, org_id: str | None = None) -> RequestLog:
         """One request's row (``GET /v1/logs/{id}``), as ``list`` shows it. Its
@@ -1180,7 +1185,7 @@ class _AsyncAudit:
         """The audit log as a CSV file (``GET /v1/audit?format=csv``), with the
         filters of ``list``, in the pages of ``logs.export_csv``."""
         params = {"format": "csv", "page": page, **_filters(AuditFilters, filters)}
-        return await self._c._request("GET", "/v1/audit", params=_drop_none(params))
+        return await self._c._request("GET", "/v1/audit", params=_drop_none(params), gives="csv")
 
 
 class _AsyncCache:
@@ -1212,9 +1217,16 @@ class _AsyncLimits:
 
     # Above `list`, below which that word is the method and no type.
     async def me(self) -> list[EntityLimits]:
-        """The limits that apply to the caller: its key, org, app and member rows, and
-        what the gateway's operator lets its org use (``org_cap``)."""
-        return _rows(await self._c._request("GET", "/v1/limits/me"))
+        """The limits set for the caller: its key, org, app and member rows, and what
+        the gateway's operator lets its org use (``org_cap``). What its key was given
+        itself, such as a quota, has no row: ``mine`` has that too."""
+        return _rows(await self.mine())
+
+    async def mine(self) -> LimitsListResponse:
+        """Everything that limits the caller: the rows of ``me`` (``data``), its key's own
+        quota, what it has spent and its requests a minute (``key``), and whether its org
+        or app allows some models only (``models_restricted_by``)."""
+        return await self._c._request("GET", "/v1/limits/me")
 
     async def list(self, *, entity_type: EntityType | None = None, org_id: str | None = None) -> list[EntityLimits]:
         """Every limits row in the org you act in, optionally of one entity
@@ -1710,11 +1722,12 @@ class _AsyncAdminOrgLimits:
     def __init__(self, client: AsyncLiteGenClient) -> None:
         self._c = client
 
-    async def list_page(self, *, page: int = 1, per_page: int = 50) -> OrgCapListResponse:
+    async def list_page(self, *, q: str | None = None, page: int = 1, per_page: int = 50) -> OrgCapListResponse:
         """One page of every organization, newest first (at most 500), each with
         its ``limits``: its own, the gateway's default (``follows_default``), or
-        ``None`` when nothing holds it."""
-        return await self._c._request("GET", "/v1/admin/orgs/limits", params={"page": page, "per_page": per_page})
+        ``None`` when nothing holds it. ``q`` finds those that have it in their
+        name, or whose id begins with it."""
+        return await self._c._request("GET", "/v1/admin/orgs/limits", params=_drop_none({"q": q, "page": page, "per_page": per_page}))
 
     async def get(self, org_id: str) -> EntityLimits:
         return await self._c._request("GET", f"/v1/admin/orgs/{_q(org_id)}/limits")

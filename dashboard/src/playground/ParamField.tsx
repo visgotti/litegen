@@ -33,7 +33,7 @@ export default function ParamField({ name, spec, models, apart, mixed, totalSele
     control = (
       <>
         <select className="input" id={`${tid}-input`} data-testid={tid} disabled><option>{MODEL_DEFAULT}</option></select>
-        <span className="pg-param-description" data-testid={`${tid}-apart`}>These models take no value in common, so each uses its own default.</span>
+        <span data-testid={`${tid}-apart`}>These models take no value in common, so each uses its own default.</span>
       </>
     );
   } else switch (s.kind) {
@@ -52,7 +52,7 @@ export default function ParamField({ name, spec, models, apart, mixed, totalSele
       break;
     case 'int':
     case 'float': {
-      const range = s.min != null || s.max != null ? `${s.min ?? ''}–${s.max ?? ''}` : '';
+      const range = s.min == null ? s.max != null && `up to ${s.max}` : s.max == null ? `from ${s.min}` : `${s.min}–${s.max}`;
       // A model that takes only listed values (`duration_seconds` 5 or 10)
       // is offered those, not a range it would refuse most of.
       const listed = Array.isArray(s.values) ? (s.values as number[]).filter(v => typeof v === 'number') : [];
@@ -101,7 +101,7 @@ export default function ParamField({ name, spec, models, apart, mixed, totalSele
       const shared = derivableValues(s);
       const chosen = Array.isArray(value) ? (value as string[]) : [];
       control = (
-        <div className="pg-param-set" data-testid={tid}>
+        <div className="row-actions" data-testid={tid}>
           {ev.map(o => {
             const on = chosen.includes(o);
             // An unticked box is disabled when ticking it would exceed the
@@ -110,7 +110,7 @@ export default function ParamField({ name, spec, models, apart, mixed, totalSele
             // finding that out after submitting is worse.
             const blocked = !on && !canAddToSet(s, chosen, o);
             return (
-              <label key={o} className="pg-param-set-item" title={blocked ? 'Needs another provider job' : undefined}>
+              <label key={o} className="toggle-row" title={blocked ? 'Needs another provider job' : undefined}>
                 <input
                   type="checkbox"
                   data-testid={`${tid}-${o}`}
@@ -127,7 +127,7 @@ export default function ParamField({ name, spec, models, apart, mixed, totalSele
             );
           })}
           {max != null && (
-            <span className="pg-param-set-cap" data-testid={`${tid}-cap`}>
+            <span data-testid={`${tid}-cap`}>
               {allShareOneJob(s)
                 ? 'any combination is one provider job'
                 : shared.length > 1
@@ -191,25 +191,23 @@ export default function ParamField({ name, spec, models, apart, mixed, totalSele
   // A box to tick stands before its name, as everywhere.
   const isBox = s.kind === 'bool' && !mixed;
   return (
-    <div className="pg-param-row" role={isSet ? 'group' : undefined} aria-labelledby={isSet ? `${tid}-label` : undefined}>
-      <div className="pg-param-head">
-        <label className="pg-param-label" id={`${tid}-label`} htmlFor={isSet ? undefined : `${tid}-input`}
+    <div className="field" role={isSet ? 'group' : undefined} aria-labelledby={isSet ? `${tid}-label` : undefined}>
+      <div className="field-head">
+        <label className={isBox ? 'toggle-row' : 'field-label'} id={`${tid}-label`} htmlFor={isSet ? undefined : `${tid}-input`}
           title={description ?? undefined}>
           {isBox && control}
           {paramLabel(name, spec)}
         </label>
-        <span className="pg-param-label-end">
+        <span className="row-actions">
           {onReset && (
-            <button type="button" className="pg-param-reset" data-testid={`${tid}-reset`}
-              title="Use the model's default" onClick={onReset}>reset</button>
+            <button type="button" className="link-button" data-testid={`${tid}-reset`}
+              title="Use the model’s default" onClick={onReset}>reset</button>
           )}
-          {applies && <span className="pg-param-applies" data-testid={`${tid}-applies`}>{applies}</span>}
+          {applies && <span data-testid={`${tid}-applies`}>{applies}</span>}
         </span>
       </div>
       {!isBox && control}
-      {description && (
-        <span className="pg-param-description" data-testid={`${tid}-description`}>{description}</span>
-      )}
+      {description && <span data-testid={`${tid}-description`}>{description}</span>}
     </div>
   );
 }

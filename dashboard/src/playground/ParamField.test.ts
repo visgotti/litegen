@@ -36,3 +36,14 @@ describe('a parameter that is on or off', () => {
     expect(markup, 'one model: no word about which it is for').not.toContain('applies');
   });
 });
+
+describe('a number that has a range', () => {
+  const placeholder = (spec: object) => drawn({ kind: 'float', ...spec }).match(/placeholder="([^"]*)"/)?.[1];
+
+  it('says from where to where, and of one end what that is', () => {
+    expect(placeholder({ min: 1, max: 60 })).toBe('Model default (1–60)');
+    expect(placeholder({ max: 10000 }), 'no number below nothing').toBe('Model default (up to 10000)');
+    expect(placeholder({ min: 4 })).toBe('Model default (from 4)');
+    expect(placeholder({})).toBe('Model default');
+  });
+});

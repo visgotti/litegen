@@ -3,7 +3,8 @@
 // docs/configuration.md explains. `node --test 'scripts/docs/*.test.mjs'`, on a bare checkout.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, normalize, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -147,4 +148,38 @@ test('every variable the documents name is explained in docs/configuration.md', 
     }
   }
   assert.deepEqual([...missing].map(([name, file]) => `${name} (${file})`), []);
+});
+
+test('the first command leaves a .env alone that is there', () => {
+  // Gone through once more, it would replace the only key that reads the vendor keys somebody has saved.
+  const making = DOCUMENTS.flatMap((file) => [...read(file).matchAll(/^.*\bsed -e (?:.*\\\n)*.*\.env\.example > \.env\)$/gm)].map(([command]) => [file, command]));
+  assert.ok(making.length >= 3, `only ${making.length} of them found`);
+  for (const [file, command] of making) {
+    const folder = mkdtempSync(join(tmpdir(), 'first-command-'));
+    try {
+      const run = () => { execFileSync('bash', ['-ec', command], { cwd: folder }); return readFileSync(join(folder, '.env'), 'utf8'); };
+      writeFileSync(join(folder, '.env.example'), read('.env.example'));
+      assert.match(run(), /^LITEGEN__SECRETS_KEY=.{44}$/m, file);
+      appendFileSync(join(folder, '.env'), 'OPENAI_API_KEY=sk-mine\n');
+      const kept = readFileSync(join(folder, '.env'), 'utf8');
+      assert.ok(run() === kept, `${file}: the second time it made another`);
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  }
+  // Nor does a copy that a page or a message tells of go over one with secrets in it.
+  const over = [...DOCUMENTS, ...files('docker-compose*.yml', 'deploy.js', '.env.*', 'deploy/*')].filter((file) => /\bcp \.env\.\S+ \.env/.test(read(file)));
+  assert.deepEqual(over, [], '`cp -n` leaves a file that is there');
+});
+
+test('what .env says of a setting holds in the compose stack', () => {
+  // Every line of .env reaches the container, and what `environment:` says beats it. So a setting there takes what .env has,
+  // but for the two that the published port and the health check go by.
+  const [, block = ''] = /^ {2}litegen:\n[^]*?^ {4}environment:\n((?: {6}.*\n)+)/m.exec(read('docker-compose.yml')) ?? [];
+  const settled = Object.fromEntries([...block.matchAll(/^ {6}([A-Z]\w*): "(.*)"$/gm)].map(([, name, value]) => [name, value]));
+  const { LITEGEN__SERVER__HOST: host, LITEGEN__SERVER__PORT: port, ...rest } = settled;
+  assert.deepEqual([host, port], ['0.0.0.0', '4000'], 'anything else in .env, and nobody reaches the container');
+  assert.ok(Object.keys(rest).length >= 4, JSON.stringify(settled));
+  for (const [name, value] of Object.entries(rest)) assert.ok(value.startsWith(`\${${name}:-`), `${name} is ${value}, whatever .env says`);
+  assert.equal(rest.RUST_LOG, '${RUST_LOG:-}', 'any other value beats LITEGEN__OBSERVABILITY__LOG_LEVEL');
 });

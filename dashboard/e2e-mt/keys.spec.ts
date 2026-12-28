@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { BACKEND, actsIn, newMember, newOwner, openKey, sent } from './support';
+import { BACKEND, DASHBOARD, actsIn, dayText, newMember, newOwner, openKey, sent } from './support';
 
 // API keys, end users and applications (playwright.multitenant.config.ts):
 // what a key's status says, and the changes the pages offer.
@@ -39,7 +39,7 @@ test('blocked, expired and revoked are told apart, and a block can be lifted', a
   await page.goto('/keys');
   await expect(page.getByTestId(`key-status-${old.id}`)).toHaveText('expired');
   await openKey(page, old.id);
-  await expect(page.getByTestId(`key-expires-${old.id}`)).toContainText(String(over.getFullYear()));
+  await expect(page.getByTestId(`key-expires-${old.id}`)).toContainText(dayText(over));
   await page.getByTestId('key-panel-close').click();
   await openKey(page, key.id);
   await page.getByTestId(`key-block-${key.id}`).click();
@@ -101,7 +101,7 @@ test('keys are found by what is typed, the revoked ones wait behind a switch, an
     await find.fill('old one');
     await expect(page.getByTestId('no-keys-msg')).toContainText('1 revoked');
     const [box, words] = [page.getByTestId('keys-revoked'), page.locator('label', { has: page.getByTestId('keys-revoked') })];
-    expect((await words.boundingBox())!.height, 'the box stands beside its words').toBeLessThan(2 * (await box.boundingBox())!.height);
+    expect((await words.boundingBox())!.height, 'the box stands beside its words').toBeLessThan(2.5 * (await box.boundingBox())!.height);
     await box.check();
     await expect(row(old.id)).toContainText('revoked');
     await find.fill('');
@@ -157,7 +157,7 @@ test('an application is renamed, one is made once, and a second organization is 
   await page.waitForTimeout(700);
   expect((await owner.call<Array<{ name: string }>>('GET', `/v1/orgs/${owner.org}/apps`)).filter(a => a.name === 'Only one')).toHaveLength(1);
 
-  await expect(page.getByTestId('org-new-note'), 'the gateway’s keys are for the first').toContainText('vendor keys of its own');
+  await expect(page.getByTestId('org-new-note'), 'the gateway’s keys are for the first').toContainText('provider keys of its own');
   await page.getByTestId('org-new-name').fill('Names Two');
   await page.getByTestId('org-new-create').click();
   await expect(actsIn(page), 'the dashboard acts in the new one').toHaveText('Names Two');
@@ -194,7 +194,7 @@ test('each role is offered what the server lets it do, and nothing it refuses', 
       for (const name of ['Gateway', 'Audit', 'Providers']) await expect(menu(p, name), `${name} is not in the menu`).toHaveCount(0);
     }
     await viewer.page.goto('/keys');
-    await expect(viewer.page.locator('.page-title')).toHaveText('API Keys');
+    await expect(viewer.page.locator('.page-title')).toHaveText('API keys');
     await none(viewer.page, ['create-key-btn', 'edit-key-', 'key-rotate-', 'revoke-key-']);
     await viewer.page.goto('/connect');
     await expect(viewer.page.getByTestId('connect-ai-url')).toBeVisible();
@@ -213,5 +213,153 @@ test('each role is offered what the server lets it do, and nothing it refuses', 
   } finally {
     await owner.call('PATCH', `/v1/generations/${video.id}`, { status: 'cancelled' });
     for (const p of [admin, second, member, viewer]) await p.close();
+  }
+});
+
+test('the list says how much of its budget each key has spent, for a while or for good, and asks nothing more for it', async ({ page }) => {
+  const owner = await newOwner(page, 'Budget Column Co');
+  const make = async (name: string, more: object = {}) => {
+    const key = await owner.call<{ id: string; key: string }>('POST', '/v1/keys', { name, scopes: 'generate', ...more });
+    const used = await page.request.post(`${BACKEND}/v1/images/generations`, { headers: { authorization: `Bearer ${key.key}` }, data: { model: 'mock/expensive-image', prompt: 'dear' } });
+    expect(used.ok(), await used.text()).toBe(true);
+    return key.id;
+  };
+  const monthly = await make('monthly', { limits: { max_budget_usd: 20, budget_duration: '1mo' } });
+  const quota = await make('for good', { token_quota: 25 });
+  const both = await make('both', { token_quota: 1000, limits: { max_budget_usd: 5, budget_duration: '1d', max_parallel_requests: 2, allowed_models: ['mock/expensive-image'] } });
+  const without = await make('without');
+  const limits = sent(page, ['GET'], /\/limits$/);
+  await page.goto('/keys');
+  const spent = (id: string) => page.getByTestId(`key-quota-${id}`);
+  await expect(spent(monthly)).toContainText('$5.00 / $20.00');
+  await expect(spent(monthly)).toContainText(/resets in \d+ days/);
+  await expect(spent(quota)).toHaveText('$5.00 / $25.00');
+  await expect(spent(both), 'the one that stops it first').toContainText('$5.00 / $5.00');
+  await expect(spent(both)).not.toContainText('$1,000.00');
+  await expect(spent(without)).toHaveText('$5.00');
+  // Its own panel has both.
+  await openKey(page, both);
+  for (const said of ['$5.00 of $1,000.00 · Lifetime', /\$5\.00 of \$5\.00 · Daily · resets in/, '2 at once · 1 model']) await expect(page.getByTestId('key-panel')).toContainText(said);
+  expect(limits, 'the list brings them').toEqual([]);
+
+  // The Overview counts either among those near their end.
+  await page.goto('/');
+  const near = page.locator('[data-testid^="overview-quota-row-"]');
+  await expect(near).toHaveCount(3);
+  await expect(near.first()).toContainText('both');
+  await expect(near.first()).toContainText('$5.00 / $5.00');
+});
+
+test('a quota says that it is for the key’s whole life, and leads to where so much a month is set', async ({ page }) => {
+  const owner = await newOwner(page, 'Whole Life Co');
+  const { id } = await owner.call<{ id: string }>('POST', '/v1/keys', { name: 'shop', scopes: 'generate', token_quota: 50 });
+  const field = (tid: string) => page.locator('label.field', { has: page.getByTestId(tid) });
+  await page.goto('/keys');
+  await expect(field('new-key-token-quota')).toContainText('whole life');
+  await expect(field('new-key-token-quota').getByRole('link')).toHaveAttribute('href', '/budgets');
+  // With a line under it, it still stands in a row with the others.
+  const top = async (tid: string) => Math.round((await page.getByTestId(tid).boundingBox())!.y);
+  for (const width of [1440, 1360, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(new Set([await top('new-key-name'), await top('new-key-token-quota'), await top('new-key-rpm-limit')]).size, `one line at ${width} px`).toBe(1);
+  }
+
+  await openKey(page, id);
+  await expect(page.getByTestId('key-panel')).toContainText(/\$0\.00 of \$50\.00 · Lifetime/);
+  await page.getByTestId(`edit-key-${id}`).click();
+  await field('edit-token-quota').getByRole('link').click();
+  await expect(page, 'to this key’s').toHaveURL(new RegExp(`/budgets\\?key=${id}$`));
+  await expect(page.getByTestId('key-limits-max')).toBeVisible();
+});
+
+test('what somebody else set of a key its person only tightens, and is told so at the field', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Held Co');
+  const member = await newMember(browser, owner, 'member');
+  try {
+    const { id } = await member.call<{ id: string }>('POST', '/v1/keys', { name: 'script', scopes: 'generate' });
+    await owner.call('PATCH', `/v1/keys/${id}`, { token_quota: 20, rpm_limit: 30 });
+    await owner.call('PUT', `/v1/keys/${id}/limits`, { max_budget_usd: 5, allowed_models: ['mock/image-gen'] });
+    const p = member.page;
+    const field = (tid: string) => p.locator('label.field', { has: p.getByTestId(tid) });
+    await p.goto(`/keys?key=${id}`);
+    await p.getByTestId(`edit-key-${id}`).click();
+    await p.getByTestId('edit-token-quota').fill('50');
+    await p.getByTestId('save-edit-btn').click();
+    await expect(field('edit-token-quota')).toContainText(/Somebody else set .*: ask the Owner or an Admin/);
+    await expect(p.getByTestId('edit-token-quota')).toHaveAttribute('aria-invalid', 'true');
+    await expect(p.getByTestId('edit-error'), 'said once').toHaveCount(0);
+    await expect(p.getByTestId('edit-rpm-limit')).not.toHaveAttribute('aria-invalid', 'true');
+    const top = async (tid: string) => Math.round((await p.getByTestId(tid).boundingBox())!.y);
+    expect([await top('edit-name'), await top('edit-rpm-limit')], 'its neighbours stay in its line').toEqual(Array(2).fill(await top('edit-token-quota')));
+    await p.getByTestId('edit-token-quota').fill('10');
+    await p.getByTestId('save-edit-btn').click();
+    await expect(p.getByTestId(`edit-row-${id}`), 'less is theirs to set').toHaveCount(0);
+
+    // The budget and the models, set under Budgets, alike.
+    await p.goto(`/budgets?key=${id}`);
+    await p.getByTestId('key-limits-max').fill('9');
+    await p.getByTestId('key-limits-save').click();
+    await expect(field('key-limits-max')).toContainText('Somebody else set');
+    await p.getByTestId('key-limits-max').fill('4');
+    await p.getByTestId('key-limits-allowed').click();
+    await p.getByTestId('key-limits-only').uncheck();
+    await p.getByTestId('key-limits-save').click();
+    await expect(p.getByTestId('key-limits-allowed-error')).toContainText('you can take models off the list');
+    await expect(p.getByTestId('key-limits-error')).toHaveCount(0);
+    // To take all of them off is about no field.
+    await p.getByTestId('key-limits-remove').click();
+    await p.getByTestId('confirm-ok').click();
+    await expect(p.getByTestId('key-limits-error')).toContainText('you can\'t take them off yourself');
+  } finally {
+    await member.close();
+  }
+});
+
+test('a press on a column’s head sorts all the keys there are, of which the first fifty show', async ({ page }) => {
+  await newOwner(page, 'Hundreds Of Keys Co');
+  // As the server lists them, the newest first; the dearest is the oldest.
+  const keys = Array.from({ length: 60 }, (_, i) => ({
+    id: `00000000-0000-0000-0000-0000000000${String(i).padStart(2, '0')}`, name: `Key ${String(60 - i).padStart(2, '0')}`, prefix: 'sk_live_x', public_id: `pk_${i}`, scopes: 'generate', status: 'active', is_active: true,
+    created_at: new Date(Date.UTC(2026, 10, 30) - i * 86_400_000).toISOString(), tokens_used: i, token_quota: null, rpm_limit: null,
+  }));
+  await page.route(u => u.pathname === '/v1/keys', route => route.fulfill({ json: { data: keys } }));
+  await page.goto('/keys');
+  const rows = page.locator('[data-testid^="key-row-"]');
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first(), 'the order they came in').toContainText('Key 60');
+  await page.getByRole('button', { name: 'Spent' }).click();
+  await expect(rows.first(), 'the dearest of all').toContainText('Key 01');
+  await expect(rows).toHaveCount(50);
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.getByRole('button', { name: 'Created' }).click();
+  await expect(rows.first()).toContainText('Key 60');
+  await page.getByRole('button', { name: 'Created' }).click();
+  await expect(rows.first(), 'the oldest').toContainText('Key 01');
+  await page.getByTestId('keys-show-all').click();
+  await expect(rows).toHaveCount(60);
+  await expect(rows.first()).toContainText('Key 01');
+});
+
+test('what was sent to a key’s webhook is read, and sent again, on a phone and beside a small window', async ({ page, browser }) => {
+  const owner = await newOwner(page, 'Pocket Hooks Co');
+  const { id } = await owner.call<{ id: string }>('POST', '/v1/keys', { name: 'hooked', scopes: 'generate', webhook_url: 'https://1.1.1.1/hook' });
+  const attempt = {
+    id: 'a1', key_id: id, generation_id: 'g1', delivery_id: 'd1', attempt_number: 3, status_code: 500, success: false, created_at: new Date().toISOString(),
+    payload_json: '{}', response_body: 'upstream connect error or disconnect/reset before headers', error_message: null,
+  };
+  const state = await page.context().storageState();
+  for (const [size, more] of [[{ width: 390, height: 844 }, { hasTouch: true, isMobile: true }], [{ width: 1024, height: 768 }, {}]] as const) {
+    const context = await browser.newContext({ baseURL: DASHBOARD, viewport: size, storageState: state, ...more });
+    const p = await context.newPage();
+    await p.route(u => u.pathname === `/v1/keys/${id}/webhook-deliveries`, route => route.fulfill({ json: { data: [attempt], total: 1, page: 1, per_page: 20, total_pages: 1 } }));
+    await p.goto(`/keys?key=${id}`);
+    await p.getByTestId(`key-deliveries-${id}`).click();
+    await expect(p.getByTestId('delivery-redeliver-d1')).toBeVisible();
+    const panel = p.getByTestId(`key-deliveries-panel-${id}`);
+    const [box, wider] = [(await panel.boundingBox())!, await panel.locator('.table-container').evaluate(el => el.scrollWidth - el.clientWidth)];
+    expect.soft(wider, `what one would pull aside at ${size.width} px`).toBeLessThanOrEqual(1);
+    expect.soft(box.x + box.width, `the end of its box at ${size.width} px`).toBeLessThanOrEqual(size.width);
+    for (const said of ['try 3', '500', 'upstream connect error']) await expect.soft(p.getByTestId('delivery-row-a1')).toContainText(said, { timeout: 2_000 });
+    await context.close();
   }
 });

@@ -178,7 +178,7 @@ async fn an_answer_the_database_would_not_record_is_recorded_once_it_will() {
     let side = sqlx::SqlitePool::connect(&url).await.unwrap();
     let app = harness::app_over(db.clone(), dir.path(), |_| {}).await;
     sqlx::query(
-        "CREATE TRIGGER no_record BEFORE UPDATE OF state ON idempotency_keys WHEN NEW.state = 'completed' \
+        "CREATE TRIGGER no_record BEFORE UPDATE OF state ON idempotency_keys WHEN NEW.state <> 'in_progress' \
          BEGIN SELECT RAISE(ABORT, 'the answer could not be recorded'); END",
     )
     .execute(&side)
@@ -458,4 +458,78 @@ async fn a_form_is_hashed_in_no_more_time_for_a_long_boundary() {
     let took = started.elapsed();
     assert_eq!((s, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("malformed_multipart")), "{body}");
     assert!(took < std::time::Duration::from_secs(4), "4 MiB took {took:?} to refuse");
+}
+
+/// A gateway over a database in a file, and a door of the test's own to that.
+async fn over_a_file(dir: &std::path::Path) -> (axum::Router, sqlx::SqlitePool) {
+    let url = format!("sqlite:{}?mode=rwc", dir.join("litegen.db").display());
+    let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect(&url).await.unwrap());
+    (harness::app_over(db, dir, |_| {}).await, sqlx::SqlitePool::connect(&url).await.unwrap())
+}
+
+/// The answer to the image request `body` sent with `key`, to the letter.
+async fn image_as_sent(app: &axum::Router, key: &str, body: &Value, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut req = Request::post("/v1/images/generations").header("content-type", "application/json").header("idempotency-key", key);
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let resp = app.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    (status, headers, axum::body::to_bytes(resp.into_body(), 32 * 1024 * 1024).await.unwrap().to_vec())
+}
+
+/// How many bytes of `part` the records of keys hold.
+async fn held_of(side: &sqlx::SqlitePool, key: &str, part: &str) -> bool {
+    let body: Vec<u8> = sqlx::query_scalar("SELECT response_body FROM idempotency_keys WHERE idem_key = ?").bind(key).fetch_one(side).await.unwrap();
+    body.windows(part.len()).any(|at| at == part.as_bytes())
+}
+
+/// The picture that an answer holds is in a file of the store, and its key's record named it a second time in full: 2.5 MB of
+/// database for a day, with every picture. The answer that is sent again is the first one all the same, to the letter.
+#[tokio::test]
+async fn a_picture_that_was_kept_is_not_kept_again_with_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, side) = over_a_file(dir.path()).await;
+    // What an answer says of a picture's text is no picture.
+    let metadata = json!({ "b64_json": "litegen", "note": "\"b64_json\":\"\"" });
+    for format in ["b64_json", "url"] {
+        let asked = json!({ "model": "mock/image-gen", "prompt": format!("a lighthouse as {format}"), "response_format": format, "metadata": metadata });
+        let (status, first, answer) = image_as_sent(&app, format, &asked, &[]).await;
+        let said: Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(status, StatusCode::OK, "{said}");
+        let picture = said["data"][0]["b64_json"].as_str().unwrap_or_else(|| panic!("inline from a disk of litegen's own: {said}"));
+        assert!(!held_of(&side, format, picture).await, "{format}: the record holds the picture");
+        let (status, second, again) = image_as_sent(&app, format, &asked, &[]).await;
+        assert_eq!((status, replayed(&second)), (StatusCode::OK, true));
+        assert!(again == answer, "{format}: {} for {}", String::from_utf8_lossy(&again), String::from_utf8_lossy(&answer));
+        for name in ["content-type", "x-litegen-cache"] {
+            assert_eq!(second.get(name), first.get(name), "{format}: {name}");
+        }
+    }
+    // Nothing was kept of this one, so there is no file to name.
+    let asked = json!({ "model": "mock/image-gen", "prompt": "a lighthouse for nobody" });
+    let (_, _, answer) = image_as_sent(&app, "unkept", &asked, &[("x-litegen-keep-outputs", "false")]).await;
+    let said: Value = serde_json::from_slice(&answer).unwrap();
+    assert!(held_of(&side, "unkept", said["data"][0]["b64_json"].as_str().unwrap()).await);
+    assert!(image_as_sent(&app, "unkept", &asked, &[("x-litegen-keep-outputs", "false")]).await.2 == answer);
+}
+
+/// A picture that was deleted came back with its key for a day. The key says that it is gone, and nobody makes and bills
+/// another for it.
+#[tokio::test]
+async fn a_key_whose_picture_was_deleted_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, side) = over_a_file(dir.path()).await;
+    let asked = json!({ "model": "mock/image-gen", "prompt": "a lighthouse, for now", "response_format": "b64_json" });
+    let (_, _, first) = post(&app, "/v1/images/generations", Some("pg-gone"), &asked).await;
+    let id = first["id"].as_str().unwrap();
+    let deleted = app.clone().oneshot(Request::delete(format!("/v1/generations/{id}")).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let (status, headers, body) = post(&app, "/v1/images/generations", Some("pg-gone"), &asked).await;
+    assert_eq!((status, body["error"]["code"].as_str(), replayed(&headers)), (StatusCode::GONE, Some("files_deleted"), true), "{body}");
+    assert_eq!((body["error"]["generation_id"].as_str(), &body["error"]["retryable"]), (Some(id), &json!(false)), "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("on request") && message.contains("new Idempotency-Key"), "{message}");
+    let logged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM request_logs").fetch_one(&side).await.unwrap();
+    assert_eq!(logged, 1, "nothing ran again");
 }

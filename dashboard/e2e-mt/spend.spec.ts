@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { BACKEND, newMember, newOwner, type Owner } from './support';
+import { BACKEND, dayText, dialog, hourText, newMember, newOwner, type Owner } from './support';
 
 // Spend (playwright.multitenant.config.ts): asked one question after another by
 // pressing its rows, linked to, taken along as a file, and each charge in full.
@@ -15,7 +15,9 @@ async function spend(page: Page, key: string, kind: 'images' | 'videos' = 'image
   return ((await made.json()) as { id: string }).id;
 }
 const rows = (page: Page) => page.getByTestId('spend-report-row');
+const charges = (page: Page) => page.locator('[data-testid^="spend-log-row-"]');
 const today = () => new Date().toISOString().slice(0, 10);
+const thisHour = () => new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);
 
 test('a press on a row asks for it alone and goes on to the next question; it stands in the address, and is taken back', async ({ page }) => {
   const owner = await newOwner(page, 'Drill Co');
@@ -38,7 +40,7 @@ test('a press on a row asks for it alone and goes on to the next question; it st
   await rows(page).filter({ hasText: 'mock/expensive-video' }).click();
   await expect(page.getByTestId('spend-group-by')).toHaveValue('day');
   await expect(rows(page)).toHaveCount(1);
-  await expect(rows(page)).toContainText(today());
+  await expect(rows(page)).toContainText(dayText(new Date(), 'UTC'));
   await expect(page.getByTestId('over-time-cost').locator('.bar')).toHaveCount(1);
 
   await page.reload();
@@ -74,13 +76,13 @@ test('on a phone a table has the amount beside the name: nothing has to be pulle
 
 test.describe('far from Greenwich', () => {
   test.use({ timezoneId: 'Asia/Kolkata' });
-  test('an hour leads to its requests, whose log is in the time of whoever reads it', async ({ page }) => {
+  test('an hour leads to its requests, and is said in the time of whoever reads it', async ({ page }) => {
     const owner = await newOwner(page, 'Hours Co');
     await owner.call('POST', '/v1/images/generations', DEAR);
     await page.goto(`/spend?from=${today()}&to=${today()}&group=hour`);
     await page.getByTestId('over-time-requests').getByRole('link', { name: /: 1 request,/ }).click();
-    await expect(page).toHaveURL(/\/logs\?/);
-    await expect(page.locator('[data-testid^="logs-row-"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid^="spend-log-row-"]')).toHaveCount(1);
+    await expect(page.getByTestId('spend-chip-times')).toContainText(`Hour: ${hourText(thisHour(), 'Asia/Kolkata')}`);
   });
 });
 
@@ -155,4 +157,130 @@ test('a Member sees what every key cost, and the names of their own', async ({ p
   } finally {
     await member.close();
   }
+});
+
+test('what a deleted application cost stays in the reports, apart from what had no key, and there is nothing of it to open', async ({ page }) => {
+  const owner = await newOwner(page, 'Gone Co');
+  const { id: old } = await owner.call<{ id: string }>('POST', `/v1/orgs/${owner.org}/apps`, { name: 'Old shop' });
+  await spend(page, (await newKey(owner, 'old key', { 'x-litegen-app-id': old })).key);
+  await owner.call('POST', '/v1/images/generations', DEAR);
+
+  await page.goto('/organization');
+  await page.getByTestId(`app-delete-${old}`).click();
+  await expect(dialog(page), 'what becomes of the jobs under way').toContainText(/still running is cancelled.*price/);
+  await expect(dialog(page), 'and of what the others cost').toContainText('spend reports');
+  await page.getByTestId('confirm-ok').click();
+  await expect(page.getByTestId(`app-row-${old}`)).toHaveCount(0);
+
+  await page.goto('/spend?group=key');
+  await expect(page.getByTestId('spend-total')).toHaveText('$10.00');
+  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page).filter({ hasText: 'no key: signed in' })).toContainText('$5.00');
+  const gone = rows(page).filter({ hasText: 'deleted applications' });
+  await expect(gone).toContainText('$5.00');
+  await expect(gone.getByRole('button'), 'nobody knows whose they were').toHaveCount(0);
+  // Of a day they are counted with the others.
+  await page.getByTestId('spend-group-by').selectOption('day');
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page)).toContainText('$10.00');
+  // The log has one of the two that are counted, and the page says what became of the other.
+  await expect(page.getByTestId('spend-requests')).toHaveText('2');
+  await expect(charges(page)).toHaveCount(1);
+  await expect(page.getByTestId('spend-log-gone')).toHaveText(/^1 more request was made in an application that was deleted since: what it cost is kept, the request is not/);
+  // Where only such are counted, "no requests" would say the opposite.
+  await owner.call('DELETE', `/v1/apps/${owner.app}`);
+  await page.goto('/spend');
+  await expect(page.getByTestId('spend-requests')).toHaveText('2');
+  await expect(page.getByTestId('spend-log-gone')).toContainText('2 requests were made in applications that were deleted since');
+  await expect(page.getByText('No requests in this time')).toHaveCount(0);
+  // Of another time there are none in either.
+  await page.goto('/spend?from=2026-01-01&to=2026-01-02');
+  await expect(page.getByTestId('spend-log-empty')).toHaveText('No requests in this time.');
+  await expect(page.getByTestId('spend-log-gone')).toHaveCount(0);
+});
+
+test('an hour leads to the requests it counts, whatever application made them, and it stands in the address', async ({ page }) => {
+  const owner = await newOwner(page, 'Hours Elsewhere Co');
+  const { id: preview } = await owner.call<{ id: string }>('POST', `/v1/orgs/${owner.org}/apps`, { name: 'Preview' });
+  const there = await spend(page, (await newKey(owner, 'preview key', { 'x-litegen-app-id': preview })).key);
+  // The same hour's of the application one acts in, which are others.
+  for (let n = 0; n < 3; n++) await owner.call('POST', '/v1/images/generations', { model: 'mock/image-gen', prompt: 'here' });
+  await page.goto(`/spend?from=${today()}&to=${today()}&group=hour&app_id=${preview}`);
+  const bar = page.getByTestId('over-time-requests').getByRole('link', { name: /: 1 request, 0 failed, \$5\.00$/ });
+  await bar.click();
+  await expect(page.getByTestId('spend-requests')).toHaveText('1');
+  await expect(page.getByTestId('spend-total')).toHaveText('$5.00');
+  await expect(charges(page)).toHaveCount(1);
+  await expect(page.getByTestId(`spend-log-row-${there}`)).toBeVisible();
+  const chip = page.getByTestId('spend-chip-times');
+  await expect(chip).toContainText(`Hour: ${hourText(thisHour())}`);
+  await expect(page.getByTestId('spend-filter-from'), 'the fields say its day').toHaveValue(today());
+  await page.reload();
+  await expect(chip).toBeVisible();
+  await expect(charges(page)).toHaveCount(1);
+
+  // Another question of the same hour, by the row that says its day: it stays that hour.
+  await page.getByTestId('spend-group-by').selectOption('day');
+  await rows(page).first().click();
+  await expect(chip).toContainText(hourText(thisHour()));
+  // The whole day again.
+  await chip.getByRole('button').click();
+  await expect(chip).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`from=${today()}`));
+  await expect(page.getByTestId('spend-chip-app_id'), 'and still that application').toContainText('Preview');
+
+  // By the hour a row can be pressed as well as a bar.
+  await page.getByTestId('spend-chip-app_id').getByRole('button').click();
+  await expect(page.getByTestId('spend-chip-app_id')).toHaveCount(0);
+  await page.getByTestId('spend-group-by').selectOption('hour');
+  await rows(page).filter({ hasText: hourText(thisHour()) }).click();
+  await expect(page.getByTestId('spend-requests')).toHaveText('4');
+  await expect(charges(page)).toHaveCount(4);
+});
+
+test('an open request stands in the address: the way back closes it first, and a link opens it', async ({ page }) => {
+  const owner = await newOwner(page, 'Way Back Co');
+  const { id } = await owner.call<{ id: string }>('POST', '/v1/images/generations', DEAR);
+  await page.goto('/');
+  await page.getByTestId('nav-spend').click();
+  await rows(page).first().click();
+  await expect(page.getByTestId('spend-group-by')).toHaveValue('model');
+  await page.getByTestId(`spend-log-row-${id}`).click();
+  const panel = page.getByTestId('trace-panel');
+  await expect(panel).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`log=${id}`));
+  await page.goBack();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByTestId('spend-group-by'), 'the page behind it is as it was').toHaveValue('model');
+  await expect(page).toHaveURL(new RegExp(`from=${today()}`));
+  await page.goForward();
+  await expect(panel).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId('trace-summary')).toContainText('mock/expensive-image');
+  await page.getByTestId('trace-panel-close').click();
+  await expect(panel).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`from=${today()}`));
+});
+
+test('from a request of another application every link leads to what there is of it', async ({ page }) => {
+  const owner = await newOwner(page, 'Links Elsewhere Co');
+  const { id: second } = await owner.call<{ id: string }>('POST', `/v1/orgs/${owner.org}/apps`, { name: 'Storefront' });
+  const key = await newKey(owner, 'shop key', { 'x-litegen-app-id': second });
+  const id = await spend(page, key.key, 'images', { 'x-litegen-end-user': 'zoe' });
+  await spend(page, key.key, 'images', { 'x-litegen-end-user': 'zoe' });
+  await page.goto(`/spend?log=${id}`);
+  const summary = page.getByTestId('trace-summary');
+  await expect(summary).toContainText('Storefront');
+  await expect(summary.getByRole('link', { name: 'shop key' }), 'the page API keys has the application’s that one acts in').toHaveCount(0);
+  await expect(page.getByTestId('trace-key-requests'), 'nor has its log').toHaveCount(0);
+  for (const [whose, narrowed] of [['key', `key_id=${key.id}`], ['end-user', 'end_user=zoe']]) {
+    await page.goto(`/spend?log=${id}`);
+    await page.getByTestId(`trace-${whose}-spend`).click();
+    await expect(page).toHaveURL(new RegExp(`/spend\\?${narrowed}$`));
+    await expect(charges(page), whose).toHaveCount(2);
+  }
+  // The end users are the whole organization's as well.
+  await page.goto('/end-users');
+  await page.getByTestId('end-user-spend-zoe').click();
+  await expect(charges(page)).toHaveCount(2);
 });

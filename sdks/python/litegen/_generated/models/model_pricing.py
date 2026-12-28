@@ -21,6 +21,10 @@ class ModelPricing:
             that
             names no length gets. Absent where every length costs the same, and on
             an edit that is as long as its source.
+        markup_percent (Union[None, Unset, float]): What the gateway adds to its vendors' prices, which the others here
+            are,
+            in percent: a request is quoted and charged its price times
+            `1 + markup_percent / 100`. Absent where nothing is added.
         usd_per_second (Union[None, Unset, float]): A video model that costs so much a second: what a second costs, at
             the
             model's defaults, so that `usd_per_second` times `default_seconds` is
@@ -34,6 +38,7 @@ class ModelPricing:
 
     base_cost_usd: float
     default_seconds: Union[None, Unset, float] = UNSET
+    markup_percent: Union[None, Unset, float] = UNSET
     usd_per_second: Union[None, Unset, float] = UNSET
     variable_pricing: Union[Unset, List["PriceRule"]] = UNSET
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -46,6 +51,12 @@ class ModelPricing:
             default_seconds = UNSET
         else:
             default_seconds = self.default_seconds
+
+        markup_percent: Union[None, Unset, float]
+        if isinstance(self.markup_percent, Unset):
+            markup_percent = UNSET
+        else:
+            markup_percent = self.markup_percent
 
         usd_per_second: Union[None, Unset, float]
         if isinstance(self.usd_per_second, Unset):
@@ -69,6 +80,8 @@ class ModelPricing:
         )
         if default_seconds is not UNSET:
             field_dict["default_seconds"] = default_seconds
+        if markup_percent is not UNSET:
+            field_dict["markup_percent"] = markup_percent
         if usd_per_second is not UNSET:
             field_dict["usd_per_second"] = usd_per_second
         if variable_pricing is not UNSET:
@@ -92,6 +105,15 @@ class ModelPricing:
 
         default_seconds = _parse_default_seconds(d.pop("default_seconds", UNSET))
 
+        def _parse_markup_percent(data: object) -> Union[None, Unset, float]:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(Union[None, Unset, float], data)
+
+        markup_percent = _parse_markup_percent(d.pop("markup_percent", UNSET))
+
         def _parse_usd_per_second(data: object) -> Union[None, Unset, float]:
             if data is None:
                 return data
@@ -111,6 +133,7 @@ class ModelPricing:
         model_pricing = cls(
             base_cost_usd=base_cost_usd,
             default_seconds=default_seconds,
+            markup_percent=markup_percent,
             usd_per_second=usd_per_second,
             variable_pricing=variable_pricing,
         )

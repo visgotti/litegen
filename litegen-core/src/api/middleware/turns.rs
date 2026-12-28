@@ -239,7 +239,7 @@ pub(crate) mod tests {
             org_id: Some(name.to_string()),
             app_id: None,
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         })
     }
 

@@ -30,7 +30,7 @@ export default function ScopePresetPicker({ preset, canGrantAdmin, onPick, testI
           </label>
         ))}
       </div>
-      <div className="mg-muted mg-small">{hint}</div>
+      <p className="hint">{hint}</p>
     </div>
   );
 }

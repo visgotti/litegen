@@ -1,6 +1,7 @@
 //! API keys, for both databases.
 
 use super::*;
+use crate::management::set_by_others::SetByOthers;
 use crate::management::types::EntityType;
 
 macro_rules! api_key_store {
@@ -16,12 +17,8 @@ macro_rules! api_key_store {
                 Ok(row.map(api_key_from_row))
             }
 
-            async fn update_api_key(
-                &self,
-                id: &Uuid,
-                req: &UpdateApiKeyRequest,
-            ) -> Result<Option<ApiKey>, sqlx::Error> {
-                <$store>::update_api_key(self, id, req).await
+            async fn update_api_key(&self, id: &Uuid, req: &UpdateApiKeyRequest, by: KeyWriter<'_>) -> Result<Option<ApiKey>, KeyRefusal> {
+                self.write_key(id, req, by).await
             }
 
             async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
@@ -72,7 +69,7 @@ macro_rules! api_key_store {
             }
 
             async fn switch_api_key(&self, id: &Uuid, on: bool, by: &str, any: bool) -> Result<Option<crate::db::KeySwitch>, sqlx::Error> {
-                self.write_key_switch(id, on, by, any).await
+                self.write_key_switch(id, on, KeyWriter { by, any }).await
             }
 
             async fn rotate_api_key(
@@ -108,8 +105,8 @@ macro_rules! api_key_store {
                 sqlx::query(
                     concat!("INSERT INTO api_keys \
                         (id, org_id, app_id, public_id, name, key_hash, key_prefix, is_active, \
-                         tokens_used, token_quota, rpm_limit, scopes, webhook_url, expires_at, owner_user_id, created_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8, $9, $10, $11, $12, $13, ", $now, ")"),
+                         tokens_used, token_quota, rpm_limit, scopes, webhook_url, expires_at, owner_user_id, set_by_others, created_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8, $9, $10, $11, $12, $13, $14, ", $now, ")"),
                 )
                 .bind(id.to_string())
                 .bind(key.org_id)
@@ -124,6 +121,7 @@ macro_rules! api_key_store {
                 .bind(key.webhook_url.filter(|url| !url.is_empty()))
                 .bind(key.expires_at)
                 .bind(key.owner_user_id)
+                .bind(SetByOthers::of(key).stored())
                 .execute(&mut *tx)
                 .await?;
                 if let Some((limits, ends)) = key.limits {

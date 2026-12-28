@@ -1513,8 +1513,8 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::db::ApiKeyStore for ResetAfterTheRead {
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest) -> Result<Option<crate::types::ApiKey>, sqlx::Error> {
-            self.inner.update_api_key(id, req).await
+        async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<crate::types::ApiKey>, crate::db::KeyRefusal> {
+            self.inner.update_api_key(id, req, by).await
         }
 
         async fn atomic_charge_tokens(&self, id: &uuid::Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {

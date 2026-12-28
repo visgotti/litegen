@@ -320,6 +320,25 @@ async fn the_converter_route_shows_the_hook_headers_and_query_only() {
     }
 }
 
+/// litegen takes in a query what the route takes, once the hooks are done with it: a name of a hook's own is the hook's to take out.
+/// (Not so on the routes that programs written for OpenAI call: those pass over a name they don't know.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_name_that_a_hook_reads_in_a_query_is_the_hooks_to_take_out() {
+    if !installed("python3") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("tenant.py");
+    std::fs::write(&file, "def pre_call(request):\n    request['query'] = '&'.join(p for p in request['query'].split('&') if not p.startswith('tenant='))\n    return request\n").unwrap();
+    let (app, _a) = app(vec![hook(file.to_str().unwrap(), None, "tenant", json!({}))]).await;
+    let bearer = format!("Bearer {KEY}");
+    for (query, status, unknown) in [("tenant=acme", 200, Value::Null), ("tenent=acme", 400, json!("tenent"))] {
+        let clip = json!({ "model": "mock/video-gen", "prompt": "a fox" });
+        let (answered, _, body) = send(&app, post(&format!("/v1/videos/generations?{query}"), clip, &[("authorization", &bearer)])).await;
+        assert_eq!((answered.as_u16(), &body["error"]["param"]), (status, &unknown), "{query}: {body}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_timed_out_pre_call_refuses_with_503_hook_failed() {
     for rt in runtimes() {

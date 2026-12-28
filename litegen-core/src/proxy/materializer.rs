@@ -19,8 +19,8 @@ pub enum MaterializeError {
     #[error("ref image: {0}")]
     Ref(String),
 
-    #[error("fetch failed: {0}")]
-    Fetch(String),
+    #[error("fetch failed: {why}")]
+    Fetch { url: String, why: String },
 
     #[error("decode failed: {0}")]
     Decode(String),
@@ -37,11 +37,12 @@ impl From<NoRoom> for MaterializeError {
     }
 }
 
-impl From<FetchError> for MaterializeError {
-    fn from(e: FetchError) -> Self {
+impl MaterializeError {
+    /// Why the file at `url` isn't here.
+    pub fn unfetched(url: &str, e: FetchError) -> Self {
         match e {
             FetchError::NoRoom(why) => why.into(),
-            e => Self::Fetch(e.to_string()),
+            e => Self::Fetch { url: url.to_string(), why: e.to_string() },
         }
     }
 }
@@ -313,7 +314,7 @@ impl Materializer {
 
     /// The bytes at `url`, held in `room`, and the type its host gives them.
     pub(crate) async fn fetch(&self, url: &str, room: &Room) -> Result<(Vec<u8>, Option<String>), MaterializeError> {
-        Ok(ssrf::fetch(url, MAX_REF_IMAGE_BYTES as u64, ssrf::time_for(MAX_REF_IMAGE_BYTES as u64), room).await?)
+        ssrf::fetch(url, MAX_REF_IMAGE_BYTES as u64, ssrf::time_for(MAX_REF_IMAGE_BYTES as u64), room).await.map_err(|e| MaterializeError::unfetched(url, e))
     }
 }
 

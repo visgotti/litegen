@@ -142,7 +142,8 @@ pub trait DatabaseStore: GenerationStore + IdempotencyStore + RequestLogStore + 
 
     // ─── Liveness ───────────────────────────────────────────────────────
 
-    /// Liveness ping: execute `SELECT 1`. Returns Ok(()) if DB is reachable.
+    /// Whether the database answers, and, where one question tells that too, whether it takes writes: Postgres says so. What a
+    /// SQLite whose disk is full can still write shows only when something is written.
     /// Default impl returns Ok(()) (for mock/test implementations).
     async fn ping(&self) -> Result<(), sqlx::Error> {
         Ok(())
@@ -445,6 +446,13 @@ pub trait IdempotencyStore: Send + Sync {
     /// while it still holds it: once its lease lapsed and a retry took the
     /// key over, the first request's response is not stored over the retry's
     /// record. The default (test doubles) keeps nothing.
+    /// Delete up to `limit` records that are past their day
+    /// ([`IDEMPOTENCY_TTL`]), the oldest first: one batch of the hourly round.
+    /// Returns how many it deleted.
+    async fn purge_idempotency_keys(&self, _limit: u32) -> Result<u64, sqlx::Error> {
+        Ok(0)
+    }
+
     async fn idempotency_complete_held(&self, _scope: &str, _key: &str, _held_by: &str, _response: &StoredResponse) -> Result<(), sqlx::Error> {
         Ok(())
     }
@@ -462,7 +470,9 @@ pub trait IdempotencyStore: Send + Sync {
 pub trait RequestLogStore: Send + Sync {
     // ─── Request Logs ───────────────────────────────────────────────────
 
-    /// Write `request`'s row, with its tags or not at all.
+    /// Write `request`'s row, with its tags or not at all. Of one whose
+    /// application was deleted while it ran, Postgres takes no row: it is added
+    /// to what stays of that application's ([`OrgStore::delete_application`]).
     async fn log(&self, request: &LoggedRequest<'_>) -> Result<(), sqlx::Error>;
 
     /// Move an async (`video`/`model3d`) request's log row — written `pending`
@@ -481,8 +491,9 @@ pub trait RequestLogStore: Send + Sync {
     /// Delete up to `limit` request artifacts (`request_artifacts`: a
     /// request's prompt, params and output) made before `before`, the oldest
     /// first: one batch of the retention sweep's purge of the request log
-    /// (`logs.artifact_retention_days`). Their log rows stay. Returns how many
-    /// it deleted.
+    /// (`logs.artifact_retention_days`). A tenth as many while pictures
+    /// themselves are among them (`db::rows::delete_artifacts`). Their log rows
+    /// stay. Returns how many it deleted.
     async fn purge_request_artifacts(&self, _before: chrono::DateTime<chrono::Utc>, _limit: u32) -> Result<u64, sqlx::Error> {
         Ok(0)
     }
@@ -599,8 +610,10 @@ pub trait StatsStore: Send + Sync {
 
     // ─── Stats ──────────────────────────────────────────────────────────
 
-    /// The usage of `org_id` (and `app_id` when `Some`) in the last `days` days,
-    /// of requests whose `metadata` holds every `(key, value)` pair given (L17).
+    /// The usage of `org_id` (of `app_id`, and of what `made_by` made as
+    /// [`RequestLogFilter::made_by`] counts it, when `Some`) in the last `days`
+    /// days, of requests whose `metadata` holds every `(key, value)` pair given (L17).
+    /// What deleted applications came to counts in an organization's as a whole.
     /// The latency percentiles are of the newest 10,000 of them completed in
     /// the last hour. Default impl returns empty stats so mock/test
     /// implementations still compile.
@@ -608,6 +621,7 @@ pub trait StatsStore: Send + Sync {
         &self,
         _org_id: &str,
         _app_id: Option<&str>,
+        _made_by: Option<&str>,
         _metadata: &[(String, String)],
         days: u32,
     ) -> Result<ProxyStats, sqlx::Error> {
@@ -687,14 +701,17 @@ pub trait ApiKeyStore: Send + Sync {
 
     async fn get_api_key(&self, id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error>;
 
-    /// Change a key's settings. `req.is_active` isn't one: switching a key on
-    /// or off is [`switch_api_key`](Self::switch_api_key)'s, which asks who
-    /// may.
+    /// Change a key as `req` says, all of it or nothing: `is_active` switches it
+    /// as [`switch_api_key`](Self::switch_api_key) does, and what somebody else
+    /// set the person it belongs to doesn't loosen
+    /// ([`set_by_others`](crate::management::set_by_others)). `None` when there is
+    /// no such key.
     async fn update_api_key(
         &self,
         id: &Uuid,
         req: &UpdateApiKeyRequest,
-    ) -> Result<Option<ApiKey>, sqlx::Error>;
+        by: KeyWriter<'_>,
+    ) -> Result<Option<ApiKey>, KeyRefusal>;
 
     /// Look up a key by its SHA-256 hash. Only returns active, non-expired keys.
     async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error>;
@@ -1437,8 +1454,13 @@ pub trait OrgStore: AccountStore + Send + Sync {
         Ok(None)
     }
 
-    async fn delete_application(&self, _id: &str) -> Result<bool, sqlx::Error> {
-        Ok(false)
+    /// Delete application `id` and everything of its. What its requests came to
+    /// stays in the spend reports (migration 067), and says nothing of whose they
+    /// were. The jobs that still ran are cancelled: every budget that stays has
+    /// what they were charged back, but for the one that counts what a vendor may
+    /// bill the gateway for. Their ids, or `None` when there is no such application.
+    async fn delete_application(&self, _id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
+        Ok(None)
     }
 
     // ─── Provider Credentials (org-scoped; store opaque ciphertext only) ────
@@ -1470,9 +1492,8 @@ pub trait OrgStore: AccountStore + Send + Sync {
         Ok(vec![])
     }
 
-    /// Every org that keeps a credential of its own, with the provider's name
-    /// it is kept under: `(org, provider)`.
-    async fn org_provider_credential_names(&self) -> Result<Vec<(String, String)>, sqlx::Error> {
+    /// Every org's own credentials, as they are kept.
+    async fn every_org_provider_credential(&self) -> Result<Vec<KeptCredential>, sqlx::Error> {
         Ok(vec![])
     }
 
@@ -1715,7 +1736,9 @@ pub trait FileStore: GenerationStore + Send + Sync {
     /// Remove what one request of a deleted org or app wrote after the delete
     /// (it ran while the tenant was deleted): its request-log row, tags and
     /// artifact (`request_id`), and its generation row (`generation_id`), in
-    /// one transaction.
+    /// one transaction. What the request came to is added to what stays of that
+    /// tenant's, as the delete itself does. A job that still runs is cancelled,
+    /// and gives back what it was charged: its caller is told that it failed.
     async fn forget_request_rows(&self, _generation_id: Option<&str>, _request_id: &str) -> Result<(), sqlx::Error> {
         Ok(())
     }

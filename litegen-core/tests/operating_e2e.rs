@@ -133,6 +133,33 @@ async fn a_failed_generation_can_be_found_by_its_id() {
     assert!(theirs.iter().any(|line| line.contains("a vendor call failed")) && theirs.iter().any(|line| line.contains("502") && line.contains("vendor_error")), "{theirs:#?}");
 }
 
+/// The log says of a call that failed which key it went out on. That is for the operator's own: on a hosted gateway a customer's is
+/// called theirs, and nothing of it is there, neither its last characters nor the name somebody gave it.
+#[tokio::test]
+async fn the_log_names_the_operators_vendor_keys_and_no_customers() {
+    let vendor = vendor(401, json!({ "error": { "message": "Incorrect API key provided", "code": "invalid_api_key" } })).await;
+    for (mode, named) in [("single_tenant", true), ("hosted", false)] {
+        let dir = site(&[]);
+        let more = [("LITEGEN__MODE", mode), ("LITEGEN__SECRETS_KEY", "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")];
+        let server = with_openai_at(dir.path(), &vendor, &more).await;
+        let signed_up = ask(&server, "POST", "/v1/auth/signup", &[], Some(json!({ "email": "ann@example.com", "password": "a-long-test-password-1" }))).await;
+        let cookies: Vec<String> = signed_up.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string()).collect();
+        let csrf = cookies.iter().find_map(|cookie| cookie.strip_prefix("litegen_csrf=")).unwrap_or_else(|| panic!("{cookies:?}")).to_string();
+        let org = signed_up.json::<Value>().await.unwrap()["org"]["id"].as_str().unwrap().to_string();
+        let cookies = cookies.join("; ");
+        let ann = [("cookie", cookies.as_str()), ("x-csrf-token", csrf.as_str()), ("x-litegen-org-id", org.as_str()), ("x-request-id", "anns-picture")];
+
+        for (key, name) in [(json!({ "key": "sk-saved-on-the-page-dkey" }), "…dkey"), (json!({ "key": "sk-saved-on-the-page-dkey", "label": "anns private card" }), "anns private card")] {
+            let saved = json!({ "provider": "openai", "credentials": { "api_keys": [key] } });
+            assert_eq!(ask(&server, "POST", &format!("/v1/orgs/{org}/provider-credentials"), &ann, Some(saved)).await.status(), 200, "{mode}");
+            assert_eq!(ask(&server, "POST", PICTURE, &ann, a_picture()).await.status(), 424, "{mode}");
+            let failed: Vec<String> = lines_about(&server, "anns-picture").into_iter().filter(|line| line.contains("a vendor call failed")).collect();
+            assert!(!failed.is_empty(), "{mode}: {}", server.log());
+            assert_eq!(server.log().contains(name), named, "{mode}, {name}: {failed:#?}");
+        }
+    }
+}
+
 /// A picture its vendor won't make is its caller's matter: nobody is to be woken for it.
 #[tokio::test]
 async fn a_vendors_refusal_of_a_prompt_is_no_warning() {
@@ -163,6 +190,23 @@ async fn the_log_is_one_plain_line_an_event() {
     let strange: Vec<_> = log.lines().filter(|line| !line.starts_with("20") || line.contains('\u{1b}')).collect();
     assert_eq!(strange, Vec::<&str>::new(), "lines that begin with no date, or have colours");
     assert!(log.lines().any(|line| line.contains("Image generation completed") && line.contains("provider=mock")), "{log}");
+}
+
+/// A line of the log is litegen's. Somebody whose prompt had a line break in it wrote one of their own, once a vendor repeated it.
+#[tokio::test]
+async fn nobody_else_writes_a_line_of_the_log() {
+    const FORGED: &str = "2026-12-27T00:00:00.000000Z ERROR litegen: FORGED by nobody";
+    let words = format!("Rejected by the safety system: 'a cube\n{FORGED}\r\n\u{1b}[31mred\u{85}\u{2028}next'");
+    let vendor = vendor(400, json!({ "error": { "message": words, "code": "moderation_blocked" } })).await;
+    let dir = site(&[]);
+    let server = with_openai_at(dir.path(), &vendor, &[]).await;
+    assert_eq!(ask(&server, "POST", PICTURE, &[MASTERS, ("x-request-id", "a-forger")], a_picture()).await.status(), 400);
+    let log = server.log();
+    let mut theirs = log.split(['\n', '\r', '\u{85}', '\u{2028}']).filter(|line| line.contains("FORGED"));
+    let line = theirs.next().unwrap_or_else(|| panic!("what the vendor said is there to be read:\n{log}"));
+    assert!(line.contains("request_id=a-forger") && line.contains(&format!("cube\\n{FORGED}\\r\\n")), "{line}");
+    assert!(std::iter::once(line).chain(theirs).all(|line| !line.starts_with(FORGED) && line.contains("a-forger")), "{log}");
+    assert!(log.lines().all(|line| line.starts_with("20") && !line.contains('\u{1b}')), "{log}");
 }
 
 /// Where the log is JSON, all of it is, from the first line to the last, and no line says a thing twice.
@@ -356,7 +400,9 @@ async fn the_metrics_say_how_generations_and_vendors_fare() {
             assert_eq!(now.value("litegen_webhooks_waiting", &[]), Some(0.0), "{}", now.0);
             // It failed twice, so it is asked nothing for a while.
             assert_eq!(now.value("litegen_circuit_open", &[("provider", "openai"), ("model", "openai/gpt-image-2.6-flare")]), Some(1.0), "{}", now.0);
-            assert!(now.value("litegen_database_connections", &[("state", "idle")]).is_some_and(|idle| idle >= 1.0), "{}", now.0);
+            // Which of them are idle is a matter of the moment: the server's other loops ask when these are counted.
+            let open: f64 = ["used", "idle"].into_iter().filter_map(|state| now.value("litegen_database_connections", &[("state", state)])).sum();
+            assert!(open >= 1.0, "{}", now.0);
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{}", now.0);

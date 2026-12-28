@@ -6,7 +6,12 @@ Connect Google's Gemini CLI to LiteGen's MCP server.
 
 - Gemini CLI installed (`npm install -g @google/gemini-cli`, or run it with
   `npx @google/gemini-cli`).
-- A LiteGen API key from the dashboard's **Keys** page, with the **AI**
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page, with the **AI**
   preset for `/mcp`. The management tools at `/admin/mcp` need a second key
   with the **Management** preset. See [permissions](../permissions.md).
 - The key in your environment:
@@ -24,7 +29,7 @@ Add LiteGen to `~/.gemini/settings.json` (every project) or a project's
 {
   "mcpServers": {
     "litegen": {
-      "httpUrl": "https://app.litegen.ai/api/mcp",
+      "httpUrl": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer $LITEGEN_API_KEY" },
       "timeout": 600000
     }
@@ -43,15 +48,11 @@ this writes the key itself into the settings file:
 ```bash
 gemini mcp add --scope user --transport http \
   --header "Authorization: Bearer $LITEGEN_API_KEY" \
-  litegen https://app.litegen.ai/api/mcp
+  litegen http://127.0.0.1:4000/mcp
 ```
 
 Without `--scope user`, `gemini mcp add` writes the current project's
 `.gemini/settings.json`.
-
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
 
 ## Add the admin endpoint
 
@@ -59,12 +60,12 @@ server on your machine.
 {
   "mcpServers": {
     "litegen": {
-      "httpUrl": "https://app.litegen.ai/api/mcp",
+      "httpUrl": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer $LITEGEN_API_KEY" },
       "timeout": 600000
     },
     "litegen-admin": {
-      "httpUrl": "https://app.litegen.ai/api/admin/mcp",
+      "httpUrl": "http://127.0.0.1:4000/admin/mcp",
       "headers": { "Authorization": "Bearer $LITEGEN_ADMIN_KEY" }
     }
   }
@@ -83,9 +84,9 @@ Gemini's side with `includeTools` or `excludeTools`:
 
 ```json
 "litegen": {
-  "httpUrl": "https://app.litegen.ai/api/mcp?toolsets=images,catalog,generations",
+  "httpUrl": "http://127.0.0.1:4000/mcp?toolsets=images,catalog,generations",
   "headers": { "Authorization": "Bearer $LITEGEN_API_KEY" },
-  "includeTools": ["list_models", "get_model", "estimate_image_cost", "generate_image"]
+  "includeTools": ["list_models", "get_model", "estimate_image_cost", "generate_image", "wait_for_generation"]
 }
 ```
 
@@ -103,7 +104,7 @@ gemini mcp list
 ```
 
 ```text
-✓ litegen: https://app.litegen.ai/api/mcp (http) - Connected
+✓ litegen: http://127.0.0.1:4000/mcp (http) - Connected
 ```
 
 In a session, `/mcp` lists LiteGen's tools, as `mcp_litegen_list_models` and
@@ -115,7 +116,7 @@ Instead of a key, Gemini CLI can sign in with your LiteGen account. Add the
 server with no header:
 
 ```bash
-gemini mcp add --scope user --transport http litegen https://app.litegen.ai/api/mcp
+gemini mcp add --scope user --transport http litegen http://127.0.0.1:4000/mcp
 ```
 
 In a session, run `/mcp auth litegen`. Gemini CLI opens LiteGen's sign-in

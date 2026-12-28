@@ -30,6 +30,10 @@ def _parse_response(
         response_200 = RequestArtifact.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -42,6 +46,10 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
     if response.status_code == 503:
         response_503 = ErrorResponse.from_dict(response.json())
 
@@ -69,8 +77,7 @@ def sync_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, RequestArtifact]]:
     r"""GET /v1/logs/{id}/artifact — Retrieve the stored artifact for a request log.
-    Live: `curl https://app.litegen.ai/api/v1/logs/{id}/artifact -H \"Authorization: Bearer
-    sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/logs/{id}/artifact -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (str):
@@ -100,8 +107,7 @@ def sync(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, RequestArtifact]]:
     r"""GET /v1/logs/{id}/artifact — Retrieve the stored artifact for a request log.
-    Live: `curl https://app.litegen.ai/api/v1/logs/{id}/artifact -H \"Authorization: Bearer
-    sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/logs/{id}/artifact -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (str):
@@ -126,8 +132,7 @@ async def asyncio_detailed(
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, RequestArtifact]]:
     r"""GET /v1/logs/{id}/artifact — Retrieve the stored artifact for a request log.
-    Live: `curl https://app.litegen.ai/api/v1/logs/{id}/artifact -H \"Authorization: Bearer
-    sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/logs/{id}/artifact -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (str):
@@ -155,8 +160,7 @@ async def asyncio(
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, RequestArtifact]]:
     r"""GET /v1/logs/{id}/artifact — Retrieve the stored artifact for a request log.
-    Live: `curl https://app.litegen.ai/api/v1/logs/{id}/artifact -H \"Authorization: Bearer
-    sk_live_...\"`
+    Live: `curl http://localhost:4000/v1/logs/{id}/artifact -H \"Authorization: Bearer sk_live_...\"`
 
     Args:
         id (str):

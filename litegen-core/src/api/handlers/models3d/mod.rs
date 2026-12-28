@@ -38,7 +38,7 @@ async fn answer_3d(state: &AppState, key_ctx: Option<&KeyContext>, owner: FileOw
         (status = 422, description = "A `source_model` litegen can't use (unreadable, too large, too many triangles, no skin to animate), or the vendor's free preflight refused it (its own code). Or the files the request names are together more than litegen holds for one request (`source_too_large`; docs/gateway-settings.md).", body = ErrorResponse),
         (status = 409, description = "`idempotency_key_reused`: the Idempotency-Key was used for a different request. `idempotency_request_in_progress`: a request with this key is still running (`Retry-After` is set).", body = ErrorResponse),
         (status = 504, description = "`vendor_timeout`: the vendor did not answer in time. Never re-sent, since the vendor may still run and bill the job; `vendor_job_id` names it when the vendor had accepted one. Nor is it to be sent again: `retryable` is false, and so is the header `x-should-retry`, which OpenAI's SDKs obey.", body = ErrorResponse),
-        (status = 500, description = "`generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. A retry with the same `Idempotency-Key` gets this answer, not a second job.", body = ErrorResponse),
+        (status = 500, description = "`generation_record_failed`: the vendor accepted the job but litegen could not record it, so it has no id to poll; `vendor_job_id` names the vendor's job. With `status: processing` litegen can't record it just now and does as soon as it can: the job runs on, and `generation_id` names the generation that has it then. A retry with the same `Idempotency-Key` gets this answer, not a second job.", body = ErrorResponse),
         (status = 408, description = "`body_timeout`: the request body did not arrive within `server.request_body_timeout_secs` (default 300 s).", body = ErrorResponse),
         (status = 413, description = "`body_too_large`: the request body is over 25 MiB, as declared or as sent. `too_many_values`: its JSON holds more than 50,000 values.", body = ErrorResponse),
         (status = 503, description = "`source_unavailable`: a file the request names, a generation's or an upload, can't be read from its storage just now, or an image can't be stored for a vendor that takes only links; try again (`Retry-After` is set). `server_at_capacity`: litegen is running as many requests as it may (`backpressure.max_in_flight`), holds as many request bodies, and files that requests name, as it may, or is reading as many source meshes as it can at once (one per core, 2 to 8, and fewer where there is little memory); retry shortly (`Retry-After` is set). `circuit_open`: the model keeps failing at every vendor the request may go to, so none was called; retry once the first one's circuit breaker closes (`Retry-After` says when).", body = ErrorResponse),
@@ -107,14 +107,13 @@ pub async fn generate_3d(
         crate::capabilities::pricing::request_price_usd(&validated.schema, &validated.request.base, &params)
     };
     // The org's own credential (BYO), first as for an image.
-    let app_creds = match resolve_org_provider_credential(&state, &key_ctx, &validated.schema.provider).await {
+    let org_creds = match org_credentials_at(&state, &key_ctx, &validated.schema.provider).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let org_creds = crate::proxy::router::OrgCredentials::of(&validated.schema.provider, app_creds.clone());
     // What its limits refuse is refused before anything it names is read.
     let keys = state.router.keys_for(&validated.schema, &org_creds).await;
-    let asked = Asked { model_id: &validated.schema.id, costs: costs_something(&validated.schema, priced(&extras)), keys };
+    let asked = Asked { model_id: &validated.schema.id, costs: Some(costs_something(&validated.schema, priced(&extras))), keys };
     let admitted = match admit(&state, key_ctx.as_ref(), &attribution, asked).await {
         Ok(a) => a,
         Err(resp) => return resp,
@@ -132,7 +131,7 @@ pub async fn generate_3d(
 
     // Which vendor account this job runs on: a vendor's task ids are only good
     // on the account that made them, so chaining by task id needs it to match.
-    let vendor_account = vendor_account(key_ctx.as_ref(), app_creds.is_some());
+    let vendor_account = vendor_account(key_ctx.as_ref(), org_creds.has(&validated.schema.provider));
 
     // An operation's source (3D doc §3A): read, checked and converted before
     // anything is reserved or billed (§2 rule 6).
@@ -151,7 +150,7 @@ pub async fn generate_3d(
             Ok((input, record)) => {
                 // Its vendor has the one it made itself.
                 let sent = input.vendor_task_id.is_none();
-                let adapter = state.router.registry.model3d_provider_for_request(&validated.schema.provider, app_creds.clone()).await;
+                let adapter = state.router.registry.model3d_provider_for_request(&validated.schema.provider, org_creds.get(&validated.schema.provider)).await;
                 if sent && adapter.is_some_and(|p| p.inlines_source()) && validated.ctx.room.in_json(input.bytes.len()).is_err() {
                     return source_refusal(&crate::proxy::model3d_source::SourceError::Busy, "source_model", &validated.schema.id).into_response();
                 }
@@ -176,7 +175,7 @@ pub async fn generate_3d(
     // The vendor's free preflight (3D doc §3B), once the caller may run this
     // model at all: a mesh the vendor says it cannot rig is refused here,
     // and nothing reserved above is charged.
-    let preflight = state.router.preflight_model3d(&validated.schema, &extras, app_creds.clone()).await;
+    let preflight = state.router.preflight_model3d(&validated.schema, &extras, &org_creds).await;
     match preflight {
         Ok(crate::providers::Preflight::Proceed { context }) => extras.preflight = context,
         Ok(crate::providers::Preflight::Refuse { code, message }) => {
@@ -202,7 +201,7 @@ pub async fn generate_3d(
     }
 
     match state.router.generate_model3d_keeping(
-        &validated.schema, &validated.request.base, &extras, &materialized, app_creds, keep,
+        &validated.schema, &validated.request.base, &extras, &materialized, &org_creds, keep,
     ).await {
         Ok(mut response) => {
             response.metadata = validated.request.base.metadata_map();
@@ -255,18 +254,18 @@ pub async fn generate_3d(
                 params: serde_json::to_value(&extras).ok(),
                 metadata,
             };
-            if let Err(err) = record_submitted(&state, key_ctx.as_ref(), job, limits).await {
-                tracing::error!(generation_id = %id, error = %err, "3d row could not be written; failing the submit");
-                // Nothing will ever poll this job: stop it at the vendor (best effort).
-                if let Some((handle, provider)) = state.router.forget_model3d_job(&id).await {
-                    let key = crate::providers::JobKey::recorded(vendor_key.as_deref());
-                    tokio::spawn(async move {
-                        if let Err(e) = key.scope(provider.cancel(&handle)).await {
-                            tracing::warn!(error = %e, "could not cancel an unrecorded 3d job at the vendor");
-                        }
-                    });
+            // Nothing would ever poll it: stop it at the vendor (best effort).
+            let let_go = {
+                let (router, id, key) = (state.router.clone(), id.clone(), crate::providers::JobKey::recorded(vendor_key.as_deref()));
+                async move {
+                    let Some((handle, provider)) = router.forget_model3d_job(&id).await else { return };
+                    if let Err(e) = key.scope(provider.cancel(&handle)).await {
+                        tracing::warn!(generation_id = %id, error = %e, "could not cancel an unrecorded 3d job at the vendor");
+                    }
                 }
-                return generation_record_failed_response(&id, vendor_job.as_deref());
+            };
+            if let Err(why) = record_submitted(&state, key_ctx.as_ref(), job, limits, let_go).await {
+                return generation_record_failed_response(why, &id, vendor_job.as_deref());
             }
 
             let mut resp = (StatusCode::OK, Json(response)).into_response();
@@ -329,16 +328,15 @@ pub async fn estimate_3d_cost(
     // credential with no platform default: generations worked while this
     // endpoint answered 424 for the very same model, and aipix calls it before
     // every non-mock generation.
-    let app_creds = match resolve_org_provider_credential(&state, &key_ctx, &validated.schema.provider).await {
+    let org_creds = match org_credentials_at(&state, &key_ctx, &validated.schema.provider).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    let org_creds = crate::proxy::router::OrgCredentials::of(&validated.schema.provider, app_creds.clone());
     if let Err(resp) = refuse_unserved(&state, &validated.schema, &org_creds).await {
         return resp;
     }
     let extras = crate::api::middleware::validator::model3d_extras(&validated.schema, &validated.request);
-    match state.router.quote_model3d(&validated.schema, &validated.request.base, &extras, app_creds).await {
+    match state.router.quote_model3d(&validated.schema, &validated.request.base, &extras, &org_creds).await {
         Ok(est) => with_dropped((StatusCode::OK, Json(est)).into_response(), &validated.dropped),
         Err(e) => {
             generation_error_response(state.mode, &e, None)

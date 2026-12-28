@@ -3,6 +3,7 @@ import type { ImportProviderKeysRequest, ImportProviderKeysResponse, ImportedPro
 import ErrorBanner from '../../components/ErrorBanner';
 import Field from '../../components/Field';
 import Modal from '../../components/Modal';
+import Table from '../../components/Table';
 import { keyTargets } from '../../components/provider-config';
 import { useAction } from '../../hooks/useAction';
 import { client } from '../../sdk-client';
@@ -16,7 +17,7 @@ const SAID: Record<Status, [preview: string, done: string, tone: string]> = {
   unchanged: ['already stored', 'already stored', ''],
   kept: ['the stored key stays', 'the stored key stayed', ''],
   incomplete: ['incomplete', 'incomplete', 'pending'],
-  refused: ['refused by its vendor', 'refused by its vendor', 'unhealthy'],
+  refused: ['refused by its provider', 'refused by its provider', 'unhealthy'],
 };
 const stores = (k: ImportedProviderKey) => k.status === 'imported' || k.status === 'replaced';
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
@@ -68,15 +69,15 @@ export default function ImportKeys({ catalog, onImported, onClose }: { catalog: 
   return (
     <Modal title="Import provider keys from a file" testid="gateway-import" width={760} onClose={onClose}>
       <form className="form-stack" onSubmit={preview}>
-        <p className="mg-hint">
-          litegen reads the file on its own server and stores the keys encrypted; no key is ever shown. Only a file listed in <code>provider_key_files</code> can be read.
+        <p className="hint">
+          LiteGen reads the file on its own server and stores the keys encrypted; no key is ever shown. Only a file listed in <code>provider_key_files</code> can be read.
         </p>
         <Field label="File on the server">
           <input className="input" data-autofocus placeholder="may be left out when one file is listed" data-testid="gateway-import-file" value={file} onChange={e => setFile(e.target.value)} />
         </Field>
         <label className="toggle-row">
           <input type="checkbox" data-testid="gateway-import-check" checked={check} onChange={e => setCheck(e.target.checked)} />
-          Show each key to its vendor first, and store none that is refused (check)
+          Show each key to its provider first, and store none that is refused (check)
         </label>
         <label className="toggle-row">
           <input type="checkbox" data-testid="gateway-import-overwrite" checked={overwrite} onChange={e => setOverwrite(e.target.checked)} />
@@ -92,51 +93,48 @@ export default function ImportKeys({ catalog, onImported, onClose }: { catalog: 
         ))}
         <ErrorBanner error={ask.error} testid="gateway-import-error" />
         <div className="row-actions">
-          <button type="submit" className={said && !stale ? 'btn btn-secondary' : 'btn btn-primary'} data-testid="gateway-import-preview" disabled={ask.busy}>
+          <button type="submit" className={said && !stale ? 'btn' : 'btn btn-primary'} data-testid="gateway-import-preview" disabled={ask.busy}>
             {ask.busy ? 'Reading…' : said ? 'Preview again' : 'Preview'}
           </button>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
+          <button type="button" className="btn" onClick={onClose}>Close</button>
         </div>
       </form>
 
       {said && (
         <section className="page-section" data-testid="gateway-import-result" aria-live="polite">
-          <h4>{said.dry_run ? 'What an import would do. Nothing is stored yet.' : `${count(found.filter(stores).length, 'key')} stored`}</h4>
-          <p className="mg-muted mg-small">
+          <h4 className="card-title">{said.dry_run ? 'What an import would do. Nothing is stored yet.' : `${count(found.filter(stores).length, 'key')} stored`}</h4>
+          <p className="hint">
             <code>{said.file}</code>
             {said.other_variables > 0 && ` · ${count(said.other_variables, 'other variable')}`}
             {said.unreadable_lines > 0 && ` · ${count(said.unreadable_lines, 'line')} could not be read`}
           </p>
           {said.warnings.map(w => <p key={w} className="notice notice-warn">{w}</p>)}
-          <div className="table-container">
-            <table>
-              <thead><tr>{said.dry_run && <th>Import</th>}<th>Provider</th><th>Key</th><th>From</th><th>Outcome</th></tr></thead>
-              <tbody>
-                {found.map(k => {
+          <Table rows={found} idOf={k => k.provider} rowTestid={k => `gateway-import-row-${k.provider}`} empty="The file holds no provider’s key that LiteGen knows by name."
+            columns={[
+              said.dry_run && {
+                head: 'Import',
+                cell: k => <input type="checkbox" aria-label={`Import ${k.provider}`} data-testid={`gateway-import-pick-${k.provider}`} disabled={!stores(k)} checked={picked.includes(k.provider)} onChange={() => pick(k.provider)} />,
+              },
+              { head: 'Provider', cell: k => <strong>{k.provider}</strong> },
+              { head: 'Key', cell: k => <code>{k.key_hint ?? '—'}</code> },
+              { head: 'From', cell: k => <code>{k.variables.join(', ')}</code> },
+              {
+                head: 'Outcome',
+                cell: k => {
                   const [will, did, tone] = SAID[k.status];
                   return (
-                    <tr key={k.provider} data-testid={`gateway-import-row-${k.provider}`}>
-                      {said.dry_run && (
-                        <td><input type="checkbox" aria-label={`Import ${k.provider}`} data-testid={`gateway-import-pick-${k.provider}`} disabled={!stores(k)} checked={picked.includes(k.provider)} onChange={() => pick(k.provider)} /></td>
-                      )}
-                      <td className="mg-mono">{k.provider}</td>
-                      <td className="mg-mono">{k.key_hint ?? '—'}</td>
-                      <td className="mg-mono">{k.variables.join(', ')}</td>
-                      <td>
-                        <span className={`badge ${tone}`}>{said.dry_run ? will : did}</span>
-                        {[k.detail, k.vendor?.message].filter(Boolean).map(line => <div key={line} className="mg-muted mg-small">{line}</div>)}
-                      </td>
-                    </tr>
+                    <>
+                      <span className={`badge ${tone}`}>{said.dry_run ? will : did}</span>
+                      {[k.detail, k.vendor?.message].filter(Boolean).map(line => <div key={line} className="muted small">{line}</div>)}
+                    </>
                   );
-                })}
-                {found.length === 0 && <tr><td colSpan={5} className="empty-row">The file holds no provider key litegen knows by name</td></tr>}
-              </tbody>
-            </table>
-          </div>
+                },
+              },
+            ]} />
           {said.dry_run && (
-            <div className="row-actions">
+            <div className="form-actions">
               <button type="button" className="btn btn-primary" data-testid="gateway-import-run" disabled={ask.busy || stale || picked.length === 0} onClick={() => void run()}>Import {count(picked.length, 'key')}</button>
-              {stale && <span className="mg-muted">Preview again to see what these choices would do.</span>}
+              {stale && <span className="muted">Preview again to see what these choices would do.</span>}
             </div>
           )}
         </section>

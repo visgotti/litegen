@@ -6,7 +6,12 @@ agent, in the IDE and as a CLI) or AI Assistant.
 ## Before you start
 
 - A JetBrains IDE with Junie or AI Assistant, or the Junie CLI.
-- A LiteGen API key from the dashboard's **Keys** page, with the **AI**
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page, with the **AI**
   preset for `/mcp`. The management tools at `/admin/mcp` need a second key
   with the **Management** preset. See [permissions](../permissions.md).
 
@@ -21,7 +26,7 @@ Junie in the IDE and the Junie CLI share one configuration. Add LiteGen to
 {
   "mcpServers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer sk_live_…" },
       "timeout": 600000
     }
@@ -33,14 +38,10 @@ Junie's documentation shows no environment-variable references in
 `headers`, so the key goes in the file. A project's `.junie/mcp/mcp.json`
 can be committed and shared, so never put a key there.
 
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
-
 ### Add the admin endpoint
 
 Add a `litegen-admin` entry beside `litegen`, with
-`"url": "https://app.litegen.ai/api/admin/mcp"` and a key with the
+`"url": "http://127.0.0.1:4000/admin/mcp"` and a key with the
 **Management** preset.
 
 ### Long jobs
@@ -75,7 +76,7 @@ Open **Settings | Tools | AI Assistant | Model Context Protocol (MCP)**, click
 {
   "mcpServers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer sk_live_…" }
     }
   }
@@ -96,7 +97,7 @@ locally and adds it.
   "mcpServers": {
     "litegen": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "https://app.litegen.ai/api/mcp", "--header", "Authorization:${LITEGEN_AUTH}"],
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:4000/mcp", "--header", "Authorization:${LITEGEN_AUTH}"],
       "env": { "LITEGEN_AUTH": "Bearer sk_live_…" }
     }
   }
@@ -115,7 +116,7 @@ A second entry, `litegen-admin`, with `/admin/mcp` and a Management key.
 Ask LiteGen for [toolsets](../README.md#toolsets) in the URL:
 
 ```text
-https://app.litegen.ai/api/mcp?toolsets=images,catalog,generations
+http://127.0.0.1:4000/mcp?toolsets=images,catalog,generations
 ```
 
 ## Troubleshooting

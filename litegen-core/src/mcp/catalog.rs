@@ -55,7 +55,8 @@ impl Surfaces {
 /// The check a tool's HTTP route performs; `gate::visible` mirrors it.
 #[derive(Debug, Clone, Copy)]
 pub enum Gate {
-    /// `check_scope` on the route group.
+    /// `check_scope` on the route group. Where it is `read` (the request log),
+    /// the group lets `admin` in too.
     Scope(Scope),
     /// `check_scope` on the route group, and the handler acts in the caller's
     /// org (keys): the hosted master key acts in none.
@@ -106,6 +107,20 @@ pub struct ToolDef {
     pub catch_all: Option<&'static str>,
 }
 
+/// The toolsets whose tools start jobs, and the tools around a job that each of
+/// them has beside its own: the one that takes a file from the user's computer,
+/// the one that waits, and the one that hands over what was made. What somebody
+/// started, and pays for, they can fetch, whichever group they asked for.
+const START_JOBS: [&str; 3] = ["images", "videos", "models3d"];
+const AROUND_A_JOB: [&str; 3] = ["create_upload", "wait_for_generation", "get_generation_asset"];
+
+impl ToolDef {
+    /// Whether a client that asks for `toolset` is offered the tool.
+    pub fn is_in(&self, toolset: &str) -> bool {
+        self.toolset == toolset || (AROUND_A_JOB.contains(&self.name) && START_JOBS.contains(&toolset))
+    }
+}
+
 /// An operation deliberately left out of MCP.
 #[derive(Debug)]
 pub struct Excluded {
@@ -123,7 +138,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "catalog",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "Get model",
-        description: Some("One model's full schema: every parameter it takes (types, ranges, defaults), its pricing, capabilities and accepted inputs. Read it before using a model for the first time."),
+        description: Some("One model's full schema: every parameter it takes (types, ranges, defaults), its pricing (the vendor's, with a markup_percent where the gateway adds to it), capabilities and accepted inputs. Read it before using a model for the first time."),
         catch_all: Some("id"),
     },
     ToolDef {
@@ -222,7 +237,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "generations",
         gate: Gate::AnyScope(&[Scope::Generate, Scope::Read]),
         title: "List generations",
-        description: Some("What was made, the newest first, a line each: id, status, medium, model, time, cost, the beginning of the prompt, and the link or the error. Narrow it by status, media_type, model, day, key or end user. get_generation has all of one. A Member or a Viewer finds their own."),
+        description: Some("What was made, the newest first, a line each: id, status, medium, model, time, cost, the beginning of the prompt, and the link or the error. What failed at once is in list_request_logs on /admin/mcp instead. Narrow it by status, media_type, model, day, key, person, end user or tag. get_generation has all of one. A Member or a Viewer, or a key of theirs, finds their own."),
         catch_all: None,
     },
     ToolDef {
@@ -387,7 +402,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "account",
         gate: Gate::Any,
         title: "Get my limits",
-        description: Some("The budgets and limits that apply to you: spend so far in each window and when it resets."),
+        description: Some("Everything that limits you: the budgets and limits that apply to you, with the spend so far in each window and when it resets; your key's own quota, in USD for all its life, and requests a minute (`key`); and whether your organization or app allows some models only (`models_restricted_by`), which list_models then lists."),
         catch_all: None,
     },
     ToolDef {
@@ -409,7 +424,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "apps",
         gate: Gate::Member(Permission::AppDelete),
         title: "Delete app",
-        description: Some("Delete an app with its keys, its generations and the files LiteGen keeps for them. It can't be undone."),
+        description: Some("Delete an app with its keys, its generations and the files LiteGen keeps for them. Its running jobs are cancelled and give back what they were charged; what the others cost stays in the spend reports. It can't be undone."),
         catch_all: None,
     },
     ToolDef {
@@ -1333,7 +1348,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "logs",
         gate: Gate::Scope(Scope::Read),
         title: "List request logs",
-        description: Some("Every request and how it ended, the newest first: whose it was, model, status, error, cost and time taken. Narrow it by any of those, by day, or by the metadata the requests carried. format `csv` answers with a file. An `error` over 16 KiB is named in `left_out`, and get_request_log has it. A Member or a Viewer finds their own."),
+        description: Some("Every request and how it ended, the newest first: whose it was, model, status, error, cost and time taken. Narrow it by any of those, by day, or by the metadata the requests carried. format `csv` answers with a file. An `error` over 16 KiB is named in `left_out`, and get_request_log has it. A Member or a Viewer, or a key of theirs, finds their own."),
         catch_all: None,
     },
     ToolDef {
@@ -1410,7 +1425,7 @@ pub static TOOLS: &[ToolDef] = &[
         toolset: "orgs",
         gate: Gate::Member(Permission::OrgDelete),
         title: "Delete org",
-        description: Some("Delete an organization with its apps, keys, generations and the files LiteGen keeps for them. It can't be undone."),
+        description: Some("Delete an organization with its apps, keys, generations and the files LiteGen keeps for them. What it cost stays in the reports of whoever runs the gateway. It can't be undone."),
         catch_all: None,
     },
     ToolDef {

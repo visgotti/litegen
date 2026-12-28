@@ -20,6 +20,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 use utoipa::OpenApi;
 
@@ -98,6 +99,98 @@ async fn a_request_no_route_takes_is_told_what_was_meant() {
     let (status, _, _, message) = answer(Method::POST, "/v1/videos/generation").await;
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
     assert!(message.contains("/v1/videos/generations?"), "{message}");
+}
+
+/// The operations whose address isn't its sender's alone, so they pass over a name they don't know: the way back from a
+/// sign-in (Google adds its `scope`), a link to a file or for one, which goes from hand to hand (a chat program adds
+/// `utm_source`), what a balancer asks, and what programs written for OpenAI ask, whose users can't change what they send.
+const TAKE_ANY_NAME: [&str; 10] = [
+    "GET /auth/redirect",
+    "GET /health/live",
+    "GET /health/ready",
+    "GET /v1/generations/{id}/assets/{index}",
+    "GET /v1/generations/{id}/assets/{index}/signed",
+    "GET /v1/models",
+    "GET /v1/models/{id}",
+    "POST /v1/images/edits",
+    "POST /v1/images/generations",
+    "PUT /v1/uploads/{id}",
+];
+
+/// A filter that a list doesn't have was taken for none: `GET /v1/generations?provider=fal` brought every generation, as if
+/// each were fal's. Every other route tells of it, with the names it takes.
+#[tokio::test]
+async fn a_name_that_a_route_does_not_take_in_its_query_is_refused() {
+    let (app, _db) = harness::app_with_mock_3d().await;
+    let document = serde_json::to_value(litegen::api::openapi::ApiDoc::openapi()).unwrap();
+    let mut passed_over = Vec::new();
+    for (path, item) in document["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
+            let request = Request::builder().method(method.clone()).uri(format!("{}?nobodys_name=1", concrete(path)));
+            let response = app.clone().oneshot(request.header("content-type", "application/json").body(Body::from("{}")).unwrap()).await.unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+            if body["error"]["code"] != "unknown_field" {
+                passed_over.push(format!("{method} {path}"));
+                continue;
+            }
+            assert_eq!((status, &body["error"]["param"]), (StatusCode::BAD_REQUEST, &json!("nobodys_name")), "{method} {path}: {body}");
+            let message = body["error"]["message"].as_str().unwrap();
+            let takes = operation["parameters"].as_array().into_iter().flatten().filter(|p| p["in"] == "query").map(|p| p["name"].as_str().unwrap());
+            let untold: Vec<&str> = takes.filter(|name| !message.contains(name)).collect();
+            assert!(untold.is_empty(), "{method} {path} takes {untold:?} too: {message}");
+            let documented = operation["responses"]["400"]["description"].as_str().unwrap_or_default();
+            assert!(documented.contains("`unknown_field`"), "{method} {path}: the document says nothing of it: {documented}");
+        }
+    }
+    passed_over.sort_unstable();
+    assert_eq!(passed_over, TAKE_ANY_NAME);
+}
+
+/// While the database is away, a request that needs it answers 503 and says when to ask again, whoever sends it and however far
+/// it gets. Some said so only of whose request it was, and everything after that was a 500, a fault that no asking again mends:
+/// for the operator, whose key is looked up nowhere, every route there is.
+#[tokio::test]
+async fn a_database_that_is_away_is_nobodys_fault() {
+    use litegen::db::DatabaseStore;
+    let master = "the-master-key-of-this-test";
+    let dir = tempfile::tempdir().unwrap();
+    let db = std::sync::Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+    let app = harness::app_over_with(db.clone(), dir.path(), |_| {}, Some(master), litegen::config::Mode::SingleTenant).await;
+    DatabaseStore::close(&*db).await;
+    let document = serde_json::to_value(litegen::api::openapi::ApiDoc::openapi()).unwrap();
+    let (mut faults, mut told) = (Vec::new(), 0);
+    // An id that is one, wherever a route looks at it before it looks for it.
+    let some_id = "0b9f3c3e-2f0a-4a7e-9d53-1f1c5a1f0b11";
+    for (path, item) in document["paths"].as_object().unwrap() {
+        for method in item.as_object().unwrap().keys() {
+            let method = Method::from_bytes(method.to_uppercase().as_bytes()).unwrap();
+            for id in [None, Some(some_id)] {
+                let uri = match id {
+                    None => concrete(path),
+                    Some(id) => path.split('/').map(|part| if part.starts_with('{') { id } else { part }).collect::<Vec<_>>().join("/"),
+                };
+                let request = Request::builder().method(method.clone()).uri(&uri).header("authorization", format!("Bearer {master}")).header("content-type", "application/json");
+                let body = if method == Method::GET || method == Method::DELETE { Body::empty() } else { Body::from("{}") };
+                let response = app.clone().oneshot(request.body(body).unwrap()).await.unwrap();
+                let (status, wait) = (response.status(), response.headers().get("retry-after").cloned());
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+                if status == StatusCode::INTERNAL_SERVER_ERROR {
+                    faults.push(format!("{method} {uri}: {}", body["error"]["message"]));
+                }
+                if status == StatusCode::SERVICE_UNAVAILABLE && body["error"]["code"] == "service_unavailable" {
+                    assert!(wait.is_some(), "{method} {uri} doesn't say when to ask again");
+                    told += 1;
+                }
+            }
+        }
+    }
+    faults.dedup();
+    assert!(faults.is_empty(), "{} take it for a fault of litegen's own: {faults:#?}", faults.len());
+    assert!(told > 60, "only {told} requests needed the database");
 }
 
 #[tokio::test]

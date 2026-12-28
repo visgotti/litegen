@@ -80,6 +80,8 @@ pub(crate) fn model3d_response_from_row(gen: &crate::types::Generation) -> Model
         // poll carries the same triple a router-answered one does.
         usage: Some(usage_from_row_cost(gen.cost_usd)),
         created: gen.created_at.timestamp(),
+        files_kept_until: gen.files_kept_until,
+        files_deleted_at: gen.files_deleted_at,
         metadata: gen.request_metadata(),
     };
     // The mesh guard above answers "is there a mesh at all"; this answers "is

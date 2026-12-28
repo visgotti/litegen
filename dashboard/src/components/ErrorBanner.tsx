@@ -16,10 +16,10 @@ export default function ErrorBanner({ error, testid, onRetry, intoView = !onRetr
   const ref = useIntoView<HTMLDivElement>(intoView ? error : '');
   if (!error) return null;
   return (
-    <div ref={ref} className="alert alert-error alert-row" role="alert" data-testid={testid}>
+    <div ref={ref} className="notice notice-bad notice-row" role="alert" data-testid={testid}>
       <span>{error}</span>
       {onRetry && (
-        <button type="button" className="btn btn-secondary btn-small" data-testid={`${testid}-retry`} onClick={onRetry}>Retry</button>
+        <button type="button" className="btn btn-small" data-testid={`${testid}-retry`} onClick={onRetry}>Retry</button>
       )}
     </div>
   );

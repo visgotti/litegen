@@ -21,7 +21,7 @@ dash, the variable is the only way.
 |---|---|---|
 | `LITEGEN__MASTER_KEY` | `master_key` | The administrator's key: every right on every route. Make a long one (`openssl rand -hex 32`). Without it a single-tenant server starts only where nobody else can reach it ([why](deploying.md#before-others-can-reach-it)). |
 | `LITEGEN__SECRETS_KEY` | `secrets_key` | Encrypts the vendor keys and bucket keys in the database: 32 random bytes in base64 (`openssl rand -base64 32`). Without it none can be saved. Keep a copy apart from the database and its backups: nothing else can read them. |
-| `LITEGEN__SERVER__PUBLIC_BASE_URL` | `server.public_base_url` | The address people and programs reach litegen at, `https://litegen.example.com`. Links to files and invitations and the MCP addresses begin with it. Unset, they say `http://127.0.0.1:4000`, which works on the server itself alone. |
+| `LITEGEN__SERVER__PUBLIC_BASE_URL` | `server.public_base_url` | The address people and programs reach litegen at, `https://litegen.example.com`. Links to files and invitations and the MCP addresses begin with it, so it has its `https://`. Unset, they say `http://127.0.0.1:4000`, which works on the server itself alone. |
 | `LITEGEN__OWNER_EMAIL` | `owner_email` | The only address that may make the first account, the Owner's ([accounts](accounts.md#the-first-account)). |
 | `LITEGEN__PROVIDERS__MOCK__API_KEY` | `providers.mock.api_key` | Set to nothing, it turns the mock models on, which need no vendor and cost nothing: `LITEGEN__PROVIDERS__MOCK__API_KEY=`. |
 | `LITEGEN__MODE` | `mode` | `single_tenant`, the default, or `hosted`, where anybody can sign up ([hosted.md](hosted.md)). |
@@ -66,7 +66,7 @@ same for each, by the name its models begin with. Beside the keys:
 | `LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT` | — | `true` refuses limited requests while Redis can't be reached ([scaling.md](scaling.md#when-redis-cant-be-reached)). |
 | `LITEGEN_ASSET_DIR` (or `LITEGEN__IMAGE_STORAGE__LOCAL_DIR`) | `image_storage.local_dir` | The folder for results on litegen's own disk: `data/assets` unless set. |
 | `LITEGEN_ASSET_RETENTION_DAYS` | `image_storage.retention_days` | How many days litegen's own disk keeps a file that nobody set a retention for: 7, and never fewer ([how long files are kept](storage-access.md#retention-and-deleting)). |
-| `LITEGEN__IMAGE_STORAGE__BACKEND` | `image_storage.backend` | `s3` keeps them in a bucket instead. |
+| `LITEGEN__IMAGE_STORAGE__BACKEND` | `image_storage.backend` | `s3` keeps them in a bucket instead, of any store that speaks S3 (MinIO, R2, Spaces). `local` is litegen's own disk, and what it is unless set. |
 | `LITEGEN_S3_*` | `image_storage.s3` | The bucket: `LITEGEN_S3_BUCKET`, `LITEGEN_S3_REGION`, `LITEGEN_S3_ENDPOINT_URL` for anything but AWS, `LITEGEN_S3_ACCESS_KEY_ID` and `LITEGEN_S3_SECRET_ACCESS_KEY`. Without the two keys the AWS credential chain signs ([below](#which-source-wins)). |
 | `LITEGEN__STORAGE_ACCESS__*` | `storage_access` | Who may open results, and how long they are kept ([storage-access.md](storage-access.md#setting-it)). |
 
@@ -80,7 +80,7 @@ same for each, by the name its models begin with. Beside the keys:
 | `LITEGEN__AUTH__RATE_LIMIT_PER_MINUTE` | `auth.rate_limit_per_minute` | How often one address may try to sign in, sign up or use an invitation or reset link in a minute: 30, all of them together. `0` turns the limit off. |
 | `LITEGEN__LOGS__*` | `logs` | How long the request log is kept: for good unless set ([how to bound it](RUNBOOK.md#database-growing-what-grows-and-how-to-bound-it)). |
 | `LITEGEN__WEBHOOKS__*` | `webhooks` | Where webhooks may point, and how long their log is kept ([webhooks](management-api.md#key-webhooks)). |
-| `LITEGEN__OBSERVABILITY__*`, `RUST_LOG` | `observability` | The log and the metrics ([monitoring.md](monitoring.md)). `RUST_LOG` beats `observability.log_level`, and a blank one counts as unset. |
+| `LITEGEN__OBSERVABILITY__*`, `RUST_LOG` | `observability` | The log and the metrics ([monitoring.md](monitoring.md)). `RUST_LOG` is `observability.log_level` under another name, and beats it. A blank one counts as unset, and so does one that isn't a level or a filter, with a warning. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | — | Where traces go, and what they say they are from ([monitoring.md](monitoring.md#traces)). litegen refuses to start with an address it can't use. |
 | `LITEGEN__MCP__*` | `mcp` | The MCP server ([self-hosting](mcp/self-hosting.md#configuration)). |
 | `LITEGEN_MODELS_DIR` | — | The folder with the catalog of models. Unset: `models` where litegen was started, and without one the catalog it was built with, which a release has inside. The start says in the log which, and how many models it holds. |
@@ -209,7 +209,8 @@ Lowest first. A higher source wins for each setting it sets:
 5. litegen's own single-underscore names for storage: `LITEGEN_S3_BUCKET`,
    `LITEGEN_S3_REGION`, `LITEGEN_S3_ENDPOINT_URL`, `LITEGEN_S3_ACCESS_KEY_ID`,
    `LITEGEN_S3_SECRET_ACCESS_KEY`, `LITEGEN_ASSET_DIR` and
-   `LITEGEN_ASSET_RETENTION_DAYS`. A blank one counts as unset.
+   `LITEGEN_ASSET_RETENTION_DAYS`; and `RUST_LOG` for `observability.log_level`.
+   A blank one counts as unset.
 
 The database and Redis come after these, from their own variables
 (`LITEGEN_DATABASE_URL` beats `LITEGEN__DATABASE_URL`, which beats the parts and
@@ -226,7 +227,8 @@ could not create: a `litegen.db` in the working directory is still used, with a
 startup warning, until `data/litegen.db` exists. Any SQLite URL with
 `?mode=rwc` creates its file and directory; without it the file must exist. A
 SQLite database litegen can't open, or can't write when its migrations run,
-stops it at startup with an error that names the file. A database URL with
+stops it at startup with an error that names the file, and so does a file that is
+something else. A database URL with
 another scheme, such as `mysql://`, refuses to start, naming only the scheme
 ([scaling.md](scaling.md#connection-settings)). So does a Postgres database that
 already holds another application's tables: litegen needs one of its own
@@ -236,7 +238,19 @@ When a source hides a different value from a lower one, a startup warning
 names both, never the values. For example:
 `OPENAI_API_KEY is ignored because LITEGEN__PROVIDERS__OPENAI__API_KEY is set`,
 or `providers.openai.api_key in litegen.yaml is ignored because OPENAI_API_KEY is set`.
-A lower value that is blank, or the same, isn't named.
+A lower value that is blank, or the same, isn't named. What was saved on the
+dashboard in place of another value is named too, in one line of each start:
+`saved on the dashboard or through the API, and so in force instead of what
+stands behind each: cost_markup_percent (LITEGEN__COST_MARKUP_PERCENT)`. To go by
+the variable again, clear the field under Gateway → Settings, or press Reset
+beside the provider or above the routes (`DELETE /v1/admin/providers/{name}`,
+`DELETE /v1/admin/routes`).
+
+A vendor's key can be saved in a second place, the page Providers, for the
+organization alone. On a single-tenant server the line names those too: `providers.openai.api_key
+(OPENAI_API_KEY; saved under Providers)`. The organization's requests go out on that
+key. To have them go out on the variable's, remove it on that page
+(`DELETE /v1/orgs/{org_id}/provider-credentials/{provider}`), or save the new one there.
 
 S3 storage reads no `AWS_*` variable into the config. With no key set
 (`LITEGEN_S3_ACCESS_KEY_ID` or `image_storage.s3.access_key_id`), the S3 client
@@ -248,7 +262,9 @@ as unset, wherever it is set, so `access_key_id: ""` in the file leaves the
 chain to sign. With `image_storage.backend: s3`, litegen refuses to start
 without a bucket (naming `LITEGEN_S3_BUCKET`), or with a key but no secret
 (naming `LITEGEN_S3_SECRET_ACCESS_KEY`): the chain never fills in a configured
-key's secret.
+key's secret. Each start asks the bucket once whether it is there and knows the
+key, and a warning names what is wrong. It starts all the same, since a bucket
+that is away comes back.
 
 ## How values are read
 
@@ -258,12 +274,20 @@ text:
 
 - switches take `true` or `false`, `1` or `0`, `yes` or `no`, `on` or `off`;
 - a whole-number setting refuses a fraction (`LITEGEN__SERVER__PORT=4000.0`);
+- a choice takes one of its words, in any case: `LITEGEN__MODE=Hosted`;
+- an address is written as a browser opens it, `https://` included:
+  `server.public_base_url`, `image_storage.s3.custom_public_url`,
+  `mcp.oauth.consent_url`, and the `api_base` of a vendor. The first two may have a
+  path, and no `?` or `#`, since a file's name goes behind them;
 - a value of the wrong kind, or out of a setting's range, stops litegen with a
-  message that names the setting: `backpressure.max_in_flight: 0`, a
+  message that names the setting, what it takes, and the variable or the file it
+  stands in: `backpressure.max_in_flight: 0`, a
   `cost_markup_percent` outside 0 to 1000, a `default_org_max_budget_usd` below 0
-  or blank, or an `observability.log_level` that
+  or blank, an `image_storage.backend: minio`, or an `observability.log_level` that
   is neither a level (`error`, `warn`, `info`, `debug`, `trace`, `off`) nor a
   filter such as `info,litegen=debug`.
+
+A section of the file with nothing below it (`providers:` alone) sets nothing.
 
 The `model_routes` of the file are checked at startup as the admin API checks
 its own: an unknown provider or strategy, a route with no deployments, or a
@@ -277,6 +301,19 @@ With no key in either, requests in single-tenant mode need none, so litegen
 refuses to start where the public could reach it (`LITEGEN__ALLOW_NO_AUTH`
 below), and warns at every start anywhere else.
 
+Such a server still keeps web pages out, since a browser on that computer reaches
+it for every page that is open in it, wherever the page is from:
+
+- what a page of another site sends is refused (403 `forbidden_origin`), unless
+  `cors.allowed_origins` names the site. litegen's own dashboard, and whatever runs
+  on another port of the same computer, may call it;
+- what comes to a name that isn't litegen's is refused (403 `forbidden_host`). Its
+  names are this computer's and those that only its own network has (an address, a
+  container's `litegen`, `host.docker.internal`, `my-mac.local`), the host of
+  `server.public_base_url` and those of `mcp.allowed_hosts`.
+
+`curl`, the SDKs and other programs send no `Origin`, so only the second is theirs to mind.
+
 Some settings are lists, and a variable gives them as a comma list, trimmed,
 with empty items dropped:
 
@@ -289,6 +326,9 @@ with empty items dropped:
 | `provider_key_files` | `LITEGEN__PROVIDER_KEY_FILES=/run/secrets/litegen.env` ([importing keys](provider-config.md#importing-keys-from-a-file)) |
 
 `LITEGEN_CORS_ORIGINS`, the same comma list, replaces the CORS list when set.
+An origin is the scheme and the host of a site, with its port if it has one:
+`https://app.example.com`, and each host by itself. One without `https://`, with a
+path behind it or with a `*` in it lets no page in, and the start names it.
 The other lists, `model_routes` and `hooks`, are set in the file only.
 
 ## A setting litegen doesn't have
@@ -359,7 +399,8 @@ the account, or from the master key: `POST /v1/users/{id}/password-reset`
 ## `.env`
 
 litegen loads a `.env` file from the directory it runs in (or the nearest
-folder above it that has one) before it reads anything else. A variable already
+folder above it that has one) before it reads anything else, and the log says
+which (`variables from /srv/litegen/.env`). A variable already
 set in the environment beats the same one in `.env`.
 
 Each line is `NAME=value`, with `export` before it or not:

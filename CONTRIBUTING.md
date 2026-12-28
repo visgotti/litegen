@@ -12,7 +12,7 @@ Thank you for looking. A question, a fault or an idea goes into an
 
 ```bash
 npm run check                  # what CI asks of the Node parts: lint, types, tests and builds. A few minutes
-npm run check -- --rust        # and of the server: clippy and its tests
+npm run check -- --rust        # and of the Rust ones: clippy and the tests of the server and of the 3D library
 npm run ci -- <job>            # any one job of .github/workflows/ci.yml, its own steps on a clean copy
 ```
 
@@ -21,6 +21,7 @@ unless `scripts/ci/services.sh up` has started them (Docker). [docs/ci.md](docs/
 usually means.
 
 - **A test comes with a change:** one that fails without it. For a fault, write the test first and see it fail.
+  [How to run one, and where a new one goes](docs/development.md#the-tests).
 - **No live vendor calls in tests.** The `live_*` suites are for somebody with keys, by hand, and cost money. Everything else runs
   against stand-ins, or the mock models.
 
@@ -32,7 +33,7 @@ CI fails when one of these is out of step with its source, and says which.
 |---|---|
 | a route, a field, or a comment that the API's document shows | `sdks/scripts/regen-all.sh`, then `node apps/landing/scripts/sync-openapi.mjs` |
 | an MCP tool, or such a comment | in `litegen-core/`: `cargo run --example mcp_tools_doc > ../docs/mcp/tools.md` |
-| `models/*.yaml` | `node scripts/docs/providers.mjs`, and in `apps/landing/`: `npm run sync-models && npm run sync-capabilities` |
+| `models/*.yaml` | `node scripts/docs/providers.mjs`, and in `apps/landing/`, after `npm ci` there: `npm run sync-models && npm run sync-capabilities` |
 | the Python SDK's `async_client.py` | `python3 sdks/scripts/python-sync-client.py` |
 
 And by hand:

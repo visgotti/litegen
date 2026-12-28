@@ -107,8 +107,8 @@ test('removing limits, spend, an end user, a vendor key and an invitation ask fi
   await owner.call('POST', `/v1/orgs/${owner.org}/members`, { email: invitee, role: 'viewer' });
 
   await page.goto('/budgets');
-  await asks(page, page.getByTestId('org-limits-reset'), ['Organization budget'], 'POST', /\/limits\/reset$/);
-  await asks(page, page.getByTestId('org-limits-remove'), ['Organization budget'], 'DELETE', /\/limits$/);
+  await asks(page, page.getByTestId('org-limits-reset'), ['the budget of the organization'], 'POST', /\/limits\/reset$/);
+  await asks(page, page.getByTestId('org-limits-remove'), ['the budget of the organization'], 'DELETE', /\/limits$/);
   await page.goto('/end-users');
   await asks(page, page.getByTestId('end-user-delete-cust_1'), ['cust_1'], 'DELETE', /^\/v1\/end-users\/cust_1$/);
   await page.goto('/providers');

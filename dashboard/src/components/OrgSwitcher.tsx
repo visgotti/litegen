@@ -1,9 +1,9 @@
 import { useNavigate } from 'react-router-dom';
 import { useTenant } from '../context/tenant';
 
-/** What the pages act in, where there is nothing to choose. */
-export function ActsIn({ what, name, testid }: { what: string; name: string; testid?: string }) {
-  return <span className="switcher-field">{what} <strong data-testid={testid}>{name}</strong></span>;
+/** A name in the page's head, and what it is the name of. */
+export function HeadFact({ what, name, testid }: { what: string; name: string; testid?: string }) {
+  return <span className="head-fact">{what} <strong data-testid={testid} title={name}>{name}</strong></span>;
 }
 
 /** One of several to act in; the only one stands there by its name. */
@@ -14,11 +14,11 @@ function Switcher({ what, testid, value, among, onPick }: {
   among: ReadonlyArray<{ id: string; name: string }>;
   onPick: (id: string) => void;
 }) {
-  if (among.length === 1) return <ActsIn what={what} name={among[0].name} testid={testid} />;
+  if (among.length === 1) return <HeadFact what={what} name={among[0].name} testid={testid} />;
   return (
-    <label className="switcher-field">
+    <label className="head-fact">
       {what}
-      <select className="switcher" data-testid={testid} value={value ?? ''} onChange={e => onPick(e.target.value)}>
+      <select className="input" data-testid={testid} value={value ?? ''} onChange={e => onPick(e.target.value)}>
         {among.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
       </select>
     </label>
@@ -37,10 +37,10 @@ export default function OrgSwitcher() {
   const leaveFilters = () => navigate(window.location.pathname, { replace: true });
 
   return (
-    <div className="switchers">
+    <>
       <Switcher what="Organization" testid="org-switcher" value={activeOrg} among={orgs} onPick={id => { leaveFilters(); void switchOrg(id); }} />
       {apps.length > 0 ? <Switcher what="Application" testid="app-switcher" value={activeApp} among={apps} onPick={id => { leaveFilters(); switchApp(id); }} />
-        : <ActsIn what="Application" name={switching ? 'Loading…' : 'none'} testid="app-switcher" />}
-    </div>
+        : <HeadFact what="Application" name={switching ? 'Loading…' : 'none'} testid="app-switcher" />}
+    </>
   );
 }

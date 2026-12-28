@@ -988,6 +988,7 @@ async fn a_served_schema_posted_back_is_taken_with_its_litegen_params_ignored() 
     copy["display_name"] = json!("Region copy");
     // A bound the server would never serve: posted, it must not be trusted.
     copy["litegen_params"]["mask_grow_px"]["max"] = json!(9999);
+    copy["pricing"]["markup_percent"] = json!(50);
 
     let (s, created) = send(&fx.app, "POST", "/v1/admin/models", Auth::Bearer(MASTER), Some(copy.clone()), &[]).await;
     assert_eq!(s, StatusCode::CREATED, "a served schema posted back: {created}");
@@ -998,6 +999,7 @@ async fn a_served_schema_posted_back_is_taken_with_its_litegen_params_ignored() 
     assert_eq!(s, StatusCode::OK, "the same body sent to PUT: {replaced}");
     let stored = fx.db.management().unwrap().list_runtime_models().await.unwrap();
     assert!(stored.iter().all(|m| !m.schema_json.contains("litegen_params")), "the posted map was stored: {:?}", stored.iter().map(|m| &m.schema_json).collect::<Vec<_>>());
+    assert!(stored.iter().all(|m| !m.schema_json.contains("markup_percent")) && again["pricing"].get("markup_percent").is_none(), "the gateway adds nothing, whatever was posted: {}", again["pricing"]);
 }
 
 #[tokio::test]

@@ -6,25 +6,31 @@ Each one sends LiteGen API keys as `Authorization: Bearer …`. To act for
 the people using your app instead, see [OAuth](#act-for-a-signed-in-user-oauth).
 
 Every example reads the key from `LITEGEN_API_KEY`, a key with the **AI**
-preset from the dashboard's **Keys** page. For the management tools, point
+preset from the dashboard's **API keys** page. For the management tools, point
 the same code at `/admin/mcp` with a **Management** key. See
 [permissions](../permissions.md).
 
-**Self-hosted:** replace `https://app.litegen.ai/api/mcp` with
-`{public_base_url}/mcp`. The OpenAI and Anthropic APIs connect from their
-own servers, so they need a LiteGen reachable from the internet over HTTPS;
-the SDKs connect from wherever your code runs.
+**Your server's address.** The examples have `https://litegen.example.com/mcp`:
+put your own there, or `https://app.litegen.ai/api/mcp` on the hosted service.
+The OpenAI and Anthropic APIs connect from their own servers, so they need a
+LiteGen reachable from the internet over HTTPS. The SDKs connect from wherever
+your code runs, so `http://127.0.0.1:4000/mcp` does for a LiteGen on the same
+machine.
 
 **Timeouts.** Some image models take a minute or more, and these clients
-default to short limits. Each example raises it to ten minutes. Video and 3D
-generations return a job at once: pass its `id` to `wait_for_generation`,
-which waits up to `timeout_seconds` (default 45, at most 230) and returns the
-result or the progress so far.
+default to short limits. Each example raises it to ten minutes. `generate_image`
+waits 45 seconds itself where the model's vendor works in jobs, and then returns
+a job: say how long it may wait with `timeout_seconds` (at most 600), or go on
+with the job. Video and 3D generations return a job at once. Pass a job's `id`
+to `wait_for_generation`, which waits up to its own `timeout_seconds` (default
+45, at most 230) and returns the result or the progress so far.
 
 **Fewer tools.** Each example can narrow the tool list: ask LiteGen for
 [toolsets](../README.md#toolsets) in the URL
-(`https://app.litegen.ai/api/mcp?toolsets=images,catalog`), or use the
-client's own allowlist, shown below.
+(`https://litegen.example.com/mcp?toolsets=images,catalog`), or use the
+client's own allowlist, shown below. A list with a tool that generates needs
+`wait_for_generation` too: without it, an image that comes as a job is paid for
+and out of reach.
 
 ## OpenAI Responses API
 
@@ -44,9 +50,9 @@ response = client.responses.create(
         {
             "type": "mcp",
             "server_label": "litegen",
-            "server_url": "https://app.litegen.ai/api/mcp",
+            "server_url": "https://litegen.example.com/mcp",
             "authorization": os.environ["LITEGEN_API_KEY"],
-            "allowed_tools": ["list_models", "get_model", "estimate_image_cost", "generate_image"],
+            "allowed_tools": ["list_models", "get_model", "estimate_image_cost", "generate_image", "wait_for_generation"],
             "require_approval": "never",
         }
     ],
@@ -75,7 +81,7 @@ async def main():
     async with MCPServerStreamableHttp(
         name="litegen",
         params={
-            "url": "https://app.litegen.ai/api/mcp",
+            "url": "https://litegen.example.com/mcp",
             "headers": {"Authorization": f"Bearer {os.environ['LITEGEN_API_KEY']}"},
             "timeout": 30,
             "sse_read_timeout": 600,
@@ -102,7 +108,7 @@ import { Agent, MCPServerStreamableHttp, run } from "@openai/agents";
 
 const litegen = new MCPServerStreamableHttp({
   name: "litegen",
-  url: "https://app.litegen.ai/api/mcp",
+  url: "https://litegen.example.com/mcp",
   requestInit: { headers: { Authorization: `Bearer ${process.env.LITEGEN_API_KEY}` } },
   timeout: 600_000, // milliseconds per request
   clientSessionTimeoutSeconds: 600,
@@ -138,7 +144,7 @@ response = client.beta.messages.create(
     mcp_servers=[
         {
             "type": "url",
-            "url": "https://app.litegen.ai/api/mcp",
+            "url": "https://litegen.example.com/mcp",
             "name": "litegen",
             "authorization_token": os.environ["LITEGEN_API_KEY"],
         }
@@ -153,6 +159,7 @@ response = client.beta.messages.create(
                 "get_model": {"enabled": True},
                 "estimate_image_cost": {"enabled": True},
                 "generate_image": {"enabled": True},
+                "wait_for_generation": {"enabled": True},
             },
         }
     ],
@@ -181,7 +188,7 @@ for await (const message of query({
     mcpServers: {
       litegen: {
         type: "http",
-        url: "https://app.litegen.ai/api/mcp",
+        url: "https://litegen.example.com/mcp",
         headers: { Authorization: `Bearer ${process.env.LITEGEN_API_KEY}` },
       },
     },
@@ -207,7 +214,7 @@ async def main():
         mcp_servers={
             "litegen": {
                 "type": "http",
-                "url": "https://app.litegen.ai/api/mcp",
+                "url": "https://litegen.example.com/mcp",
                 "headers": {"Authorization": f"Bearer {os.environ['LITEGEN_API_KEY']}"},
             }
         },
@@ -235,7 +242,7 @@ With `@modelcontextprotocol/sdk` (1.x):
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-const transport = new StreamableHTTPClientTransport(new URL("https://app.litegen.ai/api/mcp"), {
+const transport = new StreamableHTTPClientTransport(new URL("https://litegen.example.com/mcp"), {
   requestInit: { headers: { Authorization: `Bearer ${process.env.LITEGEN_API_KEY}` } },
 });
 const client = new Client({ name: "my-app", version: "1.0.0" });
@@ -245,9 +252,9 @@ const { tools } = await client.listTools();
 const models = await client.callTool({ name: "list_models", arguments: { media_type: "image" } });
 console.log(tools.length, models.structuredContent.data.length);
 
-// Requests time out after 60 s by default; give generation ten minutes.
+// Requests time out after 60 s by default; give generation ten minutes, and LiteGen (45 s by default) a little less.
 const image = await client.callTool(
-  { name: "generate_image", arguments: { model: "<model id from list_models>", prompt: "A red lighthouse at dusk" } },
+  { name: "generate_image", arguments: { model: "<model id from list_models>", prompt: "A red lighthouse at dusk", timeout_seconds: 590 } },
   undefined,
   { timeout: 600_000 },
 );
@@ -277,7 +284,7 @@ async def main():
         headers={"Authorization": f"Bearer {os.environ['LITEGEN_API_KEY']}"},
         timeout=httpx2.Timeout(30, read=600),
     )
-    async with http, Client(streamable_http_client("https://app.litegen.ai/api/mcp", http_client=http)) as client:
+    async with http, Client(streamable_http_client("https://litegen.example.com/mcp", http_client=http)) as client:
         tools = await client.list_tools()
         models = await client.call_tool("list_models", {"media_type": "image"})
         print(len(tools.tools), len(models.structured_content["data"]))
@@ -297,9 +304,9 @@ and send their access token where the examples above send the key. What a
 sign-in may do is in [permissions](../permissions.md#oauth).
 
 LiteGen is an OAuth 2.1 authorization server. Its metadata lists every
-endpoint: `https://app.litegen.ai/.well-known/oauth-authorization-server/api`
-for the hosted service, `{origin}/.well-known/oauth-authorization-server`
-for a self-hosted one at the root of its domain. Your app needs:
+endpoint: `{origin}/.well-known/oauth-authorization-server` for a server at the
+root of its domain, `https://app.litegen.ai/.well-known/oauth-authorization-server/api`
+for the hosted service. Your app needs:
 
 - **A client ID.** Register through dynamic client registration (the
   metadata's `registration_endpoint`), or use the HTTPS URL of a client ID
@@ -311,8 +318,8 @@ for a self-hosted one at the root of its domain. Your app needs:
 - **Redirect URIs** on HTTPS, or HTTP on `localhost`, `127.0.0.1` or `[::1]`,
   where any port matches.
 - **PKCE with S256.**
-- **`resource`** set to the endpoint URL (`https://app.litegen.ai/api/mcp`
-  or `https://app.litegen.ai/api/admin/mcp`): one sign-in is for one
+- **`resource`** set to the endpoint URL (`https://litegen.example.com/mcp`
+  or `https://litegen.example.com/admin/mcp`): one sign-in is for one
   endpoint. Ask for that endpoint's scopes: `ai:generate` and `ai:read`, or
   `admin:read` and `admin:write`.
 
@@ -344,7 +351,7 @@ from mcp.client.auth import OAuthClientProvider, TokenStorage
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 
-URL = "https://app.litegen.ai/api/mcp"
+URL = "https://litegen.example.com/mcp"
 
 
 class Storage(TokenStorage):

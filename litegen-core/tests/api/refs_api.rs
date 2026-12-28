@@ -192,3 +192,104 @@ async fn a_data_uri_under_url_is_recorded_as_the_picture_it_is() {
     let kept = &row["metadata"]["request"]["reference_images"][0];
     assert_eq!((kept["type"].as_str(), kept["bytes"].as_u64(), kept.get("url")), (Some("base64"), Some(image.len() as u64), None), "{}", &row.to_string()[..row.to_string().len().min(800)]);
 }
+
+// ─── A link of litegen's own, given back to it ───────────────────────────────
+
+/// The first thing in `message` that is JSON: what it says to send instead.
+fn way_out(message: &str) -> Value {
+    let json = message.find('{').map(|at| &message[at..]).unwrap_or_else(|| panic!("no way out in: {message}"));
+    serde_json::Deserializer::from_str(json).into_iter::<Value>().next().unwrap().unwrap_or_else(|e| panic!("{e}: {message}"))
+}
+
+async fn finished(app: &axum::Router, at: &str, body: Value) -> Value {
+    let (status, made) = post(app, at, body).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    for _ in 0..100 {
+        let id = made["id"].as_str().unwrap();
+        let resp = app.clone().oneshot(Request::get(format!("{}/{id}", at.trim_end_matches("/generations"))).body(Body::empty()).unwrap()).await.unwrap();
+        let now = harness::json_body(resp).await;
+        if now["status"] == "completed" {
+            return now;
+        }
+        assert_ne!(now["status"], "failed", "{now}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("it never finished: {made}");
+}
+
+/// On one's own computer the link to a picture names that computer, which litegen fetches nothing from. It said only that
+/// the address is private. It is still refused, and says how to name the file: by its generation, in every place that
+/// litegen reads one, and whoever does as it says gets what they asked for.
+#[tokio::test]
+async fn a_link_to_a_file_litegen_keeps_is_refused_with_the_way_to_name_it() {
+    use litegen::access::AccessMode;
+    for mode in [AccessMode::Public, AccessMode::Signed, AccessMode::Private] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _db) = harness::app_with(dir.path(), |cfg| cfg.storage_access.mode = mode).await;
+        let (_, picture) = post(&app, "/v1/images/generations", json!({ "model": "mock/image-gen", "prompt": "a knight" })).await;
+        let (id, link) = (picture["id"].clone(), picture["data"][0]["url"].clone());
+        assert!(link.as_str().is_some_and(|link| link.starts_with("http://127.0.0.1:4000/")), "{mode:?}: {picture}");
+        for model in ["mock/base64-refs-image", "mock/multipart-refs-image", "mock/image-gen"] {
+            let edit = |reference: &Value| {
+                let mut reference = reference.clone();
+                reference["role"] = json!("init");
+                json!({ "model": model, "prompt": "at dusk", "reference_images": [reference] })
+            };
+            let (status, refused) = post(&app, "/v1/images/generations", edit(&json!({ "type": "url", "value": link }))).await;
+            let error = &refused["error"];
+            assert_eq!((status, &error["code"], &error["param"]), (StatusCode::BAD_REQUEST, &json!("validation_error"), &json!("reference_images")), "{mode:?}, {model}: {refused}");
+            let instead = way_out(error["message"].as_str().unwrap());
+            assert_eq!(instead, json!({ "type": "generation", "value": id }), "{mode:?}, {model}: {refused}");
+            let (status, made) = post(&app, "/v1/images/generations", edit(&instead)).await;
+            assert_eq!(status, StatusCode::OK, "{mode:?}, {model}: {made}");
+        }
+
+        let clip = finished(&app, "/v1/videos/generations", json!({ "model": "mock/sprite-video", "prompt": "a knight walks", "duration_seconds": 2 })).await;
+        let mesh = finished(&app, "/v1/models3d/generations", json!({ "model": "mock/mesh-3d", "prompt": "a crate" })).await;
+        for (at, param, link, id, body) in [
+            ("/v1/videos/generations", "source_video", &clip["video_url"], &clip["id"], json!({ "model": "mock/extend-video", "prompt": "he walks on", "direction": "forward", "duration_seconds": 1 })),
+            ("/v1/models3d/generations", "source_model", &mesh["assets"][0]["url"], &mesh["id"], json!({ "model": "mock/rig-3d" })),
+        ] {
+            let with = |source: Value| {
+                let mut body = body.clone();
+                body[param] = source;
+                body
+            };
+            let format = if param == "source_video" { "gif" } else { "glb" };
+            let (status, refused) = post(&app, at, with(json!({ "type": "url", "value": link, "format": format }))).await;
+            let error = &refused["error"];
+            assert_eq!((status, &error["code"], &error["param"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("source_unreachable"), &json!(param)), "{mode:?}: {refused}");
+            let instead = way_out(error["message"].as_str().unwrap());
+            assert_eq!(instead, json!({ "type": "generation", "value": id }), "{mode:?}: {refused}");
+            let (status, made) = post(&app, at, with(instead)).await;
+            assert_eq!(status, StatusCode::OK, "{mode:?}, {param}: {made}");
+        }
+    }
+}
+
+/// A generation's id stands for its first picture. Another one of its pictures is named by an upload, or the edit would
+/// be of the wrong one, and nobody told. Any other address is refused as before, and names its field too.
+#[tokio::test]
+async fn a_link_to_a_later_picture_is_not_said_to_be_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _db) = harness::app_with(dir.path(), |_| {}).await;
+    let views = json!({
+        "model": "mock/multiview-image", "prompt": "a knight", "views": ["front", "left"],
+        "reference_images": [{ "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(png()), "role": "init" }],
+    });
+    let (status, made) = post(&app, "/v1/images/generations", views).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    let edit = async |link: &str| {
+        let body = json!({ "model": "mock/base64-refs-image", "prompt": "at dusk", "reference_images": [{ "type": "url", "value": link, "role": "init" }] });
+        let (status, refused) = post(&app, "/v1/images/generations", body).await;
+        assert_eq!((status, &refused["error"]["param"]), (StatusCode::BAD_REQUEST, &json!("reference_images")), "{link}: {refused}");
+        refused["error"]["message"].as_str().unwrap().to_string()
+    };
+    let [first, second] = [0, 1].map(|i| made["data"][i]["url"].as_str().unwrap_or_else(|| panic!("two pictures: {made}")).to_string());
+    assert_eq!(way_out(&edit(&first).await), json!({ "type": "generation", "value": made["id"] }));
+    let said = edit(&second).await;
+    assert!(said.contains("POST /v1/uploads") && !said.contains("\"generation\""), "{said}");
+    for elsewhere in ["http://127.0.0.1:9/fox.png", "http://127.0.0.1:4000/v1/models", "http://10.0.0.7/v1/generations/litegen-img-1/assets/0"] {
+        assert!(!edit(elsewhere).await.contains("generation"), "{elsewhere}");
+    }
+}

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use axum::body::{Body, Bytes, HttpBody as _};
 use axum::http::request::Builder;
-use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use base64::Engine;
 use rmcp::model::JsonObject;
 use serde_json::{Map, Value};
@@ -18,7 +18,8 @@ use super::registry::{ToolSpec, WAIT_DEFAULT_SECS};
 use super::schema::{ArgPlan, BodyPlan, CANCEL, FILE_SOURCES, GENERATE_IMAGE, IMAGE_WAIT_MAX_SECS};
 use super::McpShared;
 use crate::api::handlers::{in_its_time, read_pieces, uploads, FileAnswer};
-use crate::api::middleware::McpPrincipal;
+use crate::api::middleware::validator::{is_an_address, names_a_file};
+use crate::api::middleware::{idempotency, McpPrincipal};
 use crate::mesh::MeshFormat;
 use crate::proxy::materializer::MAX_REF_IMAGE_BYTES;
 use crate::proxy::model3d_source::{max_mesh_bytes, SourceError};
@@ -89,6 +90,9 @@ pub async fn with_named_image(shared: &McpShared, caller: &Caller, spec: &ToolSp
     let (id, upload, url, image) = (take("image_generation_id"), take("image_upload_id"), take("image_url"), take("image"));
     let bytes: Bytes = match (id, upload, url, image) {
         (None, None, None, Some(image)) => {
+            if image.as_str().is_some_and(names_a_file) {
+                return Err(by_upload("image", "is where a file is, and not the file in base64", "image_upload_id"));
+            }
             args.insert("image".into(), image);
             return Ok(args);
         }
@@ -165,6 +169,7 @@ pub async fn named_mesh(shared: &McpShared, caller: &Caller, args: &mut JsonObje
             let format = path.rsplit_once('.').and_then(|(_, extension)| MeshFormat::parse(extension));
             (file_at(shared, caller, url, max_mesh_bytes(), "source_url").await?, format)
         }
+        (None, None, None, Some(data)) if names_a_file(data) => return Err(by_upload("data_base64", "is where a file is, and not the file in base64", "source_upload_id")),
         (None, None, None, Some(data)) => (decoded(data.trim(), &caller.rooms.files)?.into(), None),
         _ => return Err(format!("give exactly one of {}", FILE_SOURCES.join(", "))),
     };
@@ -212,8 +217,18 @@ async fn file_at(shared: &McpShared, caller: &Caller, url: &str, most: u64, arg:
     if let Some(path) = own_path(shared, url) {
         return own_file(shared, caller, path, most, &format!("the file {arg} names")).await;
     }
+    if !is_an_address(url) {
+        let upload = if arg == "image_url" { "image_upload_id" } else { "source_upload_id" };
+        return Err(by_upload(arg, "is no address that can be fetched: a URL begins with https:// or http://", upload));
+    }
     let read = shared.state.materializer.fetch(url, &caller.rooms.files).await;
     read.map(|(bytes, _)| bytes.into()).map_err(|e| format!("could not fetch {arg}: {e}"))
+}
+
+/// The refusal of argument `arg`, whose value `is` a file's path as a rule: how a
+/// file on the user's computer gets here, and the argument that takes it then.
+fn by_upload(arg: &str, is: &str, takes_it: &str) -> String {
+    format!("{arg} {is}. A file on the user's computer goes through create_upload: give the upload's id as {takes_it}")
 }
 
 /// The path on LiteGen's own API that `url` is, if it is one of its own.
@@ -305,9 +320,9 @@ fn head<'a>(spec: &ToolSpec, plan: &'a ArgPlan, caller: &Caller, args: &JsonObje
             continue;
         }
         let text = scalar(value).ok_or_else(|| format!("argument '{arg}' must be a string"))?;
-        builder = builder.header(*header_name, text);
+        builder = builder.header(*header_name, as_header(arg, &text)?);
     }
-    builder = builder.header("x-litegen-tags", tags.join(","));
+    builder = builder.header("x-litegen-tags", as_header("tags", &tags.join(","))?);
 
     // Everything a tool argument can mean besides a body field.
     let mut known: HashSet<&str> = plan.path.iter().chain(&plan.query).chain(&plan.local).map(String::as_str).collect();
@@ -315,10 +330,17 @@ fn head<'a>(spec: &ToolSpec, plan: &'a ArgPlan, caller: &Caller, args: &JsonObje
     Ok((builder, known))
 }
 
+/// `text` as the header that argument `arg` goes in, whatever letters it is in.
+fn as_header(arg: &str, text: &str) -> Result<HeaderValue, String> {
+    crate::util::header_value(text).map_err(|_| format!("argument '{arg}' can't hold a control character, such as a line break"))
+}
+
 /// A request builder carrying the caller's credentials: their API key, or
 /// for an OAuth caller the principal MCP already resolved (an OAuth token is
-/// never accepted by the HTTP API itself).
+/// never accepted by the HTTP API itself). All that one tool call asks is one
+/// request to their rate limit.
 pub fn authorized(builder: Builder, caller: &Caller) -> Builder {
+    let builder = builder.extension(caller.call.clone());
     match (caller.kind, &caller.authorization) {
         (CallerKind::OAuth, _) => builder.extension(McpPrincipal(caller.ctx.clone())),
         (_, Some(authorization)) => builder.header(header::AUTHORIZATION, authorization.clone()),
@@ -363,6 +385,24 @@ fn scalar(value: &Value) -> Option<String> {
 /// its files.
 pub async fn get(shared: &McpShared, caller: &Caller, path_and_query: &str) -> HttpReply {
     get_in(&Rooms::default(), shared, caller, path_and_query, 0).await
+}
+
+/// `reply`, or what became since of the image it said is still being made. An
+/// `idempotency_key` gets the answer its first call got for a day, and that was
+/// a job's id where the image took long: whoever sends the call again because it
+/// was cut off would hear that for as long, the image paid for and there.
+pub async fn as_it_stands(shared: &McpShared, caller: &Caller, spec: &ToolSpec, reply: HttpReply) -> HttpReply {
+    let replayed = reply.headers.get(idempotency::REPLAYED).is_some_and(|said| said == "true");
+    if spec.def.name != GENERATE_IMAGE || reply.status != StatusCode::ACCEPTED || !replayed {
+        return reply;
+    }
+    let job: Value = serde_json::from_slice(&reply.body).unwrap_or_default();
+    let Some(id) = job["id"].as_str() else { return reply };
+    let now = get(shared, caller, &format!("/v1/images/{}", urlencoding::encode(id))).await;
+    let state: Value = serde_json::from_slice(&now.body).unwrap_or_default();
+    let ended = ["completed", "failed", "cancelled"].iter().any(|end| state["status"] == *end);
+    // What the first answer's headers say of the request holds still.
+    if ended { HttpReply { headers: reply.headers, ..now } } else { reply }
 }
 
 /// GET one of LiteGen's files, as the caller, into the room the call has, if it

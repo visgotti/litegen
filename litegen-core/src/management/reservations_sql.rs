@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use async_trait::async_trait;
 use uuid::Uuid;
 
+use super::budget::HAIR;
 use super::reservations::{HeldKey, Hold, IfGone, ReservationStore};
 use super::types::EntityType;
 use crate::db::{PostgresDatabase, SqliteDatabase};
@@ -25,12 +26,16 @@ const ON_KEY: &str = "api_key";
 const ON_LIMITS: &str = "limits";
 
 /// SQL for whether `amount` more fits under `cap` (no cap fits anything) once
-/// `spent` is taken. A ten-thousandth of a cent over still fits: prices add up
-/// in floating point, where a hundred times $0.04 is a little more than $4,
-/// and the request that exactly fills a cap is not over it.
+/// `spent` is taken. A hair over still fits: the request that exactly fills a
+/// cap is not over it, however its prices add up.
 pub(super) fn fits(spent: &str, amount: &str, cap: &str) -> String {
-    format!("({cap} IS NULL OR {spent} + {amount} <= {cap} + 0.000001)")
+    format!("({cap} IS NULL OR {spent} + {amount} <= {cap} + {HAIR})")
 }
+
+/// [`ReservationStore::settled_and_held`], as both databases read it.
+const SETTLED_AND_HELD: &str = "SELECT l.spend_usd - h.held, h.held FROM entity_limits l CROSS JOIN ( \
+         SELECT COALESCE(SUM(amount), 0.0) AS held FROM reservations WHERE target = 'limits' AND entity_type = $1 AND entity_id = $2) h \
+     WHERE l.entity_type = $1 AND l.entity_id = $2";
 
 /// SQLite's `now`, in the text every reservation time is written in.
 const SQLITE_NOW: &str = "strftime('%Y-%m-%d %H:%M:%f', 'now')";
@@ -108,7 +113,7 @@ pub(crate) async fn give_back_sqlite(tx: &mut sqlx::SqliteConnection, gone: &[Go
 /// Give back what the deleted records `gone` held, one row at a time in
 /// [`by_row`]'s order, in Postgres transaction `tx`: each UPDATE takes its
 /// row's lock, so the locks are taken in that order too.
-pub(crate) async fn give_back_pg(tx: &mut sqlx::PgConnection, gone: &[Gone]) -> Result<(), sqlx::Error> {
+pub(crate) async fn give_back_pg(tx: &mut crate::db::Held<sqlx::Postgres>, gone: &[Gone]) -> Result<(), sqlx::Error> {
     for ((target, entity_type, entity_id), amount) in by_row(gone) {
         match target {
             ON_KEY => {
@@ -226,6 +231,10 @@ impl ReservationStore for SqliteDatabase {
         .await?;
         tx.commit().await?;
         Ok(spend)
+    }
+
+    async fn settled_and_held(&self, entity_type: EntityType, entity_id: &str) -> Result<Option<(f64, f64)>, sqlx::Error> {
+        sqlx::query_as(SETTLED_AND_HELD).bind(entity_type.as_str()).bind(entity_id).fetch_optional(self.pool()).await
     }
 
     async fn release(&self, id: &str) -> Result<bool, sqlx::Error> {
@@ -380,6 +389,10 @@ impl ReservationStore for PostgresDatabase {
         .bind(if_gone == IfGone::ChargeActual)
         .fetch_optional(self.pool())
         .await
+    }
+
+    async fn settled_and_held(&self, entity_type: EntityType, entity_id: &str) -> Result<Option<(f64, f64)>, sqlx::Error> {
+        sqlx::query_as(SETTLED_AND_HELD).bind(entity_type.as_str()).bind(entity_id).fetch_optional(self.pool()).await
     }
 
     async fn release(&self, id: &str) -> Result<bool, sqlx::Error> {

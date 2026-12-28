@@ -14,9 +14,11 @@ signs in the same way.
   Max, Ultra, Team or Enterprise. On Team and Enterprise, an Owner adds the
   connector for the organization.
 - A LiteGen account.
-- A LiteGen server Claude can reach over public HTTPS. The hosted service is
-  `https://app.litegen.ai/api/mcp`. A self-hosted server needs a public
-  `server.public_base_url`; see [self-hosting](../self-hosting.md#oauth).
+- A LiteGen server Claude can reach over public HTTPS, and its address. Your
+  own needs a public `server.public_base_url`
+  ([self-hosting](../self-hosting.md#oauth)); this page writes its address as
+  `https://litegen.example.com/mcp`. The hosted service's is
+  `https://app.litegen.ai/api/mcp`.
 
 LiteGen is added as a custom connector, not from Claude's connector
 directory: the directory doesn't list connectors that generate images or
@@ -28,14 +30,12 @@ video. Custom connectors are not affected.
 
 1. In Claude, go to **Customize → Connectors** and click **Add custom
    connector**.
-2. Name it `LiteGen` and enter the URL:
+2. Name it `LiteGen` and enter your server's URL:
 
    ```text
-   https://app.litegen.ai/api/mcp
+   https://litegen.example.com/mcp
    ```
 
-   **Self-hosted:** `{public_base_url}/mcp`, for example
-   `https://litegen.example.com/mcp`.
 3. For authentication choose **Sign in now** (or **Sign in when needed**),
    and for the OAuth client **Use Claude's published identity**: LiteGen
    reads Claude's client details from the metadata document Anthropic
@@ -75,7 +75,7 @@ Keys, budgets, spend, logs and gateway settings are on a second endpoint.
 Add a second custom connector with:
 
 ```text
-https://app.litegen.ai/api/admin/mcp
+https://litegen.example.com/admin/mcp
 ```
 
 and approve `admin:read` (look) and, if you want Claude to change things,

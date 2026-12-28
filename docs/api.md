@@ -12,7 +12,7 @@ Python are made from it, and so is what an agent sees over [MCP](mcp/README.md).
 ## Before the first call
 
 The examples call a server on your own machine. Put your key in a variable, and
-send it with each of them: an API key, made under **API Keys** on the dashboard, or
+send it with each of them: an API key, made under **API keys** on the dashboard, or
 the master key.
 
 ```bash
@@ -97,7 +97,7 @@ curl -X POST http://localhost:4000/v1/images/generations \
 |---|---|
 | `url` | A public `http(s)` address. |
 | `base64` | The picture itself. A `data:` URI works too, under `url` as well. |
-| `generation` | The id of a picture LiteGen made for you: this is how to change what you just got. |
+| `generation` | The id of a picture LiteGen made for you: this is how to change what you just got. (The link to it opens for nobody else while LiteGen runs on your own computer, nor where [links are private](storage-access.md).) |
 | `upload` | The id of [a file you sent](uploads.md) from your own machine. |
 | `blob` | The name of a part of the request, sent as [multipart](uploads.md#in-the-request-itself). |
 
@@ -192,7 +192,7 @@ curl -X PATCH http://localhost:4000/v1/generations/litegen-vid-… \
 ```
 
 A job that is cancelled or fails gives back what it was charged, to the key's quota and to
-every budget it counted against. `vendor_cancelled` in the answer says whether the vendor
+every budget it counted against. So does one whose application is deleted. `vendor_cancelled` in the answer says whether the vendor
 stopped too: fal, Replicate, Runway and Alibaba can. Where it goes on, the vendor may
 still bill you, so the job keeps counting against
 [what the operator lets an organization use](management-api.md#what-the-operator-lets-an-organization-use).
@@ -245,6 +245,12 @@ With `"strict": false` they are left out instead, and the header
 `X-Litegen-Dropped-Params` names them. A wrong value for something the model does take is
 refused either way.
 
+A parameter in the query that a route doesn't take is refused too: 400 `unknown_field`, with
+those it takes. So a list never brings everything because a filter was misspelt. Passed over are
+a name that begins with `_`, which programs add so that nothing on the way answers from its
+memory, whatever is added to a link to a file, and what a program written for OpenAI adds to the
+routes that OpenAI has too (the list of models, and making and editing pictures).
+
 A vendor's own field that the model passes on (its `extra_allowlist`, such as `user` on
 OpenAI's models) may stand at the top of the request, where OpenAI's SDK puts it, as well
 as in `extra`.
@@ -260,7 +266,8 @@ Errors have one shape and a `code` for each reason: [errors.md](errors.md).
 With an `Idempotency-Key` header (up to 255 characters you choose, one for each thing you
 want made), a repeat of the same request within 24 hours gets the first one's answer, marked
 `Idempotent-Replayed: true`. Nothing is made or billed again. So a program that lost the
-connection can simply ask again. A failure that may pass, and of which the vendor made nothing, isn't kept: the same key
+connection can simply ask again. (Once the image it was answered with has been deleted, the key
+says so: 410 `files_deleted`.) A failure that may pass, and of which the vendor made nothing, isn't kept: the same key
 then gets another try. `retryable` in the error says which one it was ([errors.md](errors.md)).
 
 ## Your own labels
@@ -270,7 +277,8 @@ then gets another try. `retryable` in the error says which one it was ([errors.m
   (`metadata.request.metadata`), and `GET /v1/logs` and `GET /v1/stats` filter by them:
   `?metadata[project]=spring`, or `?metadata.project=spring`.
 - **`X-Litegen-Tags: spring,banner`**: spend reports add up by tag
-  ([spend](management-api.md#spend)), and `GET /v1/logs?tag=spring` finds the requests.
+  ([spend](management-api.md#spend)), and `?tag=spring` finds the requests (`GET /v1/logs`)
+  and what they made (`GET /v1/generations`).
 - **`X-Litegen-End-User: alice`**: which of your customers it was for, with a budget of their
   own if you like ([end users](management-api.md#end-users)). `?end_user=alice` finds
   their requests, and what was made for them.
@@ -290,7 +298,9 @@ names of a model's `capabilities`, and `?task=extend` those that lengthen a clip
   successor;
 - its limits, such as `max_reference_images` and `max_duration_seconds`, and its price
   (`pricing.base_cost_usd`). For a clip that is the price of `pricing.default_seconds`, and
-  `pricing.usd_per_second` what each second costs, where the length sets the price.
+  `pricing.usd_per_second` what each second costs, where the length sets the price. These are
+  the vendor's prices. Where the gateway adds to them, `pricing.markup_percent` says how much:
+  at 20, a request is quoted and charged 1.2 times its price here.
 
 `catalog_version` changes when any of this does. [Every model there is](providers.md), without
 asking a server.
@@ -303,7 +313,8 @@ curl http://localhost:4000/v1/stats -H "Authorization: Bearer $LITEGEN_API_KEY"
 ```
 
 `GET /v1/logs` has a row for each request, with its model, cost, time and error, and whose
-it was: the key, the person, the end user and the tags. Any of them narrows it, and so do
+it was: the key, the person, the end user and the tags. (One that litegen refused itself, for a
+parameter or a limit, has none: its answer said why.) Any of them narrows it, and so do
 the status, the medium, the model, the provider and the time (`from`, `to`); a word that
 nothing can match is refused, so an empty list means there is nothing. `?format=csv`
 exports it, and `GET /v1/logs/{id}/artifact` has the prompt and the result.
@@ -311,6 +322,6 @@ They are kept for good unless `logs.retention_days` says otherwise
 ([how to bound them](RUNBOOK.md#database-growing-what-grows-and-how-to-bound-it)).
 `GET /v1/stats` adds up the last 30 days, or as many as `?days=` says (up to 365).
 `GET /v1/generations` lists what was made, with its files (`?status=`, `media_type`, `model`,
-`key_id`, `end_user`, `from` and `to` narrow that).
+`key_id`, `user_id`, `end_user`, `tag`, `from` and `to` narrow that).
 
 Is the server up, and do the vendor keys work: [health checks](deploying.md#health-checks).

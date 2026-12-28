@@ -97,7 +97,7 @@ def _build_response(
 def sync_detailed(
     org_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateProviderCredentialRequest,
 ) -> Response[Union[ErrorResponse, ProviderCredentialInfo]]:
     """POST /v1/orgs/{org_id}/provider-credentials — Store a BYO credential for an org
@@ -133,7 +133,7 @@ def sync_detailed(
 def sync(
     org_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateProviderCredentialRequest,
 ) -> Optional[Union[ErrorResponse, ProviderCredentialInfo]]:
     """POST /v1/orgs/{org_id}/provider-credentials — Store a BYO credential for an org
@@ -164,7 +164,7 @@ def sync(
 async def asyncio_detailed(
     org_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateProviderCredentialRequest,
 ) -> Response[Union[ErrorResponse, ProviderCredentialInfo]]:
     """POST /v1/orgs/{org_id}/provider-credentials — Store a BYO credential for an org
@@ -198,7 +198,7 @@ async def asyncio_detailed(
 async def asyncio(
     org_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateProviderCredentialRequest,
 ) -> Optional[Union[ErrorResponse, ProviderCredentialInfo]]:
     """POST /v1/orgs/{org_id}/provider-credentials — Store a BYO credential for an org

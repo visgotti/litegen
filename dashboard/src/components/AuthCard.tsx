@@ -15,7 +15,7 @@ export default function AuthCard({ title, testid, wide, children }: { title: Rea
     <div className="auth-page" data-testid="auth-page">
       <div className={wide ? 'auth-card auth-card-wide' : 'auth-card'} data-testid={testid}>
         <div className="auth-brand"><img className="brand-mark" src="/litegen-logo.png" alt="" /> LiteGen</div>
-        {configAsked ? <><h2 className="auth-title">{title}</h2>{children}</> : <p className="auth-wait">Loading…</p>}
+        {configAsked ? <><h2 className="auth-title">{title}</h2>{children}</> : <p className="loading">Loading…</p>}
       </div>
     </div>
   );

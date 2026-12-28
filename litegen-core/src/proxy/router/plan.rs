@@ -73,9 +73,8 @@ pub struct Deployment<R> {
 /// route names for it, not by the row that runs: one that names none runs
 /// another row for each model of its route, on one key of its vendor's.
 fn limit_of<R>(plan: &Plan<R>, deployment: &Deployment<R>) -> uuid::Uuid {
-    use sha2::Digest;
     let name = format!("deployment\n{}\n{}\n{}", plan.route.as_deref().unwrap_or_default(), deployment.provider, deployment.names.as_deref().unwrap_or_default());
-    uuid::Uuid::from_slice(&sha2::Sha256::digest(name.as_bytes())[..16]).unwrap_or_default()
+    crate::util::uuid_of(&name)
 }
 
 impl<R> Deployment<R> {

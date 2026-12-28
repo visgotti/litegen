@@ -434,7 +434,7 @@ async fn a_timed_out_3d_submit_is_not_resubmitted() {
         native_orientation: None,
         preserves_unmasked: None,
         display_name: "slow".into(), description: String::new(), docs_url: None, needs_setting: None,
-        pricing: crate::capabilities::ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
+        pricing: crate::capabilities::ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
         capabilities: crate::capabilities::ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
         prompt: crate::capabilities::PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
         params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
@@ -518,7 +518,7 @@ async fn a_failed_preflight_or_an_unattempted_request_never_reached_a_billed_cal
         id: "mock/rig-3d".into(), provider: "mock".into(), media_type: crate::capabilities::MediaType::Model3d,
         task: Default::default(), native_orientation: None, preserves_unmasked: None,
         display_name: "rig".into(), description: String::new(), docs_url: None, needs_setting: None,
-        pricing: crate::capabilities::ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new() },
+        pricing: crate::capabilities::ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
         capabilities: Default::default(),
         prompt: crate::capabilities::PromptSpec { required: false, min_length: None, max_length: None, required_for_text_to_video: false },
         params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
@@ -534,7 +534,7 @@ async fn a_failed_preflight_or_an_unattempted_request_never_reached_a_billed_cal
         texture_resolution: None, keep_uvs: None,
         ground: None, center: None,
     };
-    let err = router.preflight_model3d(&schema, &extras, None).await.unwrap_err();
+    let err = router.preflight_model3d(&schema, &extras, &OrgCredentials::default()).await.unwrap_err();
     assert!(!err.reached_vendor(), "{err:?}");
     assert_eq!(err.status_code(), 502, "a retryable outage: {err:?}");
 }

@@ -36,7 +36,8 @@ class GatewaySettings:
         circuit_breaker_threshold (Union[None, Unset, int]): Failures in a row of one model that open its breaker, 1 to
             1000. Overrides `circuit_breaker.threshold`.
         cost_markup_percent (Union[None, Unset, float]): Percent added on top of provider cost when billing. Overrides
-            the config value.
+            the config
+            value. Whoever lists the models reads it there, beside each one's price.
         default_end_user_budget_duration (Union[None, Unset, str]): Window for that default end-user budget, such as
             `30d`. `null`: it never
             resets. A PUT that leaves it out keeps it. It goes with an amount: a new

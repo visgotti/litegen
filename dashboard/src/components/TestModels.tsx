@@ -8,13 +8,13 @@ export default function TestModels({ on, onChange }: { on: boolean; onChange: ()
   const tests = useTestModels(onChange);
   return (
     <div className="nested provider-key" data-testid="provider-tests">
-      <p className="mg-muted">
-        Test models: they answer with something made up, cost nothing and ask no vendor, so they need no key. {on ? 'They are on.' : 'They are off.'}
+      <p className="hint">
+        Test models: they answer with something made up, cost nothing and ask no provider, so they need no key. {on ? 'They are on.' : 'They are off.'}
         {!can('system:config') && ' Whoever runs this gateway turns them on and off.'}
       </p>
       <ErrorBanner error={tests.error} testid="provider-tests-error" />
       {can('system:config') && (
-        <button type="button" className="btn btn-secondary btn-small" data-testid="provider-tests-turn" disabled={tests.busy} onClick={() => void tests.turn(!on)}>{on ? 'Turn them off, for everybody' : 'Turn them on'}</button>
+        <button type="button" className="btn btn-small" data-testid="provider-tests-turn" disabled={tests.busy} onClick={() => void tests.turn(!on)}>{on ? 'Turn them off, for everybody' : 'Turn them on'}</button>
       )}
     </div>
   );

@@ -14,11 +14,11 @@ every request, stored results and a dashboard.
 
 ## Start it
 
-You need [Docker](https://docs.docker.com/get-started/get-docker/). In a terminal:
+You need [Docker](https://docs.docker.com/get-started/get-docker/), with Compose 2.24.4 or later (`docker compose version`). In a terminal:
 
 ```bash
 git clone https://github.com/visgotti/litegen.git && cd litegen
-(umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \
+[ -e .env ] || (umask 077; sed -e "s|^LITEGEN__MASTER_KEY=.*|LITEGEN__MASTER_KEY=$(openssl rand -hex 32)|" \
   -e "s|^LITEGEN__SECRETS_KEY=.*|LITEGEN__SECRETS_KEY=$(openssl rand -base64 32)|" .env.example > .env)
 docker compose up -d
 ```
@@ -33,17 +33,17 @@ its `LITEGEN__SECRETS_KEY` is the only thing that can read the vendor keys you s
 
 ```bash
 export LITEGEN_API_KEY=$(sed -n 's/^LITEGEN__MASTER_KEY=//p' .env)
-curl -s http://localhost:4000/v1/images/generations \
+curl -sS http://localhost:4000/v1/images/generations \
   -H "Authorization: Bearer $LITEGEN_API_KEY" -H "Content-Type: application/json" \
-  -d '{"model": "mock/visual-image-gen", "prompt": "a red fox in the snow"}' | grep -o '"url":"[^"]*"'
+  -d '{"model": "mock/visual-image-gen", "prompt": "a red fox in the snow"}' | cut -c 1-400
 ```
 
-Open the link it prints.
+Open the `url` it prints.
 
 **A real one.** Add a vendor's key under **Providers** in the dashboard, or put it into `.env` (`OPENAI_API_KEY=sk-…`) and
 run `docker compose up -d` again. Then ask for one of its models, such as `openai/gpt-image-2.6-flare`.
 
-**From your code.** Make a key for each app under **API Keys**. OpenAI's own SDK makes and edits pictures here
+**From your code.** Make a key for each app under **API keys**. OpenAI's own SDK makes and edits pictures here
 ([what is the same, and what isn't](docs/openai-sdk.md)):
 
 ```python
@@ -84,8 +84,8 @@ several servers.
   fails no request that another can serve ([keys](docs/provider-config.md#api_key-api_keys)).
 - **Budgets and limits** for each key, app, person and customer, and who spent what
   ([keys and budgets](docs/management-api.md)).
-- **Results kept** on disk or in your bucket, behind public, signed or private links
-  ([stored files](docs/storage-access.md)).
+- **Results kept** on the server's disk, for 7 days unless you set another time, or in your bucket, behind public, signed or
+  private links ([stored files](docs/storage-access.md)).
 - **3D models** in the file format you ask for, whatever the vendor sent, and a converter ([3D](docs/3d.md)).
 - **For AI agents:** an MCP server for Claude Code, ChatGPT, Cursor and others ([MCP](docs/mcp/README.md)).
 - **Your own code** around every call, in Python, Node or Bun ([hooks](docs/hooks.md)).

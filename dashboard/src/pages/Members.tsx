@@ -14,7 +14,6 @@ export default function Members() {
 
   return (
     <PeoplePage
-      title="Members"
       about={`The people of the organization ${name}, and what each may do in it.`}
       one="member"
       list={async signal => (await client.orgs.members.list(org, signal)).map(m => ({ id: m.user_id, email: m.email, role: m.role }))}
@@ -23,7 +22,7 @@ export default function Members() {
       mayReset={p => can('member:write') && below.includes(p.role)}
       actions={[
         {
-          label: 'Transfer owner',
+          label: 'Make owner',
           testid: p => `member-transfer-${p.email}`,
           tone: 'btn-handover',
           offered: p => can('org:transfer_owner') && p.role !== 'owner',

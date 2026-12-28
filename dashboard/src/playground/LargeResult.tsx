@@ -2,11 +2,10 @@ import Modal from '../components/Modal';
 import ModelPreview from '../components/ModelPreview';
 import PackageDownloads from '../components/PackageDownloads';
 import Picture from '../components/Picture';
+import ResultFacts from '../components/ResultFacts';
 import ResultLinks from '../components/ResultLinks';
 import VideoResult from '../components/VideoResult';
 import { validAssets } from '../components/model3d-assets';
-import { tookText } from '../dates';
-import { formatCost } from '../money';
 import { fileOfTile } from './tile-file';
 import type { ResultTileState } from './types';
 
@@ -17,10 +16,9 @@ export default function LargeResult({ tile, onClose, onGoOn }: {
   /** Take its request to Single mode, where the model has all its controls. */
   onGoOn: () => void;
 }) {
-  const { modelId, mediaType, url, costUsd, latencyMs } = tile;
+  const { modelId, mediaType, url, costUsd, latencyMs, keptUntil } = tile;
   const seed = 'seed' in tile.request ? tile.request.seed : undefined;
   const assets = validAssets(tile.assets);
-  const said = [costUsd != null && formatCost(costUsd), latencyMs != null && tookText(latencyMs), seed != null && `seed ${seed}`].filter(Boolean).join(' · ');
   return (
     <Modal title={<code>{modelId}</code>} testid="large-result" width={1100} onClose={onClose}>
       <div className="large-result">
@@ -32,14 +30,14 @@ export default function LargeResult({ tile, onClose, onGoOn }: {
         ) : mediaType === 'video' ? <VideoResult url={url!} testId="large-result-video" autoPlay />
           : <Picture className="media" url={url} b64={tile.b64_json} mime={tile.content_type} alt={modelId} testid="large-result-image" />}
       </div>
-      {said && <p className="mg-muted large-result-said">{said}</p>}
-      <div className="modal-actions">
+      <ResultFacts costUsd={costUsd} tookMs={latencyMs} seed={seed} keptUntil={keptUntil} />
+      <div className="form-actions">
         {/* A mesh's files have their links beside them, each its own. */}
         {mediaType !== 'model3d' && (
           <ResultLinks testid="large-result" file={fileOfTile(tile)} />
         )}
-        <button type="button" className="btn btn-secondary btn-small" data-testid="large-result-go-on" onClick={onGoOn}>Continue in Single mode</button>
-        <button type="button" className="btn btn-secondary btn-small" data-testid="large-result-close" data-autofocus onClick={onClose}>Close</button>
+        <button type="button" className="btn btn-small" data-testid="large-result-go-on" onClick={onGoOn}>Continue in Single mode</button>
+        <button type="button" className="btn btn-small" data-testid="large-result-close" data-autofocus onClick={onClose}>Close</button>
       </div>
     </Modal>
   );

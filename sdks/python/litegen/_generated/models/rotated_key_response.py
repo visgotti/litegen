@@ -1,13 +1,5 @@
 import datetime
-from typing import (
-    Any,
-    Dict,
-    List,
-    Type,
-    TypeVar,
-    Union,
-    cast,
-)
+from typing import TYPE_CHECKING, Any, Dict, List, Type, TypeVar, Union, cast
 from uuid import UUID
 
 from attrs import define as _attrs_define
@@ -15,6 +7,10 @@ from attrs import field as _attrs_field
 from dateutil.parser import isoparse
 
 from ..types import UNSET, Unset
+
+if TYPE_CHECKING:
+    from ..models.entity_limits import EntityLimits
+
 
 T = TypeVar("T", bound="RotatedKeyResponse")
 
@@ -27,18 +23,23 @@ class RotatedKeyResponse:
         Attributes:
             id (UUID):
             key (str): The new secret, e.g. "sk_live_…". Shown only at rotation time.
+            limits (Union['EntityLimits', None]): The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent
+                of their budget. Null: none. What its
+                application, its organization and its owner may spend holds it too.
             name (str):
             prefix (str): How the new secret begins, to tell the key by.
             public_id (str): Public key id, e.g. "pk_live_…".
             scopes (str): CSV of scopes carried over from the rotated key.
             expires_at (Union[None, Unset, datetime.datetime]):
             rpm_limit (Union[None, Unset, int]): How many requests a minute it may make, as before. Null: no limit.
-            token_quota (Union[None, Unset, float]): The most it may spend, in USD, as before. Null: no limit.
+            token_quota (Union[None, Unset, float]): The most it may spend in its whole life, in USD, as before. Null: no
+                such cap.
             webhook_url (Union[None, Unset, str]): Where litegen reports its finished jobs, as before. Null: nowhere.
     """
 
     id: UUID
     key: str
+    limits: Union["EntityLimits", None]
     name: str
     prefix: str
     public_id: str
@@ -50,9 +51,17 @@ class RotatedKeyResponse:
     additional_properties: Dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
+        from ..models.entity_limits import EntityLimits
+
         id = str(self.id)
 
         key = self.key
+
+        limits: Union[Dict[str, Any], None]
+        if isinstance(self.limits, EntityLimits):
+            limits = self.limits.to_dict()
+        else:
+            limits = self.limits
 
         name = self.name
 
@@ -94,6 +103,7 @@ class RotatedKeyResponse:
             {
                 "id": id,
                 "key": key,
+                "limits": limits,
                 "name": name,
                 "prefix": prefix,
                 "public_id": public_id,
@@ -113,10 +123,27 @@ class RotatedKeyResponse:
 
     @classmethod
     def from_dict(cls: Type[T], src_dict: Dict[str, Any]) -> T:
+        from ..models.entity_limits import EntityLimits
+
         d = src_dict.copy()
         id = UUID(d.pop("id"))
 
         key = d.pop("key")
+
+        def _parse_limits(data: object) -> Union["EntityLimits", None]:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                limits_type_1 = EntityLimits.from_dict(data)
+
+                return limits_type_1
+            except:  # noqa: E722
+                pass
+            return cast(Union["EntityLimits", None], data)
+
+        limits = _parse_limits(d.pop("limits"))
 
         name = d.pop("name")
 
@@ -173,6 +200,7 @@ class RotatedKeyResponse:
         rotated_key_response = cls(
             id=id,
             key=key,
+            limits=limits,
             name=name,
             prefix=prefix,
             public_id=public_id,

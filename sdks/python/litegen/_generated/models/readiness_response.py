@@ -16,8 +16,8 @@ class ReadinessResponse:
 
     Attributes:
         checks (ReadinessChecks):
-        status (str): "ready"; "not_ready" when the database doesn't answer; or "stopping"
-            once this replica was told to stop.
+        status (str): "ready"; "not_ready" when the database doesn't answer, or takes no
+            writes; or "stopping" once this replica was told to stop.
     """
 
     checks: "ReadinessChecks"

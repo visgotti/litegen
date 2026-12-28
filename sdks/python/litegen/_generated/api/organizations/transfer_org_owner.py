@@ -95,7 +95,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: OrgTransferOwnerRequest,
 ) -> Response[Union[Any, ErrorResponse]]:
     """POST /v1/orgs/{id}/transfer-owner — Transfer ownership (requires org:transfer_owner).
@@ -129,7 +129,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: OrgTransferOwnerRequest,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """POST /v1/orgs/{id}/transfer-owner — Transfer ownership (requires org:transfer_owner).
@@ -158,7 +158,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: OrgTransferOwnerRequest,
 ) -> Response[Union[Any, ErrorResponse]]:
     """POST /v1/orgs/{id}/transfer-owner — Transfer ownership (requires org:transfer_owner).
@@ -190,7 +190,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: OrgTransferOwnerRequest,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """POST /v1/orgs/{id}/transfer-owner — Transfer ownership (requires org:transfer_owner).

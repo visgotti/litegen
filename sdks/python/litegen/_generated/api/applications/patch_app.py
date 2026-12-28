@@ -97,7 +97,7 @@ def _build_response(
 def sync_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateAppRequest,
 ) -> Response[Union[Application, ErrorResponse]]:
     """PATCH /v1/apps/{app_id} — Rename an application (app:write via its org).
@@ -129,7 +129,7 @@ def sync_detailed(
 def sync(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateAppRequest,
 ) -> Optional[Union[Application, ErrorResponse]]:
     """PATCH /v1/apps/{app_id} — Rename an application (app:write via its org).
@@ -156,7 +156,7 @@ def sync(
 async def asyncio_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateAppRequest,
 ) -> Response[Union[Application, ErrorResponse]]:
     """PATCH /v1/apps/{app_id} — Rename an application (app:write via its org).
@@ -186,7 +186,7 @@ async def asyncio_detailed(
 async def asyncio(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateAppRequest,
 ) -> Optional[Union[Application, ErrorResponse]]:
     """PATCH /v1/apps/{app_id} — Rename an application (app:write via its org).

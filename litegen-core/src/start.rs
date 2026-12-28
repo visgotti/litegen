@@ -133,7 +133,7 @@ pub async fn last_words(state: &AppState, dashboard: bool) -> Vec<String> {
         said.push(format!("No account yet: sign up {on}. The first is the Owner's{whose}"));
     }
     let of_its_own = !state.router.registry.configured_provider_names().await.is_empty();
-    if !of_its_own && state.db.org_provider_credential_names().await.is_ok_and(|kept| kept.is_empty()) {
+    if !of_its_own && state.db.every_org_provider_credential().await.is_ok_and(|kept| kept.is_empty()) {
         let or_save = if dashboard { ", or save one on the dashboard under Providers" } else { "" };
         said.push(format!(
             "No vendor has a key yet, so nothing can be made: set OPENAI_API_KEY, or another vendor's variable, and start again{or_save}. \

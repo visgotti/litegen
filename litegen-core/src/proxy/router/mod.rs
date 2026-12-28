@@ -84,6 +84,8 @@ pub struct OrgCredentials {
     own: HashMap<String, ProviderCredentials>,
     /// Whether the gateway's keys are closed to the request ([`Self::alone`]).
     alone: bool,
+    /// Whether these are the operator's own too ([`Self::of_the_operator`]).
+    operators: bool,
 }
 
 /// Whose vendor keys a request may run on: its org's own, the gateway's, or, on
@@ -154,6 +156,13 @@ impl OrgCredentials {
     /// The org's credential for `provider`, if it stored one.
     pub fn get(&self, provider: &str) -> Option<ProviderCredentials> {
         self.own.get(provider).cloned()
+    }
+
+    /// These, where the org is the `operators` own or a customer's: the
+    /// operator hears of a key of theirs that a vendor turns down, and nobody
+    /// but its org of a customer's (`management::stored_keys`).
+    pub fn of_the_operator(self, operators: bool) -> Self {
+        Self { operators, ..self }
     }
 
     /// These and none of the gateway's: what is left to a request that the

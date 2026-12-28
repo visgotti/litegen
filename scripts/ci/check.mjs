@@ -2,7 +2,8 @@
 // check.mjs: what CI would say of the tree as it is, before you push.
 //
 //   npm run check              the Node parts: lint, types, unit tests and builds, side by side
-//   npm run check -- --rust    and then the server's: clippy and its tests, in litegen-core/target
+//   npm run check -- --rust    and then the Rust ones: clippy and the tests of the server, in litegen-core/target, and
+//                              of the 3D library, a crate of its own, in packages/3d-converter/target
 //
 // The commands are ci.yml's own, by scripts/ci/run-job.mjs. What takes a browser or a built server is left to
 // `npm run ci -- <job>`.
@@ -13,8 +14,11 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const RUN = fileURLToPath(new URL('run-job.mjs', import.meta.url));
-const NODE_JOBS = [['scripts'], ['sdk-typescript'], ['viewer'], ['landing'], ['dashboard', '--until', 'Chromium']];
-const RUST = ['core', '--here', '--steps', 'Clippy,Tests (lib,The timing tests'];
+const NODE_JOBS = [['scripts'], ['sdk-typescript'], ['viewer'], ['landing', '--until', 'Chromium'], ['dashboard', '--until', 'Chromium']];
+const RUST_JOBS = [
+  ['core', '--here', '--steps', 'Clippy,Tests (lib,The timing tests'],
+  ['converter', '--here', '--steps', "Clippy (the 3D library,The 3D library's tests,The timing tests"],
+];
 
 const args = process.argv.slice(2);
 const rust = args.includes('--rust');
@@ -42,8 +46,8 @@ function run([job, ...how]) {
 console.log(`Running ${NODE_JOBS.map(([job]) => job).join(', ')}, on clean copies. This takes a few minutes.`);
 const results = await Promise.all(NODE_JOBS.map(run));
 if (rust) {
-  console.log('Running clippy and the tests of the server. The first time this takes long.');
-  results.push(await run(RUST));
+  console.log('Running clippy and the tests of the server, then of the 3D library. The first time this takes long.');
+  for (const job of RUST_JOBS) results.push(await run(job));
 }
 console.log(results.every(Boolean) ? 'All passed.' : 'Not all passed.');
 process.exit(results.every(Boolean) ? 0 : 1);

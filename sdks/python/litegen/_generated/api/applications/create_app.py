@@ -97,7 +97,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateAppRequest,
 ) -> Response[Union[Application, ErrorResponse]]:
     """POST /v1/orgs/{id}/apps — Create an application (requires app:write).
@@ -129,7 +129,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateAppRequest,
 ) -> Optional[Union[Application, ErrorResponse]]:
     """POST /v1/orgs/{id}/apps — Create an application (requires app:write).
@@ -156,7 +156,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateAppRequest,
 ) -> Response[Union[Application, ErrorResponse]]:
     """POST /v1/orgs/{id}/apps — Create an application (requires app:write).
@@ -186,7 +186,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: CreateAppRequest,
 ) -> Optional[Union[Application, ErrorResponse]]:
     """POST /v1/orgs/{id}/apps — Create an application (requires app:write).

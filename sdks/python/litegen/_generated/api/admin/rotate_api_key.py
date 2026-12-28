@@ -31,6 +31,10 @@ def _parse_response(
         response_200 = RotatedKeyResponse.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -47,6 +51,14 @@ def _parse_response(
         response_409 = ErrorResponse.from_dict(response.json())
 
         return response_409
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -71,7 +83,7 @@ def sync_detailed(
 ) -> Response[Union[ErrorResponse, RotatedKeyResponse]]:
     r"""POST /v1/keys/{id}/rotate — Issue a new secret for an existing key in place.
     Keeps the same row id and all settings; the new `sk_live_` secret is returned once.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/rotate -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/rotate -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -103,7 +115,7 @@ def sync(
 ) -> Optional[Union[ErrorResponse, RotatedKeyResponse]]:
     r"""POST /v1/keys/{id}/rotate — Issue a new secret for an existing key in place.
     Keeps the same row id and all settings; the new `sk_live_` secret is returned once.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/rotate -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/rotate -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -130,7 +142,7 @@ async def asyncio_detailed(
 ) -> Response[Union[ErrorResponse, RotatedKeyResponse]]:
     r"""POST /v1/keys/{id}/rotate — Issue a new secret for an existing key in place.
     Keeps the same row id and all settings; the new `sk_live_` secret is returned once.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/rotate -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/rotate -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:
@@ -160,7 +172,7 @@ async def asyncio(
 ) -> Optional[Union[ErrorResponse, RotatedKeyResponse]]:
     r"""POST /v1/keys/{id}/rotate — Issue a new secret for an existing key in place.
     Keeps the same row id and all settings; the new `sk_live_` secret is returned once.
-    Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/rotate -H \"Authorization: Bearer
+    Live: `curl -X POST http://localhost:4000/v1/keys/{id}/rotate -H \"Authorization: Bearer
     sk_live_...\"`
 
     Args:

@@ -44,6 +44,8 @@ test('"Forgot password?" says how to get a reset link: litegen sends no email', 
   await page.getByTestId('login-forgot-link').click();
   await expect(page).toHaveURL(/\/forgot-password$/);
   await expect(page.getByTestId('forgot-password')).toContainText('No email is sent');
+  await expect(page.getByTestId('forgot-password'), 'an Owner has no admin above them').toContainText('If you own the organization, ask whoever runs this gateway');
+  await expect(page.getByTestId('forgot-master-key'), 'nobody here has the key of a hosted gateway').toHaveCount(0);
   await page.getByTestId('forgot-back').click();
   await expect(page).toHaveURL(/\/login$/);
 });

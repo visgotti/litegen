@@ -1233,34 +1233,176 @@ fn smallest(doc: &Value, schema: &Value) -> Value {
     }
 }
 
-/// A route that answers signed-in people alone says so. Fifteen were shown with an API key, and answered it 403.
+/// On a hosted gateway its settings, and the accounts of all organizations, are the operator's. The refusals named a
+/// "gateway admin" and a permission `platform_admin`, which nobody can be or be given.
 #[tokio::test]
-async fn the_openapi_document_says_which_operations_are_for_signed_in_people() {
+async fn what_is_the_operators_alone_says_that_it_takes_the_master_key() {
     let s = server(Mode::Hosted).await;
     let owner = s.signup("owner@example.com").await;
     let (_, key) = owner.key(&s, "generate,read,admin").await;
-    let doc = s.send(HOME, "GET", "/openapi.json", None, &[]).await.body;
-    let (mut wrong, mut people) = (Vec::new(), 0);
-    for (path, item) in doc["paths"].as_object().unwrap() {
-        for (method, op) in item.as_object().unwrap() {
-            let security = op.get("security").unwrap_or(&doc["security"]);
-            if security.as_array().is_some_and(Vec::is_empty) {
-                continue;
-            }
-            let uri = path.split('/').map(|p| if p.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { p }).collect::<Vec<_>>().join("/");
-            let body = Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
-            let mut answers = Vec::new();
-            for credential in [key.as_str(), MASTER] {
-                let r = s.bearer(credential, &method.to_uppercase(), &uri, body.clone()).await;
-                answers.push(r.status == 403 && r.code() == "session_required");
-            }
-            let for_people = answers == [true, true];
-            people += usize::from(for_people);
-            if for_people != (*security == json!([{ "session": [] }])) {
-                wrong.push(format!("{method} {path}: {}, documented as {security}", if for_people { "for people alone" } else { "for keys too" }));
-            }
+    for (method, path, body) in [("GET", "/v1/admin/settings", None), ("GET", "/v1/admin/providers", None), ("GET", "/v1/users", None), ("DELETE", "/v1/users/nobody", None), ("DELETE", "/v1/cache", None), ("PUT", "/v1/admin/routes", Some(json!({ "routes": [] })))] {
+        for (who, r) in [("an Owner", owner.call(&s, method, path, body.clone()).await), ("a key", s.bearer(&key, method, path, body.clone()).await)] {
+            let says = r.body["error"]["message"].as_str().unwrap_or_default();
+            assert!(r.status == 403 && says.contains("master key"), "{who}, {method} {path}: {}", r.text);
         }
     }
-    assert!(people >= 14, "{people}");
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Without its only application an organization can have no keys. Its Owner read "No active organization", of one they were
+/// looking at.
+#[tokio::test]
+async fn an_organization_without_an_application_says_that_it_lacks_one() {
+    let s = server(Mode::Hosted).await;
+    let owner = s.signup("owner@example.com").await;
+    let app = owner.call(&s, "GET", "/v1/auth/me", None).await.body["active_app"].as_str().expect("an app").to_string();
+    let r = owner.call(&s, "DELETE", &format!("/v1/apps/{app}"), None).await;
+    assert_eq!(r.status, 204, "{}", r.text);
+    for (method, body) in [("POST", Some(json!({ "name": "for the shop" }))), ("GET", None)] {
+        let r = owner.call(&s, method, "/v1/keys", body).await;
+        assert_eq!((r.status, r.code()), (403, "no_active_app"), "{method}: {}", r.text);
+        assert!(r.text.contains(&format!("POST /v1/orgs/{}/apps", owner.org)), "{method}: {}", r.text);
+        // The operator's key acts in no organization at all.
+        assert_eq!(s.bearer(MASTER, method, "/v1/keys", Some(json!({ "name": "x" }))).await.code(), "no_active_org");
+    }
+    let r = owner.call(&s, "POST", &format!("/v1/orgs/{}/apps", owner.org), Some(json!({ "name": "Shop" }))).await;
+    assert_eq!(r.status, 200, "{}", r.text);
+    let r = owner.call(&s, "POST", "/v1/keys", Some(json!({ "name": "for the shop" }))).await;
+    assert!(r.status < 300, "as soon as it has one: {}", r.text);
+}
+
+/// What is refused around the handlers is in the document too, so that a generated client has a type for it: a key without
+/// the scope that an operation takes, a person whose role doesn't allow it, and a key that has asked too often.
+#[tokio::test]
+async fn the_openapi_document_has_the_refusals_of_a_scope_a_role_and_a_limit() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut doc = Value::Null;
+    let mut refusals: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for mode in [Mode::Hosted, Mode::SingleTenant] {
+        let s = server(mode).await;
+        let owner = s.signup("owner@example.com").await;
+        let people = [owner.bring_in(&s, "member@example.com", "member").await, owner.bring_in(&s, "viewer@example.com", "viewer").await];
+        let mut keys = vec![MASTER.to_string()];
+        for scopes in ["generate", "read", "admin"] {
+            keys.push(owner.key(&s, scopes).await.1);
+        }
+        // Whose application or key it is comes before what the caller may do with it.
+        let (spare, _) = owner.key(&s, "read").await;
+        let app = owner.call(&s, "GET", "/v1/auth/me", None).await.body["active_app"].as_str().expect("an app").to_string();
+        let (id, asked_enough) = owner.key(&s, "generate,read,admin").await;
+        let r = owner.call(&s, "PATCH", &format!("/v1/keys/{id}"), Some(json!({ "rpm_limit": 1 }))).await;
+        assert_eq!(r.status, 200, "{}", r.text);
+        // One request, and ten questions about its jobs.
+        s.bearer(&asked_enough, "GET", "/v1/auth/key", None).await;
+        for _ in 0..11 {
+            s.bearer(&asked_enough, "GET", "/v1/generations/none", None).await;
+        }
+        doc = s.send(HOME, "GET", "/openapi.json", None, &[]).await.body;
+        for (path, item) in doc["paths"].as_object().unwrap() {
+            for (method, op) in item.as_object().unwrap() {
+                // For whoever has a key or is signed in, as most are. A sign-out would be the end of asking.
+                if op.get("security").is_some_and(|own| *own != doc["security"]) || path == "/v1/auth/logout" {
+                    continue;
+                }
+                let its_own = path.replace("/v1/apps/{app_id}", &format!("/v1/apps/{app}")).replace("/v1/keys/{id}", &format!("/v1/keys/{spare}"));
+                let uri = its_own.split('/').map(|part| if part.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { part }).collect::<Vec<_>>().join("/");
+                let body = Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
+                let answers = refusals.entry((path.clone(), method.clone())).or_default();
+                let verb = method.to_uppercase();
+                for key in &keys {
+                    let r = s.bearer(key, &verb, &uri, body.clone()).await;
+                    answers.extend((r.status == 403).then(|| r.code().to_string()));
+                }
+                for person in &people {
+                    let r = person.call(&s, &verb, &uri, body.clone()).await;
+                    answers.extend((r.status == 403).then(|| r.code().to_string()));
+                }
+                let r = s.bearer(&asked_enough, &verb, &uri, body).await;
+                assert_eq!((r.status, r.code()), (429, "rate_limit_exceeded"), "{method} {path}, by a key at its limit: {}", r.text);
+            }
+        }
+        for person in &people {
+            assert_eq!(person.call(&s, "GET", "/v1/auth/me", None).await.status, 200, "{} asked all of it", person.email);
+        }
+    }
+    let mut wrong = Vec::new();
+    for ((path, method), answers) in &refusals {
+        let said = |status: &str| doc["paths"][path][method]["responses"][status]["description"].as_str().unwrap_or_default().to_string();
+        for code in answers.iter().filter(|code| !said("403").contains(&format!("`{code}`"))) {
+            wrong.push(format!("{method} {path}: answers 403 `{code}`, and its 403 is documented as {:?}", said("403")));
+        }
+        if said("403").contains("`forbidden_scope`") && !answers.contains("forbidden_scope") {
+            wrong.push(format!("{method} {path}: is documented to refuse a scope, and refuses {answers:?}"));
+        }
+        if !said("429").contains("`rate_limit_exceeded`") {
+            wrong.push(format!("{method} {path}: has a limit, and its 429 is documented as {:?}", said("429")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(refusals.len() >= 90, "{}", refusals.len());
+}
+
+/// An operation that no API key may call, whatever its scopes, says so in the document and in its refusal: whether it is
+/// for a signed-in person alone, or takes the master key as well. The site said "Takes an API key" of forty that refuse one.
+#[tokio::test]
+async fn the_openapi_document_says_which_operations_take_no_api_key() {
+    for mode in [Mode::Hosted, Mode::SingleTenant] {
+        let s = server(mode).await;
+        let owner = s.signup("owner@example.com").await;
+        let (_, key) = owner.key(&s, "generate,read,admin").await;
+        let (spare, _) = owner.key(&s, "read").await;
+        let app = owner.call(&s, "GET", "/v1/auth/me", None).await.body["active_app"].as_str().expect("an app").to_string();
+        let doc = s.send(HOME, "GET", "/openapi.json", None, &[]).await.body;
+        assert_eq!(doc["components"]["securitySchemes"]["master_key"]["scheme"], "bearer", "{}", doc["components"]["securitySchemes"]);
+        let (mut wrong, mut people, mut with_the_master_key) = (Vec::new(), 0, 0);
+        for (path, item) in doc["paths"].as_object().unwrap() {
+            for (method, op) in item.as_object().unwrap() {
+                let security = op.get("security").unwrap_or(&doc["security"]);
+                if security.as_array().is_some_and(Vec::is_empty) {
+                    continue;
+                }
+                // The key asks about its own organization's things, so that nothing is refused but the key itself. The
+                // master key, which would delete them, about what isn't there.
+                let at = |its_own: bool| {
+                    let mut before = "";
+                    let parts = path.split('/').map(|part| {
+                        let what = std::mem::replace(&mut before, part);
+                        match what {
+                            _ if !part.starts_with('{') => part,
+                            "orgs" if its_own && !path.starts_with("/v1/admin/") => &owner.org,
+                            "apps" if its_own => &app,
+                            "users" | "members" if its_own => &owner.id,
+                            "keys" if its_own => &spare,
+                            _ => "00000000-0000-0000-0000-00000000000a",
+                        }
+                    });
+                    parts.collect::<Vec<_>>().join("/")
+                };
+                let body = Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
+                let refused = |r: &Reply| r.status == 403 && r.code() == "session_required";
+                let by_key = s.bearer(&key, &method.to_uppercase(), &at(true), body.clone()).await;
+                let by_master = s.bearer(MASTER, &method.to_uppercase(), &at(false), body).await;
+                let takes = match (refused(&by_key), refused(&by_master)) {
+                    (true, true) => json!([{ "session": [] }]),
+                    (true, false) => json!([{ "master_key": [] }, { "session": [] }]),
+                    (false, _) => doc["security"].clone(),
+                };
+                people += usize::from(refused(&by_master));
+                with_the_master_key += usize::from(refused(&by_key) && !refused(&by_master));
+                if *security != takes {
+                    wrong.push(format!("{method} {path}: documented as {security}, and it takes {takes} (a key: {} {})", by_key.status, by_key.text));
+                }
+                if refused(&by_key) {
+                    let says = by_key.body["error"]["message"].as_str().unwrap_or_default();
+                    if says.contains("master key") == refused(&by_master) {
+                        wrong.push(format!("{method} {path}: its refusal says {says:?}"));
+                    }
+                    if !op["responses"]["403"]["description"].as_str().is_some_and(|said| said.contains("session_required")) {
+                        wrong.push(format!("{method} {path}: its 403 is documented as {}", op["responses"]["403"]["description"]));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} in {mode:?}:\n{}", wrong.len(), wrong.join("\n"));
+        assert!(people >= 14 && with_the_master_key >= 37, "{people} for people alone, {with_the_master_key} for the master key too");
+    }
 }

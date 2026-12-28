@@ -55,7 +55,7 @@ async fn note(probes: Arc<[String]>, request: Request, next: Next) -> Response {
     let span = span_of(&request, &id, probe);
     let (route, method) = (route.to_string(), request.method().clone());
     let mut open = Open { span: span.clone(), served, route, method, begun: Instant::now(), answered: None };
-    let (mut answer, code) = code_of(next.run(request).instrument(span).await).await;
+    let (mut answer, code) = code_of(AT_HAND.scope(id.clone(), next.run(request)).instrument(span).await).await;
     open.ended(answer.status(), code);
     answer.headers_mut().insert(REQUEST_ID, id);
     answer
@@ -69,6 +69,35 @@ fn id_of(headers: &HeaderMap) -> HeaderValue {
         let new = format!("req-{}", uuid::Uuid::new_v4());
         HeaderValue::from_str(&new).expect("a UUID is ASCII")
     })
+}
+
+tokio::task_local! {
+    /// The id of the request that this task is for.
+    static AT_HAND: HeaderValue;
+}
+
+/// The id of the request at hand, where something is to say it that isn't a line of its log.
+pub(crate) fn id() -> Option<String> {
+    AT_HAND.try_with(|id| id.to_str().ok().map(str::to_string)).ok().flatten()
+}
+
+/// What the request at hand goes by, to be taken along to a task of its own that its work goes on in. Nothing, where there is no
+/// request.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Name(Option<HeaderValue>);
+
+impl Name {
+    pub(crate) fn at_hand() -> Self {
+        Self(AT_HAND.try_with(HeaderValue::clone).ok())
+    }
+
+    /// `work` of that request.
+    pub(crate) async fn over<F: std::future::Future>(self, work: F) -> F::Output {
+        match self.0 {
+            Some(id) => AT_HAND.scope(id, work).await,
+            None => work.await,
+        }
+    }
 }
 
 /// The span a request is handled in: its id, its method and the route it matched. Never its URL, which can hold a

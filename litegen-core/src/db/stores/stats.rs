@@ -30,10 +30,11 @@ macro_rules! stats_store {
                 &self,
                 org_id: &str,
                 app_id: Option<&str>,
+                made_by: Option<&str>,
                 metadata: &[(String, String)],
                 days: u32,
             ) -> Result<ProxyStats, sqlx::Error> {
-                self.stats_since(org_id, app_id, metadata, days).await
+                self.stats_since(org_id, app_id, made_by, metadata, days).await
             }
         }
     };

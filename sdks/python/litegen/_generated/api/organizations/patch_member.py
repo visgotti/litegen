@@ -104,7 +104,7 @@ def sync_detailed(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateMemberRequest,
 ) -> Response[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).
@@ -139,7 +139,7 @@ def sync(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateMemberRequest,
 ) -> Optional[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).
@@ -169,7 +169,7 @@ async def asyncio_detailed(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateMemberRequest,
 ) -> Response[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).
@@ -202,7 +202,7 @@ async def asyncio(
     id: str,
     user_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateMemberRequest,
 ) -> Optional[Union[ErrorResponse, MemberChanged]]:
     """PATCH /v1/orgs/{id}/members/{user_id} — Change a member's role (requires member:write).

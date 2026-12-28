@@ -1,5 +1,4 @@
 use super::*;
-use crate::api::errors::error;
 use crate::proxy::poller::{finish_generation, Ending, Notify, Stored};
 
 /// GET /v1/models3d/{id} — Poll the status of an in-flight 3D generation.
@@ -9,8 +8,8 @@ use crate::proxy::poller::{finish_generation, Ending, Notify, Stored};
     params(("id" = String, Path, description = "3D generation ID")),
     responses(
         (status = 200, description = "Current status", body = Model3dGenerationResponse),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
-        (status = 404, description = "Not found", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: somebody else made it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization", body = ErrorResponse),
+        (status = 404, description = "`generation_not_found`: the caller has none by that id. An API key has its application's alone, unless another one's owner scope is `org`", body = ErrorResponse),
     ),
     tag = "Models3D"
 )]
@@ -19,12 +18,9 @@ pub async fn get_3d_status(
     OptionalKeyContext(key_ctx): OptionalKeyContext,
     ApiPath(id): ApiPath<String>,
 ) -> impl IntoResponse {
-    // Same tenant scoping as get_video_status: the job's row must belong to
-    // the caller's org, and a job with no row answers 404 (SEC-INMEM).
-    let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return no_active_org_response(),
-    };
+    if key_ctx.as_ref().is_none_or(|c| c.org_id.is_none()) {
+        return no_active_org_response();
+    }
     // Read the row ONCE, and treat a DB error as an error. The old
     // `if let Ok(Some(gen))` skipped the tenant check on a transient `Err` and
     // the fallback at the bottom then returned the row unchecked, so a caller in
@@ -32,26 +28,20 @@ pub async fn get_3d_status(
     let row = match state.db.get_generation(&id).await {
         Ok(row) => row.map(crate::types::Generation::while_it_is_asked_about),
         Err(e) => {
-            error!(generation_id = %id, error = %e, "failed to load 3d generation row");
-            return error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", "the generation could not be read; retry shortly");
+            return internal_error_response(&format!("could not read the 3D generation {id}"), &e);
         }
     };
     // No row: the job is no one's, as in get_video_status (SEC-INMEM).
     let Some(gen) = row.as_ref() else {
         state.router.forget_model3d_job(&id).await;
-        return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found");
+        return generation_not_found();
     };
     // A video id is not a 3D generation: answered from its row it would
     // read as a 3D job that "completed without a mesh", i.e. `failed`.
-    if gen.org_id.as_deref() != Some(ctx_org) || gen.media_type != "model3d" {
-        return error(StatusCode::NOT_FOUND, "generation_not_found", "Generation not found");
+    if gen.media_type != "model3d" {
+        return generation_not_found();
     }
-    if let Err(resp) = authorize_generation_for_session(
-        &state, key_ctx.as_ref(), &id,
-        crate::auth::permissions::Permission::GenerationReadAny,
-        crate::auth::permissions::Permission::GenerationReadOwn,
-        "generation:read:own",
-    ).await {
+    if let Err(resp) = authorize_generation(&state, key_ctx.as_ref(), &FileOwner::of(gen), GenerationUse::Read).await {
         return resp;
     }
     // Read-through once the row is terminal: answer FROM the row and never
@@ -306,7 +296,7 @@ mod model3d_completion_contract_tests {
         let state = build_state_with_no_mesh_provider().await;
         let store = state.db.management().unwrap();
         for t in [EntityType::Org, EntityType::OrgCap] {
-            store.save_limits(t, ORG, Some(ORG), &LimitsInput::default(), None, chrono::Utc::now()).await.unwrap();
+            store.save_limits(t, ORG, Some(ORG), &LimitsInput::default(), None, chrono::Utc::now(), None).await.unwrap();
         }
         let app = build_3d_router(state.clone());
         let read = |resp: axum::response::Response| async {
@@ -385,6 +375,7 @@ mod model3d_usage_derivation_tests {
             metadata: None,
             org_id: None,
             app_id: None,
+            files_kept_until: None,
             files_deleted_at: None,
             files_deleted_reason: None,
             files_left: None,

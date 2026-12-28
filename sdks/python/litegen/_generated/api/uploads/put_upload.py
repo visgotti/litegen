@@ -123,7 +123,7 @@ def sync_detailed(
     connection broke, the file was too large) leaves it good for another.
 
     Live: `curl -T photo.png
-    \"https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
+    \"http://localhost:4000/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
 
     Args:
         id (str):
@@ -171,7 +171,7 @@ def sync(
     connection broke, the file was too large) leaves it good for another.
 
     Live: `curl -T photo.png
-    \"https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
+    \"http://localhost:4000/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
 
     Args:
         id (str):
@@ -214,7 +214,7 @@ async def asyncio_detailed(
     connection broke, the file was too large) leaves it good for another.
 
     Live: `curl -T photo.png
-    \"https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
+    \"http://localhost:4000/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
 
     Args:
         id (str):
@@ -260,7 +260,7 @@ async def asyncio(
     connection broke, the file was too large) leaves it good for another.
 
     Live: `curl -T photo.png
-    \"https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
+    \"http://localhost:4000/v1/uploads/{id}?owner=...&expires=...&signature=...\"`
 
     Args:
         id (str):

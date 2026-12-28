@@ -3,12 +3,14 @@
 Cline, Continue, Goose, GitHub Copilot (the cloud agent and the CLI), Kiro,
 and clients that can only start local servers.
 
-Every section uses the hosted endpoints. For a self-hosted LiteGen, use
-`{public_base_url}/mcp` and `{public_base_url}/admin/mcp` instead, for
-example `https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp`
-for a server on your machine.
+The entries here have the address of a LiteGen on this machine,
+`http://127.0.0.1:4000/mcp` (`/admin/mcp` for the management tools). For a
+server elsewhere put its own there, for example
+`https://litegen.example.com/mcp`, and on the hosted service
+`https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page shows
+yours.
 
-Every client needs a LiteGen API key from the dashboard's **Keys** page: the
+Every client needs a LiteGen API key from the dashboard's **API keys** page: the
 **AI** preset for `/mcp`, and a second key with the **Management** preset for
 the management tools at `/admin/mcp`. See [permissions](../permissions.md).
 To check any of them, ask: **"List LiteGen's image models."**
@@ -30,7 +32,7 @@ In the Cline panel, click **MCP Servers**, open the **Configure** tab and click
   "mcpServers": {
     "litegen": {
       "type": "streamableHttp",
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer sk_live_…" },
       "disabled": false,
       "autoApprove": []
@@ -47,7 +49,7 @@ The Cline CLI reads `~/.cline/data/settings/cline_mcp_settings.json`, or adds
 the server for you:
 
 ```bash
-cline mcp add litegen https://app.litegen.ai/api/mcp --transport http \
+cline mcp add litegen http://127.0.0.1:4000/mcp --transport http \
   --header "Authorization: Bearer $LITEGEN_API_KEY" --yes
 ```
 
@@ -65,7 +67,7 @@ Instead of a key, the Cline CLI can sign in with your LiteGen account. Add
 the server with no header:
 
 ```bash
-cline mcp add litegen https://app.litegen.ai/api/mcp --transport http --yes
+cline mcp add litegen http://127.0.0.1:4000/mcp --transport http --yes
 ```
 
 Then run `cline mcp`, choose **Authorize OAuth** and pick `litegen`.
@@ -86,7 +88,7 @@ schema: v1
 mcpServers:
   - name: LiteGen
     type: streamable-http
-    url: https://app.litegen.ai/api/mcp
+    url: http://127.0.0.1:4000/mcp
     requestOptions:
       headers:
         Authorization: Bearer ${{ secrets.LITEGEN_API_KEY }}
@@ -123,7 +125,7 @@ extensions:
     type: streamable_http
     name: litegen
     enabled: true
-    uri: https://app.litegen.ai/api/mcp
+    uri: http://127.0.0.1:4000/mcp
     headers:
       Authorization: Bearer ${LITEGEN_API_KEY}
     env_keys: [LITEGEN_API_KEY]
@@ -155,7 +157,7 @@ extensions:
     type: streamable_http
     name: litegen
     enabled: true
-    uri: https://app.litegen.ai/api/mcp
+    uri: http://127.0.0.1:4000/mcp
     timeout: 600
 ```
 
@@ -178,9 +180,9 @@ reach a LiteGen it can get to over the internet.
      "mcpServers": {
        "litegen": {
          "type": "http",
-         "url": "https://app.litegen.ai/api/mcp",
+         "url": "https://litegen.example.com/mcp",
          "headers": { "Authorization": "Bearer $COPILOT_MCP_LITEGEN_API_KEY" },
-         "tools": ["list_models", "get_model", "estimate_image_cost", "generate_image"]
+         "tools": ["list_models", "get_model", "estimate_image_cost", "generate_image", "wait_for_generation"]
        }
      }
    }
@@ -201,7 +203,7 @@ autonomous agent one.
 ```bash
 copilot mcp add --transport http --timeout 600000 \
   --header 'Authorization: Bearer ${LITEGEN_API_KEY}' \
-  litegen https://app.litegen.ai/api/mcp
+  litegen http://127.0.0.1:4000/mcp
 ```
 
 The single quotes keep `${LITEGEN_API_KEY}` as written, so the key stays out
@@ -212,7 +214,7 @@ of `~/.copilot/mcp-config.json`, which then holds:
   "mcpServers": {
     "litegen": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${LITEGEN_API_KEY}" },
       "tools": ["*"],
       "timeout": 600000
@@ -242,7 +244,7 @@ Add LiteGen to `~/.kiro/settings/mcp.json` (every workspace) or a workspace's
 {
   "mcpServers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${LITEGEN_API_KEY}" },
       "autoApprove": ["list_models", "get_model"]
     }
@@ -265,7 +267,7 @@ Instead of a key, Kiro can sign in with your LiteGen account. Leave out
 {
   "mcpServers": {
     "litegen": {
-      "url": "https://app.litegen.ai/api/mcp"
+      "url": "http://127.0.0.1:4000/mcp"
     }
   }
 }
@@ -289,7 +291,7 @@ needs Node.js:
   "mcpServers": {
     "litegen": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "https://app.litegen.ai/api/mcp", "--header", "Authorization:${LITEGEN_AUTH}"],
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:4000/mcp", "--header", "Authorization:${LITEGEN_AUTH}"],
       "env": { "LITEGEN_AUTH": "Bearer sk_live_…" }
     }
   }
@@ -307,7 +309,7 @@ short if you also have to sign in to LiteGen; `--auth-timeout 300` gives you
 five minutes:
 
 ```json
-"args": ["-y", "mcp-remote", "https://app.litegen.ai/api/mcp", "--auth-timeout", "300"]
+"args": ["-y", "mcp-remote", "http://127.0.0.1:4000/mcp", "--auth-timeout", "300"]
 ```
 
 ## Troubleshooting

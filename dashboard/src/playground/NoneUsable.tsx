@@ -1,3 +1,4 @@
+import Card from '../components/Card';
 import ErrorBanner from '../components/ErrorBanner';
 import { KeyLink } from '../components/ModelUse';
 import { useCan } from '../components/useCan';
@@ -11,18 +12,16 @@ export default function NoneUsable({ onChange }: {
   const can = useCan();
   const tests = useTestModels(onChange);
   return (
-    <section className="card" data-testid="playground-none">
-      <h3 className="card-title">No model can be used yet</h3>
-      <p className="pg-none-why">Each runs on its provider&apos;s own key, and there is none here yet.</p>
+    <Card title="No model can be used yet" testid="playground-none" about="Each runs on its provider’s own key, and there is none here yet.">
       <div className="row-actions">
-        <KeyLink button>Add a provider key</KeyLink>
+        <KeyLink button>Add a provider’s key</KeyLink>
         {can('system:config') && (
-          <button type="button" className="btn btn-secondary" data-testid="playground-tests-on" disabled={tests.busy} onClick={() => void tests.turn(true)}>
+          <button type="button" className="btn" data-testid="playground-tests-on" disabled={tests.busy} onClick={() => void tests.turn(true)}>
             Turn on the test models: free, no key needed
           </button>
         )}
       </div>
       <ErrorBanner error={tests.error} testid="playground-tests-error" />
-    </section>
+    </Card>
   );
 }

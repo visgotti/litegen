@@ -136,6 +136,8 @@ impl ProxyRouter {
             created: chrono::Utc::now().timestamp(),
             media: None,
             segments: None,
+            files_kept_until: None,
+            files_deleted_at: None,
             metadata: None,
         })
     }
@@ -262,6 +264,8 @@ impl ProxyRouter {
                 created: chrono::Utc::now().timestamp(),
                 media,
                 segments: None,
+                files_kept_until: None,
+                files_deleted_at: None,
                 metadata: None,
             },
             assets,

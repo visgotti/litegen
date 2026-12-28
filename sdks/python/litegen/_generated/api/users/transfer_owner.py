@@ -91,7 +91,7 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: TransferOwnerRequest,
 ) -> Response[Union[Any, ErrorResponse]]:
     """POST /v1/users/transfer-owner — Transfer ownership to another user (Owner only).
@@ -120,7 +120,7 @@ def sync_detailed(
 
 def sync(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: TransferOwnerRequest,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """POST /v1/users/transfer-owner — Transfer ownership to another user (Owner only).
@@ -144,7 +144,7 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: TransferOwnerRequest,
 ) -> Response[Union[Any, ErrorResponse]]:
     """POST /v1/users/transfer-owner — Transfer ownership to another user (Owner only).
@@ -171,7 +171,7 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: TransferOwnerRequest,
 ) -> Optional[Union[Any, ErrorResponse]]:
     """POST /v1/users/transfer-owner — Transfer ownership to another user (Owner only).

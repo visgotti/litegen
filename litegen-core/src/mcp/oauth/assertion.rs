@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 
 use super::clients::MetadataFetcher;
 use super::store::{McpOAuthStore, OAuthClient};
+use crate::api::middleware::body::read_json;
 
 /// The `client_assertion_type` of a JWT client assertion.
 pub const ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
@@ -195,7 +196,7 @@ impl Jwt {
         let (Some(header), Some(claims), Some(signature), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
             return Err(not_a_jwt());
         };
-        let object = |part: &str| match serde_json::from_slice::<Value>(&URL_SAFE_NO_PAD.decode(part).ok()?).ok()? {
+        let object = |part: &str| match read_json(&URL_SAFE_NO_PAD.decode(part).ok()?).ok()? {
             Value::Object(map) => Some(map),
             _ => None,
         };

@@ -30,10 +30,14 @@ class CreateApiKeyRequest:
             stop a key, block it); None = unlimited.
         scopes (Union[List[CreateApiKeyRequestScopesType0Item], Unset, str]): What the key may do: `["generate",
             "read"]`, or as text, `generate,read`, which it is when left out. `generate`: create generations, quote costs,
-            and read the model catalog and every generation of the key's app, prompts included, so a `generate` key is an
-            AI-only key. `read`: read the catalog, generations, request logs, stats, spend, limits and end users. `admin`:
-            manage keys, budgets, end users and settings. A key gets only scopes its creator may grant.
-        token_quota (Union[None, Unset, float]): USD budget cap; None = unlimited.
+            and read the model catalog and the generations of the key's app, prompts included, so a `generate` key is an AI-
+            only key. `read`: read the catalog, generations, request logs, stats, spend, limits and end users. `admin`:
+            manage keys, budgets, end users and settings, and read the request logs, stats, spend and limits. A key gets
+            only scopes its creator may grant, and reads what its creator may: made by a Member, their own generations and
+            requests alone.
+        token_quota (Union[None, Unset, float]): The most the key may spend in its whole life, in USD: once it has, it
+            stops for good. For a budget that starts again, each month say, use
+            `limits`. Left out, there is no such cap.
         webhook_url (Union[None, Unset, str]): Webhook URL for async callbacks; `""` or none sets no webhook.
     """
 

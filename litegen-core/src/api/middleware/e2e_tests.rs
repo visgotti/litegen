@@ -76,7 +76,7 @@ mod tests {
     impl ApiKeyStore for NoopDb {
         async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
-        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest, _by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> { Ok(None) }
 
         async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
@@ -531,7 +531,7 @@ models:
     impl ApiKeyStore for SpyDb {
         async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 
-        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest, _by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> { Ok(None) }
 
         async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
 

@@ -11,12 +11,12 @@ import re
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, NoReturn, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal, Mapping, NoReturn, Sequence, Union
 from urllib.parse import quote
 
 import httpx
 
-from .errors import LiteGenAPIError, LiteGenConnectionError, LiteGenTimeoutError, LiteGenValidationError
+from .errors import LiteGenAPIError, LiteGenConnectionError, LiteGenError, LiteGenTimeoutError, LiteGenValidationError
 from .polling import time_left
 from .types import ImageGenerationAccepted, Model3dConversion, Model3dFormat, RateLimit, ResponseMeta
 
@@ -99,6 +99,12 @@ def _reason(err: Exception) -> str:
     return str(err) or type(err).__name__
 
 
+# What a billed request that got no whole answer may have come to.
+_MADE_ALL_THE_SAME = "may still be made there, and billed: its row is in `logs.list()`."
+# What an address is, more often than not, that answers and isn't the API's.
+_THE_DASHBOARDS = "the dashboard's, beside which the API is often at /api"
+
+
 @contextmanager
 def _connection(base_url: str, method: str, path: str, timeout: httpx.Timeout, *, option: str, billed: bool) -> Iterator[None]:
     """Says of a connection that failed what it was for: to which address, or
@@ -107,17 +113,23 @@ def _connection(base_url: str, method: str, path: str, timeout: httpx.Timeout, *
         yield
     except httpx.LocalProtocolError:
         raise  # a request nobody could send, such as a header with a line break in it
-    except httpx.TimeoutException as e:
-        made_all_the_same = " It may still be made there, and billed: its row is in `logs.list()`." if billed else ""
+    except httpx.TransportError as e:
         # httpx times each part of a request by itself.
         longest = max((part for part in timeout.as_dict().values() if part is not None), default=0)
-        raise LiteGenTimeoutError(
-            f"LiteGen didn't answer {method} {path.partition('?')[0]} within {longest:g} s (`{option}`).{made_all_the_same}"
+        cant_reach = f"Can't reach LiteGen at {base_url} (`base_url`)"
+        if isinstance(e, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+            raise LiteGenTimeoutError(f"{cant_reach}: no connection came about within {longest:g} s (`{option}`)") from e
+        if isinstance(e, (httpx.ConnectError, httpx.ProxyError, httpx.UnsupportedProtocol)):
+            raise LiteGenConnectionError(f"{cant_reach}: {_reason(e)}") from e
+        # From here on the request may have arrived.
+        made_all_the_same = f". It {_MADE_ALL_THE_SAME}" if billed else ""
+        if isinstance(e, httpx.TimeoutException):
+            late = f"LiteGen didn't answer {method} {path.partition('?')[0]} within {longest:g} s (`{option}`)"
+            raise LiteGenTimeoutError(f"{late}{made_all_the_same or '.'}") from e
+        reason = _reason(e)
+        raise LiteGenConnectionError(
+            f"The connection to LiteGen at {base_url} was cut: {reason.rstrip('.') if billed else reason}{made_all_the_same}"
         ) from e
-    except httpx.TransportError as e:
-        never = isinstance(e, (httpx.ConnectError, httpx.ProxyError, httpx.UnsupportedProtocol))
-        what = f"Can't reach LiteGen at {base_url} (`base_url`)" if never else f"The connection to LiteGen at {base_url} was cut"
-        raise LiteGenConnectionError(f"{what}: {_reason(e)}") from e
 
 
 def _within_the_poll(timeout: httpx.Timeout) -> httpx.Timeout:
@@ -131,15 +143,33 @@ def _within_the_poll(timeout: httpx.Timeout) -> httpx.Timeout:
 # ─── Reading an answer ───────────────────────────────────────────────────────
 
 
-def _read_answer(resp: httpx.Response, answer_on: tuple[int, ...] = ()) -> tuple[Any, httpx.Headers]:
-    """The body (parsed when it is JSON) and the headers of an answer; anything
-    but a 2xx raises. ``answer_on`` names error statuses whose body may be the
-    route's documented answer (see :func:`_is_answer`), returned instead."""
+# What a route answers with: ``json``, which is parsed, a ``csv`` file, or a
+# ``file`` of whatever kind.
+Gives = Literal["json", "csv", "file"]
+
+
+def _read_answer(
+    resp: httpx.Response, answer_on: tuple[int, ...] = (), *, gives: Gives = "json", base_url: str = "", billed: bool = False
+) -> tuple[Any, httpx.Headers]:
+    """The body, as the route ``gives`` it, and the headers of an answer;
+    anything but a 2xx raises. ``answer_on`` names error statuses whose body may
+    be the route's documented answer (see :func:`_is_answer`), returned instead."""
     if not resp.is_success and not (resp.status_code in answer_on and _is_answer(resp)):
-        _raise_for_status(resp)
-    if resp.headers.get("content-type", "").startswith("application/json"):
+        _raise_for_status(resp, base_url, billed)
+    page = "html" in resp.headers.get("content-type", "")
+    # An answer with no body (204) is none, whatever the route.
+    if gives == "file" or not resp.content or (gives == "csv" and not page):
+        return resp.content, resp.headers
+    asked = f"{resp.request.method} {resp.request.url.path}"
+    not_the_apis = f"{asked} was answered with a web page, not with {gives.upper()}: {base_url} (`base_url`) isn't the API's address. It may be {_THE_DASHBOARDS}."
+    if gives == "csv":
+        raise LiteGenError(not_the_apis)
+    try:
         return resp.json(), resp.headers
-    return resp.content, resp.headers
+    except ValueError as e:
+        if not page:
+            not_the_apis = f"{asked} wasn't answered with JSON, so {base_url} (`base_url`) may not be the API's address: {_plain_text(resp)!r}"
+        raise LiteGenError(not_the_apis) from e
 
 
 def _is_answer(resp: httpx.Response) -> bool:
@@ -155,7 +185,7 @@ def _is_answer(resp: httpx.Response) -> bool:
     return isinstance(body, dict) and "error" not in body
 
 
-def _raise_for_status(resp: httpx.Response) -> NoReturn:
+def _raise_for_status(resp: httpx.Response, base_url: str = "", billed: bool = False) -> NoReturn:
     body: Any = None
     try:
         body = resp.json()
@@ -171,6 +201,12 @@ def _raise_for_status(resp: httpx.Response) -> NoReturn:
             f"HTTP {resp.status_code}: redirected to {resp.headers['location']}, which is not followed, "
             "so the request did nothing: set base_url to the address that answers"
         )
+    elif not isinstance(said, dict) and resp.status_code in (404, 405) and not resp.history:
+        message = f"{message.rstrip('.')}, and not in LiteGen's words: {base_url} (`base_url`) may not be the API's address, but {_THE_DASHBOARDS}."
+    elif not isinstance(said, dict) and billed and resp.status_code > 500 and resp.status_code != 503:
+        # A proxy that waited less long than litegen takes. One that is at its
+        # own limits (503) passes nothing on.
+        message = f"{message.rstrip('.')}. If the request arrived, it {_MADE_ALL_THE_SAME}"
     err_type = detail.get("type") or "api_error"
     code = detail.get("code")
     provider_error = detail.get("provider_error")
@@ -402,12 +438,16 @@ async def _async_sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
-def _read_file(file: bytes | str | os.PathLike[str]) -> bytes:
-    return file if isinstance(file, bytes) else Path(file).read_bytes()
+# A file: its bytes, or the path that it is at.
+File = Union[bytes, bytearray, memoryview, str, "os.PathLike[str]"]
 
 
-async def _async_read_file(file: bytes | str | os.PathLike[str]) -> bytes:
-    return file if isinstance(file, bytes) else await asyncio.to_thread(_read_file, file)
+def _read_file(file: File) -> bytes:
+    return bytes(file) if isinstance(file, (bytes, bytearray, memoryview)) else Path(file).read_bytes()
+
+
+async def _async_read_file(file: File) -> bytes:
+    return bytes(file) if isinstance(file, (bytes, bytearray, memoryview)) else await asyncio.to_thread(_read_file, file)
 
 
 # ─── Mesh conversion ─────────────────────────────────────────────────────────

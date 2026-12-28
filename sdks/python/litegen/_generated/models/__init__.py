@@ -109,6 +109,7 @@ from .invitation_view import InvitationView
 from .invite_request import InviteRequest
 from .invite_response import InviteResponse
 from .key_active_response import KeyActiveResponse
+from .key_allowance import KeyAllowance
 from .key_health import KeyHealth
 from .key_identity import KeyIdentity
 from .key_left_alone import KeyLeftAlone
@@ -116,6 +117,7 @@ from .key_status import KeyStatus
 from .key_trouble import KeyTrouble
 from .key_verdict import KeyVerdict
 from .keyframe_timing import KeyframeTiming
+from .keys_of import KeysOf
 from .latency_percentiles import LatencyPercentiles
 from .layout_box import LayoutBox
 from .layout_item import LayoutItem
@@ -457,10 +459,12 @@ __all__ = (
     "InviteRequest",
     "InviteResponse",
     "KeyActiveResponse",
+    "KeyAllowance",
     "KeyframeTiming",
     "KeyHealth",
     "KeyIdentity",
     "KeyLeftAlone",
+    "KeysOf",
     "KeyStatus",
     "KeyTrouble",
     "KeyVerdict",

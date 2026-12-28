@@ -26,10 +26,22 @@ def _parse_response(
         response_200 = LimitsListResponse.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
         return response_401
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -51,9 +63,11 @@ def sync_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, LimitsListResponse]]:
-    """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
-    and what the gateway's operator lets its organization use (`org_cap`).
+    """GET /v1/limits/me — Everything that limits the calling key or session: its
+    key, org, app and member rows (LiteLLM's `/key/info` for the caller), what
+    the gateway's operator lets its organization use (`org_cap`), the key's own
+    quota and requests a minute (`key`), and whether its organization or
+    application allows some models only (`models_restricted_by`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -76,9 +90,11 @@ def sync(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, LimitsListResponse]]:
-    """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
-    and what the gateway's operator lets its organization use (`org_cap`).
+    """GET /v1/limits/me — Everything that limits the calling key or session: its
+    key, org, app and member rows (LiteLLM's `/key/info` for the caller), what
+    the gateway's operator lets its organization use (`org_cap`), the key's own
+    quota and requests a minute (`key`), and whether its organization or
+    application allows some models only (`models_restricted_by`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -97,9 +113,11 @@ async def asyncio_detailed(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Response[Union[ErrorResponse, LimitsListResponse]]:
-    """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
-    and what the gateway's operator lets its organization use (`org_cap`).
+    """GET /v1/limits/me — Everything that limits the calling key or session: its
+    key, org, app and member rows (LiteLLM's `/key/info` for the caller), what
+    the gateway's operator lets its organization use (`org_cap`), the key's own
+    quota and requests a minute (`key`), and whether its organization or
+    application allows some models only (`models_restricted_by`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -120,9 +138,11 @@ async def asyncio(
     *,
     client: Union[AuthenticatedClient, Client],
 ) -> Optional[Union[ErrorResponse, LimitsListResponse]]:
-    """GET /v1/limits/me — The limits that apply to the calling key or session:
-    its key, org, app and member rows (LiteLLM's `/key/info` for the caller),
-    and what the gateway's operator lets its organization use (`org_cap`).
+    """GET /v1/limits/me — Everything that limits the calling key or session: its
+    key, org, app and member rows (LiteLLM's `/key/info` for the caller), what
+    the gateway's operator lets its organization use (`org_cap`), the key's own
+    quota and requests a minute (`key`), and whether its organization or
+    application allows some models only (`models_restricted_by`).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

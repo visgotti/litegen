@@ -11,9 +11,11 @@ organization and with the permissions you pick.
   MCP servers** permission.
 - A LiteGen account: ChatGPT cannot send an API key or any custom header,
   so OAuth is the only way in.
-- A LiteGen server ChatGPT can reach over public HTTPS. The hosted service
-  is `https://app.litegen.ai/api/mcp`. A self-hosted server needs a public
-  `server.public_base_url`; see [self-hosting](../self-hosting.md#oauth).
+- A LiteGen server ChatGPT can reach over public HTTPS, and its address. Your
+  own needs a public `server.public_base_url`
+  ([self-hosting](../self-hosting.md#oauth)); this page writes its address as
+  `https://litegen.example.com/mcp`. The hosted service's is
+  `https://app.litegen.ai/api/mcp`.
 
 ## Connect
 
@@ -21,14 +23,12 @@ organization and with the permissions you pick.
    button, then **Add custom MCP server**.
 2. Enter a name (`LiteGen`) and a description, for example "Generate images,
    video and 3D models".
-3. Under **Connection**, enter the server URL:
+3. Under **Connection**, enter your server's URL:
 
    ```text
-   https://app.litegen.ai/api/mcp
+   https://litegen.example.com/mcp
    ```
 
-   **Self-hosted:** `{public_base_url}/mcp`, for example
-   `https://litegen.example.com/mcp`.
 4. For authentication, choose **OAuth**. ChatGPT finds LiteGen's sign-in
    from the server itself; leave the client fields empty.
 5. Review the risk warning, select **I understand and want to continue**,
@@ -66,7 +66,7 @@ Keys, budgets, spend, logs and gateway settings are on a second endpoint.
 Add a second custom MCP server with:
 
 ```text
-https://app.litegen.ai/api/admin/mcp
+https://litegen.example.com/admin/mcp
 ```
 
 and approve `admin:read` (look) and, if you want ChatGPT to change things,

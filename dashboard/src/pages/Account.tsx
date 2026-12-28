@@ -1,9 +1,12 @@
 import { useState, type FormEvent } from 'react';
+import Card from '../components/Card';
 import ErrorBanner from '../components/ErrorBanner';
 import Field from '../components/Field';
 import NewPassword from '../components/NewPassword';
 import OAuthButton from '../components/OAuthButton';
+import PageHead from '../components/PageHead';
 import RoleBadge from '../components/RoleBadge';
+import When from '../components/When';
 import { useConfirm } from '../components/confirm';
 import { useTenant } from '../context/tenant';
 import { statusOf } from '../errors';
@@ -21,10 +24,9 @@ export default function Account() {
   const [changingEmail, setChangingEmail] = useState(false);
 
   return (
-    <div style={{ maxWidth: 640 }}>
-      <h2 className="page-title">Account</h2>
-      <section className="card">
-        <h3 className="card-title">Profile</h3>
+    <div className="narrow">
+      <PageHead />
+      <Card title="Profile">
         <dl className="facts">
           <dt>Email</dt>
           <dd>
@@ -38,7 +40,7 @@ export default function Account() {
           <dd data-testid="account-role">{org ? <><RoleBadge role={org.role} /> in {org.name}</> : 'In no organization yet'}</dd>
         </dl>
         {changingEmail && <ChangeEmail onDone={() => setChangingEmail(false)} />}
-      </section>
+      </Card>
       <ErrorBanner error={account.error} testid="account-error" onRetry={account.reload} />
       {account.data && <SocialSignIns connectedTo={account.data.connected_providers} onChanged={account.reload} />}
       {/* An account made with GitHub or Google has no password to change. */}
@@ -63,7 +65,7 @@ function ChangeEmail({ onDone }: { onDone: () => void }) {
     if (changed) onDone();
   };
   return (
-    <form className="form-stack card-form" onSubmit={submit}>
+    <form className="form-stack form-narrow page-section" onSubmit={submit}>
       <Field label="New email">
         <input className="input" data-testid="account-new-email" type="email" autoComplete="email" autoFocus value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" required />
       </Field>
@@ -73,7 +75,7 @@ function ChangeEmail({ onDone }: { onDone: () => void }) {
       <ErrorBanner error={change.error} testid="account-email-error" />
       <div className="row-actions">
         <button type="submit" className="btn btn-primary" data-testid="account-email-save" disabled={change.busy}>{change.busy ? 'Changing…' : 'Change email'}</button>
-        <button type="button" className="btn btn-secondary" onClick={onDone}>Cancel</button>
+        <button type="button" className="btn" onClick={onDone}>Cancel</button>
       </div>
     </form>
   );
@@ -94,7 +96,7 @@ function SocialSignIns({ connectedTo, onChanged }: { connectedTo: readonly strin
     const name = PROVIDER_NAME[p];
     const yes = await confirm({
       title: `Disconnect ${name}?`,
-      body: `You can't sign in with ${name} any more, until you connect it again. Your other sign-ins end at once: everywhere but in this browser.`,
+      body: `You can’t sign in with ${name} any more, until you connect it again. Your other sign-ins end at once: everywhere but in this browser.`,
       action: `Disconnect ${name}`,
     });
     if (!yes) return;
@@ -109,10 +111,9 @@ function SocialSignIns({ connectedTo, onChanged }: { connectedTo: readonly strin
   };
 
   return (
-    <section className="card">
-      <h3 className="card-title">Sign in with GitHub or Google</h3>
+    <Card title="Sign in with GitHub or Google">
       {done.map(p => (
-        <div key={p} className="alert alert-success" data-testid="account-connected-notice">{PROVIDER_NAME[p]} is connected: you can sign in with it from now on.</div>
+        <div key={p} className="notice notice-good" data-testid="account-connected-notice">{PROVIDER_NAME[p]} is connected: you can sign in with it from now on.</div>
       ))}
       <ErrorBanner error={change.error || (refused ? socialRefusal(refused, 'connect') : '')} testid="account-connect-error" />
       <div className="form-stack">
@@ -130,7 +131,7 @@ function SocialSignIns({ connectedTo, onChanged }: { connectedTo: readonly strin
             })} />
         ))}
       </div>
-    </section>
+    </Card>
   );
 }
 
@@ -149,7 +150,7 @@ function ChangePassword() {
     }
     const changed = await change.run(
       () => client.account.patch({ current_password: current, new_password: password }),
-      { done: 'Password updated. Your other sign-ins have ended.' },
+      { done: 'Password changed. Your other sign-ins have ended.' },
     );
     if (!changed) return;
     setCurrent('');
@@ -158,20 +159,19 @@ function ChangePassword() {
   };
 
   return (
-    <section className="card">
-      <h3 className="card-title">Change password</h3>
-      <form className="form-stack" onSubmit={submit}>
+    <Card title="Change password">
+      <form className="form-stack form-narrow" onSubmit={submit}>
         <Field label="Current password">
           <input className="input" data-testid="account-current-password" type="password" autoComplete="current-password" value={current}
             onChange={e => setCurrent(e.target.value)} placeholder="••••••••••••" required />
         </Field>
         <NewPassword tid="account" label="New password" confirmLabel="Confirm new password" value={password} again={again} onChange={setPassword} onAgain={setAgain} />
         <ErrorBanner error={change.error} testid="account-password-error" />
-        <button className="btn btn-primary" style={{ alignSelf: 'flex-start' }} data-testid="account-change-password-submit" type="submit" disabled={change.busy}>
-          {change.busy ? 'Updating…' : 'Update password'}
+        <button className="btn btn-primary" data-testid="account-change-password-submit" type="submit" disabled={change.busy}>
+          {change.busy ? 'Changing…' : 'Change password'}
         </button>
       </form>
-    </section>
+    </Card>
   );
 }
 
@@ -190,35 +190,30 @@ function Sessions() {
   };
 
   return (
-    <section className="card">
-      <div className="card-head">
-        <h3 className="card-title">Active sessions</h3>
-        {others.length > 1 && (
-          <button type="button" className="btn btn-secondary btn-small" data-testid="account-sign-out-others" disabled={end.busy} onClick={() => void endOthers()}>Sign out everywhere else</button>
-        )}
-      </div>
+    <Card title="Where you are signed in" beside={others.length > 1 && (
+      <button type="button" className="btn btn-small" data-testid="account-sign-out-others" disabled={end.busy} onClick={() => void endOthers()}>Sign out everywhere else</button>
+    )}>
       <ErrorBanner error={sessions.error} testid="account-sessions-error" onRetry={sessions.reload} />
       <ErrorBanner error={end.error} testid="account-session-error" />
-      {sessions.loading && <div className="mg-muted">Loading sessions…</div>}
-      {sessions.data?.length === 0 && <div className="mg-muted">No active sessions.</div>}
+      {sessions.loading && <div className="muted">Loading…</div>}
       {sessions.data && sessions.data.length > 0 && (
         <div className="form-stack" data-testid="account-sessions-table">
           {sessions.data.map(s => (
-            <div key={s.id} className="session-row" data-testid={`account-session-row-${s.id}`}>
+            <div key={s.id} className="list-row" data-testid={`account-session-row-${s.id}`}>
               <div>
-                <div className="session-browser" title={s.user_agent ?? undefined}>{browserName(s.user_agent)}</div>
-                <div className="mg-muted mg-small">{s.ip ?? 'Unknown address'} · signed in {new Date(s.created_at).toLocaleString()}</div>
+                <div title={s.user_agent ?? undefined}>{browserName(s.user_agent)}</div>
+                <div className="muted small">{s.ip ?? 'Unknown address'} · signed in <When at={s.created_at} as="ago" /></div>
               </div>
               {s.current ? <span className="badge healthy" data-testid="account-session-current">this browser</span> : (
-                <button type="button" className="btn btn-secondary btn-small" data-testid={`account-revoke-session-${s.id}`} disabled={end.busy}
-                  onClick={() => void end.run(() => client.account.revokeSession(s.id), { done: 'Session revoked', on: s.id }).then(ok => { if (ok) sessions.reload(); })}>
-                  {end.busyOn === s.id ? 'Revoking…' : 'Revoke'}
+                <button type="button" className="btn btn-small" data-testid={`account-revoke-session-${s.id}`} disabled={end.busy}
+                  onClick={() => void end.run(() => client.account.revokeSession(s.id), { done: 'Signed out there', on: s.id }).then(ok => { if (ok) sessions.reload(); })}>
+                  {end.busyOn === s.id ? 'Signing out…' : 'Sign out'}
                 </button>
               )}
             </div>
           ))}
         </div>
       )}
-    </section>
+    </Card>
   );
 }

@@ -1,4 +1,6 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { feature } from '../e2e/support';
 
 // The cache, retries, the vendor timeout and the circuit breaker set on the
@@ -134,9 +136,9 @@ test('the cache, retries, timeout and breaker, set on the Gateway page', async (
   await adminPage.getByTestId('gateway-breaker-threshold').fill('3');
   await adminPage.getByTestId('gateway-settings-save').click();
   await expect(adminPage.getByTestId('gateway-settings-error')).toHaveCount(0);
-  await expect(adminPage.getByTestId('gateway-cache-effective')).toContainText('on · answers kept 600 s · up to 50');
+  await expect(adminPage.getByTestId('gateway-cache-effective')).toContainText('on · answers kept 10 min · up to 50');
   await expect(adminPage.getByTestId('gateway-retry-effective')).toContainText('1 retry · waits up to 200 ms');
-  await expect(adminPage.getByTestId('gateway-retry-effective')).toContainText('vendor calls end after 30 s');
+  await expect(adminPage.getByTestId('gateway-retry-effective')).toContainText('a call to a provider ends after 30 s');
   await expect(adminPage.getByTestId('gateway-breaker-effective')).toContainText('after 3 failures');
   const settings = await (await request.get(`${BACKEND}/v1/admin/settings`, { headers: { authorization: `Bearer ${MASTER_KEY}` } })).json();
   expect(settings.effective_cache).toEqual({ enabled: true, ttl_seconds: 600, max_items: 50, max_bytes: 2_097_152, charge_hits: true });
@@ -232,4 +234,134 @@ test('the cache, retries, timeout and breaker, set on the Gateway page', async (
   await expect(adminPage.getByTestId('gateway-cache-effective')).toContainText('off');
   await expect(adminPage.getByTestId('gateway-cache-effective')).toContainText('in 256 MiB');
   await admin.close();
+});
+
+test('an alert can be tried where its address is set, and the page says what the receiver answered', async ({ browser }) => {
+  await feature('A test alert, sent from the Gateway page to a receiver of this test');
+  const got: string[] = [];
+  let answer = 204;
+  const receiver = createServer((req, res) => {
+    let body = '';
+    req.on('data', chunk => { body += chunk; }).on('end', () => {
+      got.push((JSON.parse(body) as { type: string }).type);
+      res.writeHead(answer).end();
+    });
+  });
+  await new Promise<void>(resolve => { receiver.listen(0, '127.0.0.1', resolve); });
+  const admin = await browser.newContext({ baseURL: 'http://127.0.0.1:5374/' });
+  try {
+    const page = await admin.newPage();
+    await page.addInitScript(k => localStorage.setItem('litegen_api_key', k), MASTER_KEY);
+    await page.goto('/gateway?tab=settings');
+    const [address, button, said] = [page.getByTestId('gateway-webhook'), page.getByTestId('gateway-alert-test'), page.getByTestId('gateway-alert-test-result')];
+    const save = async () => {
+      const saved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/v1/admin/settings');
+      await page.getByTestId('gateway-settings-save').click();
+      expect((await saved).status()).toBe(200);
+    };
+    await expect(button, 'there is nowhere to send one yet').toBeDisabled();
+    await address.fill(`http://127.0.0.1:${(receiver.address() as AddressInfo).port}/alerts`);
+    await expect(button, 'nor is there before the address is saved').toBeDisabled();
+    await save();
+    await button.click();
+    await expect(said).toHaveText('Answered 204');
+    expect(got).toEqual(['alert.test']);
+    answer = 500;
+    await button.click();
+    await expect(said).toHaveText('Answered 500');
+    // As it was, for the next spec on this backend.
+    await address.fill('');
+    await save();
+  } finally {
+    await admin.close();
+    await new Promise(resolve => { receiver.close(resolve); });
+  }
+});
+
+test('a soft alert says that nobody is told while no address is set, and leads to where one is', async ({ browser, request }) => {
+  const headers = { authorization: `Bearer ${MASTER_KEY}` };
+  const [admin, theirs] = await Promise.all([1, 2].map(() => browser.newContext({ baseURL: 'http://127.0.0.1:5374/' })));
+  try {
+    const signUp = await theirs.request.post('/v1/auth/signup', { data: { email: `alerted-${RUN}@cache.example`, password: PW, org_name: 'Alerted Co' } });
+    expect(signUp.ok(), await signUp.text()).toBe(true);
+    const page = await admin.newPage();
+    await page.addInitScript(k => localStorage.setItem('litegen_api_key', k), MASTER_KEY);
+    const field = page.locator('label.field', { has: page.getByTestId('org-cap-soft') });
+    const open = async () => {
+      await page.goto('/gateway?tab=organizations');
+      await page.getByRole('row', { name: /Alerted Co/ }).getByRole('button', { name: /^Limits of/ }).click();
+    };
+    await open();
+    await expect(field).toContainText('none is set, so nobody is told');
+    await field.getByRole('link').click();
+    await page.getByTestId('gateway-webhook').fill('https://hooks.example.com/alerts');
+    const saved = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/v1/admin/settings');
+    await page.getByTestId('gateway-settings-save').click();
+    expect((await saved).status()).toBe(200);
+    await open();
+    await expect(field.getByRole('link')).toBeVisible();
+    await expect(field).toContainText('alert webhook');
+    await expect(field).not.toContainText('none is set');
+  } finally {
+    // As it was, for the next spec on this backend.
+    const { settings } = (await (await request.get(`${BACKEND}/v1/admin/settings`, { headers })).json()) as { settings: object };
+    expect((await request.put(`${BACKEND}/v1/admin/settings`, { headers, data: { ...settings, alert_webhook_url: null } })).ok()).toBe(true);
+    await admin.close();
+    await theirs.close();
+  }
+});
+
+test('a markup is in every price the pages show, and who runs the gateway reads the provider’s own beside it', async ({ browser }) => {
+  const context = (key?: string) => browser.newContext({ baseURL: 'http://127.0.0.1:5374/' }).then(async c => {
+    if (key) await c.addInitScript(k => localStorage.setItem('litegen_api_key', k), key);
+    return c;
+  });
+  const [admin, theirs] = [await context(MASTER_KEY), await context()];
+  const [operator, customer] = [await admin.newPage(), await theirs.newPage()];
+  const markup = async (percent: string) => {
+    await operator.goto('/gateway?tab=settings');
+    await operator.getByTestId('gateway-markup').fill(percent);
+    const saved = operator.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/v1/admin/settings');
+    await operator.getByTestId('gateway-settings-save').click();
+    expect((await saved).status()).toBe(200);
+  };
+  try {
+    await feature('20% on top of what the providers charge');
+    await markup('20');
+    await feature('A customer reads what is charged: in the list, on a model’s panel, in the Playground, and as its quote says');
+    const signUp = await customer.request.post('/v1/auth/signup', { data: { email: `priced-${RUN}@cache.example`, password: PW, org_name: 'Priced Co' } });
+    expect(signUp.ok(), await signUp.text()).toBe(true);
+    await customer.goto('/models?q=priced-video');
+    const clip = customer.getByTestId('model-row-mock/priced-video');
+    await expect(clip).toContainText('$0.12 / s');
+    await expect(clip).toContainText('$0.60 for 5 s');
+    await clip.click();
+    await expect(customer.getByTestId('model-detail-price')).toContainText('$0.12 / s · $0.60 for 5 s');
+    await expect(customer.getByTestId('model-detail-own-price'), 'what the gateway pays is its own matter').toHaveCount(0);
+    await customer.goto('/playground?model=mock/expensive-image');
+    await customer.getByTestId('playground-prompt').fill('a kite');
+    await expect(customer.getByTestId('playground-cost')).toHaveText('Estimated cost: $6.00');
+    await customer.getByTestId('playground-model').click();
+    await expect(customer.getByTestId('playground-model-option-mock/expensive-image')).toContainText('$6.00 / request');
+
+    await feature('Whoever runs the gateway reads both');
+    await operator.goto('/models?q=priced-video');
+    await expect(operator.getByTestId('models-markup')).toContainText('20%');
+    await operator.getByTestId('model-row-mock/priced-video').click();
+    await expect(operator.getByTestId('model-detail-price')).toContainText('$0.12 / s');
+    await expect(operator.getByTestId('model-detail-own-price')).toContainText('$0.10 / s');
+    await operator.goto('/gateway?tab=models');
+    await operator.getByTestId('gateway-model-filter').fill('mock/expensive-image');
+    const row = operator.getByTestId('gateway-model-mock/expensive-image');
+    for (const price of ['$6.00', '$5.00']) await expect(row).toContainText(price);
+  } finally {
+    // As it was, for the next spec on this backend.
+    await markup('');
+    await operator.goto('/gateway?tab=models');
+    await operator.getByTestId('gateway-model-filter').fill('mock/expensive-image');
+    await expect(operator.getByTestId('gateway-model-mock/expensive-image')).toContainText('$5.00');
+    await expect(operator.getByTestId('gateway-model-mock/expensive-image')).not.toContainText('$6.00');
+    await admin.close();
+    await theirs.close();
+  }
 });

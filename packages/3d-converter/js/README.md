@@ -16,8 +16,8 @@ folder names) and `wasm-opt` (from binaryen):
 git clone --depth 1 https://github.com/visgotti/litegen
 (cd litegen/packages/3d-converter &&
   cargo install wasm-bindgen-cli --version 0.2.130 --locked --root .tools &&
-  node js/scripts/build.mjs)
-npm install ./litegen/packages/3d-converter/js
+  node js/scripts/build.mjs && cd js && npm pack)
+npm install ./litegen/packages/3d-converter/js/litegen-3d-converter-0.1.0.tgz
 ```
 
 Node 22 or later, or any browser with WebAssembly (every current one). ESM

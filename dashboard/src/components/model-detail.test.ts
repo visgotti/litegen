@@ -15,6 +15,7 @@ import {
   longPromptPrice,
   refRoleRows,
 } from './model-detail';
+import { calendarDay } from '../dates';
 
 describe('capabilityLabels', () => {
   it('labels the 3D capability flags a model3d model reports', () => {
@@ -124,7 +125,7 @@ describe('describeSpec', () => {
 
 describe('describePrompt', () => {
   it('says an image-only model does not use the prompt', () => {
-    expect(describePrompt(trellis)).toBe('Not used — this model generates from the input image');
+    expect(describePrompt(trellis)).toBe('Not used: this model works from the input image');
   });
 
   it('says a text-or-image model takes it optionally, with its limit', () => {
@@ -231,7 +232,7 @@ describe('the catalog fields the drawer shows', () => {
 
   it('says when a model retires and what replaces it', () => {
     const m = { ...info('old/model', 'image', { task: 'generate' }), retires_at: '2026-12-01', replaced_by: 'new/model' } as ModelInfo;
-    expect(catalogFacts(m)).toContainEqual(['Retires', '2026-12-01 → new/model']);
+    expect(catalogFacts(m)).toContainEqual(['Ends', `${calendarDay('2026-12-01')}, then new/model`]);
   });
 });
 
@@ -267,6 +268,10 @@ describe('segmentation and operation models', () => {
 
   it('summarises a structured param in words', () => {
     expect(describeSpec({ kind: 'region', input: 'box', min_window_px: 256 })).toBe('region: a box, in pixels of the input image · at least 256 px');
+    expect(describeSpec({ kind: 'time_range', min_window_s: 4, max_window_s: 10 }), 'how much of the clip at least, and at most').toBe('time_range: start_s–end_s · 4 to 10 s');
+    expect(describeSpec({ kind: 'time_range', min_window_s: 1 })).toBe('time_range: start_s–end_s · at least 1 s');
+    expect(describeSpec({ kind: 'time_range', max_window_s: 5 })).toBe('time_range: start_s–end_s · up to 5 s');
+    expect(describeSpec({ kind: 'time_range' })).toBe('time_range: start_s–end_s');
     expect(describeSpec({ kind: 'source_video', formats: ['mp4', 'mov'], min_duration_s: 3, max_duration_s: 30.05 }))
       .toBe('source_video: by generation id, URL or upload · mp4/mov · 3 to 30.05 s');
     expect(describeSpec({ kind: 'source_video', formats: ['mp4'], max_duration_s: 15, max_bytes: 200_000_000 }))
@@ -292,6 +297,11 @@ describe('longPromptPrice', () => {
       .toBe('+ $5.00 per 1M tokens of the prompt past its first 1,000');
     expect(longPromptPrice(priced([longPrompt(0.000001764)]))).toBe('+ $1.764 per 1M tokens of the prompt past its first 1,000');
     expect(longPromptPrice(priced([longPrompt(0.0000003125)]))).toBe('+ $0.3125 per 1M tokens of the prompt past its first 1,000');
+  });
+
+  it('is what is charged here, with what the gateway adds', () => {
+    const { pricing } = priced([longPrompt(0.000005)]);
+    expect(longPromptPrice({ ...info('a/b', 'image'), pricing: { ...pricing!, markup_percent: 20 } })).toBe('+ $6.00 per 1M tokens of the prompt past its first 1,000');
   });
 
   it('says nothing of a model whose price no prompt changes', () => {

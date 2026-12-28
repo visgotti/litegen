@@ -256,10 +256,15 @@ jobs:
       - name: The compose files resolve
         run: |
           cp .env.example .env
-          docker compose config --quiet && { echo "::error::compose takes a blank master key"; exit 1; }
+          # Without a key too: LiteGen itself refuses to start then, and says why (docker-smoke.sh, C2).
+          docker compose config --format json | jq -e '.services.litegen.environment.LITEGEN__MASTER_KEY == ""'
           echo 'LITEGEN__MASTER_KEY=ci' >> .env
           docker compose config --quiet
           LITEGEN_DOMAIN=litegen.example.com docker compose -f docker-compose.yml -f docker-compose.https.yml config --quiet
+          # What .env says of a setting holds, but for where litegen listens inside the container.
+          printf '%s\n' LITEGEN__DATABASE_URL=postgres://me@elsewhere/mine LITEGEN__SERVER__PORT=8080 LITEGEN__SERVER__HOST=127.0.0.1 >> .env
+          docker compose config --format json | jq -e '.services.litegen.environment |
+            .LITEGEN__DATABASE_URL == "postgres://me@elsewhere/mine" and .LITEGEN__SERVER__PORT == "4000" and .LITEGEN__SERVER__HOST == "0.0.0.0" and .RUST_LOG == ""'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -556,6 +561,9 @@ jobs:
           version: 0.12.13
       - name: wasm-bindgen and wasm-opt
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-wasm-tools.sh"
+      # By itself for `npm run check -- --rust`: the packages below want a Python and the wasm32 target too.
+      - name: Clippy (the 3D library and the core)
+        run: cargo clippy --locked --all-targets -p litegen-mesh -p litegen-3d-converter -- -D warnings
       - name: Clippy (every crate, then the npm crate for wasm32)
         run: |
           cargo clippy --locked --all-targets -- -D warnings

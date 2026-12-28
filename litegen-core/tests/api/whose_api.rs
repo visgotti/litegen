@@ -277,9 +277,9 @@ async fn a_logged_request_says_whose_it_was() {
 
     let csv = s.get(&master(), "/v1/logs?format=csv&end_user=alice").await;
     let lines: Vec<&str> = csv.text.lines().collect();
-    assert!(lines[0].ends_with(",created_at,error,left_out,key_id,key_name,user_id,user_email,end_user,tags"), "the new columns come last: {}", lines[0]);
+    assert!(lines[0].ends_with(",created_at,error,left_out,key_id,key_name,user_id,user_email,end_user,tags,cache_hit"), "the new columns come last: {}", lines[0]);
     assert_eq!(lines.len(), 2, "{}", csv.text);
-    assert!(lines[1].ends_with(&format!(",{},iOS app,{},ann@example.com,alice,\"spring sale,web\"", key.id, ann.id)), "{}", lines[1]);
+    assert!(lines[1].ends_with(&format!(",{},iOS app,{},ann@example.com,alice,\"spring sale,web\",false", key.id, ann.id)), "{}", lines[1]);
 }
 
 /// "Mine failed at nine" could be answered by reading the whole log.
@@ -345,7 +345,7 @@ async fn a_filter_that_can_match_nothing_is_refused() {
         assert_eq!(r.refusal(), (400, "invalid_key_id"), "{list}: {}", r.text);
         assert!(r.message().contains("/v1/keys?q="), "it says where to find it: {}", r.text);
     }
-    for list in ["/v1/logs", "/v1/spend/logs", "/v1/spend/report"] {
+    for list in ["/v1/logs", "/v1/spend/logs", "/v1/spend/report", "/v1/generations"] {
         let r = s.get(&master(), &format!("{list}?user_id=ann@example.com")).await;
         assert_eq!(r.refusal(), (400, "invalid_user_id"), "{list}: {}", r.text);
     }
@@ -363,6 +363,38 @@ async fn a_filter_that_can_match_nothing_is_refused() {
     // One that litegen no longer has is in old rows.
     assert_eq!(s.ids(&master(), "/v1/logs?provider=gonevendor").await, ["old"]);
     assert_eq!(s.ids(&master(), "/v1/logs?provider=openai").await, Vec::<String>::new(), "one that nobody asked yet");
+}
+
+/// A filter that a list doesn't have was taken for none, so a misspelt one brought every row, as if all of them matched.
+#[tokio::test]
+async fn a_filter_that_a_list_does_not_have_is_refused() {
+    let s = server(Mode::SingleTenant).await;
+    s.logged(&deployment(), "r1", LOGGED).await;
+    for (asked, unknown, says) in [
+        ("/v1/logs?statsu=failed", "statsu", "status"),
+        ("/v1/logs?format=csv&statsu=failed", "statsu", "status"),
+        ("/v1/generations?status=failed&provider=fal", "provider", "media_type"),
+        ("/v1/spend/report?group=key", "group", "group_by"),
+        ("/v1/logs/r1?verbose=1", "verbose", "org_id"),
+        ("/v1/limits/me?key_id=1", "key_id", "takes none"),
+        // A pair of `metadata` is written in two ways, and this is neither.
+        ("/v1/logs?metadata=project:castle", "metadata", "metadata[<key>]"),
+        ("/v1/spend/logs?metadata[project]=castle", "metadata[project]", "tag"),
+    ] {
+        let r = s.get(&master(), asked).await;
+        assert_eq!((r.refusal(), r.body["error"]["param"].as_str()), ((400, "unknown_field"), Some(unknown)), "{asked}: {}", r.text);
+        assert!(r.message().contains(says), "{asked}: it says what there is: {}", r.text);
+        assert_eq!(s.send(&master(), "HEAD", asked, &[], None).await.status, 400, "{asked}, by its headers alone");
+    }
+    // Programs add a name of this kind so that nothing on the way answers from its memory.
+    for asked in ["_=1766812345", "_cache=no&status=completed", "metadata[project]=castle", "metadata.project=castle", ""] {
+        assert_eq!(s.ids(&master(), &format!("/v1/logs?{asked}")).await, ["r1"], "{asked}");
+    }
+    // It repeats no more of them than somebody reads.
+    let many: Vec<String> = (0..500).map(|n| format!("{n}{}=1", "x".repeat(100))).collect();
+    let r = s.get(&master(), &format!("/v1/logs?{}", many.join("&"))).await;
+    assert_eq!(r.refusal(), (400, "unknown_field"));
+    assert!(r.message().contains("and 480 more") && r.text.len() < 3000, "{}", r.text);
 }
 
 /// Ids stood where names belong, and whoever read them joined two more lists to it.
@@ -483,11 +515,12 @@ async fn the_spend_log_says_why_a_request_failed_to_whoever_may_read_it() {
     let mia = s.person(&org, "mia", Role::Member).await;
     let ios = s.key(&org, "iOS app", "generate", Some(&mia)).await;
     let reader = s.key(&org, "Reader", "read", None).await;
+    let hers = s.key(&org, "Hers", "read", Some(&mia)).await;
     let long = "\u{e9}".repeat(3000);
     s.logged(&org, "hers", Logged { key: Some(&ios), status: "failed", error: Some("no foxes today"), ..LOGGED }).await;
     s.logged(&org, "theirs", Logged { person: Some(&olga), status: "failed", error: Some(&long), ..LOGGED }).await;
     s.logged(&org, "fine", LOGGED).await;
-    for (who, by, theirs) in [("the Owner", &olga.by, true), ("a Member", &mia.by, false), ("a key that reads", &reader.by, true), ("the operator", &master(), true)] {
+    for (who, by, theirs) in [("the Owner", &olga.by, true), ("a Member", &mia.by, false), ("a Member's key", &hers.by, false), ("a key that reads", &reader.by, true), ("the operator", &master(), true)] {
         let log = s.list(by, &format!("/v1/spend/logs?org_id={}", org.id)).await;
         let error = |id: &str| log.row(id).get("error").unwrap_or_else(|| panic!("no error: {}", log.text)).clone();
         assert_eq!((error("hers"), error("fine")), (json!("no foxes today"), Value::Null), "{who}");
@@ -556,9 +589,53 @@ async fn the_operator_reads_a_customers_rows_and_not_their_requests() {
     assert_eq!(s.list(&olga.by, "/v1/generations").await.row("g1")["metadata"]["request"]["prompt"], "a secret garden");
     // A picture and a prompt aren't the operator's, whatever they name.
     for path in ["/v1/generations/g1", "/v1/generations/g1/assets", "/v1/logs/g1/artifact"] {
-        let r = s.get(&master(), &format!("{path}?{of}")).await;
+        assert_eq!(s.get(&master(), &format!("{path}?{of}")).await.refusal(), (400, "unknown_field"), "{path}: there is nobody to name");
+        let r = s.get(&master(), path).await;
         assert_eq!(r.refusal(), (403, "no_active_org"), "{path}: {}", r.text);
     }
+}
+
+/// What a row withholds, a filter told: how many requests carry a value. The operator, who isn't shown what a customer's
+/// requests carry, counted them by it, and so did a Member and a Viewer, in the statistics, those of everybody else.
+#[tokio::test]
+async fn a_filter_tells_nobody_what_the_rows_withhold() {
+    let s = server(Mode::Hosted).await;
+    let org = s.org("Acme").await;
+    let olga = s.person(&org, "olga", Role::Owner).await;
+    let mia = s.person(&org, "mia", Role::Member).await;
+    let vic = s.person(&org, "vic", Role::Viewer).await;
+    let (hers, reader, manager) = (s.key(&org, "Hers", "read", Some(&mia)).await, s.key(&org, "Reader", "read", None).await, s.key(&org, "Manager", "admin", None).await);
+    s.logged(&org, "olgas", Logged { person: Some(&olga), ..LOGGED }).await;
+    s.logged(&org, "mias", Logged { person: Some(&mia), ..LOGGED }).await;
+    s.logged(&org, "moat", Logged { person: Some(&mia), ..LOGGED }).await;
+    s.sql(r#"UPDATE request_logs SET metadata = '{"project":"moat"}' WHERE id = 'moat'"#).await;
+
+    for castle in ["metadata[project]=castle", "metadata.project=castle"] {
+        for path in ["/v1/logs?", "/v1/logs?format=csv&", "/v1/stats?days=365&"] {
+            let r = s.get(&master(), &format!("{path}org_id={}&{castle}", org.id)).await;
+            assert_eq!(r.refusal(), (403, "forbidden"), "{path}: {}", r.text);
+            assert!(r.message().contains("metadata"), "it says what for: {}", r.text);
+        }
+        for (who, by, theirs) in [
+            ("the Owner", &olga.by, vec!["mias", "olgas"]),
+            ("a key that reads", &reader.by, vec!["mias", "olgas"]),
+            ("a key that manages", &manager.by, vec!["mias", "olgas"]),
+            ("a Member", &mia.by, vec!["mias"]),
+            ("a Member's key", &hers.by, vec!["mias"]),
+            ("a Viewer", &vic.by, vec![]),
+        ] {
+            assert_eq!(s.ids(by, &format!("/v1/logs?{castle}")).await, theirs, "{who}");
+            let stats = s.get(by, &format!("/v1/stats?days=365&{castle}")).await;
+            assert_eq!((stats.status, stats.body["total_requests"].as_u64()), (200, Some(theirs.len() as u64)), "{who}: {}", stats.text);
+        }
+    }
+    // The figures over all of it are everybody's to read, as the spend is.
+    for by in [&vic.by, &mia.by, &hers.by, &olga.by] {
+        let stats = s.get(by, "/v1/stats?days=365").await;
+        assert_eq!((stats.status, stats.body["total_requests"].as_u64()), (200, Some(3)), "{}", stats.text);
+    }
+    let stats = s.get(&master(), &format!("/v1/stats?days=365&org_id={}", org.id)).await;
+    assert_eq!((stats.status, stats.body["total_requests"].as_u64()), (200, Some(3)), "{}", stats.text);
 }
 
 /// The generations came all together, newest first, and no other way.
@@ -568,8 +645,8 @@ async fn generations_are_narrowed_to_what_somebody_looks_for() {
     let org = deployment();
     let ann = s.person(&org, "ann", Role::Member).await;
     let ios = s.key(&org, "iOS app", "generate", Some(&ann)).await;
-    s.generated(&org, "g1", Logged { key: Some(&ios), person: Some(&ann), end_user: Some("alice"), ..LOGGED }).await;
-    s.generated(&org, "g2", Logged { status: "failed", error: Some("no"), end_user: Some("alice"), at: "2026-10-02 09:00:00", ..LOGGED }).await;
+    s.generated(&org, "g1", Logged { key: Some(&ios), person: Some(&ann), end_user: Some("alice"), tags: &["web", "spring"], ..LOGGED }).await;
+    s.generated(&org, "g2", Logged { status: "failed", error: Some("no"), end_user: Some("alice"), tags: &["spring"], at: "2026-10-02 09:00:00", ..LOGGED }).await;
     s.generated(&org, "g3", Logged { model: "mock/video-gen", media_type: "video", status: "processing", at: "2026-10-03 09:00:00", ..LOGGED }).await;
     for (filter, want) in [
         ("".to_string(), vec!["g1", "g2", "g3"]),
@@ -580,9 +657,15 @@ async fn generations_are_narrowed_to_what_somebody_looks_for() {
         (format!("key_id={}", ios.id), vec!["g1"]),
         ("end_user=alice".into(), vec!["g1", "g2"]),
         ("end_user=alice&status=completed".into(), vec!["g1"]),
+        (format!("user_id={}", ann.id), vec!["g1"]),
+        ("user_id=somebody-else".into(), vec![]),
+        ("tag=spring".into(), vec!["g1", "g2"]),
+        ("tag=web".into(), vec!["g1"]),
+        ("tag=spring&end_user=alice&status=failed".into(), vec!["g2"]),
+        ("tag=nobodys".into(), vec![]),
         ("from=2026-10-02&to=2026-10-02".into(), vec!["g2"]),
         ("from=2026-10-02T09:30:00Z".into(), vec!["g3"]),
-        ("status=&media_type=&model=&key_id=&end_user=&from=&to=".into(), vec!["g1", "g2", "g3"]),
+        ("status=&media_type=&model=&key_id=&user_id=&end_user=&tag=&from=&to=".into(), vec!["g1", "g2", "g3"]),
     ] {
         let list = s.list(&master(), &format!("/v1/generations?{filter}")).await;
         let mut ids: Vec<&str> = list.rows().iter().map(|row| row["id"].as_str().unwrap()).collect();
@@ -590,6 +673,7 @@ async fn generations_are_narrowed_to_what_somebody_looks_for() {
         assert_eq!((ids, list.body["total"].as_u64()), (want.clone(), Some(want.len() as u64)), "{filter}");
     }
     assert_eq!(s.ids(&ann.by, "/v1/generations?end_user=alice").await, ["g1"], "a Member's own, narrowed");
+    assert_eq!(s.ids(&ann.by, "/v1/generations?tag=spring").await, ["g1"], "a tag shows a Member nobody else's");
     let r = s.get(&master(), "/v1/generations?from=yesterday").await;
     assert_eq!(r.refusal(), (400, "invalid_date"), "{}", r.text);
 }
@@ -719,11 +803,11 @@ async fn a_key_is_told_who_it_is() {
     let has = |r: &Reply, permission: &str| r.body["permissions"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().any(|p| p == permission);
     // Its name, what it was made with, what it holds, and what it may and may not do.
     for (key, scopes, may, may_not) in [
-        (s.key(&org, "AI", "generate", Some(&mia)).await, json!(["generate"]), vec!["generation:create", "generation:read:any"], vec!["org:read", "key:read:any", "audit:read", "system:config"]),
+        (s.key(&org, "AI", "generate", Some(&mia)).await, json!(["generate"]), vec!["generation:create", "generation:read:own"], vec!["generation:read:any", "org:read", "key:read:any", "audit:read", "system:config"]),
         (s.key(&org, "Reader", "read", None).await, json!(["read"]), vec!["generation:read:any", "org:read"], vec!["generation:create", "key:read:any", "org:write"]),
         (s.key(&org, "Manager", "generate,read,admin", None).await, json!(["generate", "read", "admin"]), vec!["generation:create", "org:write", "key:write:any", "audit:read"], vec!["system:config", "cache:clear", "user:read:any", "member:read"]),
         // As far as whoever it belongs to may hold them.
-        (s.key(&org, "Viewer's", "generate,read,admin", Some(&vic)).await, json!(["read"]), vec!["org:read"], vec!["generation:create", "key:write:any"]),
+        (s.key(&org, "Viewer's", "generate,read,admin", Some(&vic)).await, json!(["read"]), vec!["org:read", "generation:read:own"], vec!["generation:create", "generation:read:any", "key:write:any"]),
     ] {
         let said = s.get(&key.by, "/v1/auth/key").await;
         assert_eq!(said.status, 200, "{}", said.text);

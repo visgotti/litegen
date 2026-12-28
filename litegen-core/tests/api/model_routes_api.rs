@@ -326,6 +326,44 @@ async fn a_deployments_rate_limit_sends_the_rest_to_the_next() {
     assert!((1..=60).contains(&wait), "{wait}");
 }
 
+/// A quote is of the deployment that a request would go to if it were sent now, and one that is left alone, since it keeps failing
+/// or was sent as many as it may be, is passed over. Asking takes nothing of a limit, and always has an answer.
+#[tokio::test]
+async fn a_quote_passes_over_a_deployment_that_is_left_alone() {
+    let vendor = wiremock::MockServer::start().await;
+    let down = wiremock::ResponseTemplate::new(500).set_body_json(json!({ "error": { "message": "an error of the server", "type": "server_error" } }));
+    wiremock::Mock::given(wiremock::matchers::method("POST")).respond_with(down).mount(&vendor).await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
+    let (app, _state) = harness::app_and_state_over_with(db, dir.path(), |c| {
+        c.providers.insert("openai".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": vendor.uri() })).unwrap());
+        c.circuit_breaker.threshold = 1;
+    })
+    .await;
+    let quoted = async |model: &str| {
+        let (status, _, quote) = send(&app, "POST", "/v1/images/cost", Some(json!({ "model": model, "prompt": "x" }))).await;
+        assert_eq!(status, StatusCode::OK, "{quote}");
+        (quote["breakdown"]["model"].as_str().unwrap().to_string(), quote["total_cost_usd"].as_f64().unwrap())
+    };
+    let (dear, cheap) = ((DEAR.to_string(), 5.0), (CHEAP.to_string(), 0.10));
+
+    route(&app, ASKED, "fallback", json!([{ "provider": "mock", "model": DEAR, "rpm_limit": 1 }, { "provider": "mock", "model": CHEAP, "rpm_limit": 1 }])).await;
+    for _ in 0..3 {
+        assert_eq!(quoted(ASKED).await, dear, "asking takes nothing of the limit");
+    }
+    assert_eq!(image_costs(&app, ASKED, "one").await, 5.0);
+    assert_eq!(quoted(ASKED).await, cheap);
+    assert_eq!(image_costs(&app, ASKED, "two").await, 0.10);
+    assert_eq!(quoted(ASKED).await, dear, "with nobody left, the first's, which serves again first");
+
+    let failing = "openai/gpt-image-2.6-flare";
+    route(&app, failing, "fallback", json!([{ "provider": "openai", "max_retries": 0 }, { "provider": "mock", "model": CHEAP }])).await;
+    let (first, price) = quoted(failing).await;
+    assert!(first == failing && price < 0.10, "{first} at {price}");
+    assert_eq!(image_costs(&app, failing, "it fails there").await, 0.10);
+    assert_eq!(quoted(failing).await, cheap, "its circuit is open");
+}
+
 /// A video on a row of its own is followed on that row, by the
 /// caller's poll and by the background poller alike.
 #[tokio::test]

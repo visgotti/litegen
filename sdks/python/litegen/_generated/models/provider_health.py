@@ -6,6 +6,7 @@ from attrs import field as _attrs_field
 from dateutil.parser import isoparse
 
 from ..models.key_verdict import KeyVerdict
+from ..models.keys_of import KeysOf
 from ..models.media_type import MediaType
 from ..types import UNSET, Unset
 
@@ -21,16 +22,18 @@ T = TypeVar("T", bound="ProviderHealth")
 class ProviderHealth:
     """
     Attributes:
-        healthy (bool): Whether the vendor takes a key of the gateway's, on an account that can
+        healthy (bool): Whether the vendor takes one of these keys, on an account that can
             pay. It says nothing of any one model: see `circuits` and `recent`.
         key (KeyVerdict): What a vendor said about a key.
-        keys (List['KeyHealth']): Each of the gateway's keys at the provider.
+        keys (List['KeyHealth']): Each of these keys at the provider.
         modality (MediaType):
         no_credit (bool): The vendor takes the key, and its account can't pay: nothing is made on
-            it until somebody tops it up.
+            it until somebody tops it up. The vendor says so when it is asked, or
+            said so to a request in the last minutes.
         provider (str):
         recent (Union['RecentRequests', None]): What came of the last minutes' requests that this provider was to serve
             in this modality. Null when the request log can't be read.
+        whose (KeysOf): Whose vendor keys an entry of `GET /health` is about.
         last_checked (Union[None, Unset, datetime.datetime]):
         latency_ms (Union[None, Unset, int]): How long the vendor took to answer the check.
         message (Union[None, Unset, str]):
@@ -43,6 +46,7 @@ class ProviderHealth:
     no_credit: bool
     provider: str
     recent: Union["RecentRequests", None]
+    whose: KeysOf
     last_checked: Union[None, Unset, datetime.datetime] = UNSET
     latency_ms: Union[None, Unset, int] = UNSET
     message: Union[None, Unset, str] = UNSET
@@ -71,6 +75,8 @@ class ProviderHealth:
             recent = self.recent.to_dict()
         else:
             recent = self.recent
+
+        whose = self.whose.value
 
         last_checked: Union[None, Unset, str]
         if isinstance(self.last_checked, Unset):
@@ -103,6 +109,7 @@ class ProviderHealth:
                 "no_credit": no_credit,
                 "provider": provider,
                 "recent": recent,
+                "whose": whose,
             }
         )
         if last_checked is not UNSET:
@@ -152,6 +159,8 @@ class ProviderHealth:
 
         recent = _parse_recent(d.pop("recent"))
 
+        whose = KeysOf(d.pop("whose"))
+
         def _parse_last_checked(data: object) -> Union[None, Unset, datetime.datetime]:
             if data is None:
                 return data
@@ -195,6 +204,7 @@ class ProviderHealth:
             no_credit=no_credit,
             provider=provider,
             recent=recent,
+            whose=whose,
             last_checked=last_checked,
             latency_ms=latency_ms,
             message=message,

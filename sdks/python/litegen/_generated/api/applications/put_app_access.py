@@ -97,7 +97,7 @@ def _build_response(
 def sync_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PutAppAccessRequest,
 ) -> Response[Union[AppAccessSettings, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/access — replace the app's stored-file access
@@ -132,7 +132,7 @@ def sync_detailed(
 def sync(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PutAppAccessRequest,
 ) -> Optional[Union[AppAccessSettings, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/access — replace the app's stored-file access
@@ -162,7 +162,7 @@ def sync(
 async def asyncio_detailed(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PutAppAccessRequest,
 ) -> Response[Union[AppAccessSettings, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/access — replace the app's stored-file access
@@ -195,7 +195,7 @@ async def asyncio_detailed(
 async def asyncio(
     app_id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: PutAppAccessRequest,
 ) -> Optional[Union[AppAccessSettings, ErrorResponse]]:
     """PUT /v1/apps/{app_id}/access — replace the app's stored-file access

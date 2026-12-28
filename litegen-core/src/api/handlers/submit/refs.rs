@@ -172,6 +172,7 @@ pub(in crate::api::handlers) async fn ready_references(
     gate: &FileGate<'_>,
 ) -> Result<MaterializedRequest, axum::response::Response> {
     let refused = |e: SourceError| source_refusal(&e, "reference_images", &schema.id).into_response();
+    let unusable = |why: &str| param_rejection("validation_error", "reference_images", why, &schema.id);
     let ready = in_one_time(async {
         let refs = resolve_generation_refs(state, key_ctx, refs, gate, &ctx.room).await.map_err(|why| match why {
             ChainRefusal::Source(e) => refused(e),
@@ -179,7 +180,8 @@ pub(in crate::api::handlers) async fn ready_references(
         })?;
         state.materializer.materialize(schema, refs, ctx).await.map_err(|e| match e {
             MaterializeError::Source(e) => refused(e),
-            e => validation_rejection_response(&e.to_string(), 400, &schema.id),
+            MaterializeError::Fetch { ref url, .. } => unusable(&unfetched(state, url, &e.to_string(), true)),
+            e => unusable(&e.to_string()),
         })
     });
     ready.await.unwrap_or_else(|late| Err(refused(late)))

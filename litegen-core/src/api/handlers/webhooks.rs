@@ -10,7 +10,7 @@ pub struct WebhookTestResult {
 }
 
 /// POST /v1/keys/{id}/test-webhook — Fire one synthetic webhook and return the result.
-/// Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/test-webhook -H "Authorization: Bearer sk_live_..."`
+/// Live: `curl -X POST http://localhost:4000/v1/keys/{id}/test-webhook -H "Authorization: Bearer sk_live_..."`
 #[utoipa::path(
     post,
     path = "/v1/keys/{id}/test-webhook",
@@ -48,7 +48,6 @@ pub async fn test_webhook(
         key_ctx.as_ref(), &key,
         crate::auth::permissions::Permission::KeyTestWebhookAny,
         crate::auth::permissions::Permission::KeyTestWebhookOwn,
-        "key:test_webhook:own",
     ) {
         return resp;
     }
@@ -85,6 +84,7 @@ pub async fn test_webhook(
         metadata: None,
         org_id: key.org_id.clone(),
         app_id: key.app_id.clone(),
+        files_kept_until: None,
         files_deleted_at: None,
         files_deleted_reason: None,
         files_left: None,
@@ -193,7 +193,7 @@ impl WebhookDeliveryState {
 }
 
 /// POST /v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver — Send one of the key's webhook deliveries again.
-/// Live: `curl -X POST https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver -H "Authorization: Bearer sk_live_..."`
+/// Live: `curl -X POST http://localhost:4000/v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver -H "Authorization: Bearer sk_live_..."`
 #[utoipa::path(
     post,
     path = "/v1/keys/{id}/webhook-deliveries/{delivery_id}/redeliver",
@@ -204,7 +204,7 @@ impl WebhookDeliveryState {
     responses(
         (status = 202, description = "The delivery is due again: a fresh series of attempts under the same delivery id, numbered from 1 again in the list, on the full retry schedule. A replica sends its first attempt within about a second, with the key's webhook_url and the address rules of that moment (checked again at send time, as every attempt is). The body is the delivery's state now.", body = WebhookDeliveryState),
         (status = 400, description = "`no_webhook_configured`: the key has no webhook_url; or `invalid_webhook_url`: one the key may not use any more (its owner was demoted or left)", body = ErrorResponse),
-        (status = 403, description = "`forbidden_permission`: the caller may not read this key's deliveries or send its webhook (`key:test_webhook:own` for one's own key, `key:test_webhook:any`)", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: the caller may not read this key's deliveries or send its webhook (`key:test_webhook:own` for one's own key, `key:test_webhook:any`). `no_active_org`: the caller acts in no organization", body = ErrorResponse),
         (status = 404, description = "Key not found, or the key has no delivery with that id (a finished delivery is kept for good, or `webhooks.log_retention_days` once that is set)", body = ErrorResponse),
         (status = 409, description = "`delivery_pending`: the delivery is still being sent; its next attempt is due at `next_attempt_at`", body = ErrorResponse),
         (status = 429, description = "`redeliver_too_soon`: the delivery was redelivered less than a minute ago (`Retry-After` is set)", body = ErrorResponse),
@@ -230,12 +230,9 @@ pub async fn redeliver_webhook_delivery(
     // Whoever may read the key's deliveries and send its webhook (test it):
     // an Owner's or Admin's session for any key of the org, a Member's for
     // their own. Bearer keys are held to the admin scope by the route group.
-    let gates = [
-        (Permission::KeyReadAny, Permission::KeyReadOwn, "key:read:own"),
-        (Permission::KeyTestWebhookAny, Permission::KeyTestWebhookOwn, "key:test_webhook:own"),
-    ];
-    for (any, own, label) in gates {
-        if let Err(resp) = authorize_key_for_session(key_ctx.as_ref(), &key, any, own, label) {
+    let gates = [(Permission::KeyReadAny, Permission::KeyReadOwn), (Permission::KeyTestWebhookAny, Permission::KeyTestWebhookOwn)];
+    for (any, own) in gates {
+        if let Err(resp) = authorize_key_for_session(key_ctx.as_ref(), &key, any, own) {
             return resp;
         }
     }
@@ -278,9 +275,17 @@ pub async fn redeliver_webhook_delivery(
 /// (the bytes its signature covered; for an outbox delivery, those of its
 /// latest attempt, which every attempt's row shows). Anyone else gets the generation as it
 /// is stored now, presented for them as `GET /v1/generations/{id}` presents
-/// it (no working link to its files), or `{}` once it is gone. A presented
-/// payload is never presented again: its links would match no stored file.
-async fn in_place_of_a_payload(state: &AppState, reader: Option<&KeyContext>, row: Option<crate::types::Generation>, sent: &str) -> Option<String> {
+/// it (no working link to its files), or `{}` once it is gone, and where that
+/// route would not find it for them: a key of another app ([`may_know_by`]). A presented
+/// payload is never presented again: its links would match no stored file. What
+/// each app says of its files is read once for all that share `known`.
+async fn in_place_of_a_payload(
+    presenting: &crate::access::present::Presenting,
+    known: &mut crate::access::present::PresenterCache,
+    reader: Option<&KeyContext>,
+    row: Option<crate::types::Generation>,
+    sent: &str,
+) -> Option<String> {
     // Whose files they are: the stored row's, else the payload's own.
     let owner = match &row {
         Some(row) => Some(FileOwner::of(row)),
@@ -288,12 +293,15 @@ async fn in_place_of_a_payload(state: &AppState, reader: Option<&KeyContext>, ro
     };
     let gone = || "{}".to_string();
     let Some(owner) = owner else { return Some(gone()) };
-    let policy = crate::access::policy_for(state, owner.app_id.as_deref()).await;
+    let policy = presenting.policy_cached(owner.app_id.as_deref(), known).await;
+    if !reader.is_some_and(|ctx| may_know_by(ctx, &owner, policy.owner_scope)) {
+        return Some(gone());
+    }
     if policy.mode == crate::access::AccessMode::Public || crate::access::present::in_owner_scope(policy.owner_scope, reader, &owner) {
         return None;
     }
     let Some(mut row) = row else { return Some(gone()) };
-    present_rows(state, reader, std::slice::from_mut(&mut row)).await;
+    presenting.presenter_cached(&owner, crate::access::present::Viewer::Caller(reader), known).await.present_row(&mut row).await;
     Some(serde_json::to_string(&row).unwrap_or_else(|_| gone()))
 }
 
@@ -312,10 +320,11 @@ async fn deliveries_for_reader(
     });
     let mut rows: std::collections::HashMap<String, crate::db::GenerationText> = rows.into_iter().map(|row| (row.id().to_string(), row)).collect();
     let mut room = crate::db::listed::MOST_OF_A_PAGE;
+    let (presenting, mut known) = (crate::access::present::Presenting::of(state), crate::access::present::PresenterCache::default());
     for d in deliveries.iter_mut() {
         if !shown.contains_key(&d.generation_id) {
             let row = rows.remove(&d.generation_id).map(crate::db::GenerationText::read);
-            let verdict = in_place_of_a_payload(state, reader, row, &d.payload_json).await;
+            let verdict = in_place_of_a_payload(&presenting, &mut known, reader, row, &d.payload_json).await;
             shown.insert(d.generation_id.clone(), verdict);
         }
         if let Some(Some(replacement)) = shown.get(&d.generation_id) {
@@ -343,17 +352,17 @@ async fn may_read_deliveries(state: &AppState, key_ctx: Option<&KeyContext>, id:
     };
     // Delivery history includes payloads and responses: gated as reading the key is.
     let (any, own) = (crate::auth::permissions::Permission::KeyReadAny, crate::auth::permissions::Permission::KeyReadOwn);
-    authorize_key_for_session(key_ctx, &key, any, own, "key:read:own")
+    authorize_key_for_session(key_ctx, &key, any, own)
 }
 
 /// GET /v1/keys/{id}/webhook-deliveries — List webhook deliveries for a key (admin scope).
-/// Live: `curl https://app.litegen.ai/api/v1/keys/{id}/webhook-deliveries -H "Authorization: Bearer sk_live_..."`
+/// Live: `curl http://localhost:4000/v1/keys/{id}/webhook-deliveries -H "Authorization: Bearer sk_live_..."`
 #[utoipa::path(
     get,
     path = "/v1/keys/{id}/webhook-deliveries",
     params(("id" = Uuid, Path, description = "API key ID"), crate::api::pagination::PageQuery),
     responses(
-        (status = 200, description = "Paginated webhook delivery attempts, newest first; `delivery_id` names each attempt's delivery. The payload is kept once per delivery, so every attempt of one delivery shows the payload of its latest attempt (each attempt is built when it is sent, its signed links fresh). That `payload_json` is the webhook as sent when the reader is inside the app's owner scope for its generation (or the app's files are `public`); for any other reader it is the generation as stored now, presented for that reader, or `{}` once it is gone. A text over 16 KiB isn't in the list: its row says so in `left_out`, and `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}` has it.", body = PaginatedResponse<crate::types::WebhookDelivery>),
+        (status = 200, description = "Paginated webhook delivery attempts, newest first; `delivery_id` names each attempt's delivery. The payload is kept once per delivery, so every attempt of one delivery shows the payload of its latest attempt (each attempt is built when it is sent, its signed links fresh). That `payload_json` is the webhook as sent when the reader is inside the app's owner scope for its generation (or the app's files are `public`); for any other reader it is the generation as stored now, presented for that reader, or `{}` once it is gone, and to a key of an application that isn't the generation's. A text over 16 KiB isn't in the list: its row says so in `left_out`, and `GET /v1/keys/{id}/webhook-deliveries/{attempt_id}` has it.", body = PaginatedResponse<crate::types::WebhookDelivery>),
         (status = 403, description = "`forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization", body = ErrorResponse),
         (status = 404, description = "Key not found", body = ErrorResponse),
     ),
@@ -393,7 +402,7 @@ pub async fn list_webhook_deliveries(
         ("attempt_id" = String, Path, description = "The attempt's own id, `wh-` and a UUID: `id` in the list of the key's webhook deliveries"),
     ),
     responses(
-        (status = 200, description = "The attempt, with what was sent and what came back, however large. `payload_json` is as in the list: the webhook as sent for a reader inside the app's owner scope for its generation (or where the app's files are `public`); for any other, the generation as stored now, presented for that reader, or `{}` once it is gone.", body = crate::types::WebhookDelivery),
+        (status = 200, description = "The attempt, with what was sent and what came back, however large. `payload_json` is as in the list: the webhook as sent for a reader inside the app's owner scope for its generation (or where the app's files are `public`); for any other, the generation as stored now, presented for that reader, or `{}` once it is gone, and to a key of an application that isn't the generation's.", body = crate::types::WebhookDelivery),
         (status = 403, description = "`forbidden_permission`: not a key the caller may read. `no_active_org`: the caller acts in no organization", body = ErrorResponse),
         (status = 404, description = "`key_not_found`. `delivery_not_found`: the key has no attempt with that id (they are kept for good, or `webhooks.log_retention_days` once that is set)", body = ErrorResponse),
     ),
@@ -416,7 +425,8 @@ pub async fn get_webhook_delivery(
         tracing::warn!(error = %e, "could not read the generation of a delivery; its payload is withheld");
         None
     });
-    if let Some(instead) = in_place_of_a_payload(&state, key_ctx.as_ref(), row, &attempt.payload_json).await {
+    let (presenting, mut known) = (crate::access::present::Presenting::of(&state), Default::default());
+    if let Some(instead) = in_place_of_a_payload(&presenting, &mut known, key_ctx.as_ref(), row, &attempt.payload_json).await {
         attempt.payload_json = instead;
     }
     Json(attempt).into_response()

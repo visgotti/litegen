@@ -60,7 +60,7 @@ export default function OverTime({ bars, to }: { bars: readonly Bar[]; to: (bar:
       {shown && (
         <div className="plot-tip-line" aria-hidden>
           <div className="plot-tip" style={{ left: `${across}%`, transform: `translateX(-${across}%)` }}>
-            <div className="mg-muted">{shown.label}</div>
+            <div className="muted">{shown.label}</div>
             <div><strong>{shown.requests.toLocaleString()}</strong> request{shown.requests === 1 ? '' : 's'}</div>
             <div><strong>{shown.failed.toLocaleString()}</strong> failed</div>
             <div><strong>{formatTotal(shown.cost)}</strong></div>

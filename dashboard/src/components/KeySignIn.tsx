@@ -6,7 +6,7 @@ import { useAction } from '../hooks/useAction';
 import ErrorBanner from './ErrorBanner';
 import Field from './Field';
 
-/** Signing in with the gateway's admin key, or an organization's API key: checked with the server before it is kept. */
+/** Signing in with the gateway's master key, or an organization's API key: checked with the server before it is kept. */
 export default function KeySignIn({ next }: { next: string }) {
   const navigate = useNavigate();
   const { signInWithKey } = useTenant();
@@ -38,9 +38,9 @@ export default function KeySignIn({ next }: { next: string }) {
       <Field label="API key">
         <input className="input" data-testid="login-key" type="password" autoComplete="off" autoFocus value={key} onChange={e => setKey(e.target.value)} required />
       </Field>
-      <p className="mg-hint">The gateway&apos;s master key, or one of your organization&apos;s keys. This browser keeps it until you sign out.</p>
+      <p className="hint">The gateway’s master key, or one of your organization’s keys. This browser keeps it until you sign out.</p>
       <ErrorBanner error={check.error} testid="login-key-error" />
-      <button className="btn btn-secondary" data-testid="login-key-submit" type="submit" disabled={check.busy}>{check.busy ? 'Checking…' : 'Sign in with this key'}</button>
+      <button className="btn" data-testid="login-key-submit" type="submit" disabled={check.busy}>{check.busy ? 'Checking…' : 'Sign in with this key'}</button>
     </form>
   );
 }

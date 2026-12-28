@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 
 use super::store::ManagementStore;
 use super::types::*;
+use crate::api::errors::Cause;
 use crate::api::middleware::AppState;
 use crate::capabilities::schema::{MediaType, ModelSchema};
 use crate::config::{CacheRouteConfig, DeploymentConfig, Mode, ModelRouteConfig, ProviderEnvConfig};
@@ -121,11 +122,8 @@ pub fn validate_gateway_settings(s: &GatewaySettings) -> Result<(), String> {
             return Err(format!("cost_markup_percent must be between {} and {}", r.min, r.max));
         }
     }
-    if let Some(url) = &s.alert_webhook_url {
-        let ok = reqwest::Url::parse(url).map(|u| matches!(u.scheme(), "http" | "https")).unwrap_or(false);
-        if !ok {
-            return Err("alert_webhook_url must be an http(s) URL".into());
-        }
+    if s.alert_webhook_url.as_deref().is_some_and(|url| !crate::config::is_of_the_web(url)) {
+        return Err("alert_webhook_url must be an http(s) URL".into());
     }
     for (field, budget) in [("default_end_user_max_budget_usd", s.default_end_user_max_budget_usd), ("default_org_max_budget_usd", s.default_org_max_budget_usd)] {
         if budget.flatten().is_some_and(|b| !b.is_finite() || b < 0.0) {
@@ -551,8 +549,8 @@ pub fn effective_config(
 
 /// Rebuild provider `name` from its env config plus any stored runtime config,
 /// registering or unregistering it. Returns whether it is now serving.
-pub async fn apply_provider(state: &AppState, store: &dyn ManagementStore, name: &str) -> Result<bool, String> {
-    let stored = store.get_provider_config(name).await.map_err(|e| e.to_string())?;
+pub async fn apply_provider(state: &AppState, store: &dyn ManagementStore, name: &str) -> Result<bool, Cause> {
+    let stored = store.get_provider_config(name).await?;
     let env = env_config(state, name);
     let (secrets, settings) = match &stored {
         Some(s) => open_config(state, s)?,
@@ -620,8 +618,13 @@ pub fn keys_hint(api_key: Option<&str>, api_keys: Option<&str>, key_id: Option<&
 }
 
 /// The masked admin view of provider `name`.
-pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: &str) -> Result<ProviderConfigView, String> {
-    let stored = store.get_provider_config(name).await.map_err(|e| e.to_string())?;
+pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: &str) -> Result<ProviderConfigView, Cause> {
+    let stored = store.get_provider_config(name).await?;
+    Ok(view_of_provider(state, name, stored).await)
+}
+
+/// [`provider_view`], where what is `stored` of the provider is at hand.
+pub async fn view_of_provider(state: &AppState, name: &str, stored: Option<StoredProviderConfig>) -> ProviderConfigView {
     let env = env_config(state, name);
     // The hint a row keeps is for one whose keys no longer decrypt: it is
     // still shown, as what is stored.
@@ -642,7 +645,7 @@ pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: 
     let serving = keys_hint(effective.api_key.as_deref(), effective.api_keys.as_deref(), effective.key_id.as_deref());
     let mut header_names: Vec<String> = effective.extra_headers.keys().cloned().collect();
     header_names.sort();
-    Ok(ProviderConfigView {
+    ProviderConfigView {
         name: name.to_string(),
         modalities,
         active,
@@ -657,7 +660,7 @@ pub async fn provider_view(state: &AppState, store: &dyn ManagementStore, name: 
         options: effective.options.as_ref().map(shown_options),
         enabled: effective.enabled,
         updated_at: stored.map(|s| s.updated_at),
-    })
+    }
 }
 
 /// Every adapter name litegen knows, sorted.
@@ -1143,7 +1146,8 @@ pub async fn apply_at_boot(state: &AppState) -> Result<BootReport, sqlx::Error> 
     if let Err(e) = provider_credentials_notice(state, store, encrypt).await {
         tracing::warn!(error = %e, "could not read the runtime provider configs to say how their credentials are stored");
     }
-    for row in store.list_provider_configs().await? {
+    let providers = store.list_provider_configs().await?;
+    for row in &providers {
         match apply_provider(state, store, &row.provider).await {
             Ok(_) => {
                 report.provider_configs += 1;
@@ -1162,6 +1166,13 @@ pub async fn apply_at_boot(state: &AppState) -> Result<BootReport, sqlx::Error> 
                 state.router.registry.set_unreadable(&row.provider).await;
             }
         }
+    }
+    let own_keys = super::stored_keys::of_the_operator(state).await.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "could not read the vendor keys saved under Providers to say which others they hide");
+        Vec::new()
+    });
+    if let Some(said) = super::saved_over::notice(state, &providers, &own_keys) {
+        tracing::warn!("{said}");
     }
     warn_of_sign_ups_without_a_budget(state).await;
     Ok(report)

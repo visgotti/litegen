@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::audit::{audit, email_of, Change};
 use crate::api::errors::{error, forbidden, internal};
-use crate::api::middleware::{granted_org, is_platform_admin, within_grant, AppState, KeyContext};
+use crate::api::middleware::{granted_org, is_platform_admin, person_or_master_key_required, within_grant, AppState, KeyContext};
 use crate::api::pagination::{rows_of, RowsQuery};
 use crate::api::extract::{ApiPath, ApiQuery};
 
@@ -113,6 +113,9 @@ pub async fn revoke_grant(
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<RevokedGrant>, GrantsError> {
     let store = state.db.mcp_oauth().ok_or(GrantsError::Unavailable)?;
+    if ctx.user.is_none() && !is_platform_admin(&ctx) {
+        return Err(GrantsError::NoPerson);
+    }
     let grant = store.get_grant(&id).await?.filter(|g| g.revoked_at.is_none()).ok_or(GrantsError::NotFound)?;
     let own = ctx.user.as_ref().is_some_and(|u| u.user_id == grant.user_id) && within_grant(&ctx, &grant.org_id);
     // Someone else's grant answers as if it did not exist.
@@ -149,7 +152,7 @@ impl From<sqlx::Error> for GrantsError {
 impl IntoResponse for GrantsError {
     fn into_response(self) -> Response {
         match self {
-            Self::NoPerson => error(StatusCode::FORBIDDEN, "session_required", "connected apps belong to people: sign in, or use the master key with user_id"),
+            Self::NoPerson => person_or_master_key_required(),
             Self::NotYours => forbidden("only the platform admin can list another person's connected apps"),
             Self::UserIdRequired => error(StatusCode::BAD_REQUEST, "user_id_required", "name the person whose connected apps to list: user_id"),
             Self::NotFound => error(StatusCode::NOT_FOUND, "not_found", "no such connected app"),

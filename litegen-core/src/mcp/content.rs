@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use super::auth::Caller;
 use super::dispatch::{self, HttpReply};
 use super::registry::{SpecKind, ToolSpec};
-use super::schema::GENERATE_IMAGE;
+use super::schema::{BILLED, GENERATE_IMAGE};
 use super::{words, McpShared};
 use crate::util::blocking::image_work;
 use crate::util::content::{decode_base64, decode_image, picture_memory};
@@ -44,11 +44,7 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
     // to read. The tool was asked for that report, so it is the result.
     let report = name == "get_provider_health" && reply.status == axum::http::StatusCode::SERVICE_UNAVAILABLE && is_health_report(reply);
     if !reply.status.is_success() && !report {
-        let mut result = error_result(spec, reply, serde_json::from_slice(&reply.body).ok());
-        if reply.status == axum::http::StatusCode::BAD_REQUEST && names_an_own_file(shared, args) {
-            result.content.push(ContentBlock::text(OWN_FILE_BY_ID));
-        }
-        return result;
+        return error_result(spec, reply, serde_json::from_slice(&reply.body).ok());
     }
     let says_json = content_type(reply).is_none_or(|ct| ct.contains("json"));
     let json = (says_json && !reply.file).then(|| serde_json::from_slice::<Value>(&reply.body).ok()).flatten();
@@ -76,8 +72,11 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
     if nothing_usable {
         note(&mut result, NOTHING_USABLE);
     }
-    if name == "get_my_limits" && result.structured_content.as_ref().is_some_and(|limits| limits["total"] == 0) {
-        note(&mut result, "Nothing limits you here: no budget, no list of models and no rate.");
+    if name == "get_my_limits" {
+        say_what_limits(&mut result);
+    }
+    if name == "list_generations" && (asks_for_failures(args) || result.structured_content.as_ref().is_some_and(|list| list["total"] == 0)) {
+        note(&mut result, FAILED_AT_ONCE);
     }
     if name == "create_upload" {
         note(&mut result, AFTER_AN_UPLOAD_LINK);
@@ -86,23 +85,37 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
         let id = result.structured_content.as_ref().and_then(|job| job["id"].as_str()).unwrap_or_default().to_string();
         note(&mut result, format!("The image is still being made. Call wait_for_generation with id \"{id}\" for it: don't send this request again, or you pay for two."));
     }
-    if let Some(value) = &result.structured_content {
-        result.content.extend(links(name, value));
+    // A job's state, in place of an answer given before it ended (`dispatch::as_it_stands`).
+    if name == GENERATE_IMAGE && result.structured_content.as_ref().is_some_and(|job| ["failed", "cancelled"].iter().any(|end| job["status"] == *end)) {
+        note(&mut result, "No image came of this, and it costs nothing. To try again, send the request with a new idempotency_key: this one answers with the same for 24 hours.");
     }
+    link_files(shared, name, &mut result);
     result.content.extend(files);
     attach(&mut result, previews(shared, caller, sources).await);
     result
 }
 
-/// Whether a reference image is one of LiteGen's own files by URL. LiteGen
-/// fetches only public addresses, so on a local gateway that is refused.
-fn names_an_own_file(shared: &McpShared, args: &JsonObject) -> bool {
-    let base = shared.state.router.config.server.public_base_url();
-    let refs = args.get("reference_images").and_then(Value::as_array);
-    refs.into_iter().flatten().any(|r| r["type"] == "url" && r["value"].as_str().is_some_and(|url| url.starts_with(&base)))
+/// Say so where nothing limits the caller, since an empty answer doesn't tell
+/// that from "I didn't find out"; and where the models are limited by a list that
+/// isn't in the answer.
+fn say_what_limits(result: &mut CallToolResult) {
+    let Some(limits) = &result.structured_content else { return };
+    let restricted = limits["models_restricted_by"].as_array().is_some_and(|by| !by.is_empty());
+    if restricted {
+        note(result, "Not every model is allowed here: list_models lists those you may use.");
+    } else if limits["total"] == 0 && limits["key"]["token_quota"].is_null() && limits["key"]["rpm_limit"].is_null() {
+        note(result, "Nothing limits you here: no budget, no quota, no list of models and no rate.");
+    }
 }
 
-const OWN_FILE_BY_ID: &str = "A reference image is a file LiteGen made: give its generation id instead of its URL, as {\"type\": \"generation\", \"value\": \"litegen-img-…\"}.";
+fn asks_for_failures(args: &JsonObject) -> bool {
+    args.get("status").and_then(Value::as_str).is_some_and(|status| status.trim().eq_ignore_ascii_case("failed"))
+}
+
+/// A generation is what a vendor took or made. What fails before that is a line
+/// of the request log, and somebody who asks why their last one failed has to
+/// be told where that is, and that a refusal of LiteGen's own is nowhere.
+const FAILED_AT_ONCE: &str = "A request that failed at once isn't among these: list_request_logs has it, with the reason, on /admin/mcp for a key with the read scope. One that LiteGen refused itself, for a parameter or a limit, is in neither: only its answer said why.";
 
 /// Add to a new upload link the command that sends the file, whole but for
 /// its path, and the reference to pass after.
@@ -166,9 +179,11 @@ fn shaped_json(spec: &ToolSpec, reply: &HttpReply, body: Option<Value>) -> CallT
     result
 }
 
-/// A non-2xx reply as a tool error: "HTTP 402 budget_exceeded: …".
+/// A non-2xx reply as a tool error: "HTTP 402 budget_exceeded: …", and what to do
+/// next. A client may give its model the data in place of the text, so the
+/// message in it says the same.
 pub fn error_result(spec: &ToolSpec, reply: &HttpReply, parsed: Option<Value>) -> CallToolResult {
-    let error = parsed
+    let mut error = parsed
         .as_ref()
         .and_then(|v| v.get("error"))
         .cloned()
@@ -177,26 +192,43 @@ pub fn error_result(spec: &ToolSpec, reply: &HttpReply, parsed: Option<Value>) -
         .get("code")
         .or_else(|| error.get("type"))
         .and_then(Value::as_str)
-        .unwrap_or_else(|| reply.status.canonical_reason().unwrap_or("error"));
+        .unwrap_or_else(|| reply.status.canonical_reason().unwrap_or("error"))
+        .to_string();
     // Written for whoever calls the API: an agent has tools and no routes.
-    let message = words::here(error.get("message").and_then(Value::as_str).unwrap_or(""), spec.def.surfaces);
-    let mut text = format!("HTTP {} {}: {}", reply.status.as_u16(), code, message);
+    let mut said = words::here(error.get("message").and_then(Value::as_str).unwrap_or(""), spec.def.surfaces);
+    let names_a_model = said.contains("list_models") || said.contains("Did you mean");
+    let mut add = |sentence: String| {
+        if !said.is_empty() {
+            said.push_str(if said.ends_with(['.', '?', '!']) { " " } else { ". " });
+        }
+        said.push_str(&sentence);
+    };
     // A 504 `vendor_timeout` whose job can still be delivered names the
     // generation it goes to, still `processing`.
     let processing = error.get("status").and_then(Value::as_str) == Some("processing");
+    let retryable = error.get("retryable").and_then(Value::as_bool);
     if let Some(id) = error.get("generation_id").and_then(Value::as_str).filter(|id| processing && !id.is_empty()) {
-        text.push_str(&format!(" The job is still running as generation {id}: call wait_for_generation with id \"{id}\" for its result."));
+        add(format!("The job is still running as generation {id}: call wait_for_generation with id \"{id}\" for its result."));
+    } else if retryable == Some(false) && reply.status.is_server_error() && BILLED.contains(&spec.def.name) {
+        // Its vendor may have made it (`ErrorDetail::retryable`), and trying
+        // again is what suggests itself.
+        add("Its vendor may have made it all the same, or be making it, and bill it: don't send it again without asking the user.".to_string());
     }
-    let end = |text: &str| if text.ends_with(['.', '?']) { "" } else { "." };
     // Not where the message has named the model already: the list is long.
-    if PICK_ANOTHER_MODEL.contains(&code) && !message.contains("list_models") && !message.contains("Did you mean") {
-        text.push_str(&format!("{} list_models shows the models you can use.", end(&text)));
+    if PICK_ANOTHER_MODEL.contains(&code.as_str()) && !names_a_model {
+        add("list_models shows the models you can use.".to_string());
     }
-    if error.get("retryable").and_then(Value::as_bool) == Some(true) {
+    if retryable == Some(true) {
         let after = reply.headers.get("retry-after").and_then(|v| v.to_str().ok()).map(|secs| format!(" in {secs} s")).unwrap_or_default();
-        text.push_str(&format!("{} You can send it again{after}.", end(&text)));
+        add(format!("You can send it again{after}."));
     }
-    let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
+    let mut result = CallToolResult::error(vec![ContentBlock::text(format!("HTTP {} {code}: {said}", reply.status.as_u16()))]);
+    if let Value::Object(error) = &mut error {
+        if let Some(Value::String(param)) = error.get_mut("param") {
+            *param = words::here(param, spec.def.surfaces);
+        }
+        error.insert("message".into(), json!(said));
+    }
     result.structured_content = Some(json!({ "status": reply.status.as_u16(), "error": error }));
     result
 }
@@ -247,6 +279,8 @@ const MODEL_SUMMARY_FIELDS: [&str; 11] =
 /// once, in `_compact`.
 pub fn summarize_models(list: &mut Value) {
     let Some(models) = list.get_mut("data").and_then(Value::as_array_mut) else { return };
+    // The gateway's, so the same on each of them.
+    let markup = models.iter().find_map(|model| model["pricing"]["markup_percent"].as_f64());
     for model in models.iter_mut() {
         let (task, mut pricing) = (model["capabilities"]["task"].take(), model["pricing"].take());
         let from_text = match model["media_type"].as_str() {
@@ -272,9 +306,10 @@ pub fn summarize_models(list: &mut Value) {
             }
         }
     }
-    list["_compact"] = json!(
-        "Each model is a summary, with the price in USD of its default request (base_cost_usd): for a clip that is default_seconds long, at usd_per_second. It generates (task) from a prompt alone, without a picture (needs_image), is active (status) and its provider is set up (is_available) unless it says otherwise. get_model has a model's parameters, capabilities and price rules."
-    );
+    let on_top = markup.map(|percent| format!(" That is the vendor's price: the gateway adds {percent}% to each.")).unwrap_or_default();
+    list["_compact"] = json!(format!(
+        "Each model is a summary, with the price in USD of its default request (base_cost_usd): for a clip that is default_seconds long, at usd_per_second.{on_top} It generates (task) from a prompt alone, without a picture (needs_image), is active (status) and its provider is set up (is_available) unless it says otherwise. get_model has a model's parameters, capabilities and price rules."
+    ));
 }
 
 /// Whether a field of an answer holds nothing.
@@ -320,7 +355,7 @@ const LISTED_TEXT: usize = 200;
 /// one is a stored record, with its lease, its digests and the parameters that
 /// were not sent: a page of fifty was over what a client shows of a result.
 fn summarize_generations(list: &mut Value) {
-    const KEPT: [&str; 7] = ["id", "status", "media_type", "model", "created_at", "cost_usd", "result_url"];
+    const KEPT: [&str; 10] = ["id", "status", "media_type", "model", "created_at", "cost_usd", "result_url", "files_kept_until", "files_deleted_at", "files_deleted_reason"];
     let beginning = |text: &str| match text.char_indices().nth(LISTED_TEXT - 1) {
         Some((cut, _)) if text.chars().count() > LISTED_TEXT => format!("{}…", &text[..cut]),
         _ => text.to_string(),
@@ -332,11 +367,15 @@ fn summarize_generations(list: &mut Value) {
         let progress = matches!(row["status"].as_str(), Some("pending" | "processing")).then(|| row["progress"].take());
         let Value::Object(fields) = row else { continue };
         fields.retain(|name, value| KEPT.contains(&name.as_str()) && !value.is_null());
+        // The address of a file that is gone opens nothing.
+        if fields.contains_key("files_deleted_at") {
+            fields.remove("result_url");
+        }
         for (name, value) in [("prompt", prompt.map(Value::from)), ("error", error.map(Value::from)), ("progress", progress)] {
             fields.extend(value.map(|value| (name.to_string(), value)));
         }
     }
-    list["_compact"] = json!("Each generation is a line to find it by, with the beginning of its prompt and of its error. get_generation has all of one.");
+    list["_compact"] = json!("Each generation is a line to find it by, with the beginning of its prompt and of its error, and no link once its files were deleted (files_deleted_at). get_generation has all of one.");
 }
 
 /// Cut each row of a `list_gateway_models` answer to its id, its medium and what
@@ -405,17 +444,14 @@ fn shorter(mut list: Value, (dropped, saying): (&[&str], &str), max_chars: usize
 }
 
 /// Keep a result under `max_chars` of JSON. A list that can first says less
-/// about each row ([`given_up`]), to fit [`LIST_CHARS`] if that is enough; then
-/// the result's main list is halved until it fits, and `_truncated` says how many
-/// entries are shown and how to get at the others: a page at a time where the
-/// tool `pages` its answers.
+/// about each row ([`given_up`]), as little less as gets it under [`LIST_CHARS`],
+/// or as little as it can: what is over that, an agent pays for and may not be
+/// shown. Then the result's main list is halved until it fits, and `_truncated`
+/// says how many entries are shown and how to get at the others: a page at a time
+/// where the tool `pages` its answers.
 pub fn fit(tool: &str, pages: bool, mut value: Value, max_chars: usize) -> Value {
     if let Some(less) = given_up(tool) {
-        let short = shorter(value.clone(), less, LIST_CHARS.min(max_chars));
-        if chars(&short) <= LIST_CHARS.min(max_chars) {
-            return short;
-        }
-        value = shorter(value, less, max_chars);
+        value = shorter(value, less, LIST_CHARS.min(max_chars));
     }
     if chars(&value) <= max_chars {
         return value;
@@ -476,9 +512,10 @@ fn redact_base64(value: &mut Value) {
 // ─── Inline files ─────────────────────────────────────────────────────────────
 
 /// Hand over the files a reply holds as base64. That base64 never reaches the
-/// agent, so it must never be the only copy: an image LiteGen kept gets its
-/// stored file's URL in its place, and one it kept nowhere
-/// (`keep_outputs: false`), like every segmentation mask, is embedded whole.
+/// agent, so it must never be the only copy: an image LiteGen kept has its
+/// stored file's URL beside it, or gets it where the call asked for the base64
+/// alone, and one it kept nowhere (`keep_outputs: false`), like every
+/// segmentation mask, is embedded whole.
 async fn inline_files(shared: &McpShared, caller: &Caller, tool: &str, value: &mut Value) -> Vec<ContentBlock> {
     let (list, field) = match tool {
         "generate_image" => ("data", "b64_json"),
@@ -487,14 +524,15 @@ async fn inline_files(shared: &McpShared, caller: &Caller, tool: &str, value: &m
     };
     let id = value["id"].as_str().unwrap_or_default().to_string();
     let Some(items) = value.get_mut(list).and_then(Value::as_array_mut) else { return Vec::new() };
-    if !items.iter().any(|item| item[field].is_string()) {
-        return Vec::new();
-    }
-    let stored = if tool == "generate_image" { stored_urls(shared, caller, &id).await } else { Default::default() };
+    let unlinked = |item: &Value| item[field].is_string() && !item["url"].is_string();
+    let stored = if tool == "generate_image" && items.iter().any(unlinked) { stored_urls(shared, caller, &id).await } else { Default::default() };
     let mut files = Vec::new();
     for (i, item) in items.iter_mut().enumerate() {
         let Some(fields) = item.as_object_mut() else { continue };
         let Some(Value::String(data)) = fields.remove(field) else { continue };
+        if fields.get("url").is_some_and(Value::is_string) {
+            continue;
+        }
         if let Some(url) = stored.get(&(i as u64)) {
             fields.insert("url".into(), json!(url));
             continue;
@@ -552,9 +590,37 @@ async fn embed_image(stem: String, mime: String, data: String) -> (String, Optio
 
 // ─── Links ────────────────────────────────────────────────────────────────────
 
-/// `resource_link`s to the files a result names.
+/// Put links to the files that a result names into it, and say what a link
+/// doesn't: that the files are gone, or that one asks who opens it.
+pub fn link_files(shared: &McpShared, tool: &str, result: &mut CallToolResult) {
+    let Some(value) = &result.structured_content else { return };
+    if value["files_deleted_at"].is_string() {
+        note(result, "The files of this generation were deleted (files_deleted_at): no link to one opens any more.");
+        return;
+    }
+    let files = links(tool, value);
+    let listed = value["data"].as_array().into_iter().flatten().filter_map(|row| row["result_url"].as_str());
+    let mut urls = files.iter().filter_map(|file| Some(file.as_resource_link()?.uri.as_str())).chain(listed);
+    let asks = urls.any(|url| dispatch::own_path(shared, url).is_some_and(asks_who_opens));
+    result.content.extend(files);
+    if asks {
+        note(result, "A link here opens only for a request with a LiteGen key that may open the file (Authorization: Bearer …), so it is no use to anybody else. If you may, get_generation_asset with preview: false hands you the file itself, up to 8 MiB.");
+    }
+}
+
+/// Whether `path` is LiteGen's file route: what an answer has for a file whose
+/// app keeps it private.
+fn asks_who_opens(path: &str) -> bool {
+    path.strip_prefix("/v1/generations/").and_then(|rest| rest.split_once("/assets/")).is_some_and(|(_, index)| index.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `resource_link`s to the files a result names. One whose files are gone has
+/// none.
 pub fn links(tool: &str, value: &Value) -> Vec<ContentBlock> {
     let mut out = Vec::new();
+    if value["files_deleted_at"].is_string() {
+        return out;
+    }
     let link = |url: &str, name: String, mime: &str| ContentBlock::resource_link(Resource::new(url, name).with_mime_type(mime));
     match tool {
         "generate_image" => {
@@ -650,6 +716,9 @@ fn wants_previews(args: &JsonObject) -> bool {
 /// The pictures to show beside a result: the images just made, or those of a
 /// job that is done.
 fn pictures_in(tool: &str, value: &Value) -> Vec<ImageSource> {
+    if value["files_deleted_at"].is_string() {
+        return Vec::new();
+    }
     let url = |item: &Value| item["url"].as_str().map(|url| ImageSource::Url(url.to_string()));
     match tool {
         "generate_image" => {

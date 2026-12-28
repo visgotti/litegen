@@ -68,7 +68,7 @@ test('an MCP client signs in through the consent page', async ({ page, request }
   await expect(page.getByTestId('consent-redirect-host')).toContainText('127.0.0.1');
   await expect(page.getByTestId('consent-scope-ai:generate')).toBeChecked();
   await expect(page.getByTestId('consent-scope-ai:read')).toBeChecked();
-  await expect(page.getByText("Generate images, video and 3D models (spends this org's budget)")).toBeVisible();
+  await expect(page.getByText("Generate images, video and 3D models (spends this organization’s budget)")).toBeVisible();
 
   // Untick one scope; the grant carries only what stays ticked.
   await page.getByTestId('consent-scope-ai:generate').uncheck();

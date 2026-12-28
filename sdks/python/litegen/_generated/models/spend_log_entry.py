@@ -23,7 +23,7 @@ class SpendLogEntry:
         created_at (datetime.datetime):
         error (Union[None, str]): Why it failed, at most 2 KB of it: `GET /v1/logs/{id}` has it all. Null
             for a request that didn't, and for one whose log the caller may not read:
-            a Member and a Viewer read their own.
+            a Member, a Viewer and a key that acts for one read their own.
         id (str):
         key_name (Union[None, str]): The key's name. Null when there is no such key any more, or when the
             caller may not read it (`GET /v1/keys`).

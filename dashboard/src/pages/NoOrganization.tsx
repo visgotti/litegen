@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import NewOrganization from '../components/NewOrganization';
+import PageHead from '../components/PageHead';
 import { useTenant } from '../context/tenant';
-import '../management.css';
 
 /**
  * For a signed-in person who belongs to no organization (removed from their
@@ -12,29 +12,17 @@ import '../management.css';
  */
 export default function NoOrganization() {
   const { hosted } = useTenant();
-  if (hosted === false) {
-    return (
-      <div data-testid="no-org" style={{ maxWidth: 560 }}>
-        <h2 className="page-title">You are not in an organization</h2>
-        <p className="mg-hint" data-testid="no-org-invitation">
-          Your account belongs to no organization, so there is nothing to read or change here. To join again, ask an owner or admin of this
-          gateway for an invitation and open the link: you join with this account.
-        </p>
-      </div>
-    );
-  }
+  const own = hosted !== false;
   return (
-    <div data-testid="no-org" style={{ maxWidth: 560 }}>
-      <h2 className="page-title">You are not in an organization</h2>
-      <p className="mg-hint">
-        Your account belongs to no organization, so there is nothing to read or change here yet. Make an organization
-        of your own, or join one through an invitation.
+    <div data-testid="no-org" className="narrow">
+      <PageHead about={own ? 'Your account belongs to none, so there is nothing to read or change here yet. Make one of your own, or join one through an invitation.'
+        : 'Your account belongs to none, so there is nothing to read or change here.'} />
+      {own && <NewOrganization tid="no-org" />}
+      <p className="hint" data-testid="no-org-invitation">
+        {own ? 'To join an organization that exists, ask it for an invitation and open the link: you join with this account.'
+          : 'To join again, ask an owner or admin of this gateway for an invitation and open the link: you join with this account.'}
       </p>
-      <NewOrganization tid="no-org" />
-      <p className="mg-hint" data-testid="no-org-invitation">
-        To join an organization that exists, ask it for an invitation and open the link: you join with this account.
-      </p>
-      <p className="mg-hint">Your password and sign-ins are under <Link className="text-link" to="/account">Account</Link>.</p>
+      {own && <p className="hint">Your password and sign-ins are under <Link to="/account">Account</Link>.</p>}
     </div>
   );
 }

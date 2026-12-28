@@ -1,5 +1,6 @@
 import { useIntoView } from '../hooks/useIntoView';
 import { useModels } from '../hooks/useModels';
+import Card from './Card';
 import CodeSamples from './CodeSamples';
 import CopyButton from './CopyButton';
 
@@ -20,7 +21,7 @@ export default function SecretBanner({ secret, publicId, rotated, scopes = '', v
   const line = variables && `export ${variables.map(name => `${name}=${secret}`).join(' ')}`;
   return (
     <>
-      <div ref={ref} className="alert alert-success" data-testid={rotated ? 'key-rotate-result-banner' : 'key-created-banner'}>
+      <div ref={ref} className="notice notice-good" data-testid={rotated ? 'key-rotate-result-banner' : 'key-created-banner'}>
         {rotated && <div>The key was rotated: its old secret no longer works.</div>}
         {publicId && <div>Public key id: <code data-testid="key-public-id" className="select-all">{publicId}</code></div>}
         <div className="row-actions">
@@ -33,7 +34,7 @@ export default function SecretBanner({ secret, publicId, rotated, scopes = '', v
             <CopyButton small text={line} what="the line" testid="key-export-copy" />
           </div>
         )}
-        <small>Copy the secret now: it won&apos;t be shown again.</small>
+        <small>Copy the secret now: it won’t be shown again.</small>
       </div>
       {!line && scopes.split(',').some(s => s.trim() === 'generate') && <FirstRequest apiKey={secret} />}
     </>
@@ -44,9 +45,8 @@ export default function SecretBanner({ secret, publicId, rotated, scopes = '', v
 function FirstRequest({ apiKey }: { apiKey: string }) {
   const models = useModels();
   return (
-    <section className="card">
-      <h3 className="card-title">Try the new key</h3>
+    <Card title="Try the new key">
       <CodeSamples models={models} apiKey={apiKey} />
-    </section>
+    </Card>
   );
 }

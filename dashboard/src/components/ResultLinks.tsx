@@ -1,11 +1,12 @@
 import { whenText } from '../dates';
 import { saveFile } from '../download';
 import { isFileRoute } from '../file-route';
+import { useFileLinks } from '../hooks/useApiAddress';
 import CopyButton from './CopyButton';
 import FileLink from './FileLink';
 import { withExtension, type ResultFile } from './result-file';
 
-const LOOK = 'btn btn-secondary btn-small';
+const LOOK = 'btn btn-small';
 
 /**
  * What to do with a picture or a clip once it is made: open it by itself, save
@@ -18,6 +19,7 @@ export default function ResultLinks({ file: { url, b64, mime, until, name, place
   /** Only the way to save it, where there is little room. */
   save?: boolean;
 }) {
+  const { given } = useFileLinks();
   if (!url && !b64) return null;
   if (!url) {
     const type = mime ?? 'image/png';
@@ -31,9 +33,9 @@ export default function ResultLinks({ file: { url, b64, mime, until, name, place
   const open = !saveOnly && !isFileRoute(url);
   return (
     <div className="row-actions result-links">
-      {open && <a href={url} className={LOOK} target="_blank" rel="noopener noreferrer" data-testid={`${testid}-open`}>Open</a>}
+      {open && <FileLink opens url={url} name={name} className={LOOK} testid={`${testid}-open`}>Open</FileLink>}
       <FileLink url={url} name={name} place={place} className={LOOK} testid={`${testid}-download`}>Download</FileLink>
-      {open && <CopyButton small text={url} what={until ? `the link, which works until ${whenText(until)}` : 'the link'} label="Copy link" testid={`${testid}-copy`} />}
+      {open && <CopyButton small text={given(url)} what={until ? `the link, which works until ${whenText(until)}` : 'the link'} label="Copy link" testid={`${testid}-copy`} />}
     </div>
   );
 }

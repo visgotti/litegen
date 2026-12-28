@@ -36,11 +36,56 @@ const MAX_STORED_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 /// which keeps a default port the endpoint spells out, where a parsed URL
 /// would drop it.
 async fn send_signed(bucket: &s3::Bucket, request: reqwest::RequestBuilder) -> Result<reqwest::Response, ImageStoreError> {
-    request
-        .header(reqwest::header::HOST, bucket.host())
-        .send()
-        .await
-        .map_err(|e| ImageStoreError::UploadFailed(format!("S3 request failed: {}", e.without_url())))
+    request.header(reqwest::header::HOST, bucket.host()).send().await.map_err(|e| ImageStoreError::Bucket {
+        said: format!("S3 {}", if e.is_timeout() { "didn't answer in time" } else { "can't be reached" }),
+        of: format!("{}: {}", place_of(bucket), crate::util::http_clients::cause(e)),
+    })
+}
+
+/// Which bucket that is, and where litegen looks for it.
+fn place_of(bucket: &s3::Bucket) -> String {
+    let host = bucket.host();
+    format!("bucket {} at {}", bucket.name(), host.rsplit('@').next().unwrap_or(&host))
+}
+
+/// The error of a request to `bucket` that it answered with `status`: `did` is
+/// what was asked for, and `body` what came with it.
+fn turned_down(bucket: &s3::Bucket, did: &str, status: u16, body: &[u8]) -> ImageStoreError {
+    let code = s3_code(body).map(|code| format!(" ({code})")).unwrap_or_default();
+    ImageStoreError::Bucket { said: format!("S3 {did} returned HTTP {status}{code}"), of: place_of(bucket) }
+}
+
+/// What S3 calls the trouble that it answers with `body`: `NoSuchBucket`,
+/// `SignatureDoesNotMatch`. A tenant may run what answers here, so it is a word
+/// or nothing.
+fn s3_code(body: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(body).ok()?;
+    let code = text.split_once("<Code>")?.1.split_once("</Code>")?.0.trim();
+    ((1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))).then_some(code)
+}
+
+/// The first of what comes with a refusal: S3's says all it has to say in a few
+/// hundred bytes.
+async fn refusal_in(mut resp: reqwest::Response) -> Vec<u8> {
+    let mut body = Vec::new();
+    let reading = async {
+        while let (true, Ok(Some(chunk))) = (body.len() < 16 * 1024, resp.chunk().await) {
+            body.extend_from_slice(&chunk);
+        }
+    };
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), reading).await;
+    body
+}
+
+/// What a bucket's answer to a DELETE means. A file that is gone already counts
+/// as deleted. One in a bucket that isn't there is where it was: somebody has
+/// changed the bucket's name.
+fn deleted(bucket: &s3::Bucket, status: u16, body: &[u8]) -> Result<(), ImageStoreError> {
+    match status {
+        200..=299 => Ok(()),
+        404 if s3_code(body) != Some("NoSuchBucket") => Ok(()),
+        _ => Err(turned_down(bucket, "DELETE", status, body)),
+    }
 }
 
 /// PUT `bytes` at `key` with a presigned URL through `client`
@@ -96,7 +141,7 @@ async fn guarded_get(client: &reqwest::Client, bucket: &s3::Bucket, key: &str) -
             Ok(Some((bytes::Bytes::from(bytes), content_type)))
         }
         404 => Ok(None),
-        code => Err(ImageStoreError::UploadFailed(format!("S3 GET returned HTTP {code}"))),
+        status => Err(turned_down(bucket, "GET", status, &refusal_in(resp).await)),
     }
 }
 
@@ -191,8 +236,9 @@ async fn put_watched(
             return Err(ImageStoreError::UploadFailed(format!("S3 PUT stalled: the upload did not move for {} s", idle.as_secs())));
         }
     };
-    if !resp.status().is_success() {
-        return Err(ImageStoreError::UploadFailed(format!("S3 returned HTTP {}", resp.status().as_u16())));
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(turned_down(bucket, "PUT", status.as_u16(), &refusal_in(resp).await));
     }
     Ok(())
 }
@@ -246,7 +292,7 @@ async fn presigned_open(client: &reqwest::Client, bucket: &s3::Bucket, key: &str
             return Ok(Some(StoredFile { content_type, len: content_range_len(&resp), served: Served::Unsatisfiable, accepts_ranges: true, body }));
         }
         404 => return Ok(None),
-        code => return Err(ImageStoreError::UploadFailed(format!("S3 GET returned HTTP {code}"))),
+        status => return Err(turned_down(bucket, "GET", status, &refusal_in(resp).await)),
     };
     let too_large = "S3 GET: the object is larger than any file litegen keeps";
     if resp.content_length().is_some_and(|n| n > MAX_STORED_FILE_BYTES) {
@@ -295,21 +341,15 @@ async fn presigned_put_file(
     put_watched(client, bucket, url, content_type, len, crate::store::read_chunks(file), idle).await
 }
 
-/// DELETE `key` with a presigned URL, through `client`. Gone already (404)
-/// counts as deleted; any other refusal is an error, so nothing is marked
-/// deleted that is still there.
+/// DELETE `key` with a presigned URL, through `client` ([`deleted`]).
 async fn guarded_delete(client: &reqwest::Client, bucket: &s3::Bucket, key: &str) -> Result<(), ImageStoreError> {
     let url = bucket
         .presign_delete(format!("/{key}"), PRESIGN_SECS)
         .await
         .map_err(|e| ImageStoreError::UploadFailed(format!("S3 DELETE could not be signed: {e}")))?;
     let resp = send_signed(bucket, client.delete(url)).await?;
-    let status = resp.status();
-    if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
-        Ok(())
-    } else {
-        Err(ImageStoreError::UploadFailed(format!("S3 DELETE returned HTTP {}", status.as_u16())))
-    }
+    let status = resp.status().as_u16();
+    deleted(bucket, status, &refusal_in(resp).await)
 }
 
 /// The absolute URL an object at `key` is served from.
@@ -524,6 +564,17 @@ impl S3Storage {
     fn object_url(&self, key: &str) -> String {
         object_url(&self.bucket, self.custom_public_url.as_deref(), key)
     }
+
+    /// The bucket's answer to a request for the first byte of what is at `key`.
+    async fn first_byte_of(&self, key: &str) -> Result<reqwest::Response, ImageStoreError> {
+        let client = self.guard.clone().unwrap_or_else(operator_bucket_client);
+        let url = self
+            .bucket
+            .presign_get(format!("/{key}"), PRESIGN_SECS, None)
+            .await
+            .map_err(|e| ImageStoreError::UploadFailed(format!("S3 GET could not be signed: {e}")))?;
+        send_signed(&self.bucket, client.get(url).header(reqwest::header::RANGE, ByteRange::FromTo(0, 0).header_value())).await
+    }
 }
 
 #[async_trait::async_trait]
@@ -545,12 +596,8 @@ impl ImageStorage for S3Storage {
         let response = self.bucket.delete_object(key).await
             .map_err(|e| ImageStoreError::UploadFailed(format!("S3 DELETE failed: {e}")))?;
         // rust-s3 is built without `fail-on-err`, so a refusal comes back as
-        // a response: it is an error, or a file still there would be marked
-        // deleted. Gone already (404) counts as deleted.
-        match response.status_code() {
-            200..=299 | 404 => Ok(()),
-            code => Err(ImageStoreError::UploadFailed(format!("S3 DELETE returned HTTP {code}"))),
-        }
+        // a response.
+        deleted(&self.bucket, response.status_code(), response.bytes())
     }
     async fn get(&self, key: &str) -> Result<Option<(bytes::Bytes, String)>, ImageStoreError> {
         if let Some(client) = &self.guard {
@@ -569,7 +616,7 @@ impl ImageStorage for S3Storage {
                 Ok(Some((bytes::Bytes::copy_from_slice(response.bytes()), ct)))
             }
             404 => Ok(None),
-            code => Err(ImageStoreError::UploadFailed(format!("S3 GET returned HTTP {code}"))),
+            status => Err(turned_down(&self.bucket, "GET", status, response.bytes())),
         }
     }
     /// A presigned GET, streamed: through the guard for a tenant's bucket,
@@ -600,18 +647,23 @@ impl ImageStorage for S3Storage {
     /// object that isn't there (S3 says so on purpose), as for one it may not
     /// read: neither is a file litegen can reach.
     async fn has(&self, key: &str) -> Result<bool, ImageStoreError> {
-        let client = self.guard.clone().unwrap_or_else(operator_bucket_client);
-        let url = self
-            .bucket
-            .presign_get(format!("/{key}"), PRESIGN_SECS, None)
-            .await
-            .map_err(|e| ImageStoreError::UploadFailed(format!("S3 GET could not be signed: {e}")))?;
-        let first = ByteRange::FromTo(0, 0).header_value();
-        match send_signed(&self.bucket, client.get(url).header(reqwest::header::RANGE, first)).await?.status().as_u16() {
+        let resp = self.first_byte_of(key).await?;
+        match resp.status().as_u16() {
             // 416: there, and empty.
             200 | 206 | 416 => Ok(true),
             403 | 404 => Ok(false),
-            code => Err(ImageStoreError::UploadFailed(format!("S3 GET returned HTTP {code}"))),
+            status => Err(turned_down(&self.bucket, "GET", status, &refusal_in(resp).await)),
+        }
+    }
+    /// Asks for a file that nobody put there. That it isn't there, or that the
+    /// key may not say so, is what a bucket answers that is there and knows the
+    /// key: whether it may write is seen with the first file.
+    async fn is_there(&self) -> Result<(), ImageStoreError> {
+        let resp = self.first_byte_of("litegen/.is-the-bucket-there").await?;
+        let (status, body) = (resp.status().as_u16(), refusal_in(resp).await);
+        match (status, s3_code(&body)) {
+            (200..=299 | 416, _) | (404, Some("NoSuchKey")) | (403, Some("AccessDenied")) => Ok(()),
+            _ => Err(turned_down(&self.bucket, "GET", status, &body)),
         }
     }
     /// By the address its files are handed out at, or by the bucket's own: a
@@ -884,16 +936,20 @@ pub fn build_model3d_store(config: &ImageStorageConfig, public_base_url: &str) -
     match config.backend.as_str() {
         "s3" => match S3Storage::from_config(config) {
             Ok(store) => {
-                info!("3D asset storage: S3 bucket configured");
+                info!("results are kept in the {}", place_of(&store.bucket));
                 Arc::new(store)
             }
             Err(e) => {
-                error!(error = %e, "Failed to configure S3 3D storage, falling back to local");
+                error!(
+                    error = %e,
+                    "the S3 bucket can't be set up, so results are kept on this disk, where no other server sees them. Give it a key (LITEGEN_S3_ACCESS_KEY_ID and \
+                     LITEGEN_S3_SECRET_ACCESS_KEY), or run litegen where the AWS credential chain finds one, and start it again"
+                );
                 Arc::new(LocalModel3dStorage::new(config.local_dir(), public_base_url.to_string()))
             }
         },
         _ => {
-            info!(dir = %config.local_dir().display(), "3D asset storage: local disk (served from this process)");
+            info!("results are kept on this disk, in {}", config.local_dir().display());
             Arc::new(LocalModel3dStorage::new(config.local_dir(), public_base_url.to_string()))
         }
     }
@@ -1288,13 +1344,16 @@ mod model3d_storage_tests {
     }
 
     #[test]
-    fn retention_is_never_below_seven_days() {
+    fn retention_is_never_below_seven_days_nor_over_a_hundred_years() {
         let mut cfg = ImageStorageConfig::default();
         assert_eq!(cfg.retention_days(), 7);
         cfg.retention_days = Some(1);
         assert_eq!(cfg.retention_days(), 7);
         cfg.retention_days = Some(30);
         assert_eq!(cfg.retention_days(), 30);
+        // Somebody's word for "for good".
+        cfg.retention_days = Some(99_999_999);
+        assert_eq!(cfg.retention_days(), 36_500);
     }
 
     #[test]
@@ -1530,6 +1589,48 @@ mod guarded_bucket_tests {
             .await;
         Mock::given(method("DELETE")).respond_with(ResponseTemplate::new(204)).mount(&server).await;
         server
+    }
+
+    /// What S3 calls it (`NoSuchBucket`, `SignatureDoesNotMatch`) tells its operator what to mend, and was read by nobody. Of
+    /// the bucket and of where it is, the error says nothing: it can become a generation's, which its caller reads.
+    #[tokio::test]
+    async fn a_refusal_says_what_s3_calls_it() {
+        let server = MockServer::start().await;
+        for (verb, status, code) in [("PUT", 404, "NoSuchBucket"), ("GET", 403, "SignatureDoesNotMatch"), ("DELETE", 403, "AccessDenied")] {
+            let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>the bucket b at {}</Message></Error>", server.uri());
+            Mock::given(method(verb)).respond_with(ResponseTemplate::new(status).set_body_raw(xml, "application/xml")).mount(&server).await;
+        }
+        let own = S3Storage::from_config(&config(&server.uri())).unwrap();
+        let tenants = S3Storage::from_config(&config(&server.uri())).unwrap().guarded();
+        let body = bytes::Bytes::from_static(b"x");
+        for (whose, store) in [("the operator's", &own), ("a tenant's", &tenants)] {
+            for (did, refused, says) in [
+                ("put", store.put("k.glb", &body, "model/gltf-binary").await.err(), ["404", "NoSuchBucket"]),
+                ("get", store.get("k.glb").await.err(), ["403", "SignatureDoesNotMatch"]),
+                ("open", store.open("k.glb", None).await.err(), ["403", "SignatureDoesNotMatch"]),
+                ("delete", store.delete("k.glb").await.err(), ["403", "AccessDenied"]),
+            ] {
+                let said = refused.unwrap_or_else(|| panic!("{whose}, {did}: no error")).to_string();
+                assert!(says.iter().all(|word| said.contains(word)), "{whose}, {did}: {said}");
+                assert!(!said.contains("127.0.0.1") && !said.contains("the bucket b") && !said.contains("X-Amz"), "{whose}, {did}: {said}");
+            }
+        }
+    }
+
+    /// A file that isn't there is deleted. One in a bucket that isn't there, whose name somebody changed, is where it was, and
+    /// was marked deleted all the same.
+    #[tokio::test]
+    async fn a_file_is_not_deleted_with_a_bucket_that_is_not_there() {
+        for (code, deleted) in [("NoSuchKey", true), ("NoSuchBucket", false)] {
+            let server = MockServer::start().await;
+            let xml = format!("<Error><Code>{code}</Code></Error>");
+            Mock::given(method("DELETE")).respond_with(ResponseTemplate::new(404).set_body_raw(xml, "application/xml")).mount(&server).await;
+            let own = S3Storage::from_config(&config(&server.uri())).unwrap();
+            let tenants = S3Storage::from_config(&config(&server.uri())).unwrap().guarded();
+            for store in [&own, &tenants] {
+                assert_eq!(store.delete("k.glb").await.is_ok(), deleted, "{code}");
+            }
+        }
     }
 
     #[tokio::test]

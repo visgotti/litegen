@@ -1,23 +1,31 @@
 import { useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import type { EntityLimits, LimitsInput, ModelInfo } from '@litegen/sdk';
-import { useAction } from '../hooks/useAction';
+import { saidWhere, useAction } from '../hooks/useAction';
 import { useFilled } from '../hooks/useFilled';
 import { useIntoView } from '../hooks/useIntoView';
 import { useLoad, type Loaded } from '../hooks/useLoad';
+import Card from './Card';
 import ErrorBanner from './ErrorBanner';
+import Field from './Field';
+import Meter from './Meter';
 import ModelChecklist from './ModelChecklist';
 import Total from './Total';
+import When from './When';
 import { useConfirm } from './confirm';
-import { DURATION_OPTIONS, allowedLabel, budgetState, budgetUsedPercent, durationLabel, formFromLimits, limitsFromForm, resetsIn, type LimitsForm } from './limits';
+import { DURATION_OPTIONS, allowedLabel, durationLabel, formFromLimits, limitsFromForm, type LimitsForm } from './limits';
+import { useCan } from './useCan';
 import { formatTotal } from '../money';
-import '../management.css';
 
 interface Props {
   /** Prefix for data-testids, e.g. `org-limits`. */
   testid: string;
   /** Whose limits these are: another target is another editor, never this one with its old numbers. */
   of: string;
+  /** Whose limits they are: over the form, and wherever something is asked or said about them. */
   title: string;
+  /** Where there are several to choose from: the choice, and what then stands over it. */
+  whose?: { over: string; choice: ReactNode };
   /** Resolves to null when none are set. */
   load: (signal: AbortSignal) => Promise<EntityLimits | null>;
   save: (input: LimitsInput) => Promise<EntityLimits>;
@@ -25,6 +33,8 @@ interface Props {
   resetSpend: () => Promise<EntityLimits>;
   /** Every model there is, for the allowlist: not only the ones allowed now. */
   models: Loaded<ModelInfo[]>;
+  /** Whether alerts go anywhere, for whoever may know (`useAlerts`). */
+  alerts?: boolean;
   readOnly?: boolean;
   /** What holds once they are removed, when something does: said before they go. */
   afterwards?: string;
@@ -36,25 +46,29 @@ interface Props {
   onChange?: () => void;
 }
 
-/** Spend bar for one limits row. */
-export function BudgetMeter({ limits, testid }: { limits: EntityLimits; testid?: string }) {
-  const pct = budgetUsedPercent(limits);
+/** How much of a budget is spent, in words and as a bar: a limits row's, or whatever else has an end. */
+export function BudgetMeter({ limits, testid }: {
+  limits: Pick<EntityLimits, 'spend_usd' | 'max_budget_usd' | 'soft_budget_usd' | 'budget_duration' | 'budget_reset_at' | 'follows_default'>;
+  testid?: string;
+}) {
   return (
-    <div className="mg-meter" data-testid={testid}>
-      <div className="mg-meter-text">
+    <div className="meter" data-testid={testid}>
+      <div>
         <span data-testid={testid ? `${testid}-spend` : undefined}><Total usd={limits.spend_usd} /></span>
-        <span className="mg-muted"> of {limits.max_budget_usd == null ? 'no cap' : formatTotal(limits.max_budget_usd)}</span>
-        <span className="mg-muted"> · {durationLabel(limits.budget_duration)}</span>
-        {limits.follows_default && <span className="mg-muted"> · the gateway&apos;s default</span>}
-        {limits.budget_reset_at && <span className="mg-muted"> · {resetsIn(limits.budget_reset_at)}</span>}
+        <span className="muted"> of {limits.max_budget_usd == null ? 'no cap' : formatTotal(limits.max_budget_usd)}</span>
+        <span className="muted"> · {durationLabel(limits.budget_duration)}</span>
+        {limits.follows_default && <span className="muted"> · the gateway’s default</span>}
+        {limits.budget_reset_at && <span className="muted"> · resets <When at={limits.budget_reset_at} as="in" /></span>}
       </div>
-      {pct !== null && (
-        <div className="mg-meter-track">
-          <div className={`mg-meter-fill mg-${budgetState(limits)}`} style={{ width: `${pct}%` }} />
-        </div>
-      )}
+      <Meter of={limits} />
     </div>
   );
+}
+
+/** Whom a soft alert tells: whoever runs the gateway, and nobody while its settings have no address for it. */
+function TellsWhom({ alerts }: Pick<Props, 'alerts'>) {
+  if (!useCan()('system:config')) return 'Tells whoever runs this gateway, at the address in its settings.';
+  return <>Goes to the <Link to="/gateway?tab=settings">alert webhook</Link>{alerts === false ? ': none is set, so nobody is told.' : ' of this gateway.'}</>;
 }
 
 /** One entity's budget and limits: read first, then changed. Nothing can be saved over limits that could not be read. */
@@ -70,17 +84,19 @@ function Editor(props: Props) {
   if (limits.data === undefined) {
     return (
       // As tall as the form will be: nothing below it moves once it is there.
-      <div className="mg-card limits-loading" data-testid={testid}>
-        <div className="mg-card-head"><h3>{title}</h3></div>
-        {limits.loading && <div className="mg-muted">Loading…</div>}
+      <Card className="limits-loading" title={props.whose?.over ?? title} beside={props.whose?.choice} testid={testid}>
+        {limits.loading && <div className="muted">Loading…</div>}
         <ErrorBanner error={limits.error} testid={`${testid}-error`} onRetry={limits.reload} />
-      </div>
+      </Card>
     );
   }
   // Until that is read, the form that was there stays, and nothing in it can be pressed.
   const shown = limits.pending ? removals - 1 : removals;
   return <LimitsForm key={shown} {...props} current={limits.data} reading={limits.pending} onRemoved={() => setRemovals(n => n + 1)} />;
 }
+
+/** The form's fields, by the API's names for them. */
+const PARAMS = { maxBudget: 'max_budget_usd', softBudget: 'soft_budget_usd', duration: 'budget_duration', rpm: 'rpm_limit', maxParallel: 'max_parallel_requests', allowedModels: 'allowed_models' } as const;
 
 interface FormProps extends Props {
   current: EntityLimits | null;
@@ -89,17 +105,21 @@ interface FormProps extends Props {
   onRemoved: () => void;
 }
 
-function LimitsForm({ testid, title, load, save, remove, resetSpend, models, readOnly, afterwards, besides, ledTo, onChange, onRemoved, reading, current: read }: FormProps) {
+function LimitsForm({ testid, title, whose, load, save, remove, resetSpend, models, alerts, readOnly, afterwards, besides, ledTo, onChange, onRemoved, reading, current: read }: FormProps) {
   const [current, setCurrent] = useState(read);
   const { form, setForm, refill, save: saveForm } = useFilled(() => formFromLimits(read));
   const change = useAction();
+  const { at, over } = saidWhere(change, Object.values(PARAMS));
   const confirm = useConfirm();
-  const card = useIntoView<HTMLDivElement>(ledTo ? title : '');
+  const card = useIntoView<HTMLElement>(ledTo ? title : '');
 
   const set = (patch: Partial<LimitsForm>) => setForm(f => ({ ...f, ...patch }));
+  const named = `the ${title.charAt(0).toLowerCase()}${title.slice(1)}`;
   // One no longer served stays listed, so that it can be unticked.
   const served = models.data?.map(m => m.id) ?? [];
   const listed = [...served, ...(form.allowedModels ?? []).filter(id => !served.includes(id))];
+  // Nobody asked for them: whoever is signed in may not list them.
+  const unlisted = !models.data && !models.loading && !models.error;
 
   const busy = change.busy || reading;
   const fixed = readOnly || reading;
@@ -124,8 +144,8 @@ function LimitsForm({ testid, title, load, save, remove, resetSpend, models, rea
 
   const onReset = async () => {
     const yes = await confirm({
-      title: `Reset the spend of “${title}”?`,
-      body: `The ${current ? formatTotal(current.spend_usd) : 'spend'} counted against this budget goes back to $0.00, so all of it can be spent again. The charges stay in the spend log.`,
+      title: 'Reset the spend?',
+      body: `The ${current ? formatTotal(current.spend_usd) : 'spend'} counted against ${named} goes back to $0.00, so all of it can be spent again. The charges stay in the spend log.`,
       action: 'Reset spend',
     });
     if (yes) void change.run(async () => {
@@ -138,8 +158,8 @@ function LimitsForm({ testid, title, load, save, remove, resetSpend, models, rea
 
   const onRemove = async () => {
     const yes = await confirm({
-      title: `Remove “${title}”?`,
-      body: `Its budget, spend so far, rate limits and model allowlist are deleted, and stop holding anything back at once.${afterwards ? ` ${afterwards}` : ''}`,
+      title: `Remove ${named}?`,
+      body: `The amount, what was spent of it, the rate limits and the model allowlist are deleted, and stop holding anything back at once.${afterwards ? ` ${afterwards}` : ''}`,
       action: 'Remove limits',
     });
     if (yes && await change.run(remove, { done: `${title} removed` })) {
@@ -148,49 +168,48 @@ function LimitsForm({ testid, title, load, save, remove, resetSpend, models, rea
     }
   };
 
-  const text = (key: 'maxBudget' | 'softBudget' | 'rpm' | 'maxParallel', label: string, tid: string, placeholder: string, inputMode: 'decimal' | 'numeric') => (
-    <label>
-      <span>{label}</span>
-      <input className="input" inputMode={inputMode} placeholder={placeholder} value={form[key]} disabled={fixed}
+  const text = (key: 'maxBudget' | 'softBudget' | 'rpm' | 'maxParallel', label: string, tid: string, placeholder: string, inputMode: 'decimal' | 'numeric', note?: ReactNode) => (
+    <Field label={label} error={at(PARAMS[key])} note={note}>
+      <input className="input" inputMode={inputMode} placeholder={placeholder} aria-invalid={at(PARAMS[key]) !== '' || undefined} value={form[key]} disabled={fixed}
         data-testid={`${testid}-${tid}`} onChange={e => set({ [key]: e.target.value })} />
-    </label>
+    </Field>
   );
 
   return (
-    <div ref={card} className="mg-card" data-testid={testid}>
-      <div className="mg-card-head">
-        <h3>{title}</h3>
+    <Card ref={card} title={whose?.over ?? title} testid={testid} beside={(
+      <div className="row-actions">
+        {whose?.choice}
         <span className={current && !reading ? 'badge healthy' : 'badge'} data-testid={`${testid}-state`}>{reading ? 'reading…' : current ? (current.follows_default ? 'the default' : 'limits set') : 'no limits'}</span>
       </div>
-      <ErrorBanner error={change.error} testid={`${testid}-error`} />
+    )}>
+      <ErrorBanner error={over} testid={`${testid}-error`} />
       {current?.follows_default && !readOnly && (
-        <p className="mg-hint" data-testid={`${testid}-default`}>
-          This is the gateway&apos;s default, which its settings change for everyone who follows it. What is saved here takes its place, budget and all.
+        <p className="hint" data-testid={`${testid}-default`}>
+          This is the gateway’s default, which its settings change for everyone who follows it. What is saved here takes its place, budget and all.
         </p>
       )}
       {besides}
       {current && !reading && <BudgetMeter limits={current} testid={`${testid}-meter`} />}
       {current?.soft_budget_alerted_at && (
-        <div className="mg-muted mg-small" data-testid={`${testid}-alerted`}>Soft budget crossed {new Date(current.soft_budget_alerted_at).toLocaleString()}</div>
+        <p className="hint" data-testid={`${testid}-alerted`}>Soft budget crossed <When at={current.soft_budget_alerted_at} /></p>
       )}
-      {current?.hard_budget_alerted_at && <div className="mg-muted mg-small" data-testid={`${testid}-spent`}>Max budget used up {new Date(current.hard_budget_alerted_at).toLocaleString()}</div>}
-      <div className="mg-form-grid">
+      {current?.hard_budget_alerted_at && <p className="hint" data-testid={`${testid}-spent`}>Max budget used up <When at={current.hard_budget_alerted_at} /></p>}
+      <div className="form-grid">
         {text('maxBudget', 'Max budget (USD)', 'max', 'unlimited', 'decimal')}
-        {text('softBudget', 'Soft budget alert (USD)', 'soft', 'none', 'decimal')}
-        <label>
-          <span>Budget window</span>
-          <select className="input" value={form.duration} disabled={fixed} data-testid={`${testid}-duration`} onChange={e => set({ duration: e.target.value })}>
+        {text('softBudget', 'Soft budget alert (USD)', 'soft', 'none', 'decimal', <TellsWhom alerts={alerts} />)}
+        <Field label="Budget window" error={at(PARAMS.duration)}>
+          <select className="input" aria-invalid={at(PARAMS.duration) !== '' || undefined} value={form.duration} disabled={fixed} data-testid={`${testid}-duration`} onChange={e => set({ duration: e.target.value })}>
             {DURATION_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             {form.duration && !DURATION_OPTIONS.some(o => o.value === form.duration) && <option value={form.duration}>{form.duration}</option>}
           </select>
-        </label>
+        </Field>
         {text('rpm', 'Requests / minute', 'rpm', 'unlimited', 'numeric')}
-        {text('maxParallel', 'Max parallel requests', 'parallel', 'unlimited', 'numeric')}
+        {text('maxParallel', 'Requests at once', 'parallel', 'unlimited', 'numeric')}
       </div>
       {current && form.duration !== (current.budget_duration ?? '') && (
         <p className="note-warn" data-testid={`${testid}-fresh`}>Another window starts afresh: what was spent so far no longer counts against this budget.</p>
       )}
-      <details className="mg-models">
+      <details>
         <summary data-testid={`${testid}-allowed`}>Model allowlist: {allowedLabel(form.allowedModels)}</summary>
         <ErrorBanner error={models.error} testid={`${testid}-models-error`} onRetry={models.reload} />
         <label className="toggle-row">
@@ -198,22 +217,24 @@ function LimitsForm({ testid, title, load, save, remove, resetSpend, models, rea
           Allow only the models ticked here
         </label>
         {form.allowedModels?.length === 0 && <p className="note-warn">None is ticked, so no model can be used.</p>}
-        {models.data && (
+        {unlisted && <p className="hint">Which models there are takes a key with the <code>generate</code> or <code>read</code> scope.</p>}
+        {(models.data || (unlisted && listed.length > 0)) && (
           <ModelChecklist testid={`${testid}-model`} ids={listed} chosen={form.allowedModels ?? []} disabled={fixed} onChange={allowedModels => set({ allowedModels })}
-            note={id => (served.includes(id) ? undefined : 'no longer served')} />
+            note={id => (unlisted || served.includes(id) ? undefined : 'no longer served')} />
         )}
       </details>
+      <ErrorBanner error={at(PARAMS.allowedModels)} testid={`${testid}-allowed-error`} />
       {!readOnly && (
-        <div className="mg-actions">
+        <div className="form-actions">
           <button type="button" className="btn btn-primary" disabled={busy} data-testid={`${testid}-save`} onClick={onSave}>Save limits</button>
           {current && (
             <>
-              <button type="button" className="btn btn-secondary" disabled={busy} data-testid={`${testid}-reset`} onClick={() => void onReset()}>Reset spend</button>
+              <button type="button" className="btn" disabled={busy} data-testid={`${testid}-reset`} onClick={() => void onReset()}>Reset spend</button>
               {!current.follows_default && <button type="button" className="btn btn-danger" disabled={busy} data-testid={`${testid}-remove`} onClick={() => void onRemove()}>Remove limits</button>}
             </>
           )}
         </div>
       )}
-    </div>
+    </Card>
   );
 }

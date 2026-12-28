@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { tookText } from '../dates';
+import { tookText, whenText } from '../dates';
 import { formatCost } from '../money';
 import type { RequestRow } from '../reads';
 import Table from './Table';
@@ -16,10 +16,12 @@ export default function RequestTable({ testid, rows, busy, empty, onOpen, place 
   /** For a list of more than one organization's or application's: which one each was made in, over who made it. */
   place?: { head: string; of: (row: RequestRow) => string };
 }) {
+  // A very long one stays with the request, to be read there.
+  const whyFailed = (r: RequestRow) => r.error || ('left_out' in r && r.left_out?.includes('error') ? 'a long error: open to see' : '');
   const forWhom = (r: RequestRow) => [r.end_user && `for ${r.end_user}`, r.tags?.join(', ')].filter(Boolean).join(' · ');
   return (
     <Table testid={testid} rows={rows} idOf={r => r.id} rowTestid={r => `${testid}-row-${r.id}`} busy={busy} empty={empty} emptyTestid={`${testid}-empty`}
-      opens={{ onPress: onOpen, label: r => `Open the request of ${new Date(r.created_at).toLocaleString()}`, testid: r => `${testid}-open-${r.id}` }}
+      opens={{ onPress: onOpen, label: r => `Open the request of ${whenText(r.created_at)}`, testid: r => `${testid}-open-${r.id}` }}
       columns={[
         { head: 'Time', cell: r => <When at={r.created_at} /> },
         {
@@ -33,20 +35,26 @@ export default function RequestTable({ testid, rows, busy, empty, onOpen, place 
         },
         {
           head: 'Model',
-          share: 30,
-          cell: r => <><code title={r.model}>{r.model}</code><span className="mg-muted mg-small">{mediaName(r.media_type)} · {r.provider}</span></>,
+          share: 55,
+          cell: r => (
+            <>
+              <code title={r.model}>{r.model}</code>
+              <span className="muted small">{mediaName(r.media_type)} · {r.provider}</span>
+              {whyFailed(r) && <span className="said-no" title={r.error || undefined}>{whyFailed(r)}</span>}
+            </>
+          ),
         },
         {
           head: place?.head ?? 'By',
-          share: 25,
+          share: 45,
+          phone: false,
           cell: r => {
             const [first, more] = place ? [place.of(r), [madeBy(r), forWhom(r)].filter(Boolean).join(' · ')] : [madeBy(r), forWhom(r)];
-            return <><span title={first}>{first}</span>{more && <span className="mg-muted mg-small" title={more}>{more}</span>}</>;
+            return <><span title={first}>{first}</span>{more && <span className="muted small" title={more}>{more}</span>}</>;
           },
         },
-        { head: 'Cost', className: 'nowrap', cell: r => formatCost(r.cost_usd) },
-        { head: 'Took', className: 'nowrap', cell: r => tookText(r.latency_ms) },
-        { head: 'Error', share: 25, cell: r => <span title={r.error || undefined}>{r.error || ('left_out' in r && r.left_out?.includes('error') ? 'large: open to see' : '—')}</span> },
+        { head: 'Cost', className: 'nowrap', phone: false, cell: r => formatCost(r.cost_usd) },
+        { head: 'Took', className: 'nowrap', phone: false, cell: r => tookText(r.latency_ms) },
       ]} />
   );
 }

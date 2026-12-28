@@ -19,7 +19,7 @@ test('an API key is checked before it is kept, and the master key signs in from 
   await page.getByTestId('login-key').fill(MASTER_KEY);
   await page.getByTestId('login-key-submit').click();
   await expect(page, "a hosted gateway's operator lands on what is spent there").toHaveURL(/\/spend$/);
-  await expect(page.getByTestId('auth-status')).toContainText('admin key');
+  await expect(page.getByTestId('auth-status')).toContainText('master key');
 
   // No change asks for a CSRF token: only a session needs one.
   const csrf = sent(page, ['GET'], /\/v1\/auth\/csrf$/);
@@ -40,7 +40,7 @@ test("a hosted gateway's master key is offered only the pages it can use, and no
   const refused: string[] = [];
   page.on('response', r => { if (r.status() >= 400) refused.push(`${r.request().method()} ${new URL(r.url()).pathname} ${r.status()}`); });
   const answered = answers(page);
-  const pages = ['Logs', 'Models', 'Health', 'Audit', 'Spend', 'Gateway'];
+  const pages = ['Models', 'Logs', 'Spend', 'Health', 'Audit', 'Gateway'];
   await page.goto('/');
   await expect(page).toHaveURL(/\/spend$/);
   await expect(page.locator('.nav-list a')).toHaveText(pages);
@@ -48,7 +48,7 @@ test("a hosted gateway's master key is offered only the pages it can use, and no
     await page.locator('.nav-list').getByRole('link', { name, exact: true }).click();
     await expect(page.locator('.page-title')).toBeVisible();
     await answered();
-    await expect(page.locator('.alert-error'), name).toHaveCount(0);
+    await expect(page.locator('.notice-bad'), name).toHaveCount(0);
   }
   await page.goto('/keys');
   await expect(page.getByTestId('needs-org')).toContainText('organization');
@@ -178,6 +178,24 @@ test('what a vendor said of a key goes with the key, once an import has put anot
     await expect(page.getByTestId('gateway-provider-form'), 'the address asked for it once').toHaveCount(0);
   } finally {
     for (const name of ['luma', 'recraft']) await page.request.delete(`/v1/admin/providers/${name}`, { headers: auth });
+    await page.context().close();
+  }
+});
+
+test('and when its provider is reset: there is no key left that was refused', async ({ browser }) => {
+  const page = await withApiKey(browser, MASTER_KEY);
+  await vendorsSay(page, { kling: ['refused', 'Kling refused the key (HTTP 401): Auth failed'] });
+  try {
+    const stored = await page.request.put('/v1/admin/providers/kling', { headers: auth, data: { api_key: 'kling-mistyped-2222' } });
+    expect(stored.ok(), await stored.text()).toBe(true);
+    await page.goto('/gateway?tab=providers');
+    const row = page.getByTestId('gateway-provider-kling');
+    await expect(row).toContainText('Kling refused the key (HTTP 401)');
+    await asks(page, page.getByTestId('gateway-provider-reset-kling'), ['kling'], 'DELETE', /^\/v1\/admin\/providers\/kling$/);
+    await expect(page.getByTestId('gateway-provider-status-kling')).toHaveText('no key');
+    await expect(row).not.toContainText('refused');
+  } finally {
+    await page.request.delete('/v1/admin/providers/kling', { headers: auth });
     await page.context().close();
   }
 });

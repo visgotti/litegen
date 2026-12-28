@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelInfo } from '@litegen/sdk';
-import { availabilityOf, choices, firstChoice, fits, inOrder, offered, priceOf, rateOf } from './model-list';
+import { EXAMPLE_MODEL, availabilityOf, choices, firstChoice, fits, inOrder, offered, opensOn, priceOf, providersPrice, rateOf } from './model-list';
 
 const model = (id: string, more: Record<string, unknown> = {}): ModelInfo => ({
   id, name: id.split('/')[1], provider: id.split('/')[0], media_type: 'image', status: 'active', is_available: true, tags: [],
@@ -29,27 +29,33 @@ describe('whether a model can be used here', () => {
   });
 });
 
-describe('the model the Playground starts with', () => {
+describe('the model one tries first', () => {
+  const visible = model('mock/visual-image-gen', { pricing: { base_cost_usd: 0 } });
+  const [dear, cheap] = [model('bfl/flux-pro', { pricing: { base_cost_usd: 0.06 } }), model('fal/flux-schnell', { pricing: { base_cost_usd: 0.003 } })];
   const clip = model('openai/a-clip', { media_type: 'video', pricing: { base_cost_usd: 0.001 } });
+  const tool = model('openai/cutout', { capabilities: { task: 'generate', supports_text_to_image: false }, pricing: { base_cost_usd: 0.002 } });
 
-  it('is the test model that draws something to see, where the test models run', () => {
-    expect(firstChoice([model('mock/image-gen'), model('mock/visual-image-gen'), model('openai/gpt-image-2')])).toBe('mock/visual-image-gen');
-    expect(firstChoice([model('openai/gpt-image-2'), model('mock/image-gen')])).toBe('mock/image-gen');
+  it('is a provider’s before a test model, the one the documents use first, then the cheapest', () => {
+    expect(firstChoice([visible, dear, cheap, model(EXAMPLE_MODEL)])).toBe(EXAMPLE_MODEL);
+    expect(firstChoice([visible, dear, cheap])).toBe('fal/flux-schnell');
+    expect(firstChoice([model('openai/unpriced', { pricing: null }), dear]), 'one without a price comes last').toBe('bfl/flux-pro');
   });
 
-  it('is never one that can’t run', () => {
-    const off = [model('mock/visual-image-gen', { is_available: false }), model('fal/flux', { is_available: false })];
-    expect(firstChoice([...off, model('openai/gpt-image-2')])).toBe('openai/gpt-image-2');
-    expect(firstChoice(off), 'none is usable: none is chosen').toBe('');
+  it('is a test model where no provider is set up, the one that draws something to see before the others', () => {
+    expect(firstChoice([model('mock/image-gen', { pricing: { base_cost_usd: 0 } }), visible, model(EXAMPLE_MODEL, { is_available: false })])).toBe('mock/visual-image-gen');
+    expect(firstChoice([model('mock/image-gen')])).toBe('mock/image-gen');
   });
 
-  it('is else the cheapest that draws a picture from words, of those not on their way out', () => {
-    const tool = model('openai/cutout', { capabilities: { task: 'generate', supports_text_to_image: false }, pricing: { base_cost_usd: 0.002 } });
-    const old = model('openai/old', { status: 'deprecated', pricing: { base_cost_usd: 0.003 } });
-    const dear = model('openai/a-dear-one', { pricing: { base_cost_usd: 0.2 } });
-    expect(firstChoice([clip, tool, old, dear, model('openai/small', { pricing: { base_cost_usd: 0.01 } })])).toBe('openai/small');
-    expect(firstChoice([model('openai/unpriced', { pricing: null }), dear]), 'one without a price comes last').toBe('openai/a-dear-one');
-    expect(firstChoice([clip, tool]), 'and else any that runs').toBe('openai/a-clip');
+  it('is none that can’t run, is on its way out, or draws no picture from words', () => {
+    const no = [model(EXAMPLE_MODEL, { is_available: false }), model('openai/old', { status: 'deprecated' }), model('fal/segment', { capabilities: { task: 'segment', supports_text_to_image: true } }), clip, tool];
+    expect(firstChoice(no)).toBeUndefined();
+    expect(firstChoice([])).toBeUndefined();
+  });
+
+  it('is the one the Playground opens on, which else takes any that runs', () => {
+    expect(opensOn([clip, tool, visible, dear])).toBe('bfl/flux-pro');
+    expect(opensOn([tool, clip])).toBe('openai/a-clip');
+    expect(opensOn([model('mock/visual-image-gen', { is_available: false }), model('fal/flux', { is_available: false })]), 'none is usable: none is chosen').toBe('');
   });
 });
 
@@ -111,6 +117,19 @@ describe('a model’s price', () => {
     expect(clip({ base_cost_usd: 0.3 })).toEqual({ rate: '$0.30 / clip', note: '' });
     expect(priceOf(model('fal/flux', { pricing: { base_cost_usd: 0.2113536 } }))).toEqual({ rate: '$0.2113536 / request', note: '' });
     expect(priceOf(model('meshy/meshy-6', { media_type: 'model3d', pricing: { base_cost_usd: 0.4 } }))).toEqual({ rate: '$0.40 / request', note: '' });
+  });
+
+  it('is what is charged here: with what the gateway adds to its provider’s, by the second and for the whole', () => {
+    expect(clip({ base_cost_usd: 7.38, usd_per_second: 0.246, default_seconds: 30, markup_percent: 20 })).toEqual({ rate: '$0.2952 / s', note: '$8.856 for 30 s' });
+    expect(clip({ base_cost_usd: 0.3, usd_per_second: null, default_seconds: 5, markup_percent: 10 })).toEqual({ rate: '$0.33 for 5 s', note: 'varies with the length' });
+    expect(priceOf(model('fal/flux', { pricing: { base_cost_usd: 0.04, markup_percent: 12.5 } }))).toEqual({ rate: '$0.045 / request', note: '' });
+    expect(priceOf(model('fal/flux', { pricing: { base_cost_usd: 0.04, markup_percent: null } }))?.rate).toBe('$0.04 / request');
+  });
+
+  it('is the provider’s own beside it only where the two differ', () => {
+    expect(providersPrice(model('fal/kling', { media_type: 'video', pricing: { base_cost_usd: 7.38, usd_per_second: 0.246, default_seconds: 30, markup_percent: 20 } }))).toBe('$0.246 / s');
+    expect(providersPrice(model('fal/flux', { pricing: { base_cost_usd: 0.04, markup_percent: 12.5 } }))).toBe('$0.04 / request');
+    for (const pricing of [{ base_cost_usd: 0.04 }, { base_cost_usd: 0.04, markup_percent: 0 }, null]) expect(providersPrice(model('fal/flux', { pricing }))).toBe('');
   });
 
   it('is not known for a model that has none, which is listed after all that have one', () => {

@@ -19,7 +19,7 @@ pub fn visible(def: &ToolDef, caller: &Caller, state: &AppState) -> bool {
         return false;
     }
     if let Some(toolsets) = &caller.toolsets {
-        if !toolsets.iter().any(|t| t == def.toolset) {
+        if !toolsets.iter().any(|toolset| def.is_in(toolset)) {
             return false;
         }
     }
@@ -34,8 +34,8 @@ pub fn visible(def: &ToolDef, caller: &Caller, state: &AppState) -> bool {
 
 fn passes(def: &ToolDef, ctx: &KeyContext, state: &AppState) -> bool {
     let has = |scope: Scope| ctx.scopes.contains(&scope);
-    // Where a role decides, `admin` covers reads too, as the API's role
-    // checks (`require_org`, `check_grant_scope`) have it.
+    // `admin` covers reads too, as the routes of the request log and the API's
+    // role checks (`require_org`, `check_grant_scope`) have it.
     let may = |scope: Scope| has(scope) || (scope == Scope::Read && has(Scope::Admin));
     // A signed-in user acts by role, narrowed by the scopes their credential
     // carries (a browser session carries all three; an OAuth grant, the
@@ -49,8 +49,8 @@ fn passes(def: &ToolDef, ctx: &KeyContext, state: &AppState) -> bool {
         // hold `generation:create` (`check_generation_principal`): a Viewer's
         // grant never shows them, whatever its scopes.
         Gate::Scope(Scope::Generate) => has(Scope::Generate) && (ctx.user.is_none() || key || ctx.permissions.contains(&Permission::GenerationCreate)),
-        Gate::Scope(scope) => has(scope),
-        Gate::OrgScope(scope) => has(scope) && ctx.org_id.is_some(),
+        Gate::Scope(scope) => may(scope),
+        Gate::OrgScope(scope) => may(scope) && ctx.org_id.is_some(),
         Gate::ClearCache => has(Scope::Admin) && may_clear_cache(ctx, state.mode),
         Gate::AnyScope(scopes) => scopes.iter().any(|s| has(*s)),
         Gate::OrgRead(perm) => is_platform_admin(ctx) || user_may(perm, Scope::Read) || (key && may(Scope::Read)),

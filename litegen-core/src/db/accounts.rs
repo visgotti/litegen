@@ -1,5 +1,5 @@
 //! The writes that decide who may do what: password checks and their count, members and their roles, ownership,
-//! accounts, reset links and invitations, sign-ins ended, API keys switched on and off, and an org's model pool. One
+//! accounts, reset links and invitations, sign-ins ended, what is set of an API key, and an org's model pool. One
 //! body for both databases, expanded twice by `account_writes!` as `mcp::oauth::sql` is.
 //!
 //! **What was judged still holds.** A handler reads, judges by the rules in `auth::permissions`, then asks for the
@@ -12,19 +12,22 @@
 //! order of their ids, then their memberships, links, sessions, OAuth grants and those grants' tokens. Migrations 042
 //! and 043's triggers delete reset links inside the statement that changes a role, a membership or an account's
 //! active flag, which is why the accounts are locked before it. An org's delete (`delete_organization`) keeps to the
-//! same order. On SQLite, `BEGIN IMMEDIATE` takes the one write lock.
+//! same order. A key's row is taken before its limits', as a request's reservations have them. On SQLite, `BEGIN IMMEDIATE`
+//! takes the one write lock.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::rows::{invitation_from_row, user_from_row, InvitationRow, UserRow};
-use super::traits::{Accepted, AccountChange, Disconnected, KeySwitch, OwnChange, ResetConfirm, SignIn, SignInWays};
+use super::rows::{api_key_from_row, invitation_from_row, user_from_row, ApiKeyRow, InvitationRow, UserRow, API_KEY_COLS};
+use super::traits::{Accepted, AccountChange, ApiKeyStore, Disconnected, KeyRefusal, KeySwitch, KeyWriter, OwnChange, ResetConfirm, SignIn, SignInWays};
 use super::{PostgresDatabase, SqliteDatabase};
 use crate::auth::lockout::PasswordCheck;
 use crate::auth::permissions::{issuer_may_still_issue, may_act_on, role_may_invite};
 use crate::auth::tokens::token_hash;
+use crate::management::set_by_others::{Asked, Has, SetByOthers};
 use crate::management::sql::{identity_sql, pg_sql};
-use crate::types::{Invitation, OrgAllowedModels, PasswordReset, Role, Session, User};
+use crate::management::types::EntityType;
+use crate::types::{ApiKey, Invitation, OrgAllowedModels, PasswordReset, Role, Session, UpdateApiKeyRequest, User};
 
 const INVITATION_COLS: &str = "id, email, role, token, invited_by, org_id, expires_at, used_at, created_at";
 const USER_COLS: &str =
@@ -38,6 +41,14 @@ struct PasswordCheckRow {
     success: bool,
 }
 
+/// A key, and what others set of it.
+#[derive(sqlx::FromRow)]
+struct HeldKeyRow {
+    #[sqlx(flatten)]
+    key: ApiKeyRow,
+    set_by_others: Option<String>,
+}
+
 /// The roles a query read as `(org, role)`, those litegen knows.
 fn roles_of(rows: Vec<(String, String)>) -> Vec<(String, Role)> {
     rows.into_iter().filter_map(|(org, role)| Role::parse(&role).map(|r| (org, r))).collect()
@@ -49,7 +60,7 @@ macro_rules! account_writes {
             // ─── Locks ──────────────────────────────────────────────────
 
             /// Locks `accounts`, in the order of their ids, until `tx` ends.
-            async fn lock_accounts(tx: &mut sqlx::Transaction<'_, $db>, accounts: &[&str]) -> Result<(), sqlx::Error> {
+            async fn lock_accounts(tx: &mut crate::db::Transaction<$db>, accounts: &[&str]) -> Result<(), sqlx::Error> {
                 let mut ids = accounts.to_vec();
                 ids.sort_unstable();
                 ids.dedup();
@@ -61,7 +72,7 @@ macro_rules! account_writes {
             }
 
             /// Locks `org`: its roles and its Owner change one at a time.
-            async fn lock_org(tx: &mut sqlx::Transaction<'_, $db>, org: &str) -> Result<(), sqlx::Error> {
+            async fn lock_org(tx: &mut crate::db::Transaction<$db>, org: &str) -> Result<(), sqlx::Error> {
                 let sql = $sql(concat!("SELECT 1 FROM organizations WHERE id = ?", $lock));
                 sqlx::query(&sql).bind(org).execute(&mut **tx).await?;
                 Ok(())
@@ -97,10 +108,74 @@ macro_rules! account_writes {
                 Ok(())
             }
 
-            // ─── API keys on and off ────────────────────────────────────
+            // ─── API keys: what is set of them, on and off ──────────────
 
-            pub(super) async fn write_key_switch(&self, id: &Uuid, on: bool, by: &str, any: bool) -> Result<Option<KeySwitch>, sqlx::Error> {
-                let id = id.to_string();
+            /// A transaction for what `by` asks of the key `id`, once what others
+            /// set of it lets them, with what they set themselves remembered, and
+            /// the key as it is before that. It holds the key's row, so that whoever
+            /// else changes the key, or its limits, waits for its end.
+            pub(crate) async fn key_change(&self, id: &str, by: KeyWriter<'_>, asked: Asked<'_>) -> Result<(crate::db::Transaction<$db>, Option<ApiKey>), KeyRefusal> {
+                let mut tx = self.pool().begin_with($begin).await?;
+                let sql = $sql(&format!(concat!("SELECT {}, set_by_others FROM api_keys WHERE id = ?", $lock), API_KEY_COLS));
+                let Some(HeldKeyRow { key, set_by_others }) = sqlx::query_as(&sql).bind(id).fetch_optional(&mut *tx).await? else { return Ok((tx, None)) };
+                let key = api_key_from_row(key);
+                let limits = match asked {
+                    Asked::Limits(_) => Self::read_limits(&mut *tx, EntityType::Key, id).await?,
+                    _ => None,
+                };
+                let before = SetByOthers::read(set_by_others.as_deref());
+                let after = before.after(by.stands_to(key.owner_user_id.as_deref()), asked, &Has::of(&key, limits))?;
+                if after != before {
+                    let sql = $sql("UPDATE api_keys SET set_by_others = ? WHERE id = ?");
+                    sqlx::query(&sql).bind(after.stored()).bind(id).execute(&mut *tx).await?;
+                }
+                Ok((tx, Some(key)))
+            }
+
+            pub(super) async fn write_key(&self, key: &Uuid, req: &UpdateApiKeyRequest, by: KeyWriter<'_>) -> Result<Option<ApiKey>, KeyRefusal> {
+                let id = key.to_string();
+                let (mut tx, Some(was)) = self.key_change(&id, by, Asked::Settings(req)).await? else { return Ok(None) };
+                // A block that comes back as it is, with another name beside it, is no new one, and stays its maker's.
+                match req.is_active.filter(|on| *on != was.is_active) {
+                    None => {}
+                    Some(on) => match Self::switch_key(&mut tx, &id, on, by).await? {
+                        Some(KeySwitch::Done) => {}
+                        Some(why) => return Err(KeyRefusal::StaysOff(why)),
+                        None => return Ok(None),
+                    },
+                }
+                let sql = $sql(
+                    "UPDATE api_keys SET name = COALESCE(?, name), scopes = COALESCE(?, scopes), \
+                         token_quota = CASE WHEN ? THEN ? ELSE token_quota END, rpm_limit = CASE WHEN ? THEN ? ELSE rpm_limit END, \
+                         webhook_url = CASE WHEN ? THEN ? ELSE webhook_url END, expires_at = CASE WHEN ? THEN ? ELSE expires_at END \
+                     WHERE id = ?",
+                );
+                sqlx::query(&sql)
+                    .bind(&req.name)
+                    .bind(&req.scopes)
+                    .bind(req.token_quota.is_some())
+                    .bind(req.token_quota.flatten())
+                    .bind(req.rpm_limit.is_some())
+                    .bind(req.rpm_limit.flatten().map(|rpm| rpm as i32))
+                    .bind(req.webhook_url.is_some())
+                    .bind(req.webhook_url.as_ref().and_then(|url| url.as_deref()).filter(|url| !url.is_empty()))
+                    .bind(req.expires_at.is_some())
+                    .bind(req.expires_at.flatten())
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(self.get_api_key(key).await?)
+            }
+
+            pub(super) async fn write_key_switch(&self, id: &Uuid, on: bool, by: KeyWriter<'_>) -> Result<Option<KeySwitch>, sqlx::Error> {
+                let mut tx = self.pool().begin_with($begin).await?;
+                let done = Self::switch_key(&mut tx, &id.to_string(), on, by).await?;
+                tx.commit().await?;
+                Ok(done)
+            }
+
+            async fn switch_key(tx: &mut crate::db::Transaction<$db>, id: &str, on: bool, KeyWriter { by, any }: KeyWriter<'_>) -> Result<Option<KeySwitch>, sqlx::Error> {
                 if !on {
                     // The owner blocking a key somebody else has blocked
                     // leaves that block somebody else's.
@@ -109,7 +184,7 @@ macro_rules! account_writes {
                          blocked_by = CASE WHEN is_active OR owner_user_id IS NULL OR owner_user_id <> ? THEN ? ELSE blocked_by END \
                          WHERE id = ?",
                     );
-                    let blocked = sqlx::query(&sql).bind(false).bind(by).bind(by).bind(&id).execute(self.pool()).await?.rows_affected();
+                    let blocked = sqlx::query(&sql).bind(false).bind(by).bind(by).bind(id).execute(&mut **tx).await?.rows_affected();
                     return Ok((blocked > 0).then_some(KeySwitch::Done));
                 }
                 // On their own key a person lifts only a block of their own,
@@ -122,12 +197,12 @@ macro_rules! account_writes {
                      WHERE m.org_id = COALESCE(api_keys.org_id, ?) AND m.user_id = api_keys.owner_user_id AND m.role = 'owner'))",
                 );
                 let default_org = crate::api::middleware::DEFAULT_ORG_ID;
-                let lifted = sqlx::query(&sql).bind(true).bind(&id).bind(by).bind(by).bind(any).bind(default_org).execute(self.pool()).await?.rows_affected();
+                let lifted = sqlx::query(&sql).bind(true).bind(id).bind(by).bind(by).bind(any).bind(default_org).execute(&mut **tx).await?.rows_affected();
                 if lifted > 0 {
                     return Ok(Some(KeySwitch::Done));
                 }
                 let sql = $sql("SELECT revoked_at IS NOT NULL FROM api_keys WHERE id = ?");
-                let revoked: Option<bool> = sqlx::query_scalar(&sql).bind(&id).fetch_optional(self.pool()).await?;
+                let revoked: Option<bool> = sqlx::query_scalar(&sql).bind(id).fetch_optional(&mut **tx).await?;
                 Ok(revoked.map(|revoked| if revoked { KeySwitch::Revoked } else { KeySwitch::BlockedByAnother }))
             }
 
@@ -154,7 +229,7 @@ macro_rules! account_writes {
             /// The pending invitations `user_id` sent in `org_id`, deleted
             /// when `role`, theirs there from now on, may send none: one to
             /// their own second address would give the old role back.
-            async fn invitations_a_role_loses(tx: &mut sqlx::Transaction<'_, $db>, org_id: &str, user_id: &str, role: Role) -> Result<Vec<Invitation>, sqlx::Error> {
+            async fn invitations_a_role_loses(tx: &mut crate::db::Transaction<$db>, org_id: &str, user_id: &str, role: Role) -> Result<Vec<Invitation>, sqlx::Error> {
                 if role_may_invite(role) {
                     return Ok(Vec::new());
                 }
@@ -280,7 +355,7 @@ macro_rules! account_writes {
                 if is_active == Some(false) || email.is_some() {
                     Self::end_sign_ins(&mut tx, id, None).await?;
                 }
-                if email.is_some() {
+                if email.is_some() || password_hash.is_some() {
                     Self::delete_reset_links_for(&mut tx, id).await?;
                 }
                 if is_active == Some(false) {
@@ -314,16 +389,15 @@ macro_rules! account_writes {
                     Err(e) => return Err(e),
                 }
                 Self::end_sign_ins(&mut tx, user_id, Some(keep_session)).await?;
-                if email.is_some() {
-                    Self::delete_reset_links_for(&mut tx, user_id).await?;
-                }
+                Self::delete_reset_links_for(&mut tx, user_id).await?;
                 tx.commit().await?;
                 Ok(OwnChange::Done)
             }
 
             /// Deletes the unused reset links for an account that gets another
-            /// address: they were handed to whoever has the old one.
-            async fn delete_reset_links_for(tx: &mut sqlx::Transaction<'_, $db>, user_id: &str) -> Result<(), sqlx::Error> {
+            /// address or password: they were handed to whoever has the old one,
+            /// and would set aside what its owner has just chosen.
+            async fn delete_reset_links_for(tx: &mut crate::db::Transaction<$db>, user_id: &str) -> Result<(), sqlx::Error> {
                 let sql = $sql("DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL");
                 sqlx::query(&sql).bind(user_id).execute(&mut **tx).await?;
                 Ok(())
@@ -361,7 +435,7 @@ macro_rules! account_writes {
             /// a sign-in begun before and landing after is refused;
             /// `keep_session` is stamped with the new one. And the unused reset
             /// links it issued go, which a stolen session may have made.
-            async fn end_sign_ins(tx: &mut sqlx::Transaction<'_, $db>, user_id: &str, keep_session: Option<&str>) -> Result<(), sqlx::Error> {
+            async fn end_sign_ins(tx: &mut crate::db::Transaction<$db>, user_id: &str, keep_session: Option<&str>) -> Result<(), sqlx::Error> {
                 let now = Utc::now();
                 let sql = $sql("UPDATE users SET sign_in_epoch = sign_in_epoch + 1 WHERE id = ?");
                 sqlx::query(&sql).bind(user_id).execute(&mut **tx).await?;
@@ -390,7 +464,7 @@ macro_rules! account_writes {
             /// Whether the sign-in `from` is live. The caller holds the lock on
             /// its account's row, which a reset, a deactivation and a password
             /// change all write first, so the answer stays true until `tx` ends.
-            async fn sign_in_is_live(tx: &mut sqlx::Transaction<'_, $db>, from: SignIn<'_>) -> Result<bool, sqlx::Error> {
+            async fn sign_in_is_live(tx: &mut crate::db::Transaction<$db>, from: SignIn<'_>) -> Result<bool, sqlx::Error> {
                 let (sql, id) = match from {
                     SignIn::MasterKey => return Ok(true),
                     SignIn::Session(id) => (
@@ -513,7 +587,7 @@ macro_rules! account_writes {
             /// go to `email` or that `invited_by` sent, and returns them for
             /// the audit log.
             async fn delete_pending_invitations(
-                conn: &mut <$db as sqlx::Database>::Connection,
+                conn: &mut crate::db::Held<$db>,
                 org_id: Option<&str>,
                 email: Option<&str>,
                 invited_by: Option<&str>,

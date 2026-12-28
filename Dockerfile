@@ -10,6 +10,8 @@ FROM rust:1.99.1-slim AS builder
 WORKDIR /build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev ca-certificates wget && rm -rf /var/lib/apt/lists/*
+# How SQLite is built stands in there.
+COPY .cargo/config.toml .cargo/
 COPY litegen-core/Cargo.toml litegen-core/Cargo.lock litegen-core/
 COPY packages/3d-converter/Cargo.toml packages/3d-converter/
 COPY packages/3d-converter/mesh packages/3d-converter/mesh
@@ -27,12 +29,12 @@ COPY litegen-core/src src
 # versions, and a lock that no longer matches Cargo.toml fails the build
 # instead of being re-resolved inside the image. The touch: what was copied may
 # be older than the empty program, and cargo would keep that.
-# Four jobs: litegen is one large crate, and with one for each of many processors
-# the compiler wants more than 6 GB, which a Docker machine of 8 GB doesn't have.
-# With four it takes 4.6 GB, and no longer.
+# Four jobs at most: litegen is one large crate, and with one for each of many
+# processors the compiler wants more than 6 GB, which a Docker machine of 8 GB
+# doesn't have. With four it takes 4.6 GB, and no longer.
 # LITEGEN_COMMIT is what `litegen --version` says beside the version.
 ARG LITEGEN_COMMIT=
-RUN touch src/main.rs src/lib.rs && cargo build --locked --release --bin litegen --jobs 4
+RUN touch src/main.rs src/lib.rs && jobs=$(nproc) && cargo build --locked --release --bin litegen --jobs $((jobs < 4 ? jobs : 4))
 
 # Stage 2: runtime
 # Must match the builder's Debian release (trixie) so glibc versions line up —

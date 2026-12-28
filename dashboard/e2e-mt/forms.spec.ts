@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { chooseModel, failing, newMember, newOwner, openKey, refuse, type Owner } from './support';
+import { chooseModel, dayText, failing, newMember, newOwner, openKey, refuse, type Owner } from './support';
 
 // What a page does when a read or a save fails (playwright.multitenant.config.ts):
 // it says so and offers a retry, keeps what it had, and never saves a form it
@@ -26,7 +26,7 @@ test('a budget that is used up says since when', async ({ page }) => {
   const refused = await page.request.post('/v1/images/generations', { headers: { 'x-csrf-token': csrf }, data: { model: 'mock/expensive-image', prompt: 'more gold' } });
   expect(refused.ok(), 'the budget is spent').toBe(false);
   await page.goto('/budgets');
-  await expect(page.getByTestId('org-limits-spent')).toContainText(`Max budget used up ${new Date().toLocaleDateString()}`);
+  await expect(page.getByTestId('org-limits-spent')).toContainText(`Max budget used up ${dayText(new Date())}`);
 });
 
 test("an app's storage and access that could not be read are said, and not saved over", async ({ page }) => {
@@ -98,7 +98,7 @@ test('a failed export, or a failed refresh, keeps the page', async ({ page }) =>
   await expect(page.getByTestId('overview-error')).toContainText('the database is away');
   mendStats();
   await page.getByTestId('overview-error-retry').click();
-  await expect(page.getByText('Total Requests')).toBeVisible();
+  await expect(page.locator('.stat-card').first()).toBeVisible();
   await expect(page.getByTestId('overview-error')).toHaveCount(0);
 });
 
@@ -225,7 +225,7 @@ test('what could not be read for a press is brought into view: a list’s next p
     }
   });
   await failing(page, /^\/v1\/models\/mock(%2F|\/)image-gen$/);
-  await page.reload();
+  await page.goto('/playground');
   await page.getByTestId('playground-history-row-9').click();
   await expect(page.getByTestId('playground-schema-error')).toBeInViewport({ ratio: 1 });
   await page.getByTestId('pg-mode-compare').click();

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { chooseModel, failing, hold, listing, newMember, newOwner, sent, type Listed } from './support';
+import { DASHBOARD, chooseModel, doubleClick, failing, hold, listing, newMember, newOwner, press, sent, type Listed } from './support';
 
 // The Playground (playwright.multitenant.config.ts): files from this
 // computer, how many images a Compare run makes, what is said when something
@@ -22,13 +22,14 @@ test('Compare makes the number of images typed, never more than four', async ({ 
   await expect(page.getByTestId('pg-generate')).toContainText('3 images');
   const posts = sent(page, ['POST'], /^\/v1\/images\/generations$/);
   await page.getByTestId('pg-generate').click();
-  await expect(page.getByTestId('pg-generate')).toBeVisible();
   await expect.poll(() => posts.length).toBe(3);
+  await expect(page.getByTestId('pg-cancel')).toHaveCount(0);
 
   await n.fill('13');
   await expect(page.getByTestId('pg-generate'), 'four at most').toContainText('4 images');
   await page.getByTestId('pg-generate').click();
-  await expect(page.getByTestId('pg-generate')).toBeVisible();
+  await expect.poll(() => posts.length).toBe(3 + 4);
+  await expect(page.getByTestId('pg-cancel')).toHaveCount(0);
   await page.waitForTimeout(500);
   expect(posts).toHaveLength(3 + 4);
 });
@@ -162,10 +163,35 @@ test('a run is cancelled on the server from either mode, and a rerun leaves the 
   await expect(page.getByTestId('pg-tile-img-mock/visual-image-gen'), 'the other result stays').toBeVisible();
 });
 
+test('a cancel that comes too late says so, in either mode: what it was for is made, and billed', async ({ page }) => {
+  await newOwner(page, 'Late Cancel Co');
+  // As the server answers while it fetches what the vendor has finished.
+  await page.route('**/v1/generations/*', route => (route.request().method() === 'PATCH'
+    ? route.fulfill({ status: 409, json: { error: { code: 'generation_finishing', type: 'conflict', message: 'It has finished, and its result is being fetched' } } })
+    : route.fallback()));
+  const TOO_LATE = 'It had ended before the cancel arrived: what it made and what it cost are listed under Generations.';
+  const stage = page.locator('.stage');
+  await page.goto('/playground');
+  await chooseModel(page, 'mock/held-video');
+  await page.getByTestId('playground-prompt').fill('a flag in the wind');
+  await page.getByTestId('playground-generate').click();
+  await expect(stage).toContainText('50%');
+  await page.getByTestId('playground-cancel').click();
+  await expect(stage).toHaveText(TOO_LATE);
+
+  await page.getByTestId('pg-mode-compare').click();
+  await page.getByTestId('pg-model-mock/held-video').locator('input').check();
+  await page.getByTestId('pg-prompt').fill('a flag in the wind');
+  await page.getByTestId('pg-generate').click();
+  await expect(page.getByTestId('pg-tile-mock/held-video')).toContainText('50%');
+  await page.getByTestId('pg-cancel').click();
+  await expect(page.getByTestId('pg-tile-error-mock/held-video')).toHaveText(`⚠ ${TOO_LATE}`);
+});
+
 test('Cancel on an image or a segmentation says that it is still being made and billed, and where it will be', async ({ page }) => {
   const owner = await newOwner(page, 'Still Co');
   const answers = [await hold(page, /^\/v1\/images\/generations$/, 'POST'), await hold(page, /^\/v1\/images\/segmentations$/, 'POST')];
-  const result = page.locator('.playground-image-area');
+  const result = page.locator('.stage');
   await page.goto('/playground');
   await chooseModel(page, 'mock/visual-image-gen');
   await page.getByTestId('playground-prompt').fill('a boat');
@@ -247,7 +273,8 @@ test('the last runs carry their date, newest first, and open from the keyboard',
   }
   const older = page.getByTestId('playground-history-row-1');
   await expect(older).toContainText('the first idea');
-  await expect(older).toContainText(String(new Date().getFullYear()));
+  await expect(older).toContainText('just now');
+  await expect(older.locator('time'), 'and when that was').toHaveAttribute('title', new RegExp(String(new Date().getFullYear())));
   await older.getByRole('button', { name: 'the first idea' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('playground-prompt')).toHaveValue('the first idea');
@@ -284,7 +311,7 @@ test('where no model can be used yet the Playground says so, and what to do abou
   await expect(none).toContainText('No model can be used yet');
   await expect(page.getByTestId('playground-model')).toHaveValue('');
   await expect(page.getByTestId('playground-generate')).toBeDisabled();
-  await none.getByRole('link', { name: 'Add a provider key' }).click();
+  await none.getByRole('link', { name: 'Add a provider’s key' }).click();
   await expect(page).toHaveURL(/\/providers/);
 
   const member = await newMember(browser, owner, 'member');
@@ -316,6 +343,15 @@ test('a link chooses the model, and one without a key says so at once, with the 
   await expect(member.page.getByTestId('playground-model-needs')).toContainText('An owner or admin');
   await expect(member.page.getByTestId('playground-model-needs').getByRole('link')).toHaveCount(0);
   await member.close();
+});
+
+test('with a provider set up the Playground opens on one of its models, the one the code to copy asks for', async ({ page }) => {
+  await newOwner(page, 'Real Pictures Co');
+  await listing(page, m => m.provider === 'openai' || m.provider === 'mock');
+  await page.goto('/playground');
+  await expect(page.getByTestId('playground-model')).toHaveValue('openai/gpt-image-2.6-flare');
+  await page.goto('/connect');
+  await expect(page.getByTestId('sample-code')).toContainText('openai/gpt-image-2.6-flare');
 });
 
 test('the model is found by what is typed, from the keyboard alone', async ({ page }) => {
@@ -362,10 +398,10 @@ test('a run that takes its time shows that it goes on', async ({ page }) => {
   await page.goto('/playground');
   await page.getByTestId('playground-prompt').fill('a snail');
   await page.getByTestId('playground-generate').click();
-  const waiting = page.locator('.playground-image-area');
-  await expect(waiting).toContainText('generating…');
+  const waiting = page.locator('.stage');
+  await expect(waiting).toContainText('Generating…');
   await expect(waiting, 'for whom an image comes at once nothing counts').not.toContainText(' s');
-  await expect(waiting).toContainText(/generating… · [3-9] s/);
+  await expect(waiting).toContainText(/Generating… · [3-9] s/);
   answer();
   await expect(page.getByTestId('playground-image')).toBeVisible();
   await expect(waiting).not.toContainText('generating');
@@ -375,7 +411,197 @@ test('a run that takes its time shows that it goes on', async ({ page }) => {
   await page.getByTestId('pg-model-filter').fill('held-video');
   await page.getByTestId('pg-model-mock/held-video').locator('input').check();
   await page.getByTestId('pg-generate').click();
-  await expect(page.getByTestId('pg-tile-mock/held-video')).toContainText(/generating… \d+% · [3-9] s/);
+  await expect(page.getByTestId('pg-tile-mock/held-video')).toContainText(/Generating… \d+% · [3-9] s/);
   await page.getByTestId('pg-cancel').click();
   await expect(page.getByTestId('pg-tile-mock/held-video')).toContainText('cancelled');
+});
+
+test('a run that got no answer may be made and billed all the same: it says so, and where to look before another', async ({ page }) => {
+  await newOwner(page, 'Cut Off Co');
+  await page.route(u => u.pathname === '/v1/images/generations', route => route.abort('connectionreset'));
+  await page.goto('/playground');
+  await page.getByTestId('playground-prompt').fill('a snail');
+  await page.getByTestId('playground-generate').click();
+  await expect(page.getByTestId('playground-error')).toHaveText(/may be made, and billed, all the same: look under Generations or Logs/);
+  await page.getByTestId('pg-mode-compare').click();
+  await page.getByTestId('pg-model-mock/image-gen').locator('input').check();
+  await page.getByTestId('pg-generate').click();
+  await expect(page.getByTestId('pg-tile-error-mock/image-gen')).toContainText('may be made, and billed, all the same');
+});
+
+test('nothing moves while a run begins: a double click makes one run, which goes on, and one press on Cancel stops it', async ({ page }) => {
+  await newOwner(page, 'Still Page Co');
+  const [generate, cancel, stage] = [page.getByTestId('playground-generate'), page.getByTestId('playground-cancel'), page.locator('.stage')];
+  await page.goto('/playground');
+  // It takes a picture, whose field stands over the button; and why the run before failed is on the page.
+  await chooseModel(page, 'mock/base64-refs-image');
+  await page.getByTestId('playground-prompt').fill('a cup job_ms=1 job_fails');
+  await generate.click();
+  await expect(page.getByTestId('playground-error')).toBeVisible();
+  await page.getByTestId('playground-prompt').fill('a cup');
+  await expect(page.getByTestId('playground-cost')).toBeVisible();
+
+  const posts = sent(page, ['POST'], /^\/v1\/(images|videos)\/generations$/);
+  const answer = await hold(page, /^\/v1\/images\/generations$/, 'POST');
+  await generate.scrollIntoViewIfNeeded();
+  const stood = (await generate.boundingBox())!;
+  await doubleClick(page, generate);
+  await expect(stage).toContainText('Generating…');
+  expect(await generate.boundingBox(), 'the button stays where it was').toEqual(stood);
+  expect((await cancel.boundingBox())!.y, 'and Cancel comes below it').toBeGreaterThanOrEqual(stood.y + stood.height);
+  answer();
+  await expect(page.getByTestId('playground-image')).toBeVisible();
+  expect(posts, 'one run').toHaveLength(1);
+
+  // A job, which Cancel would stop on the server.
+  await chooseModel(page, 'mock/held-video');
+  await expect(page.getByTestId('playground-cost')).toBeVisible();
+  const patches = sent(page, ['PATCH'], /^\/v1\/generations\//);
+  await doubleClick(page, generate);
+  await expect(stage).toContainText('50%');
+  await press(page, cancel, 2);
+  await page.waitForTimeout(300);
+  expect(patches, 'the second half of a double click cancels nothing').toEqual([]);
+  await press(page, cancel);
+  await expect(stage).toContainText('cancelled');
+  expect(patches).toHaveLength(1);
+});
+
+test('nor does anything move while a comparison begins, with its quote on the page or before it', async ({ page }) => {
+  await newOwner(page, 'Still Grid Co');
+  const [generate, cancel, tile] = [page.getByTestId('pg-generate'), page.getByTestId('pg-cancel'), page.getByTestId('pg-tile-mock/held-video')];
+  await page.goto('/playground');
+  await page.getByTestId('pg-mode-compare').click();
+  await page.getByTestId('pg-model-filter').fill('held-video');
+  await page.getByTestId('pg-model-mock/held-video').locator('input').check();
+  await page.getByTestId('pg-prompt').fill('a boat');
+  const patches = sent(page, ['PATCH'], /^\/v1\/generations\//);
+  const twice = async () => {
+    await generate.scrollIntoViewIfNeeded();
+    const stood = (await generate.boundingBox())!;
+    await doubleClick(page, generate);
+    await expect(tile).toContainText('50%');
+    expect(await generate.boundingBox()).toEqual(stood);
+    expect((await cancel.boundingBox())!.y).toBeGreaterThanOrEqual(stood.y + stood.height);
+    expect(patches).toEqual([]);
+    await press(page, cancel);
+    await expect(tile).toContainText('cancelled');
+    await expect(generate).toBeEnabled();
+    expect(patches.splice(0)).toHaveLength(1);
+  };
+  await expect(page.getByTestId('pg-cost')).toHaveText('Estimated cost: $0.25');
+  await twice();
+  // The quote is on its way: it doesn't come in under the pointer either.
+  await hold(page, /^\/v1\/videos\/cost$/, 'POST');
+  await page.getByTestId('pg-prompt').fill('a tide');
+  await expect(page.getByTestId('pg-cost')).toHaveCount(0);
+  await twice();
+});
+
+test('a comparison is there again after one of it was taken on in Single mode, by the way back and by its tab', async ({ page }) => {
+  await newOwner(page, 'Comes Back Co');
+  await page.goto('/playground');
+  await page.getByTestId('pg-mode-compare').click();
+  for (const model of ['mock/visual-image-gen', 'mock/image-gen']) await page.getByTestId(`pg-model-${model}`).locator('input').check();
+  await page.getByTestId('pg-prompt').fill('a boat');
+  await page.getByTestId('pg-seed').fill('7');
+  await page.getByTestId('pg-generate').click();
+  const there = async () => {
+    for (const model of ['mock/visual-image-gen', 'mock/image-gen']) await expect(page.getByTestId(`pg-tile-img-${model}`)).toBeVisible();
+    await expect(page.getByTestId('pg-selected-count')).toContainText('2');
+    await expect(page.getByTestId('pg-seed')).toHaveValue('7');
+  };
+  await there();
+  const posts = sent(page, ['POST'], /^\/v1\/images\/generations$/);
+  const goOn = async () => {
+    await page.getByTestId('pg-tile-open-mock/image-gen').click();
+    await page.getByTestId('large-result-go-on').click();
+    await expect(page.getByTestId('playground-model')).toHaveValue('mock/image-gen');
+    await expect(page.getByTestId('playground-prompt')).toHaveValue('a boat');
+  };
+  await goOn();
+  await page.goBack();
+  await there();
+  await goOn();
+  await page.getByTestId('pg-mode-compare').click();
+  await there();
+  // As it stands in the address, a reload shows Compare too, with nothing made yet.
+  await page.reload();
+  await expect(page.getByTestId('pg-grid-empty')).toBeVisible();
+  expect(posts, 'and nothing was made again for it').toEqual([]);
+});
+
+test('a comparison under way goes on while Single mode is shown: it is asked about, not sent again, and can be cancelled later', async ({ page }) => {
+  await newOwner(page, 'Goes On Beside Co');
+  await page.goto('/playground');
+  await page.getByTestId('pg-mode-compare').click();
+  await page.getByTestId('pg-model-mock/image-gen').locator('input').check();
+  await page.getByTestId('pg-model-filter').fill('held-video');
+  await page.getByTestId('pg-model-mock/held-video').locator('input').check();
+  await page.getByTestId('pg-prompt').fill('a boat');
+  const posts = sent(page, ['POST'], /^\/v1\/(images|videos)\/generations$/);
+  await page.getByTestId('pg-generate').click();
+  await expect(page.getByTestId('pg-tile-img-mock/image-gen')).toBeVisible();
+  await expect(page.getByTestId('pg-tile-mock/held-video')).toContainText('50%');
+  await page.getByTestId('pg-tile-open-mock/image-gen').click();
+  await page.getByTestId('large-result-go-on').click();
+  await expect(page.getByTestId('playground-model')).toHaveValue('mock/image-gen');
+  const asked = sent(page, ['GET'], /^\/v1\/videos\//);
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBeGreaterThan(1);
+  await page.getByTestId('pg-mode-compare').click();
+  await expect(page.getByTestId('pg-tile-mock/held-video')).toContainText('50%');
+  const patched = page.waitForResponse(r => r.request().method() === 'PATCH' && /\/v1\/generations\//.test(r.url()));
+  await page.getByTestId('pg-cancel').click();
+  expect((await patched).ok()).toBe(true);
+  await expect(page.getByTestId('pg-tile-mock/held-video')).toContainText('cancelled');
+  expect(posts, 'each was sent once').toHaveLength(2);
+
+  // A file still on its way is not left as one that never arrives.
+  await page.getByTestId('pg-model-mock/held-video').locator('input').uncheck();
+  await page.getByTestId('pg-model-filter').fill('base64-refs-image');
+  await page.getByTestId('pg-model-mock/base64-refs-image').locator('input').check();
+  await page.route(u => u.pathname.startsWith('/v1/uploads/'), async route => { await new Promise(r => setTimeout(r, 1500)); await route.continue().catch(() => {}); });
+  await page.getByTestId('pg-ref-init-file').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: png });
+  await expect(page.getByTestId('pg-ref-init-item-0')).toContainText('sending');
+  await page.getByTestId('pg-mode-single').click();
+  await page.getByTestId('pg-mode-compare').click();
+  await expect(page.getByTestId('pg-ref-init-item-0')).toHaveText('photo.png');
+  await expect(page.getByTestId('pg-generate')).toBeEnabled();
+});
+
+test('on a phone what was made comes into view once it is there, and moves nobody who is writing', async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: DASHBOARD, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  await newOwner(page, 'Pocket Pictures Co');
+  await page.goto('/playground');
+  await page.getByTestId('playground-prompt').fill('a lighthouse');
+  await expect(page.getByTestId('playground-cost')).toBeVisible();
+  const [generate, image] = [page.getByTestId('playground-generate'), page.getByTestId('playground-image')];
+  await generate.tap();
+  await expect(image).toBeInViewport({ ratio: 0.95 });
+  expect((await page.getByTestId('playground-tab-image').boundingBox())!.y, 'not behind the page’s own head').toBeGreaterThanOrEqual((await page.locator('.sidebar').boundingBox())!.height);
+
+  // Whoever writes the next prompt meanwhile stays where they write.
+  const answer = await hold(page, /^\/v1\/images\/generations$/, 'POST');
+  await generate.scrollIntoViewIfNeeded();
+  await generate.tap();
+  await page.getByTestId('playground-prompt').tap();
+  await page.keyboard.type(' at dusk');
+  const at = await page.evaluate(() => window.scrollY);
+  answer();
+  await expect(generate).toHaveText('Generate');
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.scrollY)).toBe(at);
+
+  // A comparison's results, once all of them are there; and why a run failed.
+  await page.getByTestId('pg-mode-compare').tap();
+  for (const model of ['mock/visual-image-gen', 'mock/image-gen']) await page.getByTestId(`pg-model-${model}`).locator('input').check();
+  await page.getByTestId('pg-generate').tap();
+  await expect(page.getByTestId('pg-tile-img-mock/visual-image-gen')).toBeInViewport({ ratio: 0.5 });
+  await page.getByTestId('pg-mode-single').tap();
+  await page.getByTestId('playground-prompt').fill('a cup job_ms=1 job_fails');
+  await generate.scrollIntoViewIfNeeded();
+  await generate.tap();
+  await expect(page.getByTestId('playground-error')).toBeInViewport({ ratio: 1 });
+  await context.close();
 });

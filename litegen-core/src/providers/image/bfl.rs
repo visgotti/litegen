@@ -294,6 +294,12 @@ impl BflProvider {
         model_id.strip_prefix("bfl/").unwrap_or(model_id)
     }
 
+    /// Where the task `id` is asked about when BFL named no address for it: the
+    /// documented path.
+    fn result_url(&self, id: &str) -> String {
+        format!("{}/v1/get_result?id={id}", self.api.base())
+    }
+
     /// Ask about a task: its answer once it is ready.
     async fn look(&self, polling_url: &str) -> Result<Option<Value>, ProviderError> {
         let question = self.api.request_to(Method::GET, polling_url)?;
@@ -470,14 +476,16 @@ impl ImageProvider for BflProvider {
 
         let submit = send(with_json(self.api.post(&endpoint)?, body), "BFL", Call::Billed).await?.json()?;
         let id = job_id(&submit, "/id", "BFL")?;
-        // Prefer the returned polling_url; fall back to the documented path.
-        let polling_url = submit["polling_url"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{}/v1/get_result?id={id}", self.api.base()));
         // Accepted: from here on a failure must not re-send the job (L1).
-        // The polling URL names the region holding it, for a later look.
-        extras.vendor_job.record_resumable(id.clone(), json!({ "polling_url": polling_url }));
+        // The polling URL names the region holding it, for a later look. One
+        // that litegen makes itself isn't recorded: the operator's `api_base`
+        // is in it, with a proxy's user name and password if it has them.
+        let named = submit["polling_url"].as_str();
+        match named {
+            Some(url) => extras.vendor_job.record_resumable(&id, json!({ "polling_url": url })),
+            None => extras.vendor_job.record(&id),
+        }
+        let polling_url = named.map_or_else(|| self.result_url(&id), str::to_string);
         // The poll carries the key, so it goes only to BFL.
         if !Self::trusted_polling_url(self.api.base(), &polling_url) {
             return Err(super::failed(format!("BFL named a polling URL off its own hosts: {polling_url}"), &submit));
@@ -493,8 +501,7 @@ impl ImageProvider for BflProvider {
     async fn poll_job(&self, _model: &str, job: &str, resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
         let url = resume
             .and_then(|r| r["polling_url"].as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{}/v1/get_result?id={job}", self.api.base()));
+            .map_or_else(|| self.result_url(job), str::to_string);
         // The poll carries the key, so it goes only to BFL.
         if !Self::trusted_polling_url(self.api.base(), &url) {
             return Ok(crate::providers::ImageJobPoll::Failed(format!("BFL named a polling URL off its own hosts: {url}").into()));
@@ -724,6 +731,28 @@ mod tests {
         assert!(BflProvider::trusted_polling_url("https://api.bfl.ai", "https://api.eu1.bfl.ai/v1/get_result?id=a"));
         assert!(!BflProvider::trusted_polling_url("https://api.bfl.ai", "https://bfl.ai.example.com/v1/get_result"));
         assert!(!BflProvider::trusted_polling_url("https://api.bfl.ai", "http://api.eu1.bfl.ai/v1/get_result"));
+    }
+
+    /// A job BFL named no address for is asked about by its id, at the base
+    /// litegen is set up with. No note is made of that address: behind a proxy
+    /// that asks for a password the base holds it, and the note is on the job's
+    /// row.
+    #[tokio::test]
+    async fn a_jobs_note_holds_no_address_of_the_operators() {
+        let server = MockServer::start().await;
+        let answers = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        Mock::given(method("POST")).respond_with(answers(json!({ "id": "j1" }))).mount(&server).await;
+        let done = json!({ "status": "Ready", "result": { "sample": format!("{}/sample.png", server.uri()) } });
+        Mock::given(method("GET")).and(path("/v1/get_result")).and(query_param("id", "j1")).respond_with(answers(done)).mount(&server).await;
+        Mock::given(method("GET")).and(path("/sample.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"FLUXPNG".to_vec())).mount(&server).await;
+        let p = make_provider(&server.uri().replace("http://", "http://operator:proxy-pass@"));
+        let extras = make_extras();
+        p.generate(&ref_schema("bfl/flux-pro-1.1"), &make_base("x", "bfl/flux-pro-1.1"), &extras, &no_refs()).await.expect("generated");
+        assert_eq!(extras.vendor_job.get().as_deref(), Some("j1"));
+        let note = extras.vendor_job.resume();
+        assert!(!format!("{note:?}").contains("proxy-pass"), "{note:?}");
+        let look = p.poll_job("bfl/flux-pro-1.1", "j1", note.as_ref()).await;
+        assert!(matches!(&look, Ok(crate::providers::ImageJobPoll::Done(image)) if image.data == b"FLUXPNG"), "{look:?}");
     }
 
     /// F13: a submit that timed out may have been accepted and billed, so it

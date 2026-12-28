@@ -30,6 +30,10 @@ def _parse_response(
         response_200 = PasswordResetLink.from_dict(response.json())
 
         return response_200
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -42,6 +46,10 @@ def _parse_response(
         response_404 = ErrorResponse.from_dict(response.json())
 
         return response_404
+    if response.status_code == 503:
+        response_503 = ErrorResponse.from_dict(response.json())
+
+        return response_503
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -62,7 +70,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[ErrorResponse, PasswordResetLink]]:
     """POST /v1/users/{id}/password-reset — Issue a password reset link for an account (the master key, or
     a person who outranks the account in every org it belongs to).
@@ -92,7 +100,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[ErrorResponse, PasswordResetLink]]:
     """POST /v1/users/{id}/password-reset — Issue a password reset link for an account (the master key, or
     a person who outranks the account in every org it belongs to).
@@ -117,7 +125,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Response[Union[ErrorResponse, PasswordResetLink]]:
     """POST /v1/users/{id}/password-reset — Issue a password reset link for an account (the master key, or
     a person who outranks the account in every org it belongs to).
@@ -145,7 +153,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
 ) -> Optional[Union[ErrorResponse, PasswordResetLink]]:
     """POST /v1/users/{id}/password-reset — Issue a password reset link for an account (the master key, or
     a person who outranks the account in every org it belongs to).

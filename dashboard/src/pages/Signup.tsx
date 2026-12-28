@@ -52,7 +52,7 @@ export default function Signup() {
   if (signUp === 'closed') {
     return (
       <AuthCard title="Joining takes an invitation">
-        <p className="mg-hint" data-testid="signup-closed">
+        <p className="hint" data-testid="signup-closed">
           This gateway takes no sign-ups. Ask one of its admins for an invitation: the link they give you opens the form to join.
         </p>
         <div className="auth-switch-link">Already have an account? <Link to={toSignIn} data-testid="signup-login-link">Sign in</Link></div>
@@ -61,7 +61,7 @@ export default function Signup() {
   }
   return (
     <AuthCard title={signUp === 'first' ? 'Create the first account' : 'Create your account'}>
-      {signUp === 'first' && <p className="mg-hint">Nobody has an account on this gateway yet. The first one owns it, and invites the others.</p>}
+      {signUp === 'first' && <p className="hint">Nobody has an account on this gateway yet. The first one owns it, and invites the others.</p>}
       {config.password_enabled && (
         <form className="form-stack" onSubmit={submit}>
           <Field label="Email">
@@ -82,7 +82,7 @@ export default function Signup() {
 
       {providers.length > 0 && (
         <div className="auth-providers">
-          {config.password_enabled && <div className="auth-or">or continue with</div>}
+          {config.password_enabled && <div className="auth-switch-link">or continue with</div>}
           {providers.map(p => (
             <OAuthButton key={p} provider={p} testid={`oauth-${p}`} label={`Sign up with ${PROVIDER_NAME[p]}`} onClick={() => leaveToSignIn(p, { next })} />
           ))}

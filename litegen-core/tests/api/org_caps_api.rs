@@ -406,6 +406,49 @@ async fn the_operator_reads_what_holds_every_organization() {
     .await;
 }
 
+/// One of many is found by what is in its name or by how its id begins, in any case, and the pages are of what was found.
+#[tokio::test]
+async fn the_operator_finds_an_organization_by_its_name_or_the_start_of_its_id() {
+    on_each_database(async |g| {
+        let mut orgs = Vec::new();
+        for (slug, name) in [("blue", "Blue Door Games"), ("green", "Green Door"), ("hundred", "100% Blue")] {
+            let org = g.sign_up(slug).await;
+            let named = g.owner(&org, "PATCH", &format!("/v1/orgs/{}", org.id), Some(json!({ "name": name }))).await;
+            assert_eq!(named.status, 200, "{}", named.body);
+            orgs.push(org);
+        }
+        let find = async |query: &str| {
+            let list = g.operator("GET", &format!("/v1/admin/orgs/limits?{query}"), None).await;
+            assert_eq!(list.status, 200, "{query}: {}", list.body);
+            let mut names: Vec<String> = list.body["data"].as_array().unwrap().iter().map(|o| o["name"].as_str().unwrap().to_string()).collect();
+            names.sort();
+            (names, list.body["total"].as_u64().unwrap(), list.body["total_pages"].as_u64().unwrap())
+        };
+        let found = |names: &[&str]| (names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), names.len() as u64, names.len().min(1) as u64);
+        let (begins, goes_on) = orgs[1].id.split_at(9);
+        for (query, names) in [
+            ("q=blue", &["100% Blue", "Blue Door Games"][..]),
+            ("q=DOOR+G", &["Blue Door Games"]),
+            // What a pattern would take for "anything" is a character like any other.
+            ("q=0%25", &["100% Blue"]),
+            ("q=_", &[]),
+            (&format!("q={begins}"), &["Green Door"]),
+            (&format!("q={}", orgs[1].id.to_uppercase()), &["Green Door"]),
+            (&format!("q={goes_on}"), &[]),
+            ("q=nobody", &[]),
+            // Nobody belongs to the one that every database has, so it isn't there to be found either.
+            ("q=default", &[]),
+            ("q=", &["100% Blue", "Blue Door Games", "Green Door"]),
+        ] {
+            assert_eq!(find(query).await, found(names), "{query}");
+        }
+        let (first, second) = (find("q=door&per_page=1").await, find("q=door&per_page=1&page=2").await);
+        assert_eq!((first.1, first.2, second.1, second.2), (2, 2, 2, 2));
+        assert_eq!((first.0, second.0), (vec!["Green Door".to_string()], vec!["Blue Door Games".to_string()]), "newest first");
+    })
+    .await;
+}
+
 /// The organization's log says who changed it, from what to what, as it does of its other limits.
 #[tokio::test]
 async fn a_change_is_in_the_organizations_audit_log() {
@@ -544,13 +587,16 @@ async fn a_route_over_both_kinds_of_key_counts_what_the_gateways_made() {
         let slow = ResponseTemplate::new(500).set_delay(std::time::Duration::from_millis(1500));
         Mock::given(method("POST")).respond_with(slow).up_to_n_times(1).mount(&openai).await;
         let (made, held) = tokio::join!(ask(), async {
+            // One is held after the other.
+            let mut held = g.both_spent(&org).await;
             for _ in 0..50 {
-                if g.spent(&org).await > 0.0 {
+                if held.0 > 0.0 && held.1 > 0.0 {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                held = g.both_spent(&org).await;
             }
-            g.both_spent(&org).await
+            held
         });
         assert_eq!((made.status, made.body["provider"].as_str()), (200, Some("mock")), "{}", made.body);
         assert_eq!(held, (0.10, at_openai), "held while it runs");

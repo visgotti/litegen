@@ -6,7 +6,12 @@ LiteGen's MCP server.
 ## Before you start
 
 - Claude Code installed.
-- A LiteGen API key from the dashboard's **Keys** page, with the **AI**
+- Your server's address. The entries here have the one of a LiteGen on this
+  machine, `http://127.0.0.1:4000/mcp`. For a server elsewhere put its own
+  there, for example `https://litegen.example.com/mcp`, and on the hosted
+  service `https://app.litegen.ai/api/mcp`. The dashboard's **Connect** page
+  shows yours.
+- A LiteGen API key from the dashboard's **API keys** page, with the **AI**
   preset for `/mcp`. The management tools at `/admin/mcp` need a second key
   with the **Management** preset. See [permissions](../permissions.md).
 - The key in your environment:
@@ -23,7 +28,7 @@ so the key stays out of its config file:
 
 ```bash
 claude mcp add-json --scope user litegen \
-  '{"type":"http","url":"https://app.litegen.ai/api/mcp","headers":{"Authorization":"Bearer ${LITEGEN_API_KEY}"},"timeout":600000}'
+  '{"type":"http","url":"http://127.0.0.1:4000/mcp","headers":{"Authorization":"Bearer ${LITEGEN_API_KEY}"},"timeout":600000}'
 ```
 
 The single quotes stop your shell from expanding the variable. `--scope user`
@@ -32,7 +37,7 @@ makes LiteGen available in every project.
 Or let the shell put the key itself into `~/.claude.json`:
 
 ```bash
-claude mcp add --transport http --scope user litegen https://app.litegen.ai/api/mcp \
+claude mcp add --transport http --scope user litegen http://127.0.0.1:4000/mcp \
   --header "Authorization: Bearer $LITEGEN_API_KEY"
 ```
 
@@ -45,17 +50,13 @@ to approve the server the first time they run `claude` in the project:
   "mcpServers": {
     "litegen": {
       "type": "http",
-      "url": "https://app.litegen.ai/api/mcp",
+      "url": "http://127.0.0.1:4000/mcp",
       "headers": { "Authorization": "Bearer ${LITEGEN_API_KEY}" },
       "timeout": 600000
     }
   }
 }
 ```
-
-**Self-hosted:** use `{public_base_url}/mcp`, for example
-`https://litegen.example.com/mcp`, or `http://127.0.0.1:4000/mcp` for a
-server on your machine.
 
 ## Add the admin endpoint
 
@@ -65,7 +66,7 @@ endpoint. Add it as its own server with a Management key:
 ```bash
 export LITEGEN_ADMIN_KEY=sk_live_…   # Management preset
 claude mcp add-json --scope user litegen-admin \
-  '{"type":"http","url":"https://app.litegen.ai/api/admin/mcp","headers":{"Authorization":"Bearer ${LITEGEN_ADMIN_KEY}"}}'
+  '{"type":"http","url":"http://127.0.0.1:4000/admin/mcp","headers":{"Authorization":"Bearer ${LITEGEN_ADMIN_KEY}"}}'
 ```
 
 Its tools are named `mcp__litegen-admin__…`.
@@ -77,7 +78,7 @@ endpoints work as they are. To keep a session focused anyway, ask for
 [toolsets](../README.md#toolsets) in the URL:
 
 ```text
-https://app.litegen.ai/api/mcp?toolsets=images,catalog,generations
+http://127.0.0.1:4000/mcp?toolsets=images,catalog,generations
 ```
 
 ## Long jobs
@@ -130,7 +131,7 @@ claude mcp list
 ```
 
 ```text
-litegen: https://app.litegen.ai/api/mcp (HTTP) - ✔ Connected
+litegen: http://127.0.0.1:4000/mcp (HTTP) - ✔ Connected
 ```
 
 Then, in a session, ask: **"List LiteGen's image models."** Claude calls
@@ -143,7 +144,7 @@ Instead of a key, Claude Code can sign in with your LiteGen account. Add the
 server without a header:
 
 ```bash
-claude mcp add --transport http --scope user litegen https://app.litegen.ai/api/mcp
+claude mcp add --transport http --scope user litegen http://127.0.0.1:4000/mcp
 ```
 
 `claude mcp list` then shows `! Needs authentication`. Sign in with
@@ -173,8 +174,9 @@ Connect page.
 - **Large results**: Claude Code warns at 10,000 tokens of tool output and
   stops at 25,000 (`MAX_MCP_OUTPUT_TOKENS` raises it), and saves a result over
   50,000 characters to a file. LiteGen returns images as URLs plus small
-  previews, and `list_models` stays under that by saying less about each
-  model; filter it by `media_type` or `provider` to read more.
+  previews, and a longer `list_models` says less about each model, to stay under
+  that. A gateway with every vendor set up has too many models for one answer:
+  ask for one `media_type` or one `provider`.
 
 ## Checked against
 

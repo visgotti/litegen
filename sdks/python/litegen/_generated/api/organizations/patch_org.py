@@ -97,7 +97,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateOrgRequest,
 ) -> Response[Union[ErrorResponse, OrgView]]:
     """PATCH /v1/orgs/{id} — Rename an organization (requires org:write membership).
@@ -129,7 +129,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateOrgRequest,
 ) -> Optional[Union[ErrorResponse, OrgView]]:
     """PATCH /v1/orgs/{id} — Rename an organization (requires org:write membership).
@@ -156,7 +156,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateOrgRequest,
 ) -> Response[Union[ErrorResponse, OrgView]]:
     """PATCH /v1/orgs/{id} — Rename an organization (requires org:write membership).
@@ -186,7 +186,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: UpdateOrgRequest,
 ) -> Optional[Union[ErrorResponse, OrgView]]:
     """PATCH /v1/orgs/{id} — Rename an organization (requires org:write membership).

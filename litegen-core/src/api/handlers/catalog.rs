@@ -97,6 +97,7 @@ pub async fn list_models(
     let own = org_keys_to_list_by(&state, &key_ctx).await;
     let own = if own_keys_only { own.alone() } else { own };
     let mut reach = crate::proxy::router::Reach::new(&state.router, &state.registry, &own);
+    let markup_percent = markup_percent(&state);
     let mut models: Vec<ModelInfo> = Vec::new();
     let wanted = |m: &&Arc<crate::capabilities::ModelSchema>| {
         (q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id))) && provider.as_ref().is_none_or(|p| *p == m.provider) && task.is_none_or(|t| t == m.task)
@@ -106,11 +107,21 @@ pub async fn list_models(
         if media_type.is_none_or(|want| info.media_type == want) && can_do(&info.capabilities, &supports) {
             let is_available = reach.serves(m).await.is_ok();
             if is_available || !q.available {
-                models.push(ModelInfo { is_available, ..info });
+                let pricing = info.pricing.map(|vendors| ModelPricing { markup_percent, ..vendors });
+                models.push(ModelInfo { is_available, pricing, ..info });
             }
         }
     }
-    Json(ModelListResponse { object: "list".to_string(), data: models, catalog_version: state.registry.catalog_version().to_string() }).into_response()
+    // Another markup is another price for everything in the list.
+    let catalog = state.registry.catalog_version();
+    let catalog_version = markup_percent.map_or_else(|| catalog.to_string(), |percent| format!("{catalog}-{percent}"));
+    Json(ModelListResponse { object: "list".to_string(), data: models, catalog_version }).into_response()
+}
+
+/// What the gateway adds to its vendors' prices, in percent, if it adds anything. The
+/// prices of a listed model are the vendor's: the rules in them are.
+fn markup_percent(state: &AppState) -> Option<f64> {
+    Some(state.router.cost_markup_percent()).filter(|percent| *percent > 0.0)
 }
 
 /// The capabilities a model has or hasn't, by the names `supports` takes: the
@@ -208,7 +219,11 @@ pub async fn get_model_schema(
     ApiPath(id): ApiPath<String>,
 ) -> impl IntoResponse {
     match state.registry.resolve(&id) {
-        Some(schema) => (StatusCode::OK, Json(served_model_schema(&schema))).into_response(),
+        Some(schema) => {
+            let mut served = served_model_schema(&schema);
+            served.pricing.markup_percent = markup_percent(&state);
+            (StatusCode::OK, Json(served)).into_response()
+        }
         None => crate::api::middleware::validator::unserved_model(&state, key_ctx.as_ref(), &id).await.into_response(),
     }
 }
@@ -383,6 +398,7 @@ fn project_model_info(s: &crate::capabilities::ModelSchema) -> ModelInfo {
             variable_pricing: s.pricing.variable_pricing.clone(),
             usd_per_second: by_length.usd_per_second,
             default_seconds: by_length.default_seconds,
+            markup_percent: None,
         }),
         tags: s.tags.clone(),
     }
@@ -439,7 +455,7 @@ fn extract_max_polycount(s: &crate::capabilities::ModelSchema) -> Option<u32> {
 
 /// GET /v1/providers — Catalog of supported providers and the credential fields
 /// each one needs. Drives the dashboard's dynamic credential form.
-/// Live: `curl https://app.litegen.ai/api/v1/providers -H "Authorization: Bearer sk_live_..."`
+/// Live: `curl http://localhost:4000/v1/providers -H "Authorization: Bearer sk_live_..."`
 #[utoipa::path(
     get,
     path = "/v1/providers",

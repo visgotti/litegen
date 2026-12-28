@@ -454,7 +454,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Flaky::new(dir.path(), 2));
         let (_, app, keys) = app_with_files(&db, &*store, "flaky", 2).await;
-        assert!(db.delete_application(&app).await.unwrap());
+        assert!(db.delete_application(&app).await.unwrap().is_some());
 
         // The pass right after the delete: the store refuses.
         let first = delete_due(&worker(db.clone(), store.clone()), Some(("app", &app)), BATCH).await;
@@ -483,7 +483,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Flaky::new(dir.path(), 0));
         let (_, app, keys) = app_with_files(&db, &*store, "dies", 3).await;
-        assert!(db.delete_application(&app).await.unwrap());
+        assert!(db.delete_application(&app).await.unwrap().is_some());
 
         // A worker claims all three, deletes the first file, and dies before
         // it removes any record.
@@ -585,7 +585,7 @@ mod tests {
         let store = Arc::new(Flaky::new(dir.path(), 0));
         let (org, app, keys) = app_with_files(&db, &*store, "byo", 1).await;
         finished(&db, "g-in-their-bucket", &org, &app, "https://customer-bucket.s3.us-east-1.amazonaws.com/litegen/3d/g-in-their-bucket/model.glb").await;
-        assert!(db.delete_application(&app).await.unwrap());
+        assert!(db.delete_application(&app).await.unwrap().is_some());
 
         assert_eq!(delete_due(&worker(db.clone(), store.clone()), None, BATCH).await, DeletionReport { deleted: 1, let_go: 1, failed: 0 });
         assert!(!dir.path().join(&keys[0]).exists());
@@ -624,13 +624,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Flaky::new(dir.path(), 0));
         let (_, app, keys) = app_with_files(&db, &*store, "many", 5).await;
-        assert!(db.delete_application(&app).await.unwrap());
+        assert!(db.delete_application(&app).await.unwrap().is_some());
         assert_eq!(delete_all_due(&worker(db.clone(), store.clone()), Some(("app", &app)), 2).await, DeletionReport { deleted: 5, let_go: 0, failed: 0 });
         assert!(keys.iter().all(|k| !dir.path().join(k).exists()));
 
         let refusing = Arc::new(Flaky::new(dir.path(), usize::MAX));
         let (_, app, _) = app_with_files(&db, &*refusing, "refused", 5).await;
-        assert!(db.delete_application(&app).await.unwrap());
+        assert!(db.delete_application(&app).await.unwrap().is_some());
         assert_eq!(delete_all_due(&worker(db.clone(), refusing.clone()), None, 2).await, DeletionReport { deleted: 0, let_go: 0, failed: 2 });
         assert_eq!(pending(&db).await, 5, "all five still to do");
     }
@@ -767,7 +767,7 @@ mod after_the_delete_tests {
             org_id: None,
             app_id: None,
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }
     }
 
@@ -788,7 +788,7 @@ mod after_the_delete_tests {
 
         async fn delete_the_app_once(&self) {
             if !self.deleted.swap(true, Ordering::SeqCst) {
-                assert!(self.db.delete_application(&self.app).await.unwrap(), "the app was there to delete");
+                assert!(self.db.delete_application(&self.app).await.unwrap().is_some(), "the app was there to delete");
             }
         }
     }
@@ -954,8 +954,8 @@ mod after_the_delete_tests {
             self.inner.get_api_key(id).await
         }
 
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> {
-            self.inner.update_api_key(id, req).await
+        async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+            self.inner.update_api_key(id, req, by).await
         }
 
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
@@ -985,7 +985,7 @@ mod after_the_delete_tests {
 
     #[async_trait::async_trait]
     impl OrgStore for Held {
-        async fn delete_application(&self, id: &str) -> Result<bool, sqlx::Error> {
+        async fn delete_application(&self, id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
             self.hold(self.inner.delete_application(id)).await
         }
 
@@ -1088,7 +1088,7 @@ mod after_the_delete_tests {
         super::record_files_of_a_vanished_generation(&*db, "g-not-yet", Some(&org), Some(&app), None, Some(&meta)).await;
         assert!(db.claim_tenant_file_deletions(None, 100, hold).await.unwrap().is_empty(), "the app stands: nothing recorded");
 
-        assert!(db.delete_application(&app).await.unwrap());
+        assert!(db.delete_application(&app).await.unwrap().is_some());
         super::record_files_of_a_vanished_generation(&*db, "g-not-yet", Some(&org), Some(&app), None, Some(&meta)).await;
         let recorded = db.claim_tenant_file_deletions(Some(("app", &app)), 100, hold).await.unwrap();
         assert_eq!(recorded.iter().map(|d| d.generation_id.as_str()).collect::<Vec<_>>(), ["g-not-yet"]);
@@ -1215,7 +1215,7 @@ mod after_the_delete_tests {
         }
 
         async fn delete_the_app(&self) -> Result<(), crate::providers::ProviderError> {
-            assert!(self.db.delete_application(&self.app).await.unwrap(), "the app was there to delete");
+            assert!(self.db.delete_application(&self.app).await.unwrap().is_some(), "the app was there to delete");
             if !self.fails {
                 return Ok(());
             }
@@ -1625,8 +1625,8 @@ mod after_the_delete_tests {
             self.inner.get_api_key(id).await
         }
 
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest) -> Result<Option<ApiKey>, sqlx::Error> {
-            self.inner.update_api_key(id, req).await
+        async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+            self.inner.update_api_key(id, req, by).await
         }
 
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {

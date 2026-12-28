@@ -13,7 +13,8 @@ import {
   clipRows, isBrowserImage, meshOf, originalOf, previewOf, sceneDimensions, sceneFacts, sceneNotes, sceneTriangles, texturesOf, validAssets,
 } from './model3d-assets';
 import { isFileRoute } from '../file-route';
-import { fetchStoredFile, useFileSrc, useFirstLinks } from '../file-src';
+import { useFileSrc, useFirstLinks, useStoredFileFetch } from '../file-src';
+import { useFileLinks } from '../hooks/useApiAddress';
 import FileLink from './FileLink';
 import ViewerLink from './ViewerLink';
 
@@ -22,6 +23,9 @@ const NO_MESH = 'This generation completed without a mesh asset. Every completed
 function upper(format: string): string {
   return format ? format.toUpperCase() : '—';
 }
+
+/** What a file is saved as: `mesh.glb`. */
+const nameOf = (a: Model3dAsset) => `${a.kind}.${a.format.toLowerCase()}`;
 
 /** Kind-appropriate secondary figure for the asset list. */
 function assetDetail(a: Model3dAsset): string {
@@ -47,11 +51,11 @@ function AssetTable({ assets, testId }: { assets: Model3dAsset[]; testId: string
           <>
             {/* A private file's address opens for nobody by itself. */}
             {!isFileRoute(a.url) && (
-              <a href={a.url} target="_blank" rel="noreferrer" data-testid={`${testId}-asset-${i}-open`} aria-label={`Open ${a.kind} ${upper(a.format)} in a new tab`}>
+              <FileLink opens url={a.url} name={nameOf(a)} testid={`${testId}-asset-${i}-open`} label={`Open ${a.kind} ${upper(a.format)} in a new tab`}>
                 <ExternalLink size={12} aria-hidden="true" />Open
-              </a>
+              </FileLink>
             )}
-            <FileLink url={a.url} name={`${a.kind}.${a.format.toLowerCase()}`} testid={`${testId}-asset-${i}-download`} label={`Download ${a.kind} ${upper(a.format)}`}>
+            <FileLink url={a.url} name={nameOf(a)} testid={`${testId}-asset-${i}-download`} label={`Download ${a.kind} ${upper(a.format)}`}>
               <Download size={12} aria-hidden="true" />Download
             </FileLink>
           </>,
@@ -87,11 +91,13 @@ export default function ModelPreviewBody({ assets: rawAssets, error, testId = 'm
   const preview = previewOf(drawn);
   const poster = useFileSrc(preview?.url);
   // By the time of a Retry the first link may have expired.
+  const fetchStoredFile = useStoredFileFetch();
   const fetchMesh = useCallback<typeof fetch>(async (link, init) => {
     const answer = await fetchStoredFile(link, init);
     if (!answer.ok) renew();
     return answer;
-  }, [renew]);
+  }, [fetchStoredFile, renew]);
+  const { given } = useFileLinks();
 
   if (error || !mesh) {
     return (
@@ -106,7 +112,7 @@ export default function ModelPreviewBody({ assets: rawAssets, error, testId = 'm
   const original = originalOf(assets);
   const thumbs = [previewOf(assets), ...texturesOf(assets)]
     .filter((a): a is Model3dAsset => a != null && isBrowserImage(a.format))
-    .map((a) => ({ url: a.url, label: a.kind, alt: `${a.kind} (${upper(a.format)})`, fileName: `${a.kind}.${a.format.toLowerCase()}` }));
+    .map((a) => ({ url: a.url, label: a.kind, alt: `${a.kind} (${upper(a.format)})`, fileName: nameOf(a) }));
 
   return (
     <ModelInspector
@@ -119,7 +125,7 @@ export default function ModelPreviewBody({ assets: rawAssets, error, testId = 'm
       // What litegen counted on delivery; else what the vendor reported.
       triangles={sceneTriangles(scene) ?? mesh.polycount}
       dimensions={sceneDimensions(scene)}
-      actions={<CopyUrlButton url={mesh.url} testId={`${testId}-copy-url`} label="Copy mesh URL" />}
+      actions={<CopyUrlButton url={given(mesh.url)} testId={`${testId}-copy-url`} label="Copy mesh URL" />}
       // Several Generations rows can be open at once: each draws only on screen.
       mountWhenVisible
     >
@@ -128,7 +134,7 @@ export default function ModelPreviewBody({ assets: rawAssets, error, testId = 'm
       <NoteList title="Delivery notes" notes={sceneNotes(scene)} testId={`${testId}-notes`} />
       {original && (
         <p className="mp-original" data-testid={`${testId}-original`}>
-          The vendor’s own file, kept beside litegen’s normalised mesh:{' '}
+          The provider’s own file, kept beside LiteGen’s normalised mesh:{' '}
           <FileLink url={original.url} name={`original.${original.format.toLowerCase()}`} testid={`${testId}-original-link`}>{upper(original.format)}</FileLink>
           {original.size_bytes != null && ` (${formatBytes(original.size_bytes)})`}
         </p>

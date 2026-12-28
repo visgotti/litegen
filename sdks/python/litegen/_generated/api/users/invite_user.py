@@ -89,7 +89,7 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: InviteRequest,
 ) -> Response[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/users — Invite a user (requires invitation:send).
@@ -118,7 +118,7 @@ def sync_detailed(
 
 def sync(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: InviteRequest,
 ) -> Optional[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/users — Invite a user (requires invitation:send).
@@ -142,7 +142,7 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: InviteRequest,
 ) -> Response[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/users — Invite a user (requires invitation:send).
@@ -169,7 +169,7 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: Union[AuthenticatedClient, Client],
+    client: AuthenticatedClient,
     body: InviteRequest,
 ) -> Optional[Union[ErrorResponse, InviteResponse]]:
     """POST /v1/users — Invite a user (requires invitation:send).

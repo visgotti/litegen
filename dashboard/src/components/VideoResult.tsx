@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useFileSource } from '../file-src';
 import FileLink from './FileLink';
+import NotShown from './NotShown';
 import { videoResultIsImage } from './generation-output';
 
 /**
@@ -14,9 +15,10 @@ import { videoResultIsImage } from './generation-output';
 export default function VideoResult({ url, testId, autoPlay }: { url: string; testId?: string; autoPlay?: boolean }) {
   const [tried, setTried] = useState<'nothing' | 'video' | 'both'>('nothing');
   // A private app's file route is fetched with the dashboard's credentials.
-  const { src, mime, renew } = useFileSource(url);
+  const { src, mime, refused, renew } = useFileSource(url);
   // A link that no longer loads is tried again with a newer one, if there is one.
   const failed = (next: 'video' | 'both') => setTried(renew() ? 'nothing' : next);
+  if (refused) return <NotShown why={refused} testid={testId ?? 'generation-output-video'} />;
   if (tried === 'both') {
     return (
       <div data-testid="generation-output-video-error" className="notice notice-bad">

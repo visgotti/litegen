@@ -124,35 +124,44 @@ pub struct McpShared {
     pub body: BodyBudget,
 }
 
+/// The browser origins that may call MCP, and a server without a key: those of
+/// `cors.allowed_origins`, litegen's own public one and any the operator adds.
+pub(crate) fn callers(config: &crate::config::AppConfig) -> Vec<String> {
+    let mut origins = crate::api::cors::configured_origins(&config.cors, std::env::var("LITEGEN_CORS_ORIGINS").ok().as_deref());
+    if let Some(url) = public_url(config) {
+        origins.push(url.origin().ascii_serialization());
+    }
+    origins.extend(config.mcp.allowed_origins.iter().cloned());
+    origins
+}
+
+/// The `Host`s that a request may come to, which guards a local server against
+/// DNS rebinding: this computer's, a public deployment's own and those the
+/// operator adds. `None`: any (`mcp.allowed_hosts: ["*"]`).
+pub(crate) fn hosts(config: &crate::config::AppConfig) -> Option<Vec<String>> {
+    if config.mcp.allowed_hosts.iter().any(|h| h == "*") {
+        return None;
+    }
+    let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "::1"].map(String::from).to_vec();
+    if let Some(url) = public_url(config) {
+        if let Some(host) = url.host_str() {
+            hosts.push(host.to_string());
+            hosts.extend(url.port().map(|port| format!("{host}:{port}")));
+        }
+    }
+    hosts.extend(config.mcp.allowed_hosts.iter().cloned());
+    Some(hosts)
+}
+
+fn public_url(config: &crate::config::AppConfig) -> Option<reqwest::Url> {
+    reqwest::Url::parse(&config.server.public_base_url()).ok()
+}
+
 /// The `/mcp` and `/admin/mcp` routes, as the config enables them. `api` is the
 /// HTTP API router without these routes: the router tool calls go through.
 pub fn router(state: Arc<AppState>, api: axum::Router) -> axum::Router {
     let config = state.router.config.clone();
-    let public = reqwest::Url::parse(&config.server.public_base_url()).ok();
-
-    // Browsers may call MCP from the CORS origins, LiteGen's own public origin
-    // and any origin the operator adds; everything else gets a 403.
-    let mut origins = crate::api::cors::configured_origins(&config.cors, std::env::var("LITEGEN_CORS_ORIGINS").ok().as_deref());
-    if let Some(url) = &public {
-        origins.push(url.origin().ascii_serialization());
-    }
-    origins.extend(config.mcp.allowed_origins.iter().cloned());
-
-    // The Host check guards a local server against DNS rebinding; a public
-    // deployment's own host must pass.
-    let hosts = if config.mcp.allowed_hosts.iter().any(|h| h == "*") {
-        None
-    } else {
-        let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "::1"].map(String::from).to_vec();
-        if let Some(host) = public.as_ref().and_then(|u| u.host_str()) {
-            hosts.push(host.to_string());
-            if let Some(port) = public.as_ref().and_then(|u| u.port()) {
-                hosts.push(format!("{host}:{port}"));
-            }
-        }
-        hosts.extend(config.mcp.allowed_hosts.iter().cloned());
-        Some(hosts)
-    };
+    let (origins, hosts) = (callers(&config), hosts(&config));
 
     let body = BodyBudget::of_bytes("MCP messages", crate::config::RequestMemory::of(&config).mcp, config.server.request_body_timeout())
         .with_files_of_its_own("files that MCP tools read");

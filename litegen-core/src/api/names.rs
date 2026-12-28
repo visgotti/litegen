@@ -122,8 +122,10 @@ impl<'a> Names<'a> {
             _ => return Ok(()),
         };
         let names = self.of(what, rows.iter().map(|row| row.group.as_deref())).await?;
+        let orgs = self.of(Named::Org, rows.iter().map(|row| row.org_id.as_deref())).await?;
         for row in rows {
             row.name = row.group.as_ref().and_then(|id| names.get(id)).cloned();
+            row.org_name = row.org_id.as_ref().and_then(|id| orgs.get(id)).cloned();
         }
         Ok(())
     }

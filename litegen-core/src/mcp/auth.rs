@@ -22,10 +22,13 @@ use super::oauth::discovery;
 use super::oauth::principal::{resolve_access_token, AccessError};
 use super::oauth::token::ACCESS_PREFIX;
 use super::{McpShared, Surface};
+use crate::api::cors::as_sent;
 use crate::api::errors::error;
+use crate::api::extract::unknown_name;
 use crate::api::paced;
 use crate::api::middleware::body::{survey, BodyCharged, BodyError, UnreadableBody};
-use crate::api::middleware::{dev_bypass_context, missing_credentials_response, resolve_api_key, AppState, KeyContext};
+use crate::api::middleware::{dev_bypass_context, missing_credentials_response, resolve_api_key, AppState, KeyContext, OneCall};
+use crate::api::openapi::QueryNames;
 use crate::util::blocking::cpu_heavy;
 
 /// How the caller authenticated.
@@ -57,6 +60,18 @@ pub struct Caller {
     /// beside its own body in MCP's budget ([`McpShared::body`]), held until
     /// the answer has been read.
     pub rooms: Rooms,
+    /// What the requests it makes are counted as ([`Caller::for_one_call`]).
+    pub(crate) call: OneCall,
+    /// What this request goes by. Its tools run in a task of the MCP library's.
+    pub(crate) request: crate::api::requests::Name,
+}
+
+impl Caller {
+    /// The caller, for one more call that counts against their key's requests a
+    /// minute: of a tool, or of the many questions that waiting for a job asks.
+    pub fn for_one_call(&self) -> Caller {
+        Caller { call: OneCall::default(), ..self.clone() }
+    }
 }
 
 /// Which browser origins may call MCP.
@@ -68,17 +83,13 @@ pub struct OriginPolicy {
 
 impl OriginPolicy {
     pub fn new(origins: impl IntoIterator<Item = String>) -> Self {
-        let allowed: Vec<String> = origins.into_iter().map(|o| normalize_origin(&o)).collect();
+        let allowed: Vec<String> = origins.into_iter().map(|o| as_sent(&o)).collect();
         OriginPolicy { any: allowed.iter().any(|o| o == "*"), allowed }
     }
 
     pub fn allows(&self, origin: &str) -> bool {
-        self.any || self.allowed.iter().any(|o| *o == normalize_origin(origin))
+        self.any || self.allowed.iter().any(|o| *o == as_sent(origin))
     }
-}
-
-fn normalize_origin(origin: &str) -> String {
-    origin.trim().trim_end_matches('/').to_ascii_lowercase()
 }
 
 /// The `toolsets` query parameter, checked against the endpoint's toolsets;
@@ -122,6 +133,10 @@ pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, req: Request, next: 
         }
     }
 
+    // A misspelt `toolsets` would give an agent every tool, where it was meant to have a few.
+    if let Some(refused) = unknown_name(req.uri(), &QueryNames::only(&["toolsets"])) {
+        return refused;
+    }
     let toolsets = match requested_toolsets(&req, surface) {
         Ok(t) => t,
         Err(message) => return error(StatusCode::BAD_REQUEST, "unknown_toolset", &message),
@@ -197,7 +212,7 @@ pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, req: Request, next: 
     }
     metrics::counter!("litegen_mcp_requests_total", "surface" => surface.as_str(), "method" => method).increment(1);
     let span = tracing::info_span!("mcp.request", %method, surface = %surface.as_str(), caller = ?kind);
-    parts.extensions.insert(Caller { ctx, kind, authorization, surface, toolsets, rooms: Rooms { files: body.room(), own: body.own_room() } });
+    parts.extensions.insert(Caller { ctx, kind, authorization, surface, toolsets, rooms: Rooms { files: body.room(), own: body.own_room() }, call: OneCall::default(), request: crate::api::requests::Name::at_hand() });
     let held = body.charged();
     let answer = next.run(body.into_request(parts)).instrument(span).await;
     until_it_is_read(answer, held)

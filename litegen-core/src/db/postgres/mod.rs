@@ -7,10 +7,18 @@ use crate::store::KeptFile;
 use crate::types::*;
 
 use super::rows::*;
+use super::sums;
 use super::traits::*;
 
+/// Whether a transaction may write, in SQL.
+macro_rules! takes_writes {
+    () => {
+        "current_setting('transaction_read_only') = 'off'"
+    };
+}
+
 mod connections;
-pub(crate) use connections::Connections;
+pub(crate) use connections::{Connection, Connections, Transaction};
 
 /// PostgreSQL-backed database implementation.
 pub struct PostgresDatabase {
@@ -25,13 +33,24 @@ pub struct PostgresDatabase {
 /// run, and wait for a lock ([`PostgresDatabase::connect`]). Without them a
 /// statement blocked behind another transaction's lock waits for as long as
 /// that transaction runs, holding a pool connection (and in the poller, a
-/// slot) all the while.
+/// slot) all the while. The server sees to both; for a server that says
+/// nothing any more there is `patience`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StatementLimits {
     /// `statement_timeout`.
     pub statement: std::time::Duration,
     /// `lock_timeout`.
     pub lock: std::time::Duration,
+    /// How long an answer may take before the server is asked whether it is
+    /// still at work on it.
+    pub patience: std::time::Duration,
+    /// `idle_in_transaction_session_timeout`: how long a transaction may lie
+    /// open with nothing asked in it. litegen asks one thing after the other in
+    /// each. One that was lost on the way, with its connection or its whole
+    /// replica, would keep the rows it holds from everybody else, for hours.
+    pub open: std::time::Duration,
+    /// How long whoever needs a connection waits for one.
+    pub connection: std::time::Duration,
 }
 
 impl StatementLimits {
@@ -43,22 +62,28 @@ impl StatementLimits {
     pub(crate) const DEFAULT: Self = Self {
         statement: std::time::Duration::from_secs(5 * 60),
         lock: std::time::Duration::from_secs(30),
+        patience: std::time::Duration::from_secs(10),
+        open: std::time::Duration::from_secs(15),
+        connection: super::WAIT_FOR_A_CONNECTION,
     };
 
     /// Set the limits on `conn`, each only where nothing else has set it: a
     /// limit of the URL's `options`, of `PGOPTIONS`, or of the role, the
     /// database or the server's configuration wins, a `0` too
-    /// (`pg_settings.source` is `default` only when none set it).
-    async fn apply(self, conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "SELECT set_config(name, CASE name WHEN 'statement_timeout' THEN $1 ELSE $2 END, false) \
-             FROM pg_settings WHERE name IN ('statement_timeout', 'lock_timeout') AND source = 'default'",
-        )
+    /// (`pg_settings.source` is `default` only when none set it). Which of the
+    /// server's processes is at its other end, and whether it takes writes.
+    async fn apply(self, conn: &mut sqlx::PgConnection) -> Result<(i32, bool), sqlx::Error> {
+        let (process, takes_writes, _set): (i32, bool, i64) = sqlx::query_as(concat!(
+            "SELECT pg_backend_pid(), ", takes_writes!(), ", \
+                    COUNT(set_config(name, CASE name WHEN 'statement_timeout' THEN $1 WHEN 'lock_timeout' THEN $2 ELSE $3 END, false)) \
+             FROM pg_settings WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout') AND source = 'default'",
+        ))
         .bind(format!("{}ms", self.statement.as_millis()))
         .bind(format!("{}ms", self.lock.as_millis()))
-        .execute(conn)
+        .bind(format!("{}ms", self.open.as_millis()))
+        .fetch_one(conn)
         .await?;
-        Ok(())
+        Ok((process, takes_writes))
     }
 }
 
@@ -96,7 +121,7 @@ async fn refuse_other_tables(pool: &PgPool) -> Result<(), sqlx::Error> {
 /// statements take as long as its rows are many, and which a limit would
 /// otherwise leave undeletable. `SET LOCAL` ends with the transaction, so the
 /// pooled connection keeps its [`StatementLimits`]; the lock limit stays.
-async fn lift_statement_timeout(tx: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+async fn lift_statement_timeout(tx: &mut Connection) -> Result<(), sqlx::Error> {
     sqlx::query("SET LOCAL statement_timeout = 0").execute(tx).await?;
     Ok(())
 }
@@ -108,7 +133,7 @@ async fn lift_statement_timeout(tx: &mut sqlx::PgConnection) -> Result<(), sqlx:
 /// UPDATE: a job finishing meanwhile waits for this transaction, and then
 /// finds its row gone, so no generation's files change between this read and
 /// its delete.
-async fn record_tenant_files(tx: &mut sqlx::PgConnection, scope: &str, id: &str) -> Result<(), sqlx::Error> {
+async fn record_tenant_files(tx: &mut Connection, scope: &str, id: &str) -> Result<(), sqlx::Error> {
     use futures::TryStreamExt;
     let column = if scope == "org" { "org_id" } else { "app_id" };
     let sql = format!("SELECT id, result_url, metadata FROM generations WHERE {column} = $1 AND files_deleted_at IS NULL FOR UPDATE");
@@ -136,6 +161,22 @@ async fn record_tenant_files(tx: &mut sqlx::PgConnection, scope: &str, id: &str)
     Ok(())
 }
 
+/// Delete, in `tx`, the requests that `which` picks by `id` from the log, with
+/// their spend tags, and add up what stays of them ([`sums`]), in one statement:
+/// what it adds up is what it deletes.
+async fn delete_logs(tx: &mut Connection, which: &str, id: &str) -> Result<(), sqlx::Error> {
+    let tags = format!("DELETE FROM request_log_tags WHERE request_id IN (SELECT id FROM request_logs WHERE {which})");
+    let logs = format!(
+        "WITH gone AS (DELETE FROM request_logs WHERE {which} RETURNING {}) {}",
+        sums::SUMMED,
+        sums::add_up("gone", "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')")
+    );
+    for stmt in [tags, logs] {
+        sqlx::query(&stmt).bind(id).execute(&mut *tx).await?;
+    }
+    Ok(())
+}
+
 /// The insert that records `files`, each with its generation, as files to
 /// delete, of `scope` `tenant` and due `after` from now, as SQLite's does.
 fn file_deletions<'a>(scope: &'a str, tenant: &'a str, files: &'a [(String, KeptFile)], after: chrono::Duration) -> QueryBuilder<'a, sqlx::Postgres> {
@@ -156,7 +197,7 @@ fn file_deletions<'a>(scope: &'a str, tenant: &'a str, files: &'a [(String, Kept
 
 /// The last writes of an org's delete, in its transaction: the org's own row,
 /// and who deleted it. Whether there was such an org.
-async fn delete_org_row(tx: &mut sqlx::PgConnection, id: &str, entry: Option<&AuditLogEntry>) -> Result<bool, sqlx::Error> {
+async fn delete_org_row(tx: &mut Connection, id: &str, entry: Option<&AuditLogEntry>) -> Result<bool, sqlx::Error> {
     if sqlx::query("DELETE FROM organizations WHERE id = $1").bind(id).execute(&mut *tx).await?.rows_affected() == 0 {
         return Ok(false);
     }
@@ -192,14 +233,11 @@ impl PostgresDatabase {
         // children first (generations references api_keys → before api_keys).
         let mut tx = self.pool.begin().await?;
         lift_statement_timeout(&mut tx).await?;
-        for stmt in [
-            "DELETE FROM request_artifacts WHERE org_id = $1",
-            // Its requests' spend tags, before the rows they hang off.
-            "DELETE FROM request_log_tags WHERE request_id IN (SELECT id FROM request_logs WHERE org_id = $1)",
-            "DELETE FROM request_logs WHERE org_id = $1",
-        ] {
-            sqlx::query(stmt).bind(id).execute(&mut *tx).await?;
-        }
+        sqlx::query("DELETE FROM request_artifacts WHERE org_id = $1").bind(id).execute(&mut *tx).await?;
+        // Its running jobs are given back to nobody: every budget they were
+        // charged to goes with it.
+        Self::cancel_jobs(&mut tx, "org_id = $1", &[id]).await?;
+        delete_logs(&mut tx, "org_id = $1", id).await?;
         // The files its generations kept, recorded before their rows go
         // (migration 031): deleted from litegen's store after the commit,
         // until they're gone.
@@ -245,7 +283,7 @@ impl PostgresDatabase {
     }
 
     /// One try of `delete_application`: its rows in one transaction.
-    async fn delete_application_once(&self, id: &str) -> Result<bool, sqlx::Error> {
+    async fn delete_application_once(&self, id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
         // Cascade in one transaction, in FK-dependency order. The app_id columns
         // on api_keys/generations/request_logs/request_artifacts/webhook_deliveries
         // and app_storage_credentials reference applications WITHOUT ON DELETE
@@ -255,14 +293,9 @@ impl PostgresDatabase {
         // references api_keys → before api_keys), mirroring delete_organization.
         let mut tx = self.pool.begin().await?;
         lift_statement_timeout(&mut tx).await?;
-        for stmt in [
-            "DELETE FROM request_artifacts WHERE app_id = $1",
-            // Its requests' spend tags, before the rows they hang off.
-            "DELETE FROM request_log_tags WHERE request_id IN (SELECT id FROM request_logs WHERE app_id = $1)",
-            "DELETE FROM request_logs WHERE app_id = $1",
-        ] {
-            sqlx::query(stmt).bind(id).execute(&mut *tx).await?;
-        }
+        sqlx::query("DELETE FROM request_artifacts WHERE app_id = $1").bind(id).execute(&mut *tx).await?;
+        let jobs = Self::cancel_jobs(&mut tx, "app_id = $1", &[id]).await?;
+        delete_logs(&mut tx, "app_id = $1", id).await?;
         // The files its generations kept, recorded before their rows go, as
         // delete_organization does.
         record_tenant_files(&mut tx, "app", id).await?;
@@ -274,6 +307,26 @@ impl PostgresDatabase {
             "DELETE FROM webhook_outbox WHERE app_id = $1",
             // A budget is always taken after its key (`management::job_rows`).
             "SELECT 1 FROM api_keys WHERE app_id = $1 ORDER BY id FOR UPDATE",
+        ] {
+            sqlx::query(stmt).bind(id).execute(&mut *tx).await?;
+        }
+        // The budgets that go, and those that stay and get back what its
+        // running jobs were charged: all in the order that whoever gives back
+        // takes them (`management::reservations_sql`).
+        let (kinds, owners): (Vec<&str>, Vec<&str>) = jobs.iter().flat_map(|job| &job.owed_to).map(|owed| (owed.entity_type.as_str(), owed.entity_id.as_str())).unzip();
+        sqlx::query(
+            "SELECT 1 FROM entity_limits WHERE (entity_type = 'app' AND entity_id = $1) \
+                OR (entity_type = 'key' AND entity_id IN (SELECT id FROM api_keys WHERE app_id = $1)) \
+                OR (entity_type, entity_id) IN (SELECT * FROM unnest($2::text[], $3::text[])) \
+             ORDER BY entity_type COLLATE \"C\", entity_id COLLATE \"C\" FOR UPDATE",
+        )
+        .bind(id)
+        .bind(kinds)
+        .bind(owners)
+        .execute(&mut *tx)
+        .await?;
+        Self::give_back_jobs(&mut tx, &jobs).await?;
+        for stmt in [
             "DELETE FROM entity_limits WHERE (entity_type = 'app' AND entity_id = $1) \
                 OR (entity_type = 'key' AND entity_id IN (SELECT id FROM api_keys WHERE app_id = $1))",
             "DELETE FROM api_keys WHERE app_id = $1",
@@ -289,7 +342,12 @@ impl PostgresDatabase {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(result.rows_affected() > 0)
+        Ok((result.rows_affected() > 0).then(|| jobs.into_iter().map(|job| job.id).collect()))
+    }
+
+    /// Delete request `id` from the log, in `tx`, and add up what stays of it.
+    pub(super) async fn delete_log(tx: &mut Connection, id: &str) -> Result<(), sqlx::Error> {
+        delete_logs(tx, "id = $1", id).await
     }
 }
 
@@ -317,7 +375,7 @@ impl PostgresDatabase {
         Self::connect_with(database_url, limits, super::PostgresSettings::default()).await
     }
 
-    async fn connect_with(database_url: &str, limits: StatementLimits, settings: super::PostgresSettings) -> Result<Self, sqlx::Error> {
+    pub(crate) async fn connect_with(database_url: &str, limits: StatementLimits, settings: super::PostgresSettings) -> Result<Self, sqlx::Error> {
         let options: sqlx::postgres::PgConnectOptions = database_url.parse()?;
         // A pool of one connection, not a bare one: a migration run on a
         // `&mut PgConnection` makes a future that `tokio::spawn` refuses.
@@ -328,11 +386,7 @@ impl PostgresDatabase {
         sqlx::migrate!("./migrations/postgres").run(&migrating).await.map_err(super::not_migrated)?;
         migrating.close().await;
 
-        let pool = PgPoolOptions::new()
-            .max_connections(settings.max_connections)
-            .acquire_timeout(super::WAIT_FOR_A_CONNECTION)
-            .after_connect(move |conn, _meta| Box::pin(async move { limits.apply(conn).await }));
-        let pool = Connections::open(pool, options).await?;
+        let pool = Connections::open(settings.max_connections, options, limits).await?;
         info!("PostgreSQL database connected and migrations applied");
 
         Ok(Self {
@@ -471,14 +525,9 @@ async fn begin_idempotency(
     // Every time here is the database's clock (`now()`), never this
     // replica's: a replica whose clock runs fast would otherwise judge
     // another's in-flight run stale and run the request again. No extra
-    // round trip: the purge and the insert use `now()` themselves, and the
-    // record is read with it.
+    // round trip: the insert uses `now()` itself, and the record is read with
+    // it.
     let offset = db.clock_offset_secs();
-    // Opportunistic purge: the index on created_at keeps this cheap.
-    sqlx::query("DELETE FROM idempotency_keys WHERE created_at < now() + make_interval(secs => $1)")
-        .bind(offset - crate::db::IDEMPOTENCY_TTL.num_milliseconds() as f64 / 1000.0)
-        .execute(&db.pool)
-        .await?;
     for _ in 0..4 {
         let inserted = sqlx::query(
             "INSERT INTO idempotency_keys (scope, idem_key, request_hash, state, created_at, held_by, held_until) \
@@ -528,7 +577,8 @@ async fn begin_idempotency(
         if hash != request_hash {
             return Ok(IdempotencyBegin::Conflict);
         }
-        if state != "completed" {
+        let in_files = state == IN_FILES;
+        if state != "completed" && !in_files {
             return Ok(IdempotencyBegin::InProgress);
         }
         let headers: Vec<(String, String)> = headers
@@ -538,6 +588,7 @@ async fn begin_idempotency(
             status: status.unwrap_or(200).clamp(100, 599) as u16,
             headers,
             body: body.unwrap_or_default(),
+            in_files,
         }));
     }
     Err(sqlx::Error::Protocol(format!("idempotency key {key} kept changing under four claim attempts")))
@@ -728,6 +779,11 @@ impl PostgresDatabase {
         Ok(renewed.rows_affected())
     }
 
+    pub(super) async fn ping(&self) -> Result<(), sqlx::Error> {
+        let answer = connections::takes_writes(&self.pool).await?;
+        answer.then_some(()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::ReadOnlyFilesystem, "Postgres takes no writes just now").into())
+    }
+
     pub(super) async fn clock_now(&self) -> Result<chrono::DateTime<chrono::Utc>, sqlx::Error> {
         sqlx::query_scalar("SELECT now() + make_interval(secs => $1)")
             .bind(self.clock_offset_secs())
@@ -764,6 +820,18 @@ impl PostgresDatabase {
         begin_idempotency(self, scope, key, request_hash, held_by, lease).await
     }
 
+    pub(super) async fn purge_idempotency_keys(&self, limit: u32) -> Result<u64, sqlx::Error> {
+        let done = sqlx::query(
+            "DELETE FROM idempotency_keys WHERE (scope, idem_key) IN ( \
+                 SELECT scope, idem_key FROM idempotency_keys WHERE created_at < now() + make_interval(secs => $1) ORDER BY created_at LIMIT $2)",
+        )
+        .bind(self.clock_offset_secs() - crate::db::IDEMPOTENCY_TTL.num_milliseconds() as f64 / 1000.0)
+        .bind(i64::from(limit))
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected())
+    }
+
     pub(super) async fn update_request_log_status(
         &self,
         id: &str,
@@ -792,10 +860,7 @@ impl PostgresDatabase {
     }
 
     pub(super) async fn purge_request_artifacts(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
-        let done = sqlx::query(
-            "DELETE FROM request_artifacts WHERE request_id IN ( \
-                 SELECT request_id FROM request_artifacts WHERE created_at < $1 ORDER BY created_at LIMIT $2)",
-        )
+        let done = sqlx::query(&delete_artifacts("created_at < $1 ORDER BY created_at", "$2"))
         .bind(before)
         .bind(i64::from(limit))
         .execute(&self.pool)
@@ -813,6 +878,8 @@ impl PostgresDatabase {
         .bind(i64::from(limit))
         .execute(&self.pool)
         .await?;
+        // And what stands in for the rows of deleted applications.
+        sqlx::query("DELETE FROM request_log_sums WHERE day < $1").bind(sums::day_of(before)).execute(&self.pool).await?;
         Ok(done.rows_affected())
     }
 
@@ -853,43 +920,6 @@ impl PostgresDatabase {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    pub(super) async fn update_api_key(
-        &self,
-        id: &Uuid,
-        req: &UpdateApiKeyRequest,
-    ) -> Result<Option<ApiKey>, sqlx::Error> {
-        // Build numbered SET clause for Postgres
-        let mut sets: Vec<String> = Vec::new();
-        let mut param_idx: usize = 1;
-
-        if req.name.is_some() { sets.push(format!("name = ${}", param_idx)); param_idx += 1; }
-        if req.token_quota.is_some() { sets.push(format!("token_quota = ${}", param_idx)); param_idx += 1; }
-        if req.rpm_limit.is_some() { sets.push(format!("rpm_limit = ${}", param_idx)); param_idx += 1; }
-        if req.scopes.is_some() { sets.push(format!("scopes = ${}", param_idx)); param_idx += 1; }
-        if req.webhook_url.is_some() { sets.push(format!("webhook_url = ${}", param_idx)); param_idx += 1; }
-        if req.expires_at.is_some() { sets.push(format!("expires_at = ${}", param_idx)); param_idx += 1; }
-
-        if sets.is_empty() {
-            return self.get_api_key(id).await;
-        }
-
-        let sql = format!("UPDATE api_keys SET {} WHERE id = ${}", sets.join(", "), param_idx);
-        let mut q = sqlx::query(&sql);
-        if let Some(ref v) = req.name { q = q.bind(v); }
-        if let Some(v) = req.token_quota { q = q.bind(v); }
-        if let Some(v) = req.rpm_limit { q = q.bind(v.map(|v| v as i32)); }
-        if let Some(ref v) = req.scopes { q = q.bind(v); }
-        if let Some(ref v) = req.webhook_url { q = q.bind(v.as_deref().filter(|u| !u.is_empty())); }
-        if let Some(v) = req.expires_at { q = q.bind(v); }
-        q = q.bind(id.to_string());
-
-        let result = q.execute(&self.pool).await?;
-        if result.rows_affected() == 0 {
-            return Ok(None);
-        }
-        self.get_api_key(id).await
     }
 
     pub(super) async fn atomic_charge_tokens(
@@ -1142,7 +1172,7 @@ impl PostgresDatabase {
         }
     }
 
-    pub(super) async fn delete_application(&self, id: &str) -> Result<bool, sqlx::Error> {
+    pub(super) async fn delete_application(&self, id: &str) -> Result<Option<Vec<String>>, sqlx::Error> {
         let mut tries = 1;
         loop {
             match self.delete_application_once(id).await {

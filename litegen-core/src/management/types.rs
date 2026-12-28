@@ -4,9 +4,11 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use uuid::Uuid;
 
 use super::budget::DefaultBudget;
 use crate::types::free_json::FreeJson;
+use crate::types::{ApiKey, KeyStatus, Listed, ListedApiKey};
 
 // ─── Limits / budgets ────────────────────────────────────────────────────────
 
@@ -74,9 +76,10 @@ pub struct EntityLimits {
     /// Owning org (None only for keys minted with no tenant).
     pub org_id: Option<String>,
     /// Hard cap in USD for the current window. Requests that would exceed it
-    /// are refused with 402 `budget_exceeded`. The first one records a
-    /// `budget.hard_limit_reached` audit entry and fires the gateway's alert
-    /// webhook, once per window. None = unlimited.
+    /// are refused with 402 `budget_exceeded`. Once it is used up, or has too
+    /// little left for a request, a `budget.hard_limit_reached` audit entry says
+    /// so and the gateway's alert webhook is told, once per window. A request
+    /// that costs more than all of it is refused without. None = unlimited.
     pub max_budget_usd: Option<f64>,
     /// Alert threshold in USD. Crossing it records a `budget.soft_limit_reached`
     /// audit entry and fires the gateway's alert webhook once per window.
@@ -87,6 +90,11 @@ pub struct EntityLimits {
     pub spend_usd: f64,
     /// When the current window ends and `spend_usd` resets.
     pub budget_reset_at: Option<DateTime<Utc>>,
+    /// The day of the month the budget was set on, on which a window of months
+    /// ends. litegen's own: `budget_reset_at` says when that is.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub budget_day: Option<u32>,
     /// When the soft budget was crossed in the current window, if it was.
     pub soft_budget_alerted_at: Option<DateTime<Utc>>,
     /// When the hard budget was found spent in the current window, if it was.
@@ -126,7 +134,7 @@ pub struct EntityLimits {
 /// fields: an omitted field is cleared. Accumulated spend is kept unless
 /// `budget_duration` changes, which starts a fresh window from now, with
 /// nothing spent.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct LimitsInput {
     /// The budget, in USD. `null` is none. For an end user, and for what the
     /// gateway lets an organization use (`/v1/admin/orgs/{id}/limits`), say
@@ -160,7 +168,8 @@ pub struct LimitsInput {
 }
 
 /// Response for `GET /v1/limits` (a page, newest first) and `GET
-/// /v1/limits/me` (every row that applies to the caller, on one page).
+/// /v1/limits/me` (every row that applies to the caller, on one page, and what
+/// limits it beside them).
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct LimitsListResponse {
     pub data: Vec<EntityLimits>,
@@ -169,6 +178,26 @@ pub struct LimitsListResponse {
     pub page: u32,
     pub per_page: u32,
     pub total_pages: u32,
+    /// `GET /v1/limits/me` alone: what the key that asks was given itself.
+    /// Absent for anybody else, the master key included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<KeyAllowance>,
+    /// `GET /v1/limits/me` alone: who lets the caller generate with some models
+    /// only, beside the `allowed_models` of a row: `org`, `app` or both. Empty
+    /// when neither does. `GET /v1/models` lists the models that are left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_restricted_by: Option<Vec<EntityType>>,
+}
+
+/// What a key was given itself, beside the limits set for it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct KeyAllowance {
+    /// What it may spend in all its life, in USD. Null: any amount.
+    pub token_quota: Option<f64>,
+    /// What it has spent, in USD, and what its running requests may come to.
+    pub tokens_used: f64,
+    /// Requests a minute. Null: any number.
+    pub rpm_limit: Option<u32>,
 }
 
 /// An organization, and what the gateway's operator lets it use.
@@ -198,6 +227,213 @@ pub struct OrgCapListResponse {
     pub page: u32,
     pub per_page: u32,
     pub total_pages: u32,
+}
+
+// ─── API keys, as they are shown ─────────────────────────────────────────────
+
+/// Full key detail for GET /v1/keys/{id} and PATCH /v1/keys/{id} responses.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApiKeyDetail {
+    pub id: Uuid,
+    pub name: String,
+    /// How its secret begins, to tell it by.
+    pub key_prefix: String,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    /// False once it is blocked or revoked. `status` says which, and whether it has
+    /// expired.
+    pub is_active: bool,
+    pub status: KeyStatus,
+    /// When the key was revoked, which nothing undoes; `null` while it isn't.
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// The most it may spend in its whole life, in USD, beside what `limits` say. Null: no such cap.
+    pub token_quota: Option<f64>,
+    /// What it has spent since it was made, in USD.
+    pub tokens_used: f64,
+    /// How many requests a minute it may make. Null: no limit.
+    pub rpm_limit: Option<u32>,
+    /// What it may do, separated by commas, such as `generate,read`.
+    pub scopes: String,
+    /// Where litegen reports its finished jobs. Null: nowhere.
+    pub webhook_url: Option<String>,
+    /// The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+    /// application, its organization and its owner may spend holds it too.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub limits: Option<EntityLimits>,
+}
+
+impl ApiKeyDetail {
+    /// `k`, which `limits` hold.
+    pub fn of(k: ApiKey, limits: Option<EntityLimits>) -> Self {
+        Self {
+            status: k.status(),
+            id: k.id,
+            name: k.name,
+            key_prefix: k.key_prefix,
+            created_at: k.created_at,
+            expires_at: k.expires_at,
+            is_active: k.is_active,
+            revoked_at: k.revoked_at,
+            token_quota: k.token_quota,
+            tokens_used: k.tokens_used,
+            rpm_limit: k.rpm_limit,
+            scopes: k.scopes,
+            webhook_url: k.webhook_url,
+            limits,
+        }
+    }
+}
+
+/// Response for `POST /v1/keys/{id}/rotate`. Carries the freshly-minted secret,
+/// which is returned exactly once (it is never persisted or shown again).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RotatedKeyResponse {
+    pub id: Uuid,
+    /// Public key id, e.g. "pk_live_…".
+    pub public_id: String,
+    /// The new secret, e.g. "sk_live_…". Shown only at rotation time.
+    pub key: String,
+    /// How the new secret begins, to tell the key by.
+    pub prefix: String,
+    pub name: String,
+    /// CSV of scopes carried over from the rotated key.
+    pub scopes: String,
+    /// The most it may spend in its whole life, in USD, as before. Null: no such cap.
+    pub token_quota: Option<f64>,
+    /// How many requests a minute it may make, as before. Null: no limit.
+    pub rpm_limit: Option<u32>,
+    /// Where litegen reports its finished jobs, as before. Null: nowhere.
+    pub webhook_url: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+    /// The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+    /// application, its organization and its owner may spend holds it too.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub limits: Option<EntityLimits>,
+}
+
+/// Whose key it is: whoever made it, or got its secret at its last rotation. It
+/// ends with their membership.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct ApiKeyOwner {
+    pub user_id: String,
+    /// Null when they are no member of the organization any more, and the key
+    /// has ended with that.
+    #[schema(required = true)]
+    pub email: Option<String>,
+}
+
+/// Public view of an API key (no hash).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApiKeyInfo {
+    pub id: Uuid,
+    pub name: String,
+    /// How its secret begins, to tell it by.
+    pub prefix: String,
+    pub created_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    /// False once it is blocked or revoked. `status` says which, and whether it has
+    /// expired.
+    pub is_active: bool,
+    pub status: KeyStatus,
+    /// When the key was revoked, which nothing undoes; `null` while it isn't.
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// The most it may spend in its whole life, in USD, beside what `limits` say. Null: no such cap.
+    pub token_quota: Option<f64>,
+    /// What it has spent since it was made, in USD.
+    pub tokens_used: f64,
+    /// How many requests a minute it may make. Null: no limit.
+    pub rpm_limit: Option<u32>,
+    /// What it may do, separated by commas, such as `generate,read`.
+    pub scopes: String,
+    /// Where litegen reports its finished jobs. Null: nowhere.
+    pub webhook_url: Option<String>,
+    /// The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+    /// application, its organization and its owner may spend holds it too.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub limits: Option<EntityLimits>,
+    /// Its public id, such as `pk_live_…`: no secret.
+    pub public_id: Option<String>,
+    /// The application it works in.
+    pub app_id: Option<String>,
+    /// Null for a key that belongs to its organization: one made with the master
+    /// key.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub owner: Option<ApiKeyOwner>,
+    /// When a generation was last asked for with it, as far back as the request
+    /// log goes. Null when none was. What only reads leaves no trace here.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// In a list, which texts of this row are cut because they are long: a
+    /// `name` or `scopes` over 256 characters, a `webhook_url` over 2,048. They
+    /// end in `…`, and `GET /v1/keys/{id}` has them whole. Absent when none is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+impl ApiKeyInfo {
+    /// `k`, whose owner is `owner`, and which `limits` hold.
+    pub fn of(ListedApiKey { key: Listed { row: k, left_out }, last_used_at }: ListedApiKey, owner: Option<ApiKeyOwner>, limits: Option<EntityLimits>) -> Self {
+        Self {
+            status: k.status(),
+            id: k.id,
+            name: k.name,
+            prefix: k.key_prefix,
+            created_at: k.created_at,
+            expires_at: k.expires_at,
+            is_active: k.is_active,
+            revoked_at: k.revoked_at,
+            token_quota: k.token_quota,
+            tokens_used: k.tokens_used,
+            rpm_limit: k.rpm_limit,
+            scopes: k.scopes,
+            webhook_url: k.webhook_url,
+            limits,
+            public_id: k.public_id,
+            app_id: k.app_id,
+            owner,
+            last_used_at,
+            left_out,
+        }
+    }
+}
+
+/// Response for `GET /v1/keys`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApiKeyListResponse {
+    pub data: Vec<ApiKeyInfo>,
+}
+
+/// Response for `POST /v1/keys`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApiKeyCreatedResponse {
+    pub id: Uuid,
+    /// The secret, such as `sk_live_…`. Shown this once: litegen keeps only a hash
+    /// of it.
+    pub key: String,
+    /// How the secret begins, to tell the key by.
+    pub prefix: String,
+    /// Its public id, such as `pk_live_…`: no secret.
+    pub public_id: String,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    /// The most it may spend in its whole life, in USD, beside what `limits` say. Null: no such cap.
+    pub token_quota: Option<f64>,
+    /// How many requests a minute it may make. Null: no limit.
+    pub rpm_limit: Option<u32>,
+    /// What it may do, separated by commas, such as `generate,read`.
+    pub scopes: String,
+    /// The limits set for it (`PUT /v1/keys/{id}/limits`), and what it has spent of their budget. Null: none. What its
+    /// application, its organization and its owner may spend holds it too.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub limits: Option<EntityLimits>,
 }
 
 // ─── End users ───────────────────────────────────────────────────────────────
@@ -330,7 +566,7 @@ pub struct SpendFilter {
 }
 
 /// One group of a spend report.
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct SpendReportRow {
     /// The group value: an hour's start (`2026-10-01T14:00:00Z`) or a day
     /// (`2026-10-01`), both in UTC, a model id, a key id, and so on. Null for
@@ -345,6 +581,21 @@ pub struct SpendReportRow {
     #[serde(default)]
     #[schema(required = true)]
     pub name: Option<String>,
+    /// Whose it is, in a report over every organization by `app`, `key`, `user`
+    /// or `end_user`: the organization's id. Two organizations may have an end
+    /// user of the same id, and then each has a row. Absent in any other report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    /// That organization's name. Absent once it is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_name: Option<String>,
+    /// Whether these are the requests of applications that have been deleted, in
+    /// a report by what nobody knows of those any more: `hour`, `app`, `key`,
+    /// `user`, `end_user` or `tag`. `group` is null then. What such requests add
+    /// up to stays, by day, model, provider, medium and status, and a report by
+    /// one of those has them in its rows. Absent on every other row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     pub requests: u64,
     pub failed_requests: u64,
     pub cost_usd: f64,
@@ -411,7 +662,7 @@ pub struct SpendLogEntry {
     pub tags: Vec<String>,
     /// Why it failed, at most 2 KB of it: `GET /v1/logs/{id}` has it all. Null
     /// for a request that didn't, and for one whose log the caller may not read:
-    /// a Member and a Viewer read their own.
+    /// a Member, a Viewer and a key that acts for one read their own.
     #[serde(default)]
     #[schema(required = true)]
     pub error: Option<String>,
@@ -925,7 +1176,8 @@ pub struct RoutesDocument {
 /// Gateway-wide settings editable at runtime.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct GatewaySettings {
-    /// Percent added on top of provider cost when billing. Overrides the config value.
+    /// Percent added on top of provider cost when billing. Overrides the config
+    /// value. Whoever lists the models reads it there, beside each one's price.
     pub cost_markup_percent: Option<f64>,
     /// URL that is told of what needs the gateway's operator: a budget that is
     /// reached, a vendor that refuses the gateway's key or keeps failing, a

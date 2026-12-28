@@ -1290,6 +1290,18 @@ async fn a_grant_made_while_a_reset_commits_stops_working() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "the refresh token: {body}");
 }
 
+/// When an app last came is a note for the clean-up. Its new tokens are made by then, and what they took the place of is spent: an app
+/// that heard only that the note failed would send that again, and be taken for a thief.
+#[tokio::test]
+async fn an_app_gets_its_tokens_though_its_visit_cant_be_noted() {
+    let (app, pool, _dir) = app_on_file().await;
+    let flow = Flow::new(&app).await;
+    sqlx::query("CREATE TRIGGER no_notes BEFORE UPDATE OF last_used_at ON mcp_oauth_clients BEGIN SELECT RAISE(ABORT, 'no'); END").execute(&pool).await.unwrap();
+    let (_, refresh) = flow.tokens(&app, &["ai:read"]).await;
+    let (status, _, renewed) = form_post(&app, "/oauth/token", &refresh_with(&flow.client, &refresh)).await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+}
+
 /// Review round 6, finding 4: a code approved before a reset, replayed
 /// after it (by whoever kept it), revokes nothing newer: the grant the
 /// person's app was given after the reset keeps working. A replay still
@@ -1343,7 +1355,7 @@ async fn deleted_app_ends_the_sign_in() {
     let mcp = Mcp::new(&app, "/mcp").bearer(access);
     assert_eq!(mcp.rpc("tools/list", json!({})).await.status, StatusCode::OK);
 
-    assert!(db.delete_application(&app_id).await.unwrap());
+    assert!(db.delete_application(&app_id).await.unwrap().is_some());
     let rpc = mcp.rpc("tools/list", json!({})).await;
     assert_eq!(rpc.status, StatusCode::UNAUTHORIZED, "{}", rpc.body);
     assert!(rpc.body.contains("no longer exists"), "{}", rpc.body);
@@ -1538,4 +1550,20 @@ async fn a_storage_failure_at_authorize_shows_no_database_text() {
     let (status, location, page) = authorize(&app, &authorize_query("lgc_gone")).await;
     assert_eq!((status, location), (StatusCode::SERVICE_UNAVAILABLE, None), "{page}");
     assert!(!page.contains("mcp_oauth_clients") && !page.to_lowercase().contains("no such table"), "the database's own text: {page}");
+}
+
+/// While the database is away, an app that refreshes its sign-in is told to try again, as RFC 6749 has it. After a
+/// `server_error`, which no trying mends, some let the sign-in go and send their user to connect once more.
+#[tokio::test]
+async fn while_the_database_is_away_an_app_keeps_its_sign_in() {
+    use litegen::db::DatabaseStore;
+    let (app, db, _dir) = mcp_support::secured_app_with(Mode::Hosted, public).await;
+    let client = register(&app).await;
+    DatabaseStore::close(&*db).await;
+    let refresh = [("grant_type", "refresh_token"), ("refresh_token", "some-token"), ("client_id", client.as_str())];
+    let (status, headers, body) = form_post(&app, "/oauth/token", &refresh).await;
+    assert_eq!((status, &body["error"]), (StatusCode::SERVICE_UNAVAILABLE, &json!("temporarily_unavailable")), "{body}");
+    assert!(headers.contains_key("retry-after"), "{headers:?}");
+    let (status, body) = post_json(&app, "/oauth/register", json!({ "redirect_uris": ["https://app.example.com/back"] })).await;
+    assert_eq!((status, &body["error"]), (StatusCode::SERVICE_UNAVAILABLE, &json!("temporarily_unavailable")), "{body}");
 }

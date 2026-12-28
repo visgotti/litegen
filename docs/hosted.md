@@ -24,8 +24,9 @@ keys, vendor keys, buckets) is the same in both, so
   what it can read of them is on
   [management-api.md](management-api.md#spend) and
   [accounts.md](accounts.md#who-may-act-on-whom). Signed in with it, the
-  dashboard starts on what each organization spends; Logs has their requests,
-  and finds one by the id that a customer writes in with.
+  dashboard starts on what each organization spends. By application, key, person or
+  end user, each row says whose it is, and leads to that organization's alone. Logs
+  has their requests, and finds one by the id that a customer writes in with.
 - **Every request needs a key or a sign-in.** Without one the answer is 401. The
   open door that a single-tenant server has on your own machine isn't there.
 - **Set `LITEGEN__SECRETS_KEY`**: base64 of 32 random bytes (`openssl rand -base64
@@ -79,9 +80,22 @@ curl -X POST http://localhost:4000/v1/admin/orgs/$ORG_ID/suspend -H "Authorizati
 curl -X POST http://localhost:4000/v1/admin/orgs/$ORG_ID/resume -H "Authorization: Bearer $LITEGEN__MASTER_KEY"
 ```
 
-On the dashboard: Gateway → Organizations, which also says what each of them used
-in the last 30 days. They read your reason where they are refused, so write it to
+On the dashboard: Gateway → Organizations, which finds one by its name or its id
+and says what each of them used in the last 30 days. They read your reason where they are refused, so write it to
 them ([the whole of it](management-api.md#suspending-an-organization)).
+
+## What each of them cost
+
+With the master key, `GET /v1/spend/report?group_by=org` adds up what each organization was
+charged, and `&from=2026-11-01&to=2026-11-30` one month of it
+([spend](management-api.md#spend)).
+
+An Owner can delete an application, or the whole organization, before you write the bill.
+What was asked for goes then, with what came of it and who asked. What it cost stays, added
+up by day, model, provider, medium and status, in your reports and in the organization's own
+([how it is shown](management-api.md#what-stays-of-a-deleted-application)). A deleted
+organization is in yours by its id: its name is in the audit log, in the entry of the delete
+(`org.delete`).
 
 ## How it is organized
 
@@ -130,14 +144,17 @@ request also has to fit what the operator lets the organization spend there (`40
 budget_exceeded` otherwise). A price is quoted by the same rule, and asks for no
 budget. On a [model route](gateway-settings.md#model-routes) each deployment is
 looked at this way. A key that is stored and can't be read or decrypted is a `500`:
-LiteGen never takes the gateway's key in its place without a word. An organization can
+LiteGen never takes the gateway's key in its place without a word. When a vendor turns the
+organization's own key down, the error says that it was that one: `The request ran on the key saved
+under Providers (…a1b2)`. You hear nothing of it: no alert, no word in `GET /health`, and your
+log doesn't name the key. An organization can
 store several keys for one vendor: one that is refused, out of credit or busy then
 fails no request that another of them can serve
 ([how](provider-config.md#api_key-api_keys)).
 
 **A job stays on the account it began on.** A vendor knows a video, a 3D model or a
-late image only under the key that made it, so LiteGen writes that down with the job
-(`metadata.vendor_account`: `org:<org id>`, or `platform` for the gateway's).
+late image only under the key that made it, so LiteGen notes with the job whether that
+was the organization's own or the gateway's. The note is for LiteGen alone: no answer has it.
 
 - One that began on the gateway's key stays there, even after the organization has
   stored a key of its own.

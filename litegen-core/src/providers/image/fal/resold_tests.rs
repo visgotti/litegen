@@ -192,6 +192,33 @@ async fn a_queue_url_elsewhere_is_rebuilt_on_the_configured_base() {
     provider(&server).generate(&row(&catalog(), id), &b, &e, &with(vec![])).await.expect("generated");
 }
 
+/// What is noted of a job for a later look is what fal said of it, and the endpoint it runs on. The base it is asked at is
+/// the operator's: behind a proxy that asks for a password it holds that, and the note is on the job's row.
+#[tokio::test]
+async fn a_jobs_note_holds_no_address_of_the_operators() {
+    let server = MockServer::start().await;
+    // As fal answers through a proxy: with addresses of its own.
+    let fals = "https://queue.fal.run/openai/gpt-image-2.6/requests/r1";
+    let answers = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+    Mock::given(method("POST")).respond_with(answers(json!({ "request_id": "r1", "status_url": format!("{fals}/status"), "response_url": fals }))).mount(&server).await;
+    let file = json!({ "url": format!("{}/out.png", server.uri()), "content_type": "image/png" });
+    Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1/status")).respond_with(answers(json!({ "status": "COMPLETED" }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1")).respond_with(answers(json!({ "images": [file] }))).mount(&server).await;
+    Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"PNG".to_vec())).mount(&server).await;
+    let mut p = provider(&server);
+    let behind_a_password = server.uri().replace("http://", "http://operator:proxy-pass@");
+    p.configure(ProviderInstanceConfig { api_key: "test-key".into(), api_base: Some(behind_a_password), ..Default::default() });
+    let id = "fal/gpt-image-2.6-flare";
+    let (b, e) = request(id, "a lighthouse", json!({}));
+    p.generate(&row(&catalog(), id), &b, &e, &with(vec![])).await.expect("generated");
+
+    let note = e.vendor_job.resume().expect("a note for a later look");
+    assert!(!note.to_string().contains("proxy-pass") && !note.to_string().contains(&server.address().to_string()), "{note}");
+    assert_eq!((note["status_url"].as_str(), note["response_url"].as_str()), (Some(&*format!("{fals}/status")), Some(fals)), "{note}");
+    let look = p.poll_job(id, "r1", Some(&note)).await;
+    assert!(matches!(&look, Ok(ImageJobPoll::Done(image)) if image.data == b"PNG"), "it is enough to follow the job by: {look:?}");
+}
+
 /// What ends a job, and what is only asked again: a failed run is COMPLETED
 /// with `error` and `error_type`, a refused one stores a 422 as its result,
 /// and both are final (fal took the job); a gateway's page is asked past; and

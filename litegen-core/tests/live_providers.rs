@@ -242,7 +242,7 @@ fn xai_quote(id: &str, mut request: serde_json::Value, roles: &[&str]) -> serde_
     use litegen::capabilities::pricing::{unit_price_usd, PriceFacts};
     request["model"] = id.into();
     request["prompt"] = "x".into();
-    request["reference_images"] = roles.iter().map(|role| serde_json::json!({ "type": "url", "value": "a", "role": role })).collect();
+    request["reference_images"] = roles.iter().map(|role| serde_json::json!({ "type": "url", "value": "https://x/a.png", "role": role })).collect();
     let base: BaseGenerationRequest = serde_json::from_value(request.clone()).unwrap();
     let m = schema(id);
     let usd = unit_price_usd(&m, &PriceFacts::new(&m, &base, &request));

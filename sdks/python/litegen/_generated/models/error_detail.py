@@ -35,6 +35,7 @@ class ErrorDetail:
             processing`, on an image's `vendor_timeout`, the vendor still runs the
             job, and litegen delivers it to this generation when it finishes
             (`GET /v1/generations/{id}`, the key's webhook; docs/async-images.md).
+            So it does on `generation_record_failed`, once it could record the job.
         model (Union[None, Unset, str]): The model the rejected request named. Validation errors only.
         param (Union[None, Unset, str]): The request field that failed validation — `output_formats`, `prompt`,
             `reference_images`, `extra.<key>` — so a caller can tell which one to fix

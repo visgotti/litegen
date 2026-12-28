@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { ListedKey } from '../reads';
+import type { ApiKeyInfo } from '@litegen/sdk';
 import { keysFound } from './key-list';
 
-const key = (name: string, over: Partial<ListedKey> = {}) => ({ name, status: 'active', public_id: `pk_live_${name.length}`, prefix: 'sk_live_ab12cd34', ...over }) as ListedKey;
+const key = (name: string, over: Partial<ApiKeyInfo> = {}) => ({ name, status: 'active', public_id: `pk_live_${name.length}`, prefix: 'sk_live_ab12cd34', ...over }) as ApiKeyInfo;
 
 describe('the keys one looks for', () => {
   const keys = [

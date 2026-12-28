@@ -474,6 +474,8 @@ async fn assertion_rules() {
     assert_eq!(check(store, &client, &once).await, Ok(()));
     refused(once, "used before").await;
     refused(ok(json!({ "jti": 7 })), "jti").await;
+    // Postgres can't store one of these, nor look for one.
+    refused(ok(json!({ "jti": "a\u{0}b" })), "not a signed JWT").await;
 
     // Signed by the client's key, with an algorithm LiteGen takes.
     let stranger = TestKey::es256();

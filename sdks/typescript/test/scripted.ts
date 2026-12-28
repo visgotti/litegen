@@ -1,3 +1,7 @@
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
+import { onTestFinished } from "vitest";
+
 /** One request as a client sent it. */
 export interface Sent {
   method: string;
@@ -39,7 +43,18 @@ export function refusal(status: number, code: string, headers: Record<string, st
   return json({ error: { message: `${code}.`, type: "api_error", code, ...more } }, status, headers);
 }
 
-/** What Node's `fetch` throws when nobody listens at the address. */
-export function noAnswer(why = "connect ECONNREFUSED 127.0.0.1:4000"): TypeError {
-  return new TypeError("fetch failed", { cause: new Error(why) });
+/** What Node's `fetch` throws when a connection fails, by the code and the words of its cause: here, nobody listens at the address. */
+export function noAnswer(why = "connect ECONNREFUSED 127.0.0.1:4000", code = "ECONNREFUSED"): TypeError {
+  return new TypeError("fetch failed", { cause: Object.assign(new Error(why), { code, syscall: why.split(" ")[0] }) });
+}
+
+/** A real server on this machine until the test ends, for what `fetch` itself does. */
+export async function serve(listener: RequestListener): Promise<string> {
+  const server = createServer(listener);
+  onTestFinished(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }

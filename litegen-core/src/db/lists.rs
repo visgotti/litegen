@@ -2,15 +2,22 @@
 //! the request log, the audit log, and the figures over the request log.
 //!
 //! One body serves both databases ([`lists!`]): they build their own
-//! placeholders, and only the three things they spell differently are passed
-//! in. Every page is newest first with the id as the tie-break, so rows of
-//! one moment (SQLite keeps whole seconds) come in one order on every page.
+//! placeholders, and only the few things they spell differently are passed
+//! in. Every page is newest first, and rows of one moment (SQLite keeps whole
+//! seconds) come in one order on every page ([`Dialect::IN_TURN`]).
+//!
+//! What a list finds is asked each time as if for the first (`persistent(false)`).
+//! Postgres keeps a plan with a statement that stays prepared, and from its sixth
+//! use on that may be one for the average organization, with which the lists of
+//! the largest took eight times as long, and those of a rare customer a hundred
+//! times. It costs a round trip. What is looked up by its id, and what a generation
+//! asks on its way, needs no other plan and stays prepared.
 
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt as _;
 use sqlx::{FromRow as _, QueryBuilder, Row as _};
 
-use super::listed::{listed, page_rows, Col, Led as _, Way, MOST_LISTED, MOST_OF_A_PAGE};
+use super::listed::{listed, page_rows, Col, Dialect, Way, MOST_LISTED, MOST_OF_A_PAGE};
 use super::rows::*;
 use super::sqlite::compute_percentiles;
 use super::traits::{EXPORT_BATCH_BYTES, EXPORT_BATCH_ROWS};
@@ -140,7 +147,8 @@ fn metadata_path(key: &str) -> String {
     format!("$.\"{key}\"")
 }
 
-/// The request log's rows of one model at one provider, added up.
+/// The request log's rows of one model at one provider, added up, or what
+/// stays of deleted applications' (`db::sums`).
 #[derive(sqlx::FromRow)]
 struct UsageRow {
     model: String,
@@ -208,10 +216,20 @@ macro_rules! push_made_by {
     };
 }
 
+/// Only the rows of `$table` whose request carries `$tag`: what a request made has its id.
+macro_rules! push_tagged {
+    ($q:expr, $few:expr, $table:literal, $tag:expr) => {
+        $q.push(if $few { " AND id IN (SELECT t.request_id FROM request_log_tags t WHERE " } else { concat!(" AND EXISTS (SELECT 1 FROM request_log_tags t WHERE t.request_id = ", $table, ".id AND ") });
+        $q.push("t.tag = ").push_bind($tag.to_string()).push(")");
+    };
+}
+
 /// One page, newest first.
 macro_rules! push_page {
-    ($q:expr, $page:expr, $per_page:expr) => {
-        $q.push(" ORDER BY created_at DESC, id DESC LIMIT ")
+    ($q:expr, $db:ty, $page:expr, $per_page:expr) => {
+        $q.push(" ORDER BY created_at DESC, ")
+            .push(<$db>::IN_TURN)
+            .push(" DESC LIMIT ")
             .push_bind(i64::from($per_page))
             .push(" OFFSET ")
             .push_bind(crate::api::pagination::offset($page, $per_page) as i64);
@@ -242,33 +260,33 @@ macro_rules! push_entries_of {
 }
 
 /// A batch of an export: the rows that `$rows` pushes the `FROM` and `WHERE`
-/// of, in the order of a page, from `$from` on. They are read one at a time,
-/// and no more of them than make a batch.
+/// of, in the order of a page, from `$from` on, the `$way` that is short. They
+/// are read one at a time, and no more of them than make a batch.
 macro_rules! read_batch {
-    ($self:ident, $db:ty, $columns:expr, $rows:expr, $from:expr, $most:expr, $row:ty, $made:path, $text:expr, at: $at:literal, $moment:literal) => {{
-        let most = $most.min(EXPORT_BATCH_ROWS);
-        let mut q = QueryBuilder::<$db>::new(format!("SELECT {}, {} AS read_at", $columns, $at));
+    ($self:ident, $db:ty, $columns:expr, $rows:expr, $way:expr, $from:expr, $most:expr, $row:ty, $made:path, $text:expr, at: $at:literal, $moment:literal, $number:literal) => {{
+        let (most, number) = ($most.min(EXPORT_BATCH_ROWS), <$db>::IN_TURN);
+        let mut q = QueryBuilder::<$db>::new(format!("SELECT {}, {} AS read_at, CAST({number} AS TEXT) AS in_turn", $columns, $at));
         // In one statement with the rows, so nothing is written in between.
         if let ExportFrom::Offset(_) = $from {
             q.push(", (SELECT COUNT(*)");
-            $rows(&mut q);
+            $rows(&mut q, Way::FromTheFew);
             q.push(") AS total");
         }
-        $rows(&mut q);
+        $rows(&mut q, $way);
         if let ExportFrom::After(last) = $from {
-            q.push(" AND (created_at, id) < (CAST(").push_bind(last.at.clone()).push(concat!(" AS ", $moment, "), ")).push_bind(last.id.clone()).push(")");
+            q.push(format!(" AND (created_at, {number}) < (CAST(")).push_bind(last.at.clone()).push(concat!(" AS ", $moment, "), CAST(")).push_bind(last.in_turn.clone()).push(concat!(" AS ", $number, "))"));
         }
-        q.push(" ORDER BY created_at DESC, id DESC LIMIT ").push_bind(i64::from(most));
+        q.push(format!(" ORDER BY created_at DESC, {number} DESC LIMIT ")).push_bind(i64::from(most));
         if let ExportFrom::Offset(rows) = $from {
             q.push(" OFFSET ").push_bind(i64::try_from(*rows).unwrap_or(i64::MAX));
         }
         let (mut batch, mut bytes) = (ExportBatch::default(), 0);
-        let mut found = q.build().fetch($self.pool());
+        let mut found = q.build().persistent(false).fetch($self.pool());
         while let Some(row) = found.try_next().await? {
             if let ExportFrom::Offset(_) = $from {
                 batch.total = row.try_get::<i64, _>("total")? as u64;
             }
-            batch.last = Some(RowAfter { at: row.try_get("read_at")?, id: row.try_get("id")? });
+            batch.last = Some(RowAfter { at: row.try_get("read_at")?, in_turn: row.try_get("in_turn")? });
             let row = <$row>::from_row(&row)?;
             bytes += $text(&row);
             batch.rows.push($made(row));
@@ -282,8 +300,8 @@ macro_rules! read_batch {
         }
         if let (ExportFrom::Offset(1..), true) = ($from, batch.rows.is_empty()) {
             let mut q = QueryBuilder::<$db>::new("SELECT COUNT(*)");
-            $rows(&mut q);
-            let (total,): (i64,) = q.build_query_as().fetch_one($self.pool()).await?;
+            $rows(&mut q, Way::FromTheFew);
+            let (total,): (i64,) = q.build_query_as().persistent(false).fetch_one($self.pool()).await?;
             batch.total = total as u64;
         }
         Ok(batch)
@@ -295,14 +313,13 @@ macro_rules! lists {
     // `metadata` key, as SQL before and after the key's own value. `parts`: a
     // page of generations, as SQL before and after its own `SELECT`, with the
     // two parts of a large `metadata` ([`listed_generation`]). `tags`: a logged
-    // request's tags in one text. `within`: the function that says where in its
-    // first text its second begins, 0 for nowhere. `at`: a row's
-    // `created_at` as text, exactly, and the type that text is read back as.
-    ($store:ty, $db:ty, time: $time:path, metadata: $open:literal, $key:path, $close:literal, parts: $parts:literal, $of:literal, tags: $tags:literal, within: $within:literal, at: $at:literal, $moment:literal) => {
+    // request's tags in one text. `at`: a row's `created_at` as text, exactly,
+    // the type that text is read back as, and the one of [`Dialect::IN_TURN`].
+    ($store:ty, $db:ty, time: $time:path, metadata: $open:literal, $key:path, $close:literal, parts: $parts:literal, $of:literal, tags: $tags:literal, at: $at:literal, $moment:literal, $number:literal) => {
         impl $store {
             /// `select` of the generations that an org's (an app's) list has under `filter`.
             fn generations_of(select: &str, org_id: &str, app_id: Option<&str>, filter: &GenerationFilter<'_>, way: Way) -> QueryBuilder<'static, $db> {
-                let few = way == Way::FromTheFew && filter.end_user.is_some();
+                let few = way == Way::FromTheFew && (filter.end_user.is_some() || filter.tag.is_some());
                 let and = <$db>::and(few);
                 let mut q = QueryBuilder::<$db>::new(format!("{select} FROM generations WHERE TRUE"));
                 q.push(and).push("org_id = ").push_bind(org_id.to_string());
@@ -315,10 +332,12 @@ macro_rules! lists {
                 if let Some(m) = filter.media_type { q.push(and).push("media_type = ").push_bind(m.to_string()); }
                 if let Some(m) = filter.model { q.push(and).push("model = ").push_bind(m.to_string()); }
                 if let Some(k) = filter.key_id { q.push(and).push("key_id = ").push_bind(k.to_string()); }
+                if let Some(u) = filter.user_id { q.push(and).push("user_id = ").push_bind(u.to_string()); }
                 if let Some(e) = filter.end_user {
                     q.push(if few { " AND id IN (SELECT l.id FROM request_logs l WHERE " } else { " AND EXISTS (SELECT 1 FROM request_logs l WHERE l.id = generations.id AND " });
                     q.push("l.org_id = ").push_bind(org_id.to_string()).push(" AND l.end_user = ").push_bind(e.to_string()).push(")");
                 }
+                if let Some(t) = filter.tag { push_tagged!(q, few, "generations", t); }
                 if let Some(t) = filter.from { q.push(and).push("created_at >= ").push_bind($time(t)); }
                 if let Some(t) = filter.to { q.push(and).push("created_at <= ").push_bind($time(t)); }
                 q
@@ -342,10 +361,7 @@ macro_rules! lists {
                 if let Some(k) = filter.key_id { q.push(and).push("key_id = ").push_bind(k.to_string()); }
                 if let Some(u) = filter.user_id { q.push(and).push("user_id = ").push_bind(u.to_string()); }
                 if let Some(e) = filter.end_user { q.push(and).push("end_user = ").push_bind(e.to_string()); }
-                if let Some(t) = filter.tag {
-                    q.push(if few { " AND id IN (SELECT t.request_id FROM request_log_tags t WHERE " } else { " AND EXISTS (SELECT 1 FROM request_log_tags t WHERE t.request_id = request_logs.id AND " });
-                    q.push("t.tag = ").push_bind(t.to_string()).push(")");
-                }
+                if let Some(t) = filter.tag { push_tagged!(q, few, "request_logs", t); }
                 if let Some(t) = filter.from { q.push(and).push("created_at >= ").push_bind($time(t)); }
                 if let Some(t) = filter.to { q.push(and).push("created_at <= ").push_bind($time(t)); }
                 for (k, v) in filter.metadata {
@@ -363,12 +379,13 @@ macro_rules! lists {
                 per_page: u32,
             ) -> Result<(Vec<GenerationText>, u64), sqlx::Error> {
                 let narrowed = |select: &str, way| Self::generations_of(select, org_id, app_id, filter, way);
-                let (total,): (i64,) = narrowed("SELECT COUNT(*)", Way::FromTheFew).build_query_as().fetch_one(self.pool()).await?;
+                let (total,): (i64,) = narrowed("SELECT COUNT(*)", Way::FromTheFew).build_query_as().persistent(false).fetch_one(self.pool()).await?;
                 // The page first, by its ids and times, and then what of each row is large.
-                let mut q = narrowed(&format!("SELECT {} FROM ({}SELECT {GENERATION_COLS}", listed_generation(), $parts), Way::to_a_page_of(total));
-                push_page!(q, page, per_page);
-                q.push($of).push(") AS listed ORDER BY created_at DESC, id DESC");
-                let rows: Vec<GenerationRow> = page_rows(q.build_query_as().fetch(self.pool()), MOST_OF_A_PAGE).await?;
+                let page_of = format!("SELECT {} FROM ({}SELECT {GENERATION_COLS}, {} AS in_turn", listed_generation(), $parts, <$db>::IN_TURN);
+                let mut q = narrowed(&page_of, Way::to_a_page_of(total));
+                push_page!(q, $db, page, per_page);
+                q.push($of).push(") AS listed ORDER BY created_at DESC, in_turn DESC");
+                let rows: Vec<GenerationRow> = page_rows(q.build_query_as().persistent(false).fetch(self.pool()), MOST_OF_A_PAGE).await?;
                 Ok((rows.into_iter().map(GenerationText).collect(), total as u64))
             }
 
@@ -410,12 +427,12 @@ macro_rules! lists {
                     Self::push_logs_of(&mut q, org_id, app_id, filter, way);
                     q
                 };
-                let (total,): (i64,) = narrowed("COUNT(*)", Way::FromTheFew).build_query_as().fetch_one(self.pool()).await?;
+                let (total,): (i64,) = narrowed("COUNT(*)", Way::FromTheFew).build_query_as().persistent(false).fetch_one(self.pool()).await?;
                 // One by its id is whole.
                 let (columns, most) = if filter.id.is_some() { (REQUEST_LOG_COLS.to_string(), usize::MAX) } else { (listed(&LISTED_REQUEST_LOG), MOST_OF_A_PAGE) };
                 let mut q = narrowed(&format!("{columns}, {}", $tags), Way::to_a_page_of(total));
-                push_page!(q, page, per_page);
-                let rows: Vec<RequestLogRow> = page_rows(q.build_query_as().fetch(self.pool()), most).await?;
+                push_page!(q, $db, page, per_page);
+                let rows: Vec<RequestLogRow> = page_rows(q.build_query_as().persistent(false).fetch(self.pool()), most).await?;
                 Ok((rows.into_iter().map(request_log_from_row).collect(), total as u64))
             }
 
@@ -428,9 +445,18 @@ macro_rules! lists {
                 from: &ExportFrom,
                 most: u32,
             ) -> Result<ExportBatch<RequestLog>, sqlx::Error> {
-                let rows = |q: &mut QueryBuilder<'_, $db>| Self::push_logs_of(q, org_id, app_id, filter, Way::BackInTime);
+                // Of a tag that few carry, a batch is read from those, as a page of them is: back in time it would look at the
+                // whole log for them. No more are counted than it takes to tell.
+                let way = match filter.tag {
+                    Some(tag) => {
+                        let carry = "SELECT COUNT(*) FROM (SELECT 1 FROM request_log_tags WHERE tag = $1 LIMIT $2) AS carry";
+                        Way::to_a_page_of(sqlx::query_scalar(carry).bind(tag).bind(Way::MANY).persistent(false).fetch_one(self.pool()).await?)
+                    }
+                    None => Way::BackInTime,
+                };
+                let rows = |q: &mut QueryBuilder<'_, $db>, way| Self::push_logs_of(q, org_id, app_id, filter, way);
                 let text = |r: &RequestLogRow| r.model.len() + [&r.error, &r.metadata].into_iter().flatten().map(String::len).sum::<usize>();
-                read_batch!(self, $db, format!("{}, {}", listed(&LISTED_REQUEST_LOG), $tags), rows, from, most, RequestLogRow, request_log_from_row, text, at: $at, $moment)
+                read_batch!(self, $db, format!("{}, {}", listed(&LISTED_REQUEST_LOG), $tags), rows, way, from, most, RequestLogRow, request_log_from_row, text, at: $at, $moment, $number)
             }
 
             /// [`ApiKeyStore::list_api_keys_for_app`](super::ApiKeyStore::list_api_keys_for_app).
@@ -443,7 +469,7 @@ macro_rules! lists {
                     if let Some(text) = filter.q {
                         let mut or = " AND (";
                         for column in ["name", "public_id", "key_prefix"] {
-                            q.push(or).push(concat!($within, "(LOWER(")).push(column).push("), LOWER(").push_bind(text.to_string()).push(")) > 0");
+                            q.push(or).push(<$db>::WITHIN).push("(LOWER(").push(column).push("), LOWER(").push_bind(text.to_string()).push(")) > 0");
                             or = " OR ";
                         }
                         q.push(")");
@@ -464,13 +490,13 @@ macro_rules! lists {
                     q
                 };
                 let mut q = narrowed(&listed(&LISTED_API_KEY));
-                push_page!(q, page, per_page);
-                let rows: Vec<ApiKeyRow> = q.build_query_as().fetch_all(self.pool()).await?;
+                push_page!(q, $db, page, per_page);
+                let rows: Vec<ApiKeyRow> = q.build_query_as().persistent(false).fetch_all(self.pool()).await?;
                 // The first page is mostly all there are.
                 let total = if page <= 1 && rows.len() < per_page as usize {
                     rows.len() as i64
                 } else {
-                    narrowed("COUNT(*)").build_query_as::<(i64,)>().fetch_one(self.pool()).await?.0
+                    narrowed("COUNT(*)").build_query_as::<(i64,)>().persistent(false).fetch_one(self.pool()).await?.0
                 };
                 Ok((rows.into_iter().map(listed_api_key).collect(), total as u64))
             }
@@ -517,7 +543,7 @@ macro_rules! lists {
                      FROM request_logs WHERE NOT cache_hit AND created_at >= ",
                 );
                 q.push_bind($time(since)).push(" GROUP BY provider, media_type");
-                q.build_query_as().fetch_all(self.pool()).await
+                q.build_query_as().persistent(false).fetch_all(self.pool()).await
             }
 
             /// [`StatsStore::get_stats_for_tenant`](super::StatsStore::get_stats_for_tenant).
@@ -525,6 +551,7 @@ macro_rules! lists {
                 &self,
                 org_id: &str,
                 app_id: Option<&str>,
+                made_by: Option<&str>,
                 metadata: &[(String, String)],
                 days: u32,
             ) -> Result<ProxyStats, sqlx::Error> {
@@ -534,6 +561,10 @@ macro_rules! lists {
                     let mut q = QueryBuilder::<$db>::new(format!("SELECT {select} FROM request_logs WHERE org_id = "));
                     q.push_bind(org_id.to_string());
                     if let Some(app) = app_id { q.push(" AND app_id = ").push_bind(app.to_string()); }
+                    if let Some(user) = made_by {
+                        q.push(" AND ");
+                        push_made_by!(q, user);
+                    }
                     q.push(" AND created_at >= ").push_bind($time(since));
                     for (k, v) in metadata {
                         q.push($open).push_bind($key(k)).push($close).push_bind(v.clone());
@@ -549,12 +580,23 @@ macro_rules! lists {
                     since,
                 );
                 q.push(" GROUP BY model, provider");
-                let rows: Vec<UsageRow> = q.build_query_as().fetch_all(self.pool()).await?;
+                if app_id.is_none() && made_by.is_none() && metadata.is_empty() {
+                    let (first_day, _) = super::sums::days(Some(since), None);
+                    q.push(
+                        " UNION ALL SELECT model, provider, CAST(SUM(requests) AS BIGINT), \
+                         CAST(SUM(CASE WHEN status = 'completed' THEN requests ELSE 0 END) AS BIGINT), \
+                         CAST(SUM(CASE WHEN status = 'failed' THEN requests ELSE 0 END) AS BIGINT), \
+                         SUM(cost_usd), CAST(SUM(latency_ms) AS DOUBLE PRECISION) \
+                         FROM request_log_sums WHERE org_id = ",
+                    );
+                    q.push_bind(org_id.to_string()).push(" AND day >= ").push_bind(first_day).push(" GROUP BY model, provider");
+                }
+                let rows: Vec<UsageRow> = q.build_query_as().persistent(false).fetch_all(self.pool()).await?;
                 let (last_minute,): (i64,) =
-                    narrowed("COUNT(*)", now - chrono::Duration::minutes(1)).build_query_as().fetch_one(self.pool()).await?;
+                    narrowed("COUNT(*)", now - chrono::Duration::minutes(1)).build_query_as().persistent(false).fetch_one(self.pool()).await?;
                 let mut q = narrowed("latency_ms", now - chrono::Duration::minutes(PERCENTILE_MINUTES));
                 q.push(" AND status = 'completed' ORDER BY created_at DESC, id DESC LIMIT ").push_bind(PERCENTILE_SAMPLE);
-                let mut latencies: Vec<(i64,)> = q.build_query_as().fetch_all(self.pool()).await?;
+                let mut latencies: Vec<(i64,)> = q.build_query_as().persistent(false).fetch_all(self.pool()).await?;
                 latencies.sort_unstable();
                 Ok(stats_of(rows, last_minute, compute_percentiles(latencies, PERCENTILE_MINUTES), since))
             }
@@ -572,12 +614,12 @@ macro_rules! lists {
                     push_entries_of!(q, org, filter, $time);
                     q
                 };
-                let (total,): (i64,) = narrowed("COUNT(*)").build_query_as().fetch_one(self.pool()).await?;
+                let (total,): (i64,) = narrowed("COUNT(*)").build_query_as().persistent(false).fetch_one(self.pool()).await?;
                 // One by its id is whole.
                 let (columns, most) = if filter.id.is_some() { (AUDIT_LOG_COLS.to_string(), usize::MAX) } else { (listed(&LISTED_AUDIT_LOG), MOST_OF_A_PAGE) };
                 let mut q = narrowed(&columns);
-                push_page!(q, page, per_page);
-                let rows: Vec<AuditLogRow> = page_rows(q.build_query_as().fetch(self.pool()), most).await?;
+                push_page!(q, $db, page, per_page);
+                let rows: Vec<AuditLogRow> = page_rows(q.build_query_as().persistent(false).fetch(self.pool()), most).await?;
                 Ok((rows.into_iter().map(audit_log_from_row).collect(), total as u64))
             }
 
@@ -589,11 +631,11 @@ macro_rules! lists {
                 from: &ExportFrom,
                 most: u32,
             ) -> Result<ExportBatch<AuditLogEntry>, sqlx::Error> {
-                let rows = |q: &mut QueryBuilder<'_, $db>| {
+                let rows = |q: &mut QueryBuilder<'_, $db>, _: Way| {
                     push_entries_of!(q, org, filter, $time);
                 };
                 let text = |r: &AuditLogRow| r.actor_label.len() + r.target_id.len() + [&r.before_json, &r.after_json].into_iter().flatten().map(String::len).sum::<usize>();
-                read_batch!(self, $db, listed(&LISTED_AUDIT_LOG), rows, from, most, AuditLogRow, audit_log_from_row, text, at: $at, $moment)
+                read_batch!(self, $db, listed(&LISTED_AUDIT_LOG), rows, Way::BackInTime, from, most, AuditLogRow, audit_log_from_row, text, at: $at, $moment, $number)
             }
 
             /// [`WebhookStore::webhook_delivery`](super::WebhookStore::webhook_delivery).
@@ -605,7 +647,7 @@ macro_rules! lists {
 
             /// [`WebhookStore::list_webhook_deliveries`](super::WebhookStore::list_webhook_deliveries).
             pub(super) async fn webhook_deliveries_page(&self, key_id: &str, page: u32, per_page: u32) -> Result<(Vec<WebhookDelivery>, i64), sqlx::Error> {
-                let (total,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM webhook_deliveries WHERE key_id = $1").bind(key_id).fetch_one(self.pool()).await?;
+                let (total,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM webhook_deliveries WHERE key_id = $1").bind(key_id).persistent(false).fetch_one(self.pool()).await?;
                 let columns = listed(&[
                     Col::As(DELIVERY_COLS),
                     Col::url("d.url"),
@@ -614,9 +656,9 @@ macro_rules! lists {
                     Col::Text("payload_json", DELIVERY_PAYLOAD, MOST_LISTED),
                 ]);
                 let mut q = QueryBuilder::<$db>::new(format!("SELECT {columns} {DELIVERIES} WHERE d.key_id = "));
-                q.push_bind(key_id.to_string()).push(" ORDER BY d.created_at DESC, d.attempt_number DESC, d.id DESC LIMIT ").push_bind(i64::from(per_page));
+                q.push_bind(key_id.to_string()).push(" ORDER BY d.created_at DESC, d.attempt_number DESC, d.").push(<$db>::IN_TURN).push(" DESC LIMIT ").push_bind(i64::from(per_page));
                 q.push(" OFFSET ").push_bind(crate::api::pagination::offset(page, per_page) as i64);
-                let rows: Vec<WebhookDeliveryRow> = page_rows(q.build_query_as().fetch(self.pool()), MOST_OF_A_PAGE).await?;
+                let rows: Vec<WebhookDeliveryRow> = page_rows(q.build_query_as().persistent(false).fetch(self.pool()), MOST_OF_A_PAGE).await?;
                 Ok((rows.into_iter().map(webhook_delivery_from_row).collect(), total))
             }
         }
@@ -637,9 +679,9 @@ lists!(
             FROM (",
     ") AS page",
     tags: "(SELECT group_concat(t.tag, ',') FROM request_log_tags t WHERE t.request_id = request_logs.id) AS tags",
-    within: "instr",
     at: "CAST(created_at AS TEXT)",
-    "TEXT"
+    "TEXT",
+    "INTEGER"
 );
 // `jsonb` refuses the escape of U+0000, and would fail the whole read for one
 // row that holds it. Such a row matches no filter.
@@ -654,9 +696,9 @@ lists!(
     ") AS page CROSS JOIN LATERAL (SELECT CASE WHEN octet_length(page.metadata) > 16384 AND strpos(page.metadata, '\\u0000') = 0 \
         THEN page.metadata::jsonb END AS doc OFFSET 0) AS parsed",
     tags: "(SELECT string_agg(t.tag, ',') FROM request_log_tags t WHERE t.request_id = request_logs.id) AS tags",
-    within: "strpos",
     at: "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')",
-    "timestamptz"
+    "timestamptz",
+    "TEXT"
 );
 
 #[cfg(test)]
@@ -684,6 +726,7 @@ mod tests {
             GenerationFilter { media_type: Some("video"), ..Default::default() },
             GenerationFilter { model: Some("m"), key_id: Some("k"), ..Default::default() },
             GenerationFilter { made_by: Some("u"), ..Default::default() },
+            GenerationFilter { user_id: Some("u"), status: Some("failed"), ..Default::default() },
         ] {
             let steps = steps(&db, SqliteDatabase::generations_of(EXPLAIN, "o", Some("a"), &filter, Way::FromTheFew)).await;
             assert!(steps.starts_with("SEARCH generations USING COVERING INDEX idx_generations_tenant (org_id=? AND app_id=?"), "{filter:?}: {steps}");
@@ -709,13 +752,15 @@ mod tests {
                 assert!(steps.starts_with(&format!("SEARCH request_logs USING INDEX {index}")), "{way:?}, {filter:?}: {steps}");
                 assert!(way == Way::FromTheFew || steps.contains("(request_id=? AND tag=?)"), "each row's own tag: {steps}");
             }
-            for filter in [
-                GenerationFilter { end_user: Some("e"), ..Default::default() },
-                GenerationFilter { end_user: Some("e"), status: Some("completed"), key_id: Some("k"), from: now, ..Default::default() },
+            for (filter, own) in [
+                (GenerationFilter { end_user: Some("e"), ..Default::default() }, "sqlite_autoindex_request_logs_1 (id=?)"),
+                (GenerationFilter { end_user: Some("e"), status: Some("completed"), key_id: Some("k"), from: now, ..Default::default() }, "sqlite_autoindex_request_logs_1 (id=?)"),
+                (GenerationFilter { tag: Some("t"), ..Default::default() }, "(request_id=? AND tag=?)"),
+                (GenerationFilter { tag: Some("t"), user_id: Some("u"), model: Some("m"), from: now, ..Default::default() }, "(request_id=? AND tag=?)"),
             ] {
                 let steps = steps(&db, SqliteDatabase::generations_of(EXPLAIN, "o", Some("a"), &filter, way)).await;
                 assert!(steps.starts_with(&format!("SEARCH generations USING INDEX {index}")), "{way:?}, {filter:?}: {steps}");
-                assert!(way == Way::FromTheFew || steps.contains("sqlite_autoindex_request_logs_1 (id=?)"), "each row's own request: {steps}");
+                assert!(way == Way::FromTheFew || steps.contains(own), "each row's own request, or its tag: {steps}");
             }
         }
 
@@ -728,10 +773,12 @@ mod tests {
             let mut asked = QueryBuilder::new("SELECT id");
             SqliteDatabase::push_logs_of(&mut asked, "o", Some("a"), &RequestLogFilter { tag: Some("t"), ..Default::default() }, way);
             let tagged: Vec<(String,)> = asked.push(" ORDER BY id").build_query_as().fetch_all(db.pool()).await.unwrap();
-            let filter = GenerationFilter { end_user: Some("e"), ..Default::default() };
-            let mut asked = SqliteDatabase::generations_of("SELECT id", "o", Some("a"), &filter, way);
-            let made: Vec<(String,)> = asked.push(" ORDER BY id").build_query_as().fetch_all(db.pool()).await.unwrap();
-            assert_eq!((tagged, made), (vec![("a".into(),), ("c".into(),)], vec![("a".into(),), ("b".into(),)]), "{way:?}");
+            assert_eq!(tagged, [("a".into(),), ("c".into(),)], "{way:?}");
+            for (filter, theirs) in [(GenerationFilter { end_user: Some("e"), ..Default::default() }, ["a", "b"]), (GenerationFilter { tag: Some("t"), ..Default::default() }, ["a", "c"])] {
+                let mut asked = SqliteDatabase::generations_of("SELECT id", "o", Some("a"), &filter, way);
+                let made: Vec<(String,)> = asked.push(" ORDER BY id").build_query_as().fetch_all(db.pool()).await.unwrap();
+                assert_eq!(made, theirs.map(|id| (id.to_string(),)), "{way:?}, {filter:?}");
+            }
         }
     }
 
@@ -744,7 +791,7 @@ mod tests {
         };
         let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
         for way in [Way::FromTheFew, Way::BackInTime] {
-            let filter = GenerationFilter { end_user: Some("e"), status: Some("completed"), from: Some(Utc::now()), ..Default::default() };
+            let filter = GenerationFilter { end_user: Some("e"), tag: Some("t"), user_id: Some("u"), status: Some("completed"), from: Some(Utc::now()), ..Default::default() };
             let mut asked = PostgresDatabase::generations_of("SELECT COUNT(*)", "nobody's", Some("a"), &filter, way);
             assert_eq!(asked.build_query_as::<(i64,)>().fetch_one(db.pool()).await.unwrap(), (0,));
             let mut asked = QueryBuilder::new("SELECT COUNT(*)");

@@ -2,9 +2,9 @@
 //! of them is a few hundred kilobytes, where the pictures themselves are tens of megabytes.
 
 use std::io::Cursor;
+use std::sync::LazyLock;
 
 use futures::TryStreamExt;
-use once_cell::sync::Lazy;
 use tokio::sync::Semaphore;
 
 use super::files::{own_origin_file_headers, FileAnswer, FOR_ITS_CALLER};
@@ -19,7 +19,7 @@ const EDGE: u32 = 96;
 const MOST_READ: u64 = 32 << 20;
 
 /// How many files are read for it at once: each is in memory for as long.
-static READING: Lazy<Semaphore> = Lazy::new(|| Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 4)));
+static READING: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(2, 4)));
 
 #[derive(Clone)]
 struct Small {
@@ -28,7 +28,7 @@ struct Small {
 }
 
 /// Those made lately, by their generation and their place in it: 8 MB of them, thousands of JPEGs or hundreds of PNGs.
-static MADE: Lazy<moka::future::Cache<(String, usize), Small>> = Lazy::new(|| {
+static MADE: LazyLock<moka::future::Cache<(String, usize), Small>> = LazyLock::new(|| {
     moka::future::Cache::builder().weigher(|_, small: &Small| small.bytes.len() as u32).max_capacity(8 << 20).build()
 });
 

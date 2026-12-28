@@ -1,6 +1,6 @@
 use super::*;
 use crate::api::date_range::{parse_range, TimeRange};
-use crate::api::errors::{error, forbidden, missing_permission};
+use crate::api::errors::{error, forbidden, missing_permission, somebody_elses};
 use crate::api::export::Csv;
 use crate::api::middleware::is_platform_admin;
 use crate::api::names::Names;
@@ -14,7 +14,7 @@ use crate::management::sql::MOST_OF_AN_ERROR;
 const LOGS_CSV: Csv<RequestLog> = Csv {
     name: "logs",
     // Scripts read them by their place, so a new one comes last.
-    columns: &["id", "model", "provider", "status", "media_type", "cost_usd", "latency_ms", "created_at", "error", "left_out", "key_id", "key_name", "user_id", "user_email", "end_user", "tags"],
+    columns: &["id", "model", "provider", "status", "media_type", "cost_usd", "latency_ms", "created_at", "error", "left_out", "key_id", "key_name", "user_id", "user_email", "end_user", "tags", "cache_hit"],
     record: |l| {
         vec![
             l.id.clone(),
@@ -33,6 +33,7 @@ const LOGS_CSV: Csv<RequestLog> = Csv {
             l.user_email.clone().unwrap_or_default(),
             l.end_user.clone().unwrap_or_default(),
             l.tags.join(","),
+            l.cache_hit.to_string(),
         ]
     },
 };
@@ -90,7 +91,9 @@ pub struct StatsQuery {
 /// `latency_percentiles` the last hour's.
 ///
 /// `metadata[<key>]=<value>` (repeatable) narrows them to the requests whose
-/// `metadata` holds every pair: spend per project, per asset.
+/// `metadata` holds every pair: spend per project, per asset. For somebody who
+/// may read only their own requests (a Member, a Viewer, a key that acts for
+/// one) they are then of those alone.
 #[utoipa::path(
     get,
     path = "/v1/stats",
@@ -98,7 +101,7 @@ pub struct StatsQuery {
     responses(
         (status = 200, description = "Usage statistics", body = ProxyStats),
         (status = 400, description = "`invalid_days`: `days` is not from 1 to 365. Or a `metadata[<key>]` filter names a key metadata cannot hold", body = ErrorResponse),
-        (status = 403, description = "`no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's", body = ErrorResponse),
+        (status = 403, description = "`no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's, or the master key narrows another organization's requests by `metadata`, which it isn't shown", body = ErrorResponse),
     ),
     tag = "Dashboard"
 )]
@@ -108,20 +111,22 @@ pub async fn get_stats(
     ApiQuery(query): ApiQuery<StatsQuery>,
     ApiQuery(pairs): ApiQuery<Vec<(String, String)>>,
 ) -> impl IntoResponse {
-    // The figures are the whole organization's (the app's, for a caller that acts in one), whoever of its people asks.
-    let Reader { org_id, app_id, .. } = match reader(key_ctx.as_ref(), said(&query.org_id), Permission::KeyReadAny, Permission::KeyReadOwn) {
+    let Reader { org_id, app_id, made_by, outside } = match reader(key_ctx.as_ref(), said(&query.org_id), Permission::KeyReadAny, Permission::KeyReadOwn) {
         Ok(reader) => reader,
         Err(resp) => return resp,
     };
-    let metadata = match metadata_filter(&pairs) {
+    let metadata = match metadata_filter(&pairs, outside) {
         Ok(m) => m,
         Err(resp) => return resp,
     };
+    // The figures are the whole organization's (the app's, for a caller that acts in one), whoever of its people asks. What
+    // its requests carry isn't for everybody, so narrowed by that they are of those whose rows the caller reads.
+    let made_by = made_by.filter(|_| !metadata.is_empty());
     let days = query.days.unwrap_or(STATS_DAYS);
     if !(1..=MAX_STATS_DAYS).contains(&days) {
         return management::bad_request("invalid_days", &format!("days must be from 1 to {MAX_STATS_DAYS}, not {days}"));
     }
-    match state.db.get_stats_for_tenant(org_id, app_id, &metadata, days).await {
+    match state.db.get_stats_for_tenant(org_id, app_id, made_by, &metadata, days).await {
         Ok(stats) => Json(stats).into_response(),
         Err(e) => {
             internal_error_response("Failed to get stats", &e)
@@ -168,7 +173,7 @@ pub(super) struct Reader<'a> {
     pub(super) org_id: &'a str,
     /// For a caller that acts in an app, only that app's.
     pub(super) app_id: Option<&'a str>,
-    /// For a person who may read only their own, those they made.
+    /// For a person who may read only their own, and a key that acts for one, those they made.
     pub(super) made_by: Option<&'a str>,
     /// Whether it is whoever runs the gateway, in an organization that isn't theirs. They read whose a request was, for
     /// what model, what it cost and why it failed: never what was asked for, or what came of it.
@@ -223,7 +228,7 @@ impl Asked {
         let status = narrow::status(said(&query.status), &narrow::LOGGED)?;
         let media_type = narrow::media_type(said(&query.media_type))?;
         let (key_id, user_id) = (narrow::key_id(said(&query.key_id))?, narrow::user_id(said(&query.user_id))?);
-        let (metadata, range) = (metadata_filter(pairs)?, parse_range(query.from.as_deref(), query.to.as_deref())?);
+        let (metadata, range) = (metadata_filter(pairs, asked.outside)?, parse_range(query.from.as_deref(), query.to.as_deref())?);
         narrow::asked_for(state, Some(&asked.org_id), provider.as_deref(), said(&query.model)).await?;
         (asked.provider, asked.status, asked.media_type, asked.key_id, asked.user_id) = (provider, status, media_type, key_id, user_id);
         (asked.metadata, asked.range) = (metadata, range);
@@ -237,7 +242,7 @@ impl Asked {
             model: said(&self.query.model),
             provider: self.provider.as_deref(),
             status: self.status.as_deref(),
-            media_type: self.media_type.map(narrow::stored),
+            media_type: self.media_type.map(MediaType::as_str),
             key_id: self.key_id.as_deref(),
             user_id: self.user_id.as_deref(),
             end_user: said(&self.query.end_user),
@@ -264,7 +269,7 @@ impl Asked {
 /// Each says whose it was: the key, the person, the end user and the tags,
 /// and any of them narrows the list. A person who may read only their own (a
 /// Member or a Viewer) finds the requests they made, signed in or with an API
-/// key they own.
+/// key they own, and so does such a key.
 ///
 /// `metadata[<key>]=<value>` (repeatable) keeps the requests whose `metadata`
 /// holds every pair. An `error` over 16 KiB isn't in a list: its row says so
@@ -276,7 +281,7 @@ impl Asked {
     responses(
         (status = 200, description = "Request logs (or a CSV attachment when format=csv; `X-Litegen-Truncated: 10000 of 12345` says that later rows match too, and `page` gets them; its column `left_out` names what a row leaves out because it is large). The master key reads another organization's rows without their `metadata`, and at most 2 KB of an `error`", body = PaginatedResponse<RequestLog>),
         (status = 400, description = "`invalid_status`, `invalid_media_type`: no request can have that one; the message lists them. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id. `invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to`. Or a `metadata[<key>]` filter names a key metadata cannot hold", body = ErrorResponse),
-        (status = 403, description = "`no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's", body = ErrorResponse),
+        (status = 403, description = "`no_active_org`: the caller acts in no organization, and named none in `org_id`. `forbidden`: `org_id` names another organization than the caller's, or the master key narrows another organization's requests by `metadata`, which it isn't shown", body = ErrorResponse),
     ),
     tag = "Dashboard"
 )]
@@ -359,14 +364,13 @@ pub async fn get_log(
 
 /// The `metadata[<key>]=<value>` pairs of a `/v1/logs` or `/v1/stats` query
 /// (L17), also written `metadata.<key>=<value>`, or the 400 for a key no
-/// request's `metadata` can hold.
-fn metadata_filter(pairs: &[(String, String)]) -> Result<Vec<(String, String)>, axum::response::Response> {
-    pairs
+/// request's `metadata` can hold. A reader from [`outside`](Reader::outside),
+/// who isn't shown it, may not ask by it either (403): how many requests carry
+/// a value would tell them.
+fn metadata_filter(pairs: &[(String, String)], outside: bool) -> Result<Vec<(String, String)>, axum::response::Response> {
+    let asked: Vec<(String, String)> = pairs
         .iter()
-        .filter_map(|(k, v)| {
-            let key = k.strip_prefix("metadata.").or_else(|| k.strip_prefix("metadata[")?.strip_suffix(']'))?;
-            Some((key, v))
-        })
+        .filter_map(|(k, v)| Some((crate::api::extract::key_in("metadata", k)?, v)))
         .map(|(k, v)| {
             if crate::api::middleware::validator::is_metadata_key(k) {
                 Ok((k.to_string(), v.clone()))
@@ -374,7 +378,11 @@ fn metadata_filter(pairs: &[(String, String)]) -> Result<Vec<(String, String)>, 
                 Err(error(StatusCode::BAD_REQUEST, "invalid_metadata_key", &format!("metadata.{k}: a metadata key is 1-64 letters, digits, '_', '.' or '-'")))
             }
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    if outside && !asked.is_empty() {
+        return Err(forbidden("a request's metadata is its organization's own: you read another organization's requests without it, and can't narrow them by it"));
+    }
+    Ok(asked)
 }
 
 #[derive(Clone, Deserialize, utoipa::IntoParams)]
@@ -421,7 +429,7 @@ impl AuditQuery {
 /// What a change found or left (`before_json`, `after_json`) isn't in a list
 /// when it is over 16 KiB: its entry says so in `left_out`, and `GET
 /// /v1/audit/{id}` has it.
-/// Live: `curl https://app.litegen.ai/api/v1/audit -H "Authorization: Bearer sk_live_..."`
+/// Live: `curl http://localhost:4000/v1/audit -H "Authorization: Bearer sk_live_..."`
 #[utoipa::path(
     get,
     path = "/v1/audit",
@@ -429,7 +437,7 @@ impl AuditQuery {
     responses(
         (status = 200, description = "Paginated audit log entries (or a CSV attachment when format=csv; `X-Litegen-Truncated: 10000 of 12345` says that later entries match too, and `page` gets them; its column `left_out` names what an entry leaves out because it is large)", body = PaginatedResponse<crate::types::AuditLogEntry>),
         (status = 400, description = "`invalid_date`: `from` or `to` is neither a day nor an RFC 3339 time, or `from` is after `to`", body = ErrorResponse),
-        (status = 403, description = "Forbidden (audit:read required, or `org_id` names another organization)", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: a role that doesn't read the audit log. `forbidden`: `org_id` names another organization", body = ErrorResponse),
     ),
     tag = "Admin"
 )]
@@ -502,7 +510,7 @@ pub struct AuditEntryQuery {
     params(("id" = String, Path, description = "Audit log entry ID"), AuditEntryQuery),
     responses(
         (status = 200, description = "The entry, with what the change found and what it left, however large", body = crate::types::AuditLogEntry),
-        (status = 403, description = "Forbidden (audit:read required, or `org_id` names another organization)", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: a role that doesn't read the audit log. `forbidden`: `org_id` names another organization", body = ErrorResponse),
         (status = 404, description = "`audit_entry_not_found`: no such entry in the caller's log", body = ErrorResponse),
     ),
     tag = "Admin"
@@ -528,15 +536,15 @@ pub async fn get_audit_entry(
 }
 
 /// GET /v1/logs/{id}/artifact — Retrieve the stored artifact for a request log.
-/// Live: `curl https://app.litegen.ai/api/v1/logs/{id}/artifact -H "Authorization: Bearer sk_live_..."`
+/// Live: `curl http://localhost:4000/v1/logs/{id}/artifact -H "Authorization: Bearer sk_live_..."`
 #[utoipa::path(
     get,
     path = "/v1/logs/{id}/artifact",
     params(("id" = String, Path, description = "Request log / generation ID")),
     responses(
         (status = 200, description = "Stored request/response artifact", body = crate::types::RequestArtifact),
-        (status = 403, description = "`forbidden_permission`: not a request the caller may read. `no_active_org`: the caller acts in no organization", body = ErrorResponse),
-        (status = 404, description = "Artifact not found", body = ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: somebody else asked for it, and the caller may read only their own (a Member, a Viewer, a key that acts for one). `no_active_org`: the caller acts in no organization", body = ErrorResponse),
+        (status = 404, description = "`artifact_not_found`: none by that id in the caller's organization or, for an API key, in its application (unless that one's owner scope is `org`)", body = ErrorResponse),
     ),
     tag = "Dashboard"
 )]
@@ -546,20 +554,17 @@ pub async fn get_log_artifact(
     ApiPath(id): ApiPath<String>,
 ) -> impl IntoResponse {
     // Tenant scope: require an active org.
-    let ctx_org = match key_ctx.as_ref().and_then(|c| c.org_id.as_deref()) {
-        Some(o) => o,
-        None => return no_active_org_response(),
-    };
+    let Some(ctx) = key_ctx.as_ref().filter(|c| c.org_id.is_some()) else { return no_active_org_response() };
     match state.db.get_request_artifact(&id).await {
-        Ok(Some(artifact)) => {
+        Ok(Some(mut artifact)) => {
             // Cross-tenant isolation, fail-closed: the artifact must explicitly
             // belong to the caller's org. A missing org_id is NOT treated as
             // "visible to everyone" (which would leak any un-scoped artifact);
             // return 404 (same as not-found — don't reveal existence).
-            if artifact.org_id.as_deref() != Some(ctx_org) {
+            let logged = FileOwner { generation_id: artifact.request_id.clone(), key_id: None, app_id: artifact.app_id.clone(), org_id: artifact.org_id.clone() };
+            if !may_know_of(&state, ctx, &logged).await {
                 return error(StatusCode::NOT_FOUND, "artifact_not_found", "Artifact not found");
             }
-            let mut artifact = artifact;
             // The read rule of `GET /v1/generations/{id}`: a person holding
             // only `generation:read:own` reads what they made. A request that
             // made no generation (one that failed) has its log row to say so.
@@ -575,9 +580,12 @@ pub async fn get_log_artifact(
             };
             match own {
                 Ok(true) => {}
-                Ok(false) => return missing_permission("generation:read:any"),
+                Ok(false) => return somebody_elses(Permission::GenerationReadAny.as_str()),
                 Err(e) => return internal_error_response("Failed to check whose an artifact is", &e),
             }
+            // With no row (its write failed), the key that made it is unknown, so
+            // of the keys only one that passes the owner scope without one does.
+            let owner = row.as_ref().map_or(logged, FileOwner::of);
             // The file it names went with the generation's others.
             if artifact.output_kind == "url" && row.as_ref().is_some_and(|gen| gen.files_deleted_at.is_some()) {
                 (artifact.output_kind, artifact.output_value) = ("deleted".to_string(), None);
@@ -585,18 +593,7 @@ pub async fn get_log_artifact(
             // An output kept by URL goes out as the app's access mode says,
             // like the generation it belongs to (`docs/storage-access.md`).
             if let (true, Some(stored)) = (artifact.output_kind == "url", artifact.output_value.clone()) {
-                let (owner, index) = match row.as_ref() {
-                    Some(gen) => (FileOwner::of(gen), generation_assets(gen).iter().position(|a| a.url == stored)),
-                    None => (
-                        FileOwner {
-                            generation_id: artifact.request_id.clone(),
-                            key_id: None,
-                            app_id: artifact.app_id.clone(),
-                            org_id: artifact.org_id.clone(),
-                        },
-                        None,
-                    ),
-                };
+                let index = row.as_ref().and_then(|gen| generation_assets(gen).iter().position(|a| a.url == stored));
                 let presenter = presenter_for(&state, key_ctx.as_ref(), &owner).await;
                 artifact.output_value = Some(presenter.url(index, &stored).await.0);
             }
@@ -604,18 +601,7 @@ pub async fn get_log_artifact(
             // hands that file out. Where the app keeps files to their owners
             // (`signed`, `private`), a caller outside the owner scope gets the
             // route, which refuses it, never the bytes.
-            // With no row (its write failed), the key that made it is unknown, so
-            // only a caller that passes the scope without one gets the bytes.
             if artifact.output_kind == "b64" && artifact.output_value.is_some() {
-                let owner = match row.as_ref() {
-                    Some(gen) => FileOwner::of(gen),
-                    None => FileOwner {
-                        generation_id: artifact.request_id.clone(),
-                        key_id: None,
-                        app_id: artifact.app_id.clone(),
-                        org_id: artifact.org_id.clone(),
-                    },
-                };
                 let policy = crate::access::policy_for(&state, owner.app_id.as_deref()).await;
                 if policy.mode != crate::access::AccessMode::Public
                     && !crate::access::present::in_owner_scope(policy.owner_scope, key_ctx.as_ref(), &owner)

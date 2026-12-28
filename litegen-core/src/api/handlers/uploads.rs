@@ -172,14 +172,13 @@ fn unusable_image(head: &[u8]) -> Option<&'static str> {
 /// `source_video` or `source_model` with its `format`. Only your own app can
 /// use it, and litegen deletes it 24 hours later.
 ///
-/// Live: `curl -X POST https://app.litegen.ai/api/v1/uploads -H "Authorization: Bearer sk_live_..."`
+/// Live: `curl -X POST http://localhost:4000/v1/uploads -H "Authorization: Bearer sk_live_..."`
 #[utoipa::path(
     post,
     path = "/v1/uploads",
     responses(
         (status = 201, description = "The link", body = UploadLink),
         (status = 401, description = "No valid key or session", body = crate::types::ErrorResponse),
-        (status = 403, description = "The key can't generate", body = crate::types::ErrorResponse),
         (status = 503, description = "This server's store can't hold uploads (`uploads_unavailable`)", body = crate::types::ErrorResponse),
     ),
     tag = "Uploads"
@@ -221,7 +220,7 @@ pub struct UploadLinkQuery {
 /// permission, so no key is sent. It takes one file: a try that fails (the
 /// connection broke, the file was too large) leaves it good for another.
 ///
-/// Live: `curl -T photo.png "https://app.litegen.ai/api/v1/uploads/{id}?owner=...&expires=...&signature=..."`
+/// Live: `curl -T photo.png "http://localhost:4000/v1/uploads/{id}?owner=...&expires=...&signature=..."`
 #[utoipa::path(
     put,
     path = "/v1/uploads/{id}",
@@ -496,8 +495,7 @@ fn unavailable() -> Response {
 }
 
 fn failed(what: &str, e: &sqlx::Error) -> Response {
-    tracing::error!(error = %e, "could not {what}");
-    unavailable()
+    crate::api::errors::internal(crate::api::errors::Cause::from(e).of(format_args!("could not {what}")))
 }
 
 #[cfg(test)]

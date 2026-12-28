@@ -428,7 +428,7 @@ async fn ask_fal(router: &ProxyRouter, what: &str) -> Result<(), ProxyError> {
                 prompts: vec![SegmentationPrompt::Text { text: "the door".into() }],
                 max_masks: 1,
             };
-            router.segment_image(&schema, &input, None).await.map(drop)
+            router.segment_image(&schema, &input, &OrgCredentials::default()).await.map(drop)
         }
     }
 }
@@ -514,8 +514,8 @@ async fn a_failure_on_a_route_counts_on_the_model_that_ran() {
     let request: ImageGenerationRequest = serde_json::from_value(serde_json::json!({ "model": "openai/gpt-image-2", "prompt": "a lighthouse" })).unwrap();
     let (plan, extras) = (router.plan_image(&catalog, &schema, &request).await, image_extras(&schema, &request));
     let materialized = MaterializedRequest { refs: vec![] };
-    let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, parts: &Default::default(), plan: &plan, ready: &AsRead };
-    assert!(router.generate_image_cached(call, &OrgCredentials::default(), None, CachePolicy::default(), None).await.is_err(), "the one deployment is down");
+    let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, plan: &plan, ready: &AsRead };
+    assert!(router.generate_image_cached(call, &OrgCredentials::default(), Looked::default()).await.is_err(), "the one deployment is down");
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(router.let_be("fal", "fal/flux-dev", true).await.is_some(), "the model that failed is left alone");
     assert!(router.let_be("fal", "openai/gpt-image-2", true).await.is_none(), "the one that was asked for never ran there");
@@ -550,8 +550,8 @@ async fn a_deployment_at_its_limit_is_handed_nothing() {
     let (extras, materialized, ready) = (image_extras(&schema, &request), MaterializedRequest { refs: vec![] }, Counted(AtomicUsize::new(0)));
     for made in 1..=3 {
         let plan = router.plan_image(&catalog, &schema, &request).await;
-        let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, parts: &Default::default(), plan: &plan, ready: &ready };
-        let answer = router.generate_image_cached(call, &OrgCredentials::default(), None, CachePolicy::default(), None).await;
+        let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, plan: &plan, ready: &ready };
+        let answer = router.generate_image_cached(call, &OrgCredentials::default(), Looked::default()).await;
         assert!(answer.is_ok(), "{:?}", answer.err());
         assert_eq!((calls.load(Ordering::SeqCst), ready.0.load(Ordering::SeqCst)), (made, made), "ready once for the one that is called");
     }
@@ -585,8 +585,8 @@ async fn asked_for(router: &ProxyRouter, model: &str, prompt: &str, ready: &dyn 
     let extras = crate::api::middleware::validator::image_extras(&schema, &request);
     let materialized = MaterializedRequest { refs: vec![] };
     let plan = router.plan_image(&catalog, &schema, &request).await;
-    let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, parts: &Default::default(), plan: &plan, ready };
-    router.generate_image_cached(call, &OrgCredentials::default(), None, CachePolicy::default(), None).await.map(|_| ())
+    let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, plan: &plan, ready };
+    router.generate_image_cached(call, &OrgCredentials::default(), Looked::default()).await.map(|_| ())
 }
 
 /// Hands a deployment's own row the request as that row reads it.
@@ -701,8 +701,8 @@ async fn a_region_edit_is_charged_what_it_was_quoted() {
         let quoted = router.quote_image(&schema, &request, &plan, &OrgCredentials::default()).await.unwrap().total_cost_usd;
         let extras = crate::api::middleware::validator::image_extras(&schema, &request);
         let materialized = MaterializedRequest { refs: vec![] };
-        let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, parts: &Default::default(), plan: &plan, ready: &image::NoRowsOfTheirOwn };
-        let made = router.generate_image_cached(call, &OrgCredentials::default(), None, CachePolicy::default(), None).await.unwrap().response;
+        let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, plan: &plan, ready: &image::NoRowsOfTheirOwn };
+        let made = router.generate_image_cached(call, &OrgCredentials::default(), Looked::default()).await.unwrap().response;
         let charged = made.usage.unwrap().cost_usd;
         assert!((quoted - charged).abs() < 1e-9, "{id}: quoted ${quoted}, charged ${charged}");
         assert!(charged > unit_price(&schema, &request.base, &extras), "{id}: the region costs something here");
@@ -883,7 +883,7 @@ async fn a_deployment_nobody_has_timed_is_tried() {
 #[tokio::test]
 async fn a_key_that_comes_round_again_ends_the_search_for_another() {
     let router = routed("fal/flux-dev", &["fal"], &[("fal", serde_json::json!({ "api_keys": "taken-out,refused", "api_base": "http://127.0.0.1:9" }))], 5).await;
-    let mut ring = router.ring_of("fal", "fal/flux-dev", None, None).await;
+    let mut ring = router.ring_of("fal", "fal/flux-dev", &OrgCredentials::default(), None).await;
     let left = crate::providers::ApiKeyPool::new(vec![crate::types::ApiKeyEntry { key: "refused".into(), weight: 1, label: None }]);
     let job = ring.next();
     let mut calls = 0;

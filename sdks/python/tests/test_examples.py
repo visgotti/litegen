@@ -141,6 +141,12 @@ def _name(folder: Path) -> str:
     return re.search(r'(?m)^name = "([^"]+)"', (folder / "pyproject.toml").read_text(encoding="utf-8"))[1]  # type: ignore[index]
 
 
+def _packed(folder: Path) -> str:
+    """What ``npm pack`` calls the file it makes of the package in ``folder``."""
+    package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+    return f"{package['name'].removeprefix('@').replace('/', '-')}-{package['version']}.tgz"
+
+
 def test_every_install_command_names_a_package_of_this_repository() -> None:
     # The website said `pip install litegen`, a name this project
     # doesn't publish, so whoever holds it on PyPI was one paste away from the
@@ -168,8 +174,12 @@ def test_every_install_command_names_a_package_of_this_repository() -> None:
             named.append((where, "pip", name))
         # From a copy of it: the folder, once something was built there or above.
         built = [cd or script for cd, script in re.findall(r"cd litegen/([\w/-]*\w)|^litegen/([\w/-]*\w)/scripts/", text, re.MULTILINE)]
-        for kind, folder in re.findall(r"(npm|pip) (?:install|i) (?:\./)?litegen/([\w/-]*\w)(?:/dist/\S+)?(?![\w/-])", text):
+        for kind, path in re.findall(r"(npm|pip) (?:install|i) (?:\./)?litegen/([\w/.*-]*\w)", text):
+            folder, _, file = path.rpartition("/") if path.endswith(".tgz") else path.partition("/dist/")
             assert any(f"{folder}/".startswith(f"{at}/") for at in built), f"{where}: it has to be built before it can be installed"
             named.append((where, kind, _name(REPO / folder)))
+            if kind == "npm":
+                # Of a folder npm installs what it is built with too: a hundred packages, for the SDK.
+                assert (file, "npm pack)" in text) == (_packed(REPO / folder), True), f"{where}: install the file that `npm pack` makes"
     assert len(named) >= 6, named
     assert [n for n in named if n[2] not in ours[n[1]]] == []

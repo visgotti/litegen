@@ -21,7 +21,7 @@ describe('making a key', () => {
 
   it('says a limit that is no number, instead of making a key without one', () => {
     expect(newKeyBody({ ...NEW_KEY, name: 'k', quota: 'ten' })).toBe('Quota must be a number.');
-    expect(newKeyBody({ ...NEW_KEY, name: 'k', rpm: '1.5' })).toBe('RPM limit must be a whole number.');
+    expect(newKeyBody({ ...NEW_KEY, name: 'k', rpm: '1.5' })).toBe('Requests / minute must be a whole number.');
   });
 });
 

@@ -45,14 +45,16 @@ deployment has one organization of its own.)
 |---|---|
 | **Owner** | Everything, handing the organization over included. There is one. |
 | **Admin** | Everything but deleting the organization, handing it over, inviting Admins, and changing, removing, deactivating or resetting the Owner and other Admins. |
-| **Member** | Generate, and see their own requests and results. Make and manage API keys of their own. |
+| **Member** | Generate, and see their own requests and results. Make and manage API keys of their own, but not [loosen what somebody else set](management-api.md#limits-that-somebody-else-set) of one. |
 | **Viewer** | Read: their own keys and requests, and the organization's settings. Not generate, not ask for a price, not change anything. |
 
 - Owners and Admins alone change an application's settings, budgets and limits,
   the models it may use, where its files are kept and who may open them, and the
   organization's vendor keys. Members and Viewers can read these.
-- An API key acts for the person who made it. While they are a Viewer, their
-  keys keep `read` and lose `generate` and `admin`
+- An API key acts for the person who made it, and reads what they may: a Member's
+  key, that Member's requests and results and nobody else's
+  ([whose requests a key reads](management-api.md#whose-requests-a-key-reads)).
+  While they are a Viewer, their keys keep `read` and lose `generate` and `admin`
   ([when somebody leaves](RUNBOOK.md#a-key-stopped-working-after-someone-left)).
 - `GET /v1/auth/me` lists the organizations you belong to, with your role in
   each, the `permissions` it gives you there, worked out as the server checks
@@ -80,7 +82,7 @@ you, and give no role as high as your own.**
 - Nobody changes their own role, or deactivates their own account this way.
 - Anybody but the Owner may leave an organization, by removing themselves.
 - The Owner hands the organization over instead, to an active member:
-  **Transfer owner** beside their name under Members, or
+  **Make owner** beside their name under Members, or
   `POST /v1/orgs/{id}/transfer-owner`. The old Owner becomes an Admin.
 - In hosted mode each organization has its own Owner, and no account is the
   deployment's. So there the master key may deactivate any account, and
@@ -120,10 +122,16 @@ by step.
 
 ## Inviting people
 
-On the dashboard: **Members → + Invite member**, an address and a role. You get a
-link, `https://your-litegen/invite/<token>`, and send it yourself. It is shown
-this once: LiteGen keeps only a hash of it. For a lost one, revoke the invitation
-and invite again.
+On the dashboard: **Members → Invite member**, an address and a role, with what
+the role may do beside it. You get a link, `https://your-litegen/invite/<token>`,
+and send it yourself. It is shown this once: LiteGen keeps only a hash of it. For
+a lost one, revoke the invitation and invite again.
+
+The link begins with the address you have the dashboard open at. On the server
+itself, at `localhost`, that one leads nobody else there, so the link begins with
+[`LITEGEN__SERVER__PUBLIC_BASE_URL`](configuration.md#every-variable) instead.
+Where that isn't set, the dialog says that the link opens on this computer only.
+Reset links are made the same way.
 
 Whoever opens it is told what they would join, and who asks them to, and sets a
 password, or goes on with GitHub or Google where those are
@@ -196,8 +204,8 @@ GitHub or Google alone, turn passwords off: `LITEGEN__AUTH__ALLOW_PASSWORD=false
 
 **You know yours:** change it under **Account** (`PATCH /v1/account`, which asks
 for the current one). That ends your other sessions, the apps you signed in to,
-and the reset links you issued. The session you do it from goes on, and so do the
-invitations you sent. If you change it because somebody else was in, look through
+and the reset links you issued or that were made for you. The session you do it
+from goes on, and so do the invitations you sent. If you change it because somebody else was in, look through
 those under **Members**, and revoke what you didn't send.
 
 **You forgot it:** ask an Owner or Admin, or whoever has the master key, for a
@@ -214,7 +222,7 @@ it, shown this once. Send it on. It sets a new password once, within the hour
   above it in single-tenant mode, or the master key. Setting the password then
   brings it back. Deactivating voids the links from before it.
 - **A new link voids the older ones** of that account, and so does any change to its
-  role, its memberships or its ownership.
+  role, its memberships, its ownership, its password or its address.
 - **Setting the password** ends the account's sessions, the apps it signed in to and
   their unused codes, the links it issued, and the invitations it sent. If any of
   that fails nothing changes, and the link still works. Its API keys go on working:
@@ -224,9 +232,13 @@ it, shown this once. Send it on. It sets a new password once, within the hour
 - Each link and each password it set is in the audit log, under every organization
   the account belongs to (`user.password_reset_link`, `user.password_reset`).
 
-"Forgot password?" on the sign-in page says just that: ask an admin. The API's
-`POST /v1/auth/password-reset/request` sends, stores and reveals nothing. It
-answers `{"ok": true}` whether or not there is such an account.
+"Forgot password?" on the sign-in page says whom to ask. On a gateway of one
+organization it also says how its Owner gets back in alone: sign in with the
+master key, under "Use an API key", and press **Reset password** beside your own
+name under Users.
+
+The API's `POST /v1/auth/password-reset/request` sends, stores and reveals
+nothing. It answers `{"ok": true}` whether or not there is such an account.
 
 **A sign-in still under way** when a password is reset or changed, or an account
 is deactivated, doesn't slip through. Each account counts such changes (its
@@ -290,6 +302,11 @@ An account is for a person, a key for a program, and both work side by side:
 - **A session** has what the person's role allows.
 - A route about a person (`/v1/auth/me`, `/v1/account`, `/v1/orgs`) answers a key
   `403 session_required`: the key is good, but it stands for nobody.
+- So does whatever changes who belongs to what: an organization and its people,
+  applications and vendor keys (`/v1/orgs/{id}…`, `/v1/apps/{app_id}…`), the
+  accounts (`/v1/users…`) and the apps somebody has connected. The master key may
+  call these too. Their limits are the exception, which a key with the `admin`
+  scope manages.
 
 ## Which email addresses are taken
 

@@ -43,12 +43,13 @@ minor release may change behaviour, and says how here.
 - What one is looking for, on more lists: `logs.list` and its CSV export by
   `id=`, `media_type=`, `key_id=`, `user_id=`, `end_user=` and `tag=`;
   `generations.list` by `status=`, `media_type=`, `model=`, `key_id=`,
-  `end_user=`, `from_=` and `to=`; `keys.list` by `q=` (in the name, say) and
+  `user_id=`, `end_user=`, `tag=`, `from_=` and `to=`; `keys.list` by `q=` (in the name, say) and
   `status=`; `audit.list` by `actor=` and `target_id=`; `spend.report` and
   `spend.logs` by `status=`; `models.list` by what a model can do (`supports=`)
   and its `task=`; `admin.models.list` by `provider=`, `media_type=`, `source=`
-  and `disabled=`. The master key reads another organization's logs, generations
-  and statistics with `org_id=`.
+  and `disabled=`; `admin.org_limits.list_page` by `q=` (in the name, or how the
+  id begins). The master key reads another organization's logs, generations and
+  statistics with `org_id=`.
 - Whose it was, by name: `key_name`, `user_email`, `end_user` and `tags` on the
   rows of `logs.list`; `key_name`, `user_email`, `org_name`, `app_name` and
   `error` on those of `spend.logs`; `name` on each group of `spend.report`;
@@ -62,6 +63,10 @@ minor release may change behaviour, and says how here.
   call that makes it.
 - `keys.current()`: the key the client acts with, where it acts and what it may
   do.
+- `limits.mine()`: all that limits the caller. Beside the rows of `limits.me()`
+  it has the key's own quota, what it has spent and its requests a minute
+  (`key`), and who allows it some models only (`models_restricted_by`). A key
+  with nothing but a quota has no row, so `limits.me()` alone reads `[]`.
 - `admin.providers.check(name)`: whether the vendor takes the key that is stored.
 - `admin.test_alert()`: sends a test alert to the gateway's `alert_webhook_url`,
   and answers what became of it.
@@ -329,7 +334,14 @@ minor release may change behaviour, and says how here.
   `max_retries` is set.
 - A lost connection raises a `LiteGenConnectionError`. It is a `LiteGenError`
   and an `httpx.TransportError`, but no longer an `httpx.ConnectError`,
-  `ReadError` or `RemoteProtocolError`: that one is its `__cause__`.
+  `ReadError` or `RemoteProtocolError`: that one is its `__cause__`. Its message
+  tells a server that isn't there from a connection that was cut, after which a
+  billed request may be made all the same, and says so; so does the error for a
+  proxy's own 502 or 504.
+- An answer that isn't JSON raises a `LiteGenError` that names the address and
+  what came, such as a dashboard's page, which was returned as `bytes`, as if it
+  were the list asked for. A page in place of a CSV export is one as well, and a
+  404 or 405 that isn't litegen's says that the address may be the wrong one.
 - A wait for a job reads its state less often the longer it runs, unless you
   give an `interval`: every 2 s for the first 20 s, then after a tenth of the
   time waited, at most 10 s. A job of ten minutes takes some 77 reads, not 300.
@@ -498,6 +510,12 @@ minor release may change behaviour, and says how here.
 
 ### Fixed
 
+- `models3d.convert` takes a path, as `uploads.send` does. A `Path` was sent by
+  its name, as if that were the mesh. Both take a `bytearray` and a `memoryview`.
+- A request that never got a connection in its time says so, and no longer that
+  it may still be made and billed.
+- A kept file whose type is JSON is downloaded as its bytes, as any other is, and
+  no longer parsed.
 - A filter that `spend.report` or `spend.logs` doesn't have is a `TypeError`. It
   was sent along and passed over, so a misspelt one counted everything.
 - `mypy --strict` takes `from litegen import LiteGenClient`. It said that the

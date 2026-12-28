@@ -16,7 +16,7 @@
 //! [`KeyVerdict::Unknown`], and says why.
 
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
-use crate::providers::vendor_call::{cause, vendor_words};
+use crate::providers::vendor_call::{cause, vendor_words, without_keys};
 use crate::providers::ProviderError;
 use serde_json::Value;
 use std::time::Duration;
@@ -129,7 +129,7 @@ impl Answer {
     pub fn words(&self) -> Option<String> {
         let plain = || (self.body.is_null() && !self.text.trim_start().starts_with('<')).then_some(self.text.as_str());
         // The key goes first: one cut in two would no longer be found.
-        let words = without(&self.secrets, vendor_words(&self.body).or_else(plain)?);
+        let words = without_keys(&self.secrets, vendor_words(&self.body).or_else(plain)?);
         let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
         match line.char_indices().nth(200) {
             // Vendors that answer every call in one envelope say this when all went well.
@@ -171,11 +171,6 @@ impl Answer {
             _ => self.unclear(),
         }
     }
-}
-
-/// `text` with each of `secrets` taken out.
-fn without(secrets: &[String], text: &str) -> String {
-    secrets.iter().fold(text.to_string(), |text, secret| text.replace(secret.as_str(), "[key]"))
 }
 
 /// How a vendor's answer reads where its status isn't enough: `None` leaves
@@ -260,7 +255,7 @@ async fn ask_within(
         Err(e) => KeyCheck::unknown(format!("{vendor} couldn't be reached, so the key wasn't checked: {}", cause(e))),
     };
     check.latency_ms = Some(started.elapsed().as_millis() as u64);
-    check.message = without(&secrets, &check.message);
+    check.message = without_keys(&secrets, &check.message);
     check
 }
 
@@ -462,6 +457,16 @@ mod tests {
                 assert!(!check.message.contains(&key[..12]), "after {before} characters: {}", check.message);
             }
         }
+    }
+
+    /// Nor is what a vendor leaves of it whose middle it hides, as OpenAI does.
+    #[tokio::test]
+    async fn a_key_the_vendor_echoes_with_its_middle_hidden_is_not_shown_either() {
+        let creds = Ok::<_, ProviderError>(ProviderCredentials { api_key: Some("sk-proj-0123456789abcdef7x9z".into()), ..Default::default() });
+        let said = format!("Incorrect API key provided: sk-proj-{}7x9z. Find yours", "*".repeat(43));
+        let server = answering(ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": said } }))).await;
+        let check = ACME.ask(&reqwest::Client::new(), &server.uri(), &AuthSpec::bearer(), creds).await;
+        assert_eq!(check.message, "Acme refused the key (HTTP 401): Incorrect API key provided: [key]. Find yours");
     }
 
     /// What a status says where the vendor's docs say no more than HTTP does.

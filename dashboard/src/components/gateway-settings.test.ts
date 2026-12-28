@@ -40,15 +40,15 @@ describe('runtimeBody', () => {
 
   it("refuses a value outside the server's served range, naming the field and the range", () => {
     for (const [form, says] of [
-      [{ cacheTtl: '0' }, 'Cache TTL (seconds) must be a whole number from 1 to 604800'],
-      [{ cacheMaxItems: '1000001' }, 'Cache size must be a whole number from 1 to 1000000'],
-      [{ cacheMaxBytes: '1024' }, 'Cache memory (bytes) must be a whole number from 1048576 to 68719476736'],
+      [{ cacheTtl: '0' }, 'Answers kept for (seconds) must be a whole number from 1 to 604800'],
+      [{ cacheMaxItems: '1000001' }, 'Answers at most must be a whole number from 1 to 1000000'],
+      [{ cacheMaxBytes: '1024' }, 'Memory, each replica (bytes) must be a whole number from 1048576 to 68719476736'],
       [{ retries: '6' }, 'Retries must be a whole number from 0 to 5'],
       [{ retries: '1.5' }, 'Retries must be a whole number from 0 to 5'],
-      [{ backoffMs: '60001' }, 'First backoff (ms)'],
-      [{ vendorTimeout: '4' }, 'Vendor timeout (seconds) must be a whole number from 5 to 3600'],
-      [{ breakerThreshold: '0' }, 'Breaker threshold'],
-      [{ breakerOpenFor: 'soon' }, 'Breaker open time'],
+      [{ backoffMs: '60001' }, 'First wait (ms)'],
+      [{ vendorTimeout: '4' }, 'Provider timeout (seconds) must be a whole number from 5 to 3600'],
+      [{ breakerThreshold: '0' }, 'Failures in a row'],
+      [{ breakerOpenFor: 'soon' }, 'Left alone for (seconds)'],
     ] as Array<[Partial<RuntimeForm>, string]>) {
       expect(runtimeBody({ ...blank, ...form }, LIMITS).error, JSON.stringify(form)).toContain(says);
     }
@@ -92,9 +92,9 @@ describe('charging cache hits', () => {
 describe('cacheSummary', () => {
   it('says the cache in force, whether hits are charged, and what it holds now', () => {
     expect(cacheSummary({ enabled: true, ttl_seconds: 600, max_items: 50, max_bytes: 2_097_152, charge_hits: true }, 3))
-      .toBe('on · answers kept 600 s · up to 50 in 2 MiB · hits charged · 3 cached now');
-    expect(cacheSummary({ enabled: false, ttl_seconds: 3600, max_items: 1000, max_bytes: 268_435_456, charge_hits: false }, 0))
-      .toBe('off · answers kept 3600 s · up to 1000 in 256 MiB · hits free · 0 cached now');
+      .toBe('on · answers kept 10 min · up to 50 in 2 MiB · hits charged · 3 cached now');
+    expect(cacheSummary({ enabled: false, ttl_seconds: 3600, max_items: 10_000, max_bytes: 268_435_456, charge_hits: false }, 0))
+      .toBe('off · answers kept 1 h · up to 10,000 in 256 MiB · hits free · 0 cached now');
   });
 });
 
@@ -166,8 +166,8 @@ describe('the whole form', () => {
   it('says what is no number or out of its range, wherever it is, and sends nothing', () => {
     const form = settingsFormOf({});
     expect(settingsUpdate({ ...form, markup: '1500' }, {}, LIMITS)).toEqual({ error: 'Cost markup must be a number from 0 to 1000.' });
-    expect(settingsUpdate({ ...form, endUserBudget: 'abc' }, {}, LIMITS)).toEqual({ error: 'Default end-user budget must be a number of at least 0.' });
-    expect(settingsUpdate({ ...form, orgBudget: '-1' }, {}, LIMITS)).toEqual({ error: 'Budget of an organization without limits must be a number of at least 0.' });
+    expect(settingsUpdate({ ...form, endUserBudget: 'abc' }, {}, LIMITS)).toEqual({ error: 'The budget of an end user must be a number of at least 0.' });
+    expect(settingsUpdate({ ...form, orgBudget: '-1' }, {}, LIMITS)).toEqual({ error: 'The budget of an organization must be a number of at least 0.' });
     expect(settingsUpdate({ ...form, access: { ...form.access, ttl: '59' } }, {}, LIMITS).error).toContain('from 60 to 604800');
     expect(settingsUpdate({ ...form, runtime: { ...form.runtime, retries: '9' } }, {}, LIMITS).error).toContain('Retries must be a whole number from 0 to 5');
   });

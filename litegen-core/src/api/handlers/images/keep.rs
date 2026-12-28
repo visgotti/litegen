@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::{until_it_stands, SoFar};
+use std::time::Duration;
 
 /// The image handler's [`crate::proxy::cache::HitCheck`]: a cached answer is
 /// served only while the generation it came from has its row and its files.
@@ -47,17 +49,15 @@ impl crate::proxy::cache::HitCheck for KeptGeneration {
 ///   them (`signed` or `private`, `owner_scope: key`): two keys sharing an
 ///   entry would let one have the other's image, which the file route
 ///   refuses it;
-/// - a person (a session or OAuth grant) without `generation:read:any`
-///   (Member, Viewer) gets their own scope: they may read only their own
+/// - a person without `generation:read:any` (Member, Viewer) gets their own
+///   scope, and so does a key that acts for them: they may read only their own
 ///   generations.
 pub(super) fn cache_scope_for(ctx: &KeyContext, policy: crate::access::AccessPolicy) -> String {
     let scope = cache_scope(ctx);
     let kept_to_the_key = policy.mode != crate::access::AccessMode::Public && policy.owner_scope == crate::access::OwnerScope::Key;
-    match (ctx.key_id, ctx.user.as_ref()) {
-        (Some(kid), None) if kept_to_the_key => format!("{scope}/k:{kid}"),
-        (_, Some(user)) if !ctx.permissions.contains(&crate::auth::permissions::Permission::GenerationReadAny) => {
-            format!("{scope}/u:{}", user.user_id)
-        }
+    match (ctx.key_id, ctx.person()) {
+        (Some(kid), _) if kept_to_the_key => format!("{scope}/k:{kid}"),
+        (_, Some((person, may))) if !may.contains(&crate::auth::permissions::Permission::GenerationReadAny) => format!("{scope}/u:{person}"),
         _ => scope,
     }
 }
@@ -85,14 +85,37 @@ fn cache_scope(ctx: &KeyContext) -> String {
     }
 }
 
+/// The store that a request's images are kept in, and the prefix they have there. `None` where nothing is kept, and an error where
+/// the app's own bucket can't be used.
+pub(super) type Home = Result<Option<(Arc<dyn crate::store::ImageStorage>, Option<String>)>, String>;
+
+/// The [`Home`] of what is made for `app_id`: its own bucket when it has one, else litegen's store.
+pub(super) async fn home_of(state: &AppState, app_id: Option<&str>) -> Home {
+    let own = match app_id {
+        Some(app) => app_store_for_writing(&state.db, state.secrets_key, &state.router.config.aws, tenant_bucket_of(state), app).await?,
+        None => None,
+    };
+    Ok(Some(own.unwrap_or_else(|| state.router.image_home())))
+}
+
+/// What was kept of an answer's images.
+pub(super) struct KeptImages {
+    /// Their files, in order (each one's `index` is its image's in the answer); none when no row can ever be written.
+    pub(super) files: Vec<crate::types::GenerationAsset>,
+    /// Whether their generation has its row. If not, it has one as soon as that can be written.
+    pub(super) recorded: bool,
+}
+
 /// Keep a fresh answer's `images` and record it as a `completed` generation
 /// (PixelGenie L3), and put in `response` what its caller sees of each
-/// ([`show`]). They go to the app's own bucket when it has one, else to
-/// litegen's store. Best-effort: an image that can't be kept, or whose
-/// generation can't be recorded, is given inline. Returns what it recorded, in
-/// order (each entry's `index` is its image's in the response); nothing when no
-/// row was written. With `keep` false the row is written with no assets and
-/// nothing is stored.
+/// ([`show`]). They go `home`: to the app's own bucket when it has one, else to
+/// litegen's store. An image that can't be kept is given inline. With no
+/// `home` the row is written with no assets and nothing is stored.
+///
+/// The row is tried until it stands ([`until_it_stands`]), and the answer waits
+/// for the first try alone. Its files stay meanwhile, since it may stand
+/// already. Only when it can't be written (its app or org was deleted) do they
+/// go.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn keep_image_result(
     state: &Arc<AppState>,
@@ -102,24 +125,21 @@ pub(super) async fn keep_image_result(
     validated: &ValidatedImage,
     cost: f64,
     attributed: &crate::management::types::Attribution,
-    keep: bool,
-) -> Vec<crate::types::GenerationAsset> {
-    let app_id = key_ctx.and_then(|c| c.app_id.clone());
-    let org_id = key_ctx.and_then(|c| c.org_id.clone());
-    let home = match app_id.as_deref() {
-        _ if !keep => None,
-        Some(app) => match app_store_for_writing(&state.db, state.secrets_key, &state.router.config.aws, tenant_bucket_of(state), app).await {
-            Ok(own) => Some(own.unwrap_or_else(|| state.router.image_home())),
-            // Its bucket is down and litegen's store may not stand in: the
-            // caller gets the images, and the row records none.
-            Err(reason) => {
-                tracing::warn!(generation_id = %response.id, reason = %reason, "an image result was not kept: the app's bucket can't be reached");
-                None
-            }
-        },
-        None => Some(state.router.image_home()),
+    home: Home,
+) -> KeptImages {
+    let keep = !matches!(home, Ok(None));
+    // What couldn't be told before the vendor was called may be by now.
+    let home = match home {
+        Err(_) => home_of(state, key_ctx.and_then(|c| c.app_id.as_deref())).await,
+        known => known,
     };
-    let mut assets = match &home {
+    // Its bucket is down and litegen's store may not stand in: the caller gets
+    // the images, and the row records none.
+    let home = home.unwrap_or_else(|reason| {
+        tracing::warn!(generation_id = %response.id, reason = %reason, "an image result was not kept: the app's bucket can't be reached");
+        None
+    });
+    let mut files = match &home {
         Some((store, prefix)) => {
             let names = state.router.file_names(&response.id, crate::store::IMAGE_PATH_PREFIX, prefix.as_deref());
             keep_images(&**store, &names, response, &images).await
@@ -127,41 +147,65 @@ pub(super) async fn keep_image_result(
         None => Vec::new(),
     };
     let request = request_record(&validated.request.base, None, &validated.ctx);
-    let mut metadata = serde_json::json!({ "assets": assets, "request": request, "end_user": attributed.end_user });
+    let mut metadata = serde_json::json!({ "assets": files, "request": request, "end_user": attributed.end_user });
     if !keep {
         metadata["keep_outputs"] = false.into();
     }
     if let Some((store, _)) = &home {
         crate::store::record_places(&mut metadata, &**store);
     }
-    // `completed` from the start, in one statement: a row that said `pending`
-    // first, and lost its second write, would be reaped two hours on, and the
-    // image its caller has refunded.
-    let made = crate::db::NewJob {
-        id: &response.id,
-        attributed,
-        model: &response.model,
-        provider: &response.provider,
-        media_type: "image",
-        provider_job_id: None,
-        cost_usd: cost,
-        org_id: org_id.as_deref(),
-        app_id: app_id.as_deref(),
-        metadata: &crate::db::merge_metadata(None, &metadata),
-        start: crate::db::JobStart::Completed { result_url: assets.first().map(|a| a.url.as_str()) },
-    };
-    if let Err(e) = state.db.record_job(&made).await {
-        tracing::warn!(generation_id = %response.id, error = %e, "could not record the image result; what was kept of it goes");
-        // With no row, nothing names what was kept: an app (or org) deleted
-        // meanwhile, or a database that would not write it.
-        let kept: Vec<String> = assets.drain(..).map(|a| a.url).collect();
-        if let Some((store, _)) = &home {
-            crate::proxy::tenant_files::delete_unnamed(&*state.db, store.clone(), app_id.as_deref(), &response.id, &kept).await;
+    let by_url = home.as_ref().is_some_and(|(store, _)| store.answers_by_url());
+    let (told, so_far) = tokio::sync::oneshot::channel();
+    let writing = crate::shutdown::spawn_tracked({
+        let (state, key_ctx, attributed) = (state.clone(), key_ctx.cloned(), attributed.clone());
+        let (id, model, provider) = (response.id.clone(), response.model.clone(), response.provider.clone());
+        let (metadata, urls) = (crate::db::merge_metadata(None, &metadata), files.iter().map(|file| file.url.clone()).collect::<Vec<_>>());
+        async move {
+            let app_id = key_ctx.as_ref().and_then(|c| c.app_id.as_deref());
+            // `completed` from the start, in one statement: a row that said `pending`
+            // first, and lost its second write, would be reaped two hours on, and the
+            // image its caller has refunded.
+            let made = crate::db::NewJob {
+                id: &id,
+                attributed: &attributed,
+                model: &model,
+                provider: &provider,
+                media_type: "image",
+                provider_job_id: None,
+                cost_usd: cost,
+                org_id: key_ctx.as_ref().and_then(|c| c.org_id.as_deref()),
+                app_id,
+                metadata: &metadata,
+                start: crate::db::JobStart::Completed { result_url: urls.first().map(String::as_str) },
+            };
+            let mut late = false;
+            let tell = |so_far| {
+                late = so_far == SoFar::NotYet;
+                _ = told.send(so_far);
+            };
+            let not_yet = |e: &sqlx::Error| tracing::warn!(generation_id = %id, error = %e, "an image result can't be recorded just now; it is tried again until it is");
+            match until_it_stands(Duration::ZERO, tell, not_yet, || state.db.record_job(&made)).await {
+                // Its app or org may have been deleted since the request looked.
+                Ok(()) if late => _ = crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx.as_ref(), &id, Some(&id), &urls).await,
+                Ok(()) => {}
+                // With no row, nothing names what was kept.
+                Err(e) => {
+                    tracing::warn!(generation_id = %id, error = %e, "could not record the image result; what was kept of it goes");
+                    if let Some((store, _)) = home {
+                        crate::proxy::tenant_files::delete_unnamed(&*state.db, store, app_id, &id, &urls).await;
+                    }
+                }
+            }
         }
+    });
+    let so_far = so_far.await.unwrap_or(SoFar::Never);
+    if so_far == SoFar::Never {
+        _ = writing.await;
+        files.clear();
     }
-    let by_url = home.is_some_and(|(store, _)| store.answers_by_url());
-    show(&mut response.data, &images, &assets, by_url, &validated.request.response_format);
-    assets
+    let recorded = so_far == SoFar::Stands;
+    show(&mut response.data, &images, &files, Shown { by_url, recorded, asked: &validated.request.response_format });
+    KeptImages { files, recorded }
 }
 
 /// `images`, those of `response`, in `store`: what was kept of them. The store
@@ -189,14 +233,26 @@ async fn keep_images(
     kept
 }
 
+/// How an answer has its images.
+struct Shown<'a> {
+    /// The store answers by URL.
+    by_url: bool,
+    /// Their generation has its row, without which their URLs lead nowhere.
+    recorded: bool,
+    /// The `response_format` that was asked for.
+    asked: &'a str,
+}
+
 /// What the caller sees of each image: the URL of its file, from a store that
 /// answers by it or when they asked for one; and the image itself, inline, from
-/// any other store, when they asked for it, and when it was not kept.
-fn show(data: &mut [crate::types::ImageResult], images: &[bytes::Bytes], kept: &[crate::types::GenerationAsset], by_url: bool, asked: &str) {
+/// any other store, when they asked for it, when it was not kept, and while its
+/// URL doesn't work yet.
+fn show(data: &mut [crate::types::ImageResult], images: &[bytes::Bytes], kept: &[crate::types::GenerationAsset], how: Shown<'_>) {
+    let Shown { by_url, recorded, asked } = how;
     for (i, (shown, image)) in data.iter_mut().zip(images).enumerate() {
         let file = kept.iter().find(|a| a.index as usize == i);
         shown.url = file.filter(|_| by_url || asked == "url").map(|a| a.url.clone());
-        let inline = file.is_none() || !by_url || asked == "b64_json";
+        let inline = file.is_none() || !by_url || asked == "b64_json" || !recorded;
         shown.b64_json = inline.then(|| crate::util::content::encode_base64(image));
     }
 }
@@ -220,7 +276,7 @@ mod cache_scope_tests {
             org_id: org.map(String::from),
             app_id: app.map(String::from),
             oauth_grant_id: None,
-            owner_user_id: None,
+            owner: None,
         }
     }
 
@@ -426,7 +482,7 @@ mod tests {
         let shown: crate::types::ImageResult = serde_json::from_value(serde_json::json!({ "content_type": "image/png", "index": 0 })).unwrap();
         let answering = async move {
             let mut data = [shown];
-            show(&mut data, &[image], &[], false, "url");
+            show(&mut data, &[image], &[], Shown { by_url: false, recorded: true, asked: "url" });
             data
         };
         let ([shown], stall) = crate::util::blocking::longest_stall_while(answering).await;
