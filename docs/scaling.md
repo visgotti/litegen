@@ -773,9 +773,9 @@ setting is named by its variable, never its value.
     and `LITEGEN_S3_SECRET_ACCESS_KEY`, and `LITEGEN_S3_ENDPOINT_URL` for an
     S3-compatible service. Without the two keys (a blank one counts as
     unset), the S3 client uses the AWS credential chain (`AWS_ACCESS_KEY_ID`,
-    `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, a profile, web identity,
-    or a container or instance role); without a bucket, or with a key but no
-    secret, litegen refuses to start.
+    `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, the default profile, web identity,
+    or a container or instance role); without a bucket, without any key, or
+    with a key but no secret, litegen refuses to start.
 - **Another deployment uses this Redis under the same key prefix.** A warning:
   the two share what they shouldn't, so give each its own
   `LITEGEN_REDIS_KEY_PREFIX` ([Running Redis](#running-redis)). litegen knows

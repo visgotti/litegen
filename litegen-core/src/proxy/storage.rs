@@ -505,9 +505,11 @@ pub struct S3Storage {
 impl S3Storage {
     pub fn from_config(config: &ImageStorageConfig) -> Result<Self, ImageStoreError> {
         let s3_cfg = config.s3.as_ref().ok_or(ImageStoreError::NotConfigured)?;
-        let credentials =
-            s3::creds::Credentials::new(s3_cfg.access_key_id.as_deref(), s3_cfg.secret_access_key.as_deref(), None, s3_cfg.session_token.as_deref(), None)
-                .map_err(|e| ImageStoreError::UploadFailed(format!("Invalid credentials: {e}")))?;
+        let credentials = match s3_cfg.access_key_id.as_deref() {
+            Some(key) => s3::creds::Credentials::new(Some(key), s3_cfg.secret_access_key.as_deref(), None, s3_cfg.session_token.as_deref(), None)
+                .map_err(|e| ImageStoreError::NoKey(e.to_string()))?,
+            None => crate::proxy::aws_sts::found_key().map_err(ImageStoreError::NoKey)?,
+        };
         // The same builder `s3_base_url` uses, so the URL a tenant's bucket is
         // checked at is the one its requests go to.
         let bucket = s3_bucket(&s3_cfg.bucket_name, &s3_cfg.region, s3_cfg.endpoint_url.as_deref(), credentials)?;
@@ -904,32 +906,17 @@ pub fn spawn_spool_sweeper() -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Build the 3D asset store from configuration.
+/// litegen's own store, as `config` has it: a bucket, or a folder on this disk.
 ///
-/// A bucket that can't be set up falls back to [`LocalModel3dStorage`]
-/// (absolute URLs), because a 3D generation with no reachable mesh URL is a
-/// failed generation, not a degraded one.
-pub fn build_model3d_store(config: &ImageStorageConfig, public_base_url: &str) -> Arc<dyn ImageStorage> {
-    match config.backend.as_str() {
-        "s3" => match S3Storage::from_config(config) {
-            Ok(store) => {
-                info!("results are kept in the {}", place_of(&store.bucket));
-                Arc::new(store)
-            }
-            Err(e) => {
-                error!(
-                    error = %e,
-                    "the S3 bucket can't be set up, so results are kept on this disk, where no other server sees them. Give it a key (LITEGEN_S3_ACCESS_KEY_ID and \
-                     LITEGEN_S3_SECRET_ACCESS_KEY), or run litegen where the AWS credential chain finds one, and start it again"
-                );
-                Arc::new(LocalModel3dStorage::new(config.local_dir(), public_base_url.to_string()))
-            }
-        },
-        _ => {
-            info!("results are kept on this disk, in {}", config.local_dir().display());
-            Arc::new(LocalModel3dStorage::new(config.local_dir(), public_base_url.to_string()))
-        }
+/// A bucket that can't be set up is an error, and no reason to take the disk, where no other server would see the files.
+pub fn own_store(config: &ImageStorageConfig, public_base_url: &str) -> Result<Arc<dyn ImageStorage>, ImageStoreError> {
+    if config.backend == "s3" {
+        let store = S3Storage::from_config(config)?;
+        info!("results are kept in the {}", place_of(&store.bucket));
+        return Ok(Arc::new(store));
     }
+    info!("results are kept on this disk, in {}", config.local_dir().display());
+    Ok(Arc::new(LocalModel3dStorage::new(config.local_dir(), public_base_url.to_string())))
 }
 
 #[cfg(test)]
@@ -1321,27 +1308,18 @@ mod model3d_storage_tests {
         assert_eq!(cfg.retention_days(), 36_500);
     }
 
+    /// The disk once took the files of a bucket that couldn't be set up, and an operator who had chosen the bucket found out by its
+    /// being empty.
     #[test]
-    fn build_model3d_store_falls_back_to_local_when_s3_is_unconfigured() {
-        // backend "s3" with no `s3` block is the branch that matters:
-        // `S3Storage::from_config` returns `NotConfigured` and the error arm
-        // must still hand back a store minting ABSOLUTE urls. A "local" config
-        // takes the `_ =>` arm instead and never executes it, so this test used
-        // to pass while that arm returned anything at all.
+    fn a_bucket_that_cannot_be_set_up_is_an_error_and_not_the_disk() {
         let cfg = crate::config::ImageStorageConfig { backend: "s3".into(), path_prefix: None, s3: None, ..Default::default() };
-        assert!(matches!(S3Storage::from_config(&cfg), Err(ImageStoreError::NotConfigured)), "precondition: this config must drive the S3 error arm",);
-
-        let store = build_model3d_store(&cfg, "http://localhost:8080");
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let url = rt.block_on(store.put("litegen/3d/y/model.glb", &bytes::Bytes::from_static(b"y"), "model/gltf-binary")).unwrap();
-        assert!(url.starts_with("http://localhost:8080/"), "must be absolute, got {url}");
-        assert!(!url.starts_with("local://"), "a local:// url is unfetchable by a client: {url}");
+        assert!(matches!(own_store(&cfg, "http://localhost:8080"), Err(ImageStoreError::NotConfigured)));
     }
 
     #[test]
-    fn build_model3d_store_is_local_when_the_backend_is_local() {
+    fn the_disk_is_the_store_when_the_backend_is_local() {
         let cfg = crate::config::ImageStorageConfig { backend: "local".into(), path_prefix: None, s3: None, ..Default::default() };
-        let store = build_model3d_store(&cfg, "http://localhost:8080");
+        let store = own_store(&cfg, "http://localhost:8080").unwrap();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let url = rt.block_on(store.put("litegen/3d/z/model.glb", &bytes::Bytes::from_static(b"z"), "model/gltf-binary")).unwrap();
         assert_eq!(url, "http://localhost:8080/v1/models3d/assets/litegen/3d/z/model.glb");

@@ -200,7 +200,7 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
         config::StartupSecurityCheck::UnauthenticatedExposure { reach } => refuse(format!(
             "refusing to start. Single-tenant mode has no LITEGEN__MASTER_KEY set, so every request would \
                  have full admin rights without a key, and the public could reach this server: {reach}. \
-                 Set LITEGEN__MASTER_KEY to a strong secret. To run with no authentication on purpose, behind a proxy \
+                 Set LITEGEN__MASTER_KEY to the output of `openssl rand -hex 32`. To run with no authentication on purpose, behind a proxy \
                  that does its own, set LITEGEN__ALLOW_NO_AUTH=true."
         )),
     }
@@ -244,6 +244,9 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
     let (cap_registry, from) = litegen::start::catalog().unwrap_or_else(|e| refuse(e));
     info!("models: {}, {from}", cap_registry.len());
     let cap_registry = Arc::new(cap_registry);
+
+    // Nor is anything made for a server that couldn't keep what it makes.
+    let store = litegen::start::store(&config).unwrap_or_else(|e| refuse(e));
 
     // Connect to database
     if let Err(why) = litegen::start::reach_postgres(&config.database_url, &config.database_named_by).await {
@@ -311,7 +314,7 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
              link_signing_key row of server_secrets (links already handed out then stop verifying).",
         )
     }
-    let router = ProxyRouter::new(registry.clone(), cache.clone(), config.clone()).with_link_signer(Arc::new(link_signer));
+    let router = ProxyRouter::over(store, registry.clone(), cache.clone(), config.clone()).with_link_signer(Arc::new(link_signer));
     let router = Arc::new(match &shared {
         Some(shared) => router.with_shared(shared.clone()),
         None => router,

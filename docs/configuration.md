@@ -67,7 +67,7 @@ same for each, by the name its models begin with. Beside the keys:
 | `LITEGEN_ASSET_DIR` (or `LITEGEN__IMAGE_STORAGE__LOCAL_DIR`) | `image_storage.local_dir` | The folder for results on litegen's own disk: `data/assets` unless set. |
 | `LITEGEN_ASSET_RETENTION_DAYS` | `image_storage.retention_days` | How many days litegen's own disk keeps a file that nobody set a retention for: 7, and never fewer ([how long files are kept](storage-access.md#retention-and-deleting)). |
 | `LITEGEN__IMAGE_STORAGE__BACKEND` | `image_storage.backend` | `s3` keeps them in a bucket instead, of any store that speaks S3 (MinIO, R2, Spaces). `local` is litegen's own disk, and what it is unless set. |
-| `LITEGEN_S3_*` | `image_storage.s3` | The bucket: `LITEGEN_S3_BUCKET`, `LITEGEN_S3_REGION`, `LITEGEN_S3_ENDPOINT_URL` for anything but AWS, `LITEGEN_S3_ACCESS_KEY_ID` and `LITEGEN_S3_SECRET_ACCESS_KEY`. Without the two keys the AWS credential chain signs ([below](#which-source-wins)). |
+| `LITEGEN_S3_*` | `image_storage.s3` | The bucket: `LITEGEN_S3_BUCKET`, `LITEGEN_S3_REGION`, `LITEGEN_S3_ENDPOINT_URL` for anything but AWS, `LITEGEN_S3_ACCESS_KEY_ID` and `LITEGEN_S3_SECRET_ACCESS_KEY`. Without the two keys the AWS credential chain signs ([below](#which-source-wins)), and where that finds none either, LiteGen doesn't start. |
 | `LITEGEN__STORAGE_ACCESS__*` | `storage_access` | Who may open results, and how long they are kept ([storage-access.md](storage-access.md#setting-it)). |
 
 ### Limits, logs and the rest
@@ -255,16 +255,22 @@ key. To have them go out on the variable's, remove it on that page
 S3 storage reads no `AWS_*` variable into the config. With no key set
 (`LITEGEN_S3_ACCESS_KEY_ID` or `image_storage.s3.access_key_id`), the S3 client
 takes its credentials from the AWS chain, in this order: `AWS_ACCESS_KEY_ID`,
-`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; then a profile; then web
-identity, when `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` are set (EKS);
-then a container or instance role. A blank key, secret or session token counts
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`; then the profile `default` of
+`~/.aws/credentials` (or of the file that `AWS_SHARED_CREDENTIALS_FILE` names);
+then web identity, when `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` are set
+(EKS); then a container or instance role. A blank key, secret or session token counts
 as unset, wherever it is set, so `access_key_id: ""` in the file leaves the
-chain to sign. With `image_storage.backend: s3`, litegen refuses to start
-without a bucket (naming `LITEGEN_S3_BUCKET`), or with a key but no secret
-(naming `LITEGEN_S3_SECRET_ACCESS_KEY`): the chain never fills in a configured
-key's secret. Each start asks the bucket once whether it is there and knows the
-key, and a warning names what is wrong. It starts all the same, since a bucket
-that is away comes back.
+chain to sign. With `image_storage.backend: s3`, litegen refuses to start:
+
+- without a bucket (naming `LITEGEN_S3_BUCKET`);
+- with a key but no secret (naming `LITEGEN_S3_SECRET_ACCESS_KEY`): the chain
+  never fills in a configured key's secret;
+- where neither you nor the chain has a key for it
+  ([what to do](RUNBOOK.md#refuses-to-start-a-bucket-without-a-key)).
+
+Each start asks the bucket once whether it is there and knows the key, and a
+warning names what is wrong. It starts all the same, since a bucket that is
+away comes back.
 
 ## How values are read
 

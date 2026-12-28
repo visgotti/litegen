@@ -127,19 +127,71 @@ fn uri_encode(s: &str) -> String {
         .collect()
 }
 
+/// A key of litegen's own, from the first place that has one where AWS's own tools look: `AWS_ACCESS_KEY_ID` and
+/// `AWS_SECRET_ACCESS_KEY`, the default profile of `~/.aws/credentials`, a web identity, the role of the container, that of the
+/// instance. A blank one is none; `Credentials::new`, which goes the same way, would sign with it.
+///
+/// Else why each role that was set up to give one didn't. It is asked over the network, which blocks.
+pub(crate) fn found_key() -> Result<s3::creds::Credentials, String> {
+    use s3::creds::{error::CredentialsError, Credentials};
+    let blank = |text: &Option<String>| text.as_deref().is_none_or(|text| text.trim().is_empty());
+    let whole = |mut key: Credentials| {
+        for token in [&mut key.session_token, &mut key.security_token] {
+            if blank(token) {
+                *token = None;
+            }
+        }
+        (!blank(&key.access_key) && !blank(&key.secret_key)).then_some(key)
+    };
+    let at_hand = Credentials::from_env().ok().and_then(whole).or_else(|| Credentials::from_profile(None).ok().and_then(whole));
+    if let Some(key) = at_hand {
+        return Ok(key);
+    }
+
+    // AWS's token service answers over HTTPS, maybe before litegen has opened any other connection.
+    crate::shared::ensure_crypto_provider();
+    type Ask = fn() -> Result<Credentials, CredentialsError>;
+    let roles: [([&str; 2], Ask); 2] = [
+        (["AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE"], || Credentials::from_sts_env("aws-creds")),
+        (["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI"], Credentials::from_container_credentials_provider),
+    ];
+    let mut why = Vec::new();
+    for (settings, ask) in roles {
+        let Some(setting) = settings.into_iter().find(|name| !blank(&std::env::var(name).ok())) else { continue };
+        let none = match ask() {
+            Ok(key) => return Ok(key),
+            Err(CredentialsError::Env(_)) => "it takes both AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE".to_string(),
+            // The token service answered, but with no key: the library looks for one in its refusal too.
+            Err(CredentialsError::SerdeXml(_)) => "AWS's token service refused, so look at the role's trust policy".to_string(),
+            Err(e) => e.to_string(),
+        };
+        why.push(format!("{setting} gave none: {none}"));
+    }
+    match Credentials::from_instance_metadata_v2(false).or_else(|_| Credentials::from_instance_metadata(false)) {
+        Ok(key) => return Ok(key),
+        Err(CredentialsError::NotEc2) => {}
+        Err(e) => why.push(format!("this instance gave none, and may have no role: {e}")),
+    }
+    Err(why.join("; "))
+}
+
 /// litegen's own credentials: the `aws` config's, else the standard chain.
 async fn identity(cfg: &AwsConfig) -> Result<(String, String, Option<String>), StsError> {
     if let (Some(key), Some(secret)) = (cfg.access_key_id.as_deref(), cfg.secret_access_key.as_deref()) {
         return Ok((key.to_string(), secret.to_string(), cfg.session_token.clone()));
     }
-    // The chain may ask instance metadata, which blocks.
-    let creds = tokio::task::spawn_blocking(|| s3::creds::Credentials::new(None, None, None, None, None))
-        .await
-        .map_err(|e| StsError::NoIdentity(e.to_string()))?
-        .map_err(|e| StsError::NoIdentity(e.to_string()))?;
+    let found = tokio::task::spawn_blocking(found_key).await.map_err(|e| StsError::NoIdentity(e.to_string()))?;
+    // A customer may read the error. Which role gave no key, and why, is for whoever runs litegen.
+    let nothing = || StsError::NoIdentity("the AWS credential chain found nothing".into());
+    let creds = found.map_err(|why| {
+        if !why.is_empty() {
+            tracing::warn!("litegen has no AWS key of its own to take a customer's role with: {why}");
+        }
+        nothing()
+    })?;
     match (creds.access_key, creds.secret_key) {
         (Some(key), Some(secret)) => Ok((key, secret, creds.session_token.or(creds.security_token))),
-        _ => Err(StsError::NoIdentity("the AWS credential chain found nothing".into())),
+        _ => Err(nothing()),
     }
 }
 

@@ -285,6 +285,112 @@ async fn blank_s3_keys_in_the_file_leave_the_aws_chain_to_sign() {
     }
 }
 
+/// Without a key of its own set, the bucket's comes from where AWS's own tools have one. `AWS_ACCESS_KEY_ID=`, as an `.env` may have it, is
+/// none: taken for one it signed every request with nothing, and hid what comes after it.
+#[tokio::test]
+async fn a_buckets_key_is_found_where_aws_keeps_one() {
+    // The role of a container, on ECS, and of a pod, on EKS.
+    let role = MockServer::start().await;
+    let its_key =
+        json!({ "AccessKeyId": "ASIAE2EROLE", "SecretAccessKey": "e2e-role-secret", "Token": "e2e-role-token", "Expiration": "2999-01-01T00:00:00Z" });
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(its_key)).mount(&role).await;
+    let role = role.uri();
+    let blank = [("AWS_ACCESS_KEY_ID", ""), ("AWS_SECRET_ACCESS_KEY", ""), ("AWS_SESSION_TOKEN", "")];
+    let profile = "[default]\naws_access_key_id = AKIAE2EPROFILE\naws_secret_access_key = e2e-profile-secret\n";
+    for (key, files, env) in [
+        ("AKIAE2EPROFILE", &[(".aws/credentials", profile)][..], &blank[..]),
+        ("ASIAE2EROLE", &[], &[blank[0], blank[1], ("AWS_CONTAINER_CREDENTIALS_FULL_URI", role.as_str())]),
+    ] {
+        let (bucket, dir) = (recording_bucket().await, site(files));
+        let server = start(dir.path(), |port| {
+            let mut cmd = served(dir.path(), port);
+            cmd.env("LITEGEN__PROVIDERS__MOCK__API_KEY", "")
+                .env("LITEGEN__IMAGE_STORAGE__BACKEND", "s3")
+                .env("LITEGEN_S3_BUCKET", "bkt")
+                .env("LITEGEN_S3_ENDPOINT_URL", bucket.uri())
+                .envs(env.iter().copied());
+            cmd
+        })
+        .await
+        .up(key);
+        let ids = key_ids_signing_an_upload(&server, &bucket).await;
+        assert!(ids.iter().all(|id| id == key), "signed by {ids:?}, not {key}");
+    }
+}
+
+/// A proxy on the way to AWS that lets every connection through, to nobody.
+async fn a_way_to_nobody() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", door.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut caller, _)) = door.accept().await {
+            let mut asked = [0; 4096];
+            let _ = caller.read(&mut asked).await;
+            let _ = caller.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await;
+            let _ = caller.read(&mut asked).await;
+        }
+    });
+    address
+}
+
+/// A role that was to give the key and doesn't is named, with why: whoever set it up would look for a key that is missing. The first of
+/// them is asked over HTTPS before litegen has any other connection, and the start died in the middle of it.
+#[tokio::test]
+async fn a_role_that_gives_no_key_is_named() {
+    let (proxy, nobody) = (a_way_to_nobody().await, MockServer::start().await);
+    let nobody = nobody.uri();
+    for (role, env) in [
+        (
+            "AWS_ROLE_ARN",
+            vec![("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/e2e"), ("AWS_WEB_IDENTITY_TOKEN_FILE", "token"), ("HTTPS_PROXY", proxy.as_str())],
+        ),
+        ("AWS_ROLE_ARN alone", vec![("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/e2e")]),
+        ("AWS_CONTAINER_CREDENTIALS_FULL_URI", vec![("AWS_CONTAINER_CREDENTIALS_FULL_URI", nobody.as_str())]),
+    ] {
+        let dir = site(&[("token", "e2e-token")]);
+        let (status, out) = start(dir.path(), |port| {
+            let mut cmd = served(dir.path(), port);
+            cmd.env("LITEGEN__IMAGE_STORAGE__BACKEND", "s3").env("LITEGEN_S3_BUCKET", "bkt").envs(env.iter().copied());
+            cmd
+        })
+        .await
+        .exited(role);
+        assert_eq!(status.code(), Some(1), "{role}: {out}");
+        // Half a web identity names its other half.
+        assert_eq!(out.contains("AWS_WEB_IDENTITY_TOKEN_FILE"), role == "AWS_ROLE_ARN alone", "{role}: {out}");
+        let role = role.trim_end_matches(" alone");
+        assert!(out.contains("FATAL") && out.contains(&format!("{role} gave none")) && out.contains("LITEGEN_S3_ACCESS_KEY_ID"), "{role}: {out}");
+        assert!(!out.contains("e2e-token"), "{out}");
+    }
+}
+
+/// Kept on the server's own disk in the bucket's place, as they were, the files are seen by no other server, and only a line of the log
+/// said so. It is refused before the database is made: nothing is done by halves.
+#[tokio::test]
+async fn a_bucket_that_no_key_can_be_found_for_refuses_to_start() {
+    let dir = site(&[]);
+    let (status, out) = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("LITEGEN__DATABASE_URL", format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display()))
+            .env("LITEGEN__IMAGE_STORAGE__BACKEND", "s3")
+            .env("LITEGEN_S3_BUCKET", "the-studios-pictures");
+        cmd
+    })
+    .await
+    .exited("a bucket, and no key for it");
+    assert!(!status.success() && out.contains("FATAL"), "{status}: {out}");
+    // The bucket, where a key can come from, and the way out for whoever wanted no bucket.
+    for named in
+        ["the-studios-pictures", "LITEGEN_S3_ACCESS_KEY_ID", "LITEGEN_S3_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "LITEGEN__IMAGE_STORAGE__BACKEND=local"]
+    {
+        assert!(out.contains(named), "{named}: {out}");
+    }
+    // The disk deletes after 7 days what nobody set a time for, and there may be a year of files on it.
+    assert!(out.contains("7 days") && out.contains("LITEGEN__STORAGE_ACCESS__RETENTION_DAYS=0"), "{out}");
+    assert!(!dir.path().join("litegen.db").exists(), "the database was made before: {out}");
+}
+
 // ─── S6: which of two settings wins ─────────────────────────────────────────
 
 #[tokio::test]
@@ -611,7 +717,7 @@ async fn no_master_key_behind_a_public_url_refuses_to_start() {
     })
     .await
     .exited("no master key behind a public URL");
-    assert!(!status.success() && out.contains("FATAL") && out.contains("LITEGEN__MASTER_KEY"), "{status}: {out}");
+    assert!(!status.success() && out.contains("FATAL") && out.contains("LITEGEN__MASTER_KEY") && out.contains("openssl rand -hex 32"), "{status}: {out}");
     assert!(out.contains("https://app.example.com/api"), "it says how the public gets in: {out}");
     assert!(!out.contains("LITEGEN__SERVER__HOST=127.0.0.1"), "a loopback bind is no way out: {out}");
 

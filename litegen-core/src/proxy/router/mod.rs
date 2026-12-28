@@ -411,10 +411,26 @@ pub struct RuntimeOverrides {
 }
 
 impl ProxyRouter {
+    /// A router that keeps what it makes where `config` says.
+    ///
+    /// # Panics
+    ///
+    /// When that is a bucket which can't be set up. A start looks first, to end in words, and brings the store it found
+    /// ([`crate::start::store`], [`Self::over`]).
     pub fn new(registry: Arc<ProviderRegistry>, cache: Arc<GenerationCache>, config: Arc<AppConfig>) -> Self {
+        let store = crate::proxy::storage::own_store(&config.image_storage, &config.server.public_base_url());
+        Self::over(store.unwrap_or_else(|e| panic!("litegen's own store can't be set up: {e}")), registry, cache, config)
+    }
+
+    /// A router that keeps what it makes in `store`.
+    pub fn over(
+        store: Arc<dyn crate::proxy::storage::ImageStorage>,
+        registry: Arc<ProviderRegistry>,
+        cache: Arc<GenerationCache>,
+        config: Arc<AppConfig>,
+    ) -> Self {
         let cb = Arc::new(CircuitBreaker::new(config.circuit_breaker.threshold, std::time::Duration::from_secs(config.circuit_breaker.open_for_seconds)));
         let operator = operator::Listener::default();
-        let store = crate::proxy::storage::build_model3d_store(&config.image_storage, &config.server.public_base_url());
         let model3d_store = Arc::new(operator::Watched::new(store, operator.clone()));
         let link_signer = Arc::new(crate::access::signing::LinkSigner::from_secrets_key(config.secrets_key.as_deref()));
         let settings = crate::management::settings::effective(&config, &Default::default());

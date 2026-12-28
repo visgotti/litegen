@@ -24,6 +24,7 @@ The examples call the API with the master key: `-H "Authorization: Bearer $LITEG
 | **litegen doesn't start** | Its last line says why. With a new version: [migration failures](#migration-failures-on-upgrade), or [go back](upgrading.md#back-to-the-version-before) |
 | … `no LITEGEN__MASTER_KEY` | [Refusing to start](#proxy-refuses-to-start-refusing-to-start--no-litegen__master_key) |
 | … `the settings saved through its admin API` | [Settings it can't load](#proxy-refuses-to-start-the-settings-saved-through-its-admin-api) |
+| … `Files are to go to the bucket …, and there is no key for it` | [A bucket without a key](#refuses-to-start-a-bucket-without-a-key) |
 | litegen was killed (`OOMKilled`, signal 9) | [OOM in production](#oom-in-production), then [what a crash leaves](#a-replica-crashed-or-was-killed) |
 | The server is gone, or its disk | [The server is lost](#the-server-is-lost) |
 | The log says a provider's stored config `can't be applied`, or that vendor keys `can't be opened`; 500 `the key stored for this provider can't be opened any more` | [The secrets key is lost](#litegen__secrets_key-is-lost) |
@@ -659,7 +660,7 @@ In single-tenant mode a sign-in makes no account on its own: it signs in to an a
 **Cause:** In single-tenant mode a request without a key has full admin rights, which is meant for local development only. The startup self-check (`AppConfig::startup_security_check`) refuses that wherever the public could reach the server: on a non-loopback bind, or with a `server.public_base_url` that isn't loopback, since a proxy then hands it public traffic. A blank or whitespace-only `LITEGEN__MASTER_KEY` counts as unset: the config file's `master_key` then stands, if it has one.
 
 **Fix (pick one):**
-1. Set a real master key — `LITEGEN__MASTER_KEY=<a-long-random-secret>` — and restart (recommended).
+1. Set a real master key, `LITEGEN__MASTER_KEY=<the output of openssl rand -hex 32>`, and restart (recommended).
 2. For use on this machine only: bind `LITEGEN__SERVER__HOST=127.0.0.1` and leave `server.public_base_url` unset. Never behind a reverse proxy, which would hand the public your admin API.
 3. Intentionally run with no auth (trusted network / fronting auth proxy) — `LITEGEN__ALLOW_NO_AUTH=true`; the process starts but logs a loud `SECURITY` warning. Set `LITEGEN__SERVER__PUBLIC_BASE_URL` to the address people use too: to a name it doesn't know such a server answers 403 `forbidden_host`.
 
@@ -768,6 +769,21 @@ Each link issued (`user.password_reset_link`) and each password it set (`user.pa
 **Cause:** The dev token flags are for local tests only. `dev.expose_reset_tokens` answers an unauthenticated reset request with the reset token, so anyone who knows an account's email could take it over. LiteGen refuses to start with either flag on in hosted mode, on a bind other than loopback, or with a `server.public_base_url` whose host isn't loopback (a proxy on the same host forwards public traffic to 127.0.0.1). On a loopback-only single-tenant server it starts, and logs a `SECURITY` warning naming the flag.
 
 **Fix:** Turn the flag off. To hand someone a reset link, issue one with `POST /v1/users/<user id>/password-reset` (see **Forgot password emails not sending**). An invitation's answer carries its token without any flag.
+
+---
+
+## Refuses to start: a bucket without a key
+
+**Signals:** On boot the process prints `FATAL: refusing to start. Files are to go to the bucket … (image_storage.backend is s3), and there is no key for it.` and exits with code 1.
+
+**Cause:** Files are to be kept in a bucket, and there is no key for it: none is set, or a blank one, and LiteGen finds none where it looks by itself (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the default profile of `~/.aws/credentials`, a web identity, the role of the container or the instance). A role that was set up to give one and didn't is named in the message, with why. Earlier versions started all the same and kept the files on the server's own disk, where no other server sees them. Only a line of the log said so.
+
+**Fix (pick one):**
+1. Set `LITEGEN_S3_ACCESS_KEY_ID` and `LITEGEN_S3_SECRET_ACCESS_KEY`, and start again.
+2. On AWS, give the instance, the container or the service account a role that may use the bucket. Where an EC2 instance requires IMDSv2, a container on it reaches the instance's role with a hop limit of 2: `aws ec2 modify-instance-metadata-options --instance-id <id> --http-endpoint enabled --http-put-response-hop-limit 2`.
+3. To keep the files on the server's own disk after all: `LITEGEN__IMAGE_STORAGE__BACKEND=local`. **That disk deletes each file after 7 days, those that are there already too,** unless a time is set: with `LITEGEN__STORAGE_ACCESS__RETENTION_DAYS=0` they stay until somebody deletes them.
+
+If this server ran without a key before, what it made is still on its disk, in `LITEGEN_ASSET_DIR` (`data/assets` unless set): [copy it into the bucket](storage-access.md#when-an-address-changes) for its links to work.
 
 ---
 

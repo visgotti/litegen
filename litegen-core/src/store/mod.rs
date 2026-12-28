@@ -43,6 +43,10 @@ pub enum ImageStoreError {
     Bucket { said: String, of: String },
     #[error("Storage not configured")]
     NotConfigured,
+    /// A bucket was given no key, and none was found where AWS's own tools
+    /// look for one: with why each role gave none that was set up to, if any.
+    #[error("no key for the bucket was found{}", if .0.is_empty() { String::new() } else { format!(" ({})", .0) })]
+    NoKey(String),
 }
 
 impl ImageStoreError {

@@ -495,7 +495,7 @@ async fn build_client(settings: &RedisSettings) -> Result<Client, SharedError> {
 /// config, and says so by panicking when it has two to choose from. litegen's
 /// dependencies enable both `ring` (sqlx) and `aws-lc-rs`, so install the
 /// second, which litegen uses elsewhere. Another provider installed first stays.
-fn ensure_crypto_provider() {
+pub(crate) fn ensure_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Err means a provider was installed in the meantime: that one stays.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();

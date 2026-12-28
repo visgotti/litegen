@@ -26,6 +26,10 @@ Since the version of 23 December 2026 (`b18f578`).
   these to be copied, so everybody knows them, and LiteGen doesn't start with one any more where others can reach it.
 - **If a start says that organizations' own vendor keys can't be opened,** give every server the `LITEGEN__SECRETS_KEY` they were stored with. Such a request is
   refused now, where it was made with your key, on your bill.
+- **If your files are to go to an S3 bucket,** see that LiteGen has a key for it: `LITEGEN_S3_ACCESS_KEY_ID` and `LITEGEN_S3_SECRET_ACCESS_KEY`, or one that it
+  finds by itself (`AWS_*`, the default profile, a role). Without one it doesn't start any more. It used to keep the files on its own disk, and only the log said
+  so. If you choose that disk now, it deletes what is older than 7 days, unless you set another time first
+  ([what to do](docs/RUNBOOK.md#refuses-to-start-a-bucket-without-a-key)).
 - **If your server runs without a master key on purpose** (`LITEGEN__ALLOW_NO_AUTH=true`), give it the address that others use for it,
   `LITEGEN__SERVER__PUBLIC_BASE_URL`: it answers 403 to a name it doesn't know ([why](docs/upgrading.md#a-server-without-a-master-key)).
 - **If a proxy of yours stands before fal or BFL, with a password in its address** (`api_base`), change that password: whoever could read a slow picture's
@@ -366,6 +370,9 @@ Jobs and files:
 - A job no longer fails because its vendor stops taking the key it began on. It is there once the key is replaced, or the account paid.
 - Files on LiteGen's own disk are kept as long as you say. They went after 7 days, each time it started.
 - `image_storage.backend: S3`, in capitals, kept every file on the server's own disk. It is S3 now, and a word that is neither `s3` nor `local` stops the start.
+- So did a bucket that no key could be found for. That stops the start too now, before the database is touched, and the message says which settings are missing.
+- On AWS EKS, where a web identity gives the key to a bucket, LiteGen crashed as it started, unless it reached a Redis over TLS. And a blank `AWS_ACCESS_KEY_ID=`
+  no longer hides the profile or the role that has the key.
 - When a bucket refuses a file, the log and the alert name the bucket, its host and S3's own code.
 - With SQLite, what was made within one second is listed newest first, as everything else is.
 - Started on the wrong database, or an empty one, LiteGen no longer deletes the files on its disk.

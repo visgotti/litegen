@@ -2,6 +2,7 @@
 //! what is wrong, the setting it hangs on, and what to do.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgConnection};
@@ -11,6 +12,7 @@ use tokio::time::Instant;
 use crate::api::middleware::AppState;
 use crate::capabilities::CapabilityRegistry;
 use crate::config::{AppConfig, Mode};
+use crate::proxy::storage::{own_store, ImageStorage, ImageStoreError};
 
 /// The models this binary was built with, each file by its name. A build for
 /// development has none: every change of a model would compile the crate again.
@@ -46,6 +48,30 @@ fn catalog_of(named: Option<&str>, here: &Path, built_in: Option<&[(&str, &str)]
         return Err(format!("{at} holds no models: litegen looks there for the .yaml files of its catalog (LITEGEN_MODELS_DIR)"));
     }
     Ok((models, format!("those in {at}")))
+}
+
+/// Where what litegen makes is kept: the disk, or the bucket that `image_storage` names. A bucket that can't be set up ends the start.
+pub fn store(config: &AppConfig) -> Result<Arc<dyn ImageStorage>, String> {
+    let bucket = config.image_storage.s3.as_ref().filter(|_| config.image_storage.backend == "s3");
+    if let Some(bucket) = bucket.filter(|bucket| bucket.access_key_id.is_none()) {
+        // A role is asked over the network, which may take a while.
+        tracing::info!(
+            "the bucket {} has no key set, so litegen looks for one in AWS_ACCESS_KEY_ID, in the default profile and with the roles it may have",
+            bucket.bucket_name
+        );
+    }
+    let name = bucket.map_or("", |bucket| &bucket.bucket_name);
+    own_store(&config.image_storage, &config.server.public_base_url()).map_err(|e| match e {
+        ImageStoreError::NoKey(roles) => format!(
+            "refusing to start. Files are to go to the bucket {name} (image_storage.backend is s3), and there is no key for it{}. Set \
+             LITEGEN_S3_ACCESS_KEY_ID and LITEGEN_S3_SECRET_ACCESS_KEY, or run litegen where it finds one by itself: in AWS_ACCESS_KEY_ID \
+             and AWS_SECRET_ACCESS_KEY, in the default profile of ~/.aws/credentials, by web identity, or from the role of the container \
+             or the instance. To keep the files on this server's own disk, set LITEGEN__IMAGE_STORAGE__BACKEND=local, and \
+             LITEGEN__STORAGE_ACCESS__RETENTION_DAYS=0 unless each may be deleted after 7 days, those that are there already too.",
+            if roles.is_empty() { String::new() } else { format!(" ({roles})") }
+        ),
+        e => format!("refusing to start. The bucket {name}, where files are to go, can't be set up: {e}."),
+    })
 }
 
 /// How long a start waits for its Postgres, which may be starting too, how long for the answer to each try, and how long
