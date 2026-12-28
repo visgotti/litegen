@@ -30,8 +30,7 @@ use crate::management::types::EntityType;
 use crate::types::{ApiKey, Invitation, OrgAllowedModels, PasswordReset, Role, Session, UpdateApiKeyRequest, User};
 
 const INVITATION_COLS: &str = "id, email, role, token, invited_by, org_id, expires_at, used_at, created_at";
-const USER_COLS: &str =
-    "id, email, password_hash, role, oauth_github_id, oauth_google_id, created_at, updated_at, last_login_at, is_active, sign_in_epoch";
+const USER_COLS: &str = "id, email, password_hash, role, oauth_github_id, oauth_google_id, created_at, updated_at, last_login_at, is_active, sign_in_epoch";
 
 #[derive(sqlx::FromRow)]
 struct PasswordCheckRow {

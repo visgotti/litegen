@@ -204,7 +204,14 @@ impl Default for Budget {
 impl Budget {
     /// For reading a file of `len` bytes.
     pub fn for_input(len: usize) -> Budget {
-        Budget { caps: Cost::ALL.map(|c| c.cap(len)), spent: Default::default(), memory: None, held: Cell::new(0), from: MeshFormat::Glb, refused: OnceCell::new() }
+        Budget {
+            caps: Cost::ALL.map(|c| c.cap(len)),
+            spent: Default::default(),
+            memory: None,
+            held: Cell::new(0),
+            from: MeshFormat::Glb,
+            refused: OnceCell::new(),
+        }
     }
 
     /// This budget for reading a `from`, of which everything together takes at
@@ -268,11 +275,7 @@ impl Budget {
     pub fn fits(&self, cost: Cost, n: usize, what: impl fmt::Display) -> Result<(), MeshError> {
         self.settle()?;
         if n > self.caps[cost as usize] - self.spent(cost) {
-            return Err(MeshError::Unsupported(format!(
-                "{what}: past this converter's limit of {} {} for one model",
-                self.caps[cost as usize],
-                cost.unit()
-            )));
+            return Err(MeshError::Unsupported(format!("{what}: past this converter's limit of {} {} for one model", self.caps[cost as usize], cost.unit())));
         }
         self.room(n.saturating_mul(cost.bytes(self.from)), what)
     }
@@ -348,10 +351,7 @@ mod tests {
         b.charge(Cost::Vertices, 7, "a mesh").unwrap();
         assert_eq!((b.spent(Cost::Vertices), b.left(Cost::Vertices)), (7, 3));
         let e = b.charge(Cost::Vertices, 4, format_args!("mesh {}", 2)).unwrap_err();
-        assert_eq!(
-            e,
-            MeshError::Unsupported("mesh 2: past this converter's limit of 10 vertices for one model".into())
-        );
+        assert_eq!(e, MeshError::Unsupported("mesh 2: past this converter's limit of 10 vertices for one model".into()));
         b.charge(Cost::Vertices, 3, "the rest").unwrap();
         assert!(b.charge(Cost::Vertices, 1, "one more").is_err());
         assert!(b.charge(Cost::Vertices, usize::MAX, "a count that would wrap").is_err());

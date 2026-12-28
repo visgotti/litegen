@@ -4,27 +4,31 @@ use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use crate::config::{AppConfig, ProviderEnvConfig};
+use crate::management::stored_keys::StoredKeys;
 use crate::providers::image::alibaba::AlibabaImageProvider;
 use crate::providers::image::bedrock::BedrockImageProvider;
 use crate::providers::image::bfl::BflProvider;
 use crate::providers::image::bytedance::ByteDanceImageProvider;
 use crate::providers::image::fal::FalProvider;
 use crate::providers::image::google::GoogleProvider;
-use crate::providers::image::tokenhub::TokenHubImageProvider;
 use crate::providers::image::ideogram::IdeogramProvider;
 use crate::providers::image::kling::KlingImageProvider;
 use crate::providers::image::leonardo::LeonardoImageProvider;
 use crate::providers::image::luma::LumaImageProvider;
 use crate::providers::image::minimax::MiniMaxImageProvider;
 use crate::providers::image::mock::MockProvider;
+use crate::providers::image::openai::OpenAiProvider;
 use crate::providers::image::pixellab::PixelLabProvider;
 use crate::providers::image::recraft::RecraftProvider;
-use crate::providers::image::runway::RunwayImageProvider;
-use crate::providers::image::openai::OpenAiProvider;
 use crate::providers::image::replicate::ReplicateProvider;
+use crate::providers::image::runway::RunwayImageProvider;
+use crate::providers::image::tokenhub::TokenHubImageProvider;
 use crate::providers::image::tripo::TripoImageProvider;
 use crate::providers::image::vidu::ViduImageProvider;
 use crate::providers::image::xai::XaiImageProvider;
+use crate::providers::key_check::{KeyCheck, KeyVerdict};
+use crate::providers::model3d::fal::FalModel3dProvider;
+use crate::providers::model3d::mock::MockModel3dProvider;
 use crate::providers::video::alibaba::AlibabaVideoProvider;
 use crate::providers::video::bedrock::BedrockVideoProvider;
 use crate::providers::video::bfl::BflVideoProvider;
@@ -32,27 +36,21 @@ use crate::providers::video::bytedance::ByteDanceVideoProvider;
 use crate::providers::video::fal::FalVideoProvider;
 use crate::providers::video::hunyuan::HunyuanVideoProvider;
 use crate::providers::video::ideogram::IdeogramVideoProvider;
-use crate::providers::video::tokenhub::TokenHubVideoProvider;
 use crate::providers::video::kling::KlingVideoProvider;
 use crate::providers::video::leonardo::LeonardoVideoProvider;
 use crate::providers::video::luma::LumaProvider;
 use crate::providers::video::minimax::MiniMaxVideoProvider;
-use crate::providers::video::pixverse::PixverseProvider;
-use crate::providers::video::vidu::ViduProvider;
-use crate::providers::video::xai::XaiVideoProvider;
 use crate::providers::video::mock::MockVideoProvider;
+use crate::providers::video::pixverse::PixverseProvider;
 use crate::providers::video::replicate::ReplicateVideoProvider;
 use crate::providers::video::runway::RunwayProvider;
-use crate::providers::model3d::fal::FalModel3dProvider;
-use crate::providers::model3d::mock::MockModel3dProvider;
-use crate::providers::Model3dProvider;
-use crate::providers::{
-    ImageProvider, JobKey, PoolKey, ProviderCredentials, ProviderInstanceConfig, VideoProvider, parse_api_keys,
-};
-use crate::providers::key_check::{KeyCheck, KeyVerdict};
+use crate::providers::video::tokenhub::TokenHubVideoProvider;
+use crate::providers::video::vidu::ViduProvider;
+use crate::providers::video::xai::XaiVideoProvider;
 use crate::providers::KeyTrouble;
+use crate::providers::Model3dProvider;
+use crate::providers::{parse_api_keys, ImageProvider, JobKey, PoolKey, ProviderCredentials, ProviderInstanceConfig, VideoProvider};
 use crate::proxy::key_rests::{self, KeyRests, Rest};
-use crate::management::stored_keys::StoredKeys;
 use crate::types::{ApiKeyEntry, KeyHealth, KeyLeftAlone, KeysOf, MediaType, ProviderHealth};
 
 /// What a refused call is told of a provider its operator turned off.
@@ -102,14 +100,10 @@ impl Adapters {
 
     /// The media they serve.
     fn media(&self) -> Vec<MediaType> {
-        [
-            self.image.as_ref().map(|_| MediaType::Image),
-            self.video.as_ref().map(|_| MediaType::Video),
-            self.model3d.as_ref().map(|_| MediaType::Model3d),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        [self.image.as_ref().map(|_| MediaType::Image), self.video.as_ref().map(|_| MediaType::Video), self.model3d.as_ref().map(|_| MediaType::Model3d)]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// Whether one of them has a key to call with.
@@ -170,7 +164,8 @@ fn worth(check: &KeyCheck) -> u8 {
 /// can pay, so what it said to a request is the better word. What passes by
 /// itself is no trouble of the key's.
 fn with_what_was_met(check: KeyCheck, met: Option<&Rest>) -> KeyCheck {
-    let known = |verdict, no_credit, but: &str| KeyCheck { verdict, no_credit, message: format!("{}. But in the last minutes {but}", check.message), ..check.clone() };
+    let known =
+        |verdict, no_credit, but: &str| KeyCheck { verdict, no_credit, message: format!("{}. But in the last minutes {but}", check.message), ..check.clone() };
     match met.map(|rest| rest.why) {
         _ if check.verdict == KeyVerdict::Refused || check.no_credit => check,
         Some(KeyTrouble::Refused) => known(KeyVerdict::Refused, false, "it refused the key for a request"),
@@ -221,7 +216,8 @@ impl Asked {
 fn health_of(asked: &Asked, modality: MediaType, checks: &[KeyCheck], at_rest: &[Option<Rest>], now: chrono::DateTime<chrono::Utc>) -> Option<ProviderHealth> {
     let Asked { provider, whose, keys, .. } = asked;
     let best = checks.iter().max_by_key(|check| worth(check))?;
-    let bad: Vec<String> = keys.iter().zip(checks).filter(|(_, check)| !check.is_good()).map(|(key, check)| format!("{}: {}", key.name, check.message)).collect();
+    let bad: Vec<String> =
+        keys.iter().zip(checks).filter(|(_, check)| !check.is_good()).map(|(key, check)| format!("{}: {}", key.name, check.message)).collect();
     let message = if checks.len() == 1 || bad.is_empty() {
         best.message.clone()
     } else {
@@ -611,7 +607,14 @@ impl ProviderRegistry {
             };
             let Some(config) = self.org_config(&provider, credentials).await else { continue };
             let keys = if unopened.is_some() { Vec::new() } else { PoolKey::all_of(&config) };
-            serving.push(Asked { whose: KeysOf::Organization, own: Adapters::of(&provider, &config), keys, beside: config.credentials.extra, unopened, provider });
+            serving.push(Asked {
+                whose: KeysOf::Organization,
+                own: Adapters::of(&provider, &config),
+                keys,
+                beside: config.credentials.extra,
+                unopened,
+                provider,
+            });
         }
         serving
     }
@@ -676,10 +679,7 @@ impl ProviderRegistry {
 /// with `config`. Returns `None` for vendors without an image provider (or an
 /// unknown name). Builds the gateway's own instances ([`Adapters::of`]) and
 /// one for each call on an org's own key.
-pub(crate) fn build_image_provider(
-    name: &str,
-    config: &ProviderInstanceConfig,
-) -> Option<Box<dyn ImageProvider>> {
+pub(crate) fn build_image_provider(name: &str, config: &ProviderInstanceConfig) -> Option<Box<dyn ImageProvider>> {
     // The vendors that make images; many also make video (build_video_provider).
     // Tripo's images are its multiview views (its 3D is build_model3d_provider).
     macro_rules! configured {
@@ -720,10 +720,7 @@ pub(crate) fn build_image_provider(
 /// Pure factory: build the video-provider implementation for `name`. Returns
 /// `None` for image-only vendors (or an unknown name). Mirror of
 /// [`build_image_provider`].
-pub(crate) fn build_video_provider(
-    name: &str,
-    config: &ProviderInstanceConfig,
-) -> Option<Box<dyn VideoProvider>> {
+pub(crate) fn build_video_provider(name: &str, config: &ProviderInstanceConfig) -> Option<Box<dyn VideoProvider>> {
     macro_rules! configured {
         ($ty:ty) => {{
             let mut p = <$ty>::new();
@@ -757,10 +754,7 @@ pub(crate) fn build_video_provider(
 /// Pure factory: build the 3D-provider implementation for `name`. Returns
 /// `None` for vendors without a 3D implementation (or an unknown name). Mirror
 /// of [`build_image_provider`].
-pub(crate) fn build_model3d_provider(
-    name: &str,
-    config: &ProviderInstanceConfig,
-) -> Option<Box<dyn Model3dProvider>> {
+pub(crate) fn build_model3d_provider(name: &str, config: &ProviderInstanceConfig) -> Option<Box<dyn Model3dProvider>> {
     macro_rules! configured {
         ($ty:ty) => {{
             let mut p = <$ty>::new();
@@ -828,16 +822,50 @@ pub(crate) async fn check_keys(name: &str, config: &ProviderInstanceConfig, most
 /// [`build_image_provider`]'s match arms — the `provider_catalog_covers_registry`
 /// test asserts every name here actually builds.
 pub const IMAGE_PROVIDERS: &[&str] = &[
-    "openai", "replicate", "google", "fal", "runway", "luma", "bfl",
-    "ideogram", "recraft", "minimax", "tokenhub", "bedrock", "kling", "leonardo",
-    "bytedance", "tripo", "pixellab", "vidu", "xai", "alibaba", "mock",
+    "openai",
+    "replicate",
+    "google",
+    "fal",
+    "runway",
+    "luma",
+    "bfl",
+    "ideogram",
+    "recraft",
+    "minimax",
+    "tokenhub",
+    "bedrock",
+    "kling",
+    "leonardo",
+    "bytedance",
+    "tripo",
+    "pixellab",
+    "vidu",
+    "xai",
+    "alibaba",
+    "mock",
 ];
 
 /// Canonical list of providers with a video implementation. Mirrors
 /// [`build_video_provider`].
 pub const VIDEO_PROVIDERS: &[&str] = &[
-    "replicate", "fal", "runway", "luma", "minimax", "vidu",
-    "hunyuan", "tokenhub", "ideogram", "bedrock", "kling", "leonardo", "pixverse", "bytedance", "bfl", "xai", "alibaba", "mock",
+    "replicate",
+    "fal",
+    "runway",
+    "luma",
+    "minimax",
+    "vidu",
+    "hunyuan",
+    "tokenhub",
+    "ideogram",
+    "bedrock",
+    "kling",
+    "leonardo",
+    "pixverse",
+    "bytedance",
+    "bfl",
+    "xai",
+    "alibaba",
+    "mock",
 ];
 
 /// Canonical list of providers with a 3D implementation. Mirrors
@@ -854,23 +882,14 @@ pub fn provider_catalog() -> Vec<crate::types::ProviderCatalogEntry> {
 
     // Union of image+video+model3d names, de-duplicated and stably ordered.
     let mut names: Vec<&str> = Vec::new();
-    for n in IMAGE_PROVIDERS
-        .iter()
-        .chain(VIDEO_PROVIDERS.iter())
-        .chain(MODEL3D_PROVIDERS.iter())
-    {
+    for n in IMAGE_PROVIDERS.iter().chain(VIDEO_PROVIDERS.iter()).chain(MODEL3D_PROVIDERS.iter()) {
         if !names.contains(n) {
             names.push(n);
         }
     }
     names.sort_unstable();
 
-    let field = |key: &str, label: &str, secret: bool, optional: bool| CredentialFieldSpec {
-        key: key.to_string(),
-        label: label.to_string(),
-        secret,
-        optional,
-    };
+    let field = |key: &str, label: &str, secret: bool, optional: bool| CredentialFieldSpec { key: key.to_string(), label: label.to_string(), secret, optional };
 
     names
         .into_iter()
@@ -894,19 +913,12 @@ pub fn provider_catalog() -> Vec<crate::types::ProviderCatalogEntry> {
                 "bedrock" => (
                     "aws_sigv4",
                     "credential_sets",
-                    vec![
-                        field("key_id", "Access key ID", false, false),
-                        field("key_secret", "Secret access key", true, false),
-                    ],
+                    vec![field("key_id", "Access key ID", false, false), field("key_secret", "Secret access key", true, false)],
                 ),
                 "hunyuan" => (
                     "tencent_tc3",
                     "credential_sets",
-                    vec![
-                        field("key_id", "Secret ID", false, false),
-                        field("key_secret", "Secret key", true, false),
-                        field("region", "Region", false, true),
-                    ],
+                    vec![field("key_id", "Secret ID", false, false), field("key_secret", "Secret key", true, false), field("region", "Region", false, true)],
                 ),
                 _ => ("api_key", "api_keys", vec![field("key", "API key", true, false)]),
             };
@@ -931,10 +943,7 @@ pub fn provider_catalog() -> Vec<crate::types::ProviderCatalogEntry> {
 /// no catalog model of its provider (by full or bare id — a typo, a retired
 /// model), or a provider or row whose vendor takes no model id
 /// ([`crate::providers::NO_MODEL_ID`]). `main` logs them at startup.
-pub fn model_mapping_warnings(
-    providers: &HashMap<String, ProviderEnvConfig>,
-    catalog: &crate::capabilities::CapabilityRegistry,
-) -> Vec<String> {
+pub fn model_mapping_warnings(providers: &HashMap<String, ProviderEnvConfig>, catalog: &crate::capabilities::CapabilityRegistry) -> Vec<String> {
     let exempt = |id: &str| crate::providers::NO_MODEL_ID.iter().find(|(k, _)| *k == id).map(|(_, why)| *why);
     let mut names: Vec<&String> = providers.keys().collect();
     names.sort();
@@ -950,9 +959,7 @@ pub fn model_mapping_warnings(
             continue;
         }
         for key in keys {
-            let row = catalog
-                .for_provider(name)
-                .find(|m| m.id == *key || m.id.split_once('/').is_some_and(|(_, bare)| bare == key.as_str()));
+            let row = catalog.for_provider(name).find(|m| m.id == *key || m.id.split_once('/').is_some_and(|(_, bare)| bare == key.as_str()));
             match row {
                 None => out.push(format!("providers.{name}.model_mapping key '{key}' names no {name} model")),
                 Some(m) => {
@@ -968,21 +975,13 @@ pub fn model_mapping_warnings(
 
 pub(crate) fn build_instance_config(env_config: &ProviderEnvConfig) -> ProviderInstanceConfig {
     let api_key = env_config.api_key.clone().unwrap_or_default();
-    let api_keys = env_config
-        .api_keys
-        .as_deref()
-        .map(parse_api_keys)
-        .unwrap_or_else(|| {
-            if api_key.is_empty() {
-                Vec::new()
-            } else {
-                vec![ApiKeyEntry {
-                    key: api_key.clone(),
-                    weight: 1,
-                    label: None,
-                }]
-            }
-        });
+    let api_keys = env_config.api_keys.as_deref().map(parse_api_keys).unwrap_or_else(|| {
+        if api_key.is_empty() {
+            Vec::new()
+        } else {
+            vec![ApiKeyEntry { key: api_key.clone(), weight: 1, label: None }]
+        }
+    });
 
     let credentials = crate::providers::ProviderCredentials {
         api_key: if api_key.is_empty() { None } else { Some(api_key.clone()) },
@@ -1012,15 +1011,8 @@ mod tests {
 
     /// Build a minimal global config carrying a single api_key.
     fn cfg_with_key(key: &str) -> ProviderInstanceConfig {
-        let creds = ProviderCredentials {
-            api_key: Some(key.to_string()),
-            ..Default::default()
-        };
-        ProviderInstanceConfig {
-            api_key: key.to_string(),
-            credentials: creds,
-            ..Default::default()
-        }
+        let creds = ProviderCredentials { api_key: Some(key.to_string()), ..Default::default() };
+        ProviderInstanceConfig { api_key: key.to_string(), credentials: creds, ..Default::default() }
     }
 
     /// A `model_mapping` key that names no model of its provider (a typo, a
@@ -1048,10 +1040,7 @@ mod tests {
         let mut base = cfg_with_key("GLOBAL");
         base.api_base = Some("https://custom.example/v1".to_string());
 
-        let app = ProviderCredentials {
-            api_key: Some("APPKEY".to_string()),
-            ..Default::default()
-        };
+        let app = ProviderCredentials { api_key: Some("APPKEY".to_string()), ..Default::default() };
         let overridden = base.with_credentials(app);
 
         assert_eq!(overridden.api_key, "APPKEY");
@@ -1070,29 +1059,14 @@ mod tests {
 
         // None → cached global instance (identity-equal to image_provider_for).
         let global = reg.image_provider_for("openai").await.expect("global registered");
-        let via_none = reg
-            .image_provider_for_request("openai", None)
-            .await
-            .expect("none returns global");
-        assert!(
-            Arc::ptr_eq(&global, &via_none),
-            "None must return the cached global Arc (unchanged behavior)"
-        );
+        let via_none = reg.image_provider_for_request("openai", None).await.expect("none returns global");
+        assert!(Arc::ptr_eq(&global, &via_none), "None must return the cached global Arc (unchanged behavior)");
 
         // Some(app_creds) → fresh per-request instance (different allocation),
         // still configured.
-        let app = ProviderCredentials {
-            api_key: Some("APPKEY".to_string()),
-            ..Default::default()
-        };
-        let via_override = reg
-            .image_provider_for_request("openai", Some(app))
-            .await
-            .expect("override builds an instance");
-        assert!(
-            !Arc::ptr_eq(&global, &via_override),
-            "override must be a fresh instance, not the cached global"
-        );
+        let app = ProviderCredentials { api_key: Some("APPKEY".to_string()), ..Default::default() };
+        let via_override = reg.image_provider_for_request("openai", Some(app)).await.expect("override builds an instance");
+        assert!(!Arc::ptr_eq(&global, &via_override), "override must be a fresh instance, not the cached global");
         assert!(via_override.is_configured(), "override instance is configured");
         assert_eq!(via_override.name(), "openai");
     }
@@ -1106,14 +1080,8 @@ mod tests {
         // Nothing is set up: there is no global "openai".
         assert!(reg.image_provider_for("openai").await.is_none());
 
-        let app = ProviderCredentials {
-            api_key: Some("K".to_string()),
-            ..Default::default()
-        };
-        let prov = reg
-            .image_provider_for_request("openai", Some(app))
-            .await
-            .expect("BYO builds an instance without a global");
+        let app = ProviderCredentials { api_key: Some("K".to_string()), ..Default::default() };
+        let prov = reg.image_provider_for_request("openai", Some(app)).await.expect("BYO builds an instance without a global");
         assert!(prov.is_configured(), "BYO instance is configured with just the app key");
     }
 
@@ -1196,29 +1164,17 @@ mod tests {
         reg.set_provider("xai", cfg_with_key("GLOBAL"), true).await;
 
         let global = reg.video_provider_for("xai").await.expect("global video registered");
-        let via_none = reg
-            .video_provider_for_request("xai", None)
-            .await
-            .expect("none returns global video");
+        let via_none = reg.video_provider_for_request("xai", None).await.expect("none returns global video");
         assert!(Arc::ptr_eq(&global, &via_none));
 
-        let app = ProviderCredentials {
-            api_key: Some("APPKEY".to_string()),
-            ..Default::default()
-        };
-        let via_override = reg
-            .video_provider_for_request("xai", Some(app.clone()))
-            .await
-            .expect("override builds a video instance");
+        let app = ProviderCredentials { api_key: Some("APPKEY".to_string()), ..Default::default() };
+        let via_override = reg.video_provider_for_request("xai", Some(app.clone())).await.expect("override builds a video instance");
         assert!(!Arc::ptr_eq(&global, &via_override));
         assert!(via_override.is_configured());
 
         // BYO without a global, on a fresh registry.
         let reg2 = ProviderRegistry::new();
-        let byo = reg2
-            .video_provider_for_request("xai", Some(app))
-            .await
-            .expect("BYO video instance without a global");
+        let byo = reg2.video_provider_for_request("xai", Some(app)).await.expect("BYO video instance without a global");
         assert!(byo.is_configured());
     }
 
@@ -1256,10 +1212,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let prov = reg
-            .image_provider_for_request("openai", Some(app))
-            .await
-            .expect("BYO builds an instance from a key pool alone");
+        let prov = reg.image_provider_for_request("openai", Some(app)).await.expect("BYO builds an instance from a key pool alone");
         assert!(prov.is_configured(), "a multi-key pool alone configures the provider");
     }
 
@@ -1274,10 +1227,7 @@ mod tests {
         assert_eq!(creds.api_keys.len(), 2, "stored JSON yields a two-key pool");
 
         let reg = ProviderRegistry::new();
-        let prov = reg
-            .image_provider_for_request("openai", Some(creds))
-            .await
-            .expect("stored-JSON multi-key creds build a configured provider");
+        let prov = reg.image_provider_for_request("openai", Some(creds)).await.expect("stored-JSON multi-key creds build a configured provider");
         assert!(prov.is_configured());
     }
 
@@ -1296,10 +1246,7 @@ mod tests {
         assert!(creds.key_id.is_none(), "pool-only: no single credential");
 
         let reg = ProviderRegistry::new();
-        let prov = reg
-            .image_provider_for_request("bedrock", Some(creds))
-            .await
-            .expect("stored-JSON credential_sets build a configured signing provider");
+        let prov = reg.image_provider_for_request("bedrock", Some(creds)).await.expect("stored-JSON credential_sets build a configured signing provider");
         assert!(prov.is_configured(), "a credential pool alone configures the signing provider");
     }
 
@@ -1491,13 +1438,8 @@ mod tests {
         }
 
         // Every registered provider name appears in the catalog (no drift).
-        let catalog: std::collections::BTreeSet<String> =
-            provider_catalog().into_iter().map(|e| e.name).collect();
-        for name in IMAGE_PROVIDERS
-            .iter()
-            .chain(VIDEO_PROVIDERS.iter())
-            .chain(MODEL3D_PROVIDERS.iter())
-        {
+        let catalog: std::collections::BTreeSet<String> = provider_catalog().into_iter().map(|e| e.name).collect();
+        for name in IMAGE_PROVIDERS.iter().chain(VIDEO_PROVIDERS.iter()).chain(MODEL3D_PROVIDERS.iter()) {
             assert!(catalog.contains(*name), "registered provider '{name}' missing from catalog");
         }
 
@@ -1530,10 +1472,7 @@ mod tests {
         // const must actually build, and nothing may build that isn't listed.
         let default = ProviderInstanceConfig::default();
         for name in MODEL3D_PROVIDERS {
-            assert!(
-                build_model3d_provider(name, &default).is_some(),
-                "MODEL3D_PROVIDERS lists '{name}' but it does not build"
-            );
+            assert!(build_model3d_provider(name, &default).is_some(), "MODEL3D_PROVIDERS lists '{name}' but it does not build");
         }
         assert!(build_model3d_provider("definitely-not-a-vendor", &default).is_none());
     }
@@ -1541,11 +1480,7 @@ mod tests {
     #[test]
     fn catalog_reports_the_model3d_modality() {
         let mock = provider_catalog().into_iter().find(|e| e.name == "mock").unwrap();
-        assert!(
-            mock.modalities.contains(&"model3d".to_string()),
-            "mock serves 3D; the dashboard credential form reads modalities: {:?}",
-            mock.modalities
-        );
+        assert!(mock.modalities.contains(&"model3d".to_string()), "mock serves 3D; the dashboard credential form reads modalities: {:?}", mock.modalities);
         // A vendor with no 3D implementation must not claim the modality.
         let recraft = provider_catalog().into_iter().find(|e| e.name == "recraft").unwrap();
         assert!(!recraft.modalities.contains(&"model3d".to_string()));
@@ -1603,9 +1538,13 @@ mod tests {
         struct Only3d;
         #[async_trait::async_trait]
         impl Model3dProvider for Only3d {
-            fn name(&self) -> &str { "mock" }
+            fn name(&self) -> &str {
+                "mock"
+            }
             fn configure(&mut self, _c: ProviderInstanceConfig) {}
-            fn is_configured(&self) -> bool { true }
+            fn is_configured(&self) -> bool {
+                true
+            }
             async fn generate(
                 &self,
                 _m: &crate::capabilities::ModelSchema,
@@ -1646,9 +1585,13 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ImageProvider for HeldCheck {
-        fn name(&self) -> &str { "held" }
+        fn name(&self) -> &str {
+            "held"
+        }
         fn configure(&mut self, _c: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _m: &crate::capabilities::ModelSchema,
@@ -1733,10 +1676,8 @@ mod tests {
             .map(|h| (h["provider"].as_str().unwrap_or("").to_string(), h["modality"].as_str().unwrap_or("").to_string()))
             .collect();
         seen.sort();
-        let want: Vec<(String, String)> = [("mock", "image"), ("mock", "model3d"), ("mock", "video")]
-            .iter()
-            .map(|(p, m)| (p.to_string(), m.to_string()))
-            .collect();
+        let want: Vec<(String, String)> =
+            [("mock", "image"), ("mock", "model3d"), ("mock", "video")].iter().map(|(p, m)| (p.to_string(), m.to_string())).collect();
         assert_eq!(seen, want, "each health entry names the modality it checked: {health}");
     }
 
@@ -1796,9 +1737,11 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let vendor = MockServer::start().await;
         Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({}))).mount(&vendor).await;
-        let pair = |secret: &str| ProviderCredentials::from_json(&serde_json::json!({ "credential_sets": [{ "key_id": "AKIAEXAMPLE1234", "key_secret": secret }] }));
+        let pair =
+            |secret: &str| ProviderCredentials::from_json(&serde_json::json!({ "credential_sets": [{ "key_id": "AKIAEXAMPLE1234", "key_secret": secret }] }));
         let reg = ProviderRegistry::new();
-        reg.set_provider("bedrock", ProviderInstanceConfig { api_base: Some(vendor.uri()), credentials: pair("the-right-secret"), ..Default::default() }, true).await;
+        reg.set_provider("bedrock", ProviderInstanceConfig { api_base: Some(vendor.uri()), credentials: pair("the-right-secret"), ..Default::default() }, true)
+            .await;
         let (mistyped, rests) = (pair("a-mistyped-secret"), key_rests::LocalKeyRests::default());
         // A request met this on the saved pair.
         let met = PoolKey::all_of(&ProviderInstanceConfig::default().with_credentials(mistyped.clone()));
@@ -1840,11 +1783,27 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "prompt": "a cat", "model": "openai/gpt-image-2" })).unwrap();
         let extras = crate::providers::ImageExtras {
             vendor_job: Default::default(),
-            size: Some("1024x1024".into()), resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
-            guidance_scale: None, strength: None, response_format: "b64_json".to_string(),
-            edit: None, views: Vec::new(), extra: None, output_format: None, background: None,
-            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            size: Some("1024x1024".into()),
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "b64_json".to_string(),
+            edit: None,
+            views: Vec::new(),
+            extra: None,
+            output_format: None,
+            background: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         };
         for _ in 0..3 {
             let org_key = ProviderCredentials::from_json(&serde_json::json!({ "api_keys": [{ "key": "org-key" }] }));

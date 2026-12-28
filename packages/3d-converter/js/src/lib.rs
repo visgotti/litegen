@@ -7,11 +7,11 @@ mod api;
 
 use api::{Conversion, ConvertOptions, Format, FormatInfo, InputFileInfo, ModelInfo, ReadOptions, WriteOptions};
 use litegen_3d_converter as core;
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tsify::{Ts, Tsify};
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(typescript_custom_section)]
 const DECLARATIONS: &'static str = r#"
@@ -195,7 +195,8 @@ impl Input {
         match self {
             Input::Bytes(b) => f(core::Input::Bytes(b)),
             Input::Files(files) => {
-                let files: Vec<core::InputFile<'_>> = files.iter().map(|(name, data)| core::InputFile { name: name.clone(), data: data.as_slice().into() }).collect();
+                let files: Vec<core::InputFile<'_>> =
+                    files.iter().map(|(name, data)| core::InputFile { name: name.clone(), data: data.as_slice().into() }).collect();
                 f(core::Input::Files(&files))
             }
         }

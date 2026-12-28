@@ -63,8 +63,8 @@
 //! `_utf8_names.zip`, a control package whose entry names are not ASCII.
 
 use litegen::mesh::{
-    self, fixtures, package::Sidecars, Capabilities, DaeMorphs, FbxEncoding, MaterialSupport, MeshFormat, Package, PackageFile,
-    Scene, UsdClips, UsdzRoot, WriteOptions,
+    self, fixtures, package::Sidecars, Capabilities, DaeMorphs, FbxEncoding, MaterialSupport, MeshFormat, Package, PackageFile, Scene, UsdClips, UsdzRoot,
+    WriteOptions,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -157,12 +157,8 @@ fn zip_check(out: &Path, id: &str, pkg: &Package, case_dir: &Path) -> Result<(),
     std::fs::write(&path, &zip).map_err(|e| e.to_string())?;
     let unpacked = out.join("_unzipped").join(id);
     let _ = std::fs::remove_dir_all(&unpacked);
-    let status = std::process::Command::new("python3")
-        .args(["-I", "-m", "zipfile", "-e"])
-        .arg(&path)
-        .arg(&unpacked)
-        .status()
-        .map_err(|e| format!("python3: {e}"))?;
+    let status =
+        std::process::Command::new("python3").args(["-I", "-m", "zipfile", "-e"]).arg(&path).arg(&unpacked).status().map_err(|e| format!("python3: {e}"))?;
     let result = if !status.success() {
         Err(format!("python3 -m zipfile -e exited {status}"))
     } else {
@@ -176,7 +172,11 @@ fn zip_check(out: &Path, id: &str, pkg: &Package, case_dir: &Path) -> Result<(),
             }
         }
         diffs.extend(got.keys().filter(|n| !want.contains_key(*n)).map(|n| format!("{n} only in the zip")));
-        if diffs.is_empty() { Ok(()) } else { Err(diffs.join("; ")) }
+        if diffs.is_empty() {
+            Ok(())
+        } else {
+            Err(diffs.join("; "))
+        }
     };
     let _ = std::fs::remove_dir_all(&unpacked);
     result
@@ -242,9 +242,7 @@ fn main() {
         eprintln!("usage: mesh_matrix <out_dir> [--fixtures a,b] [--formats glb,obj] [--import <dir>] [--transcode-textures] [--fbx-ascii] [--dae-keep] [--usd-variants]");
         std::process::exit(2);
     };
-    let opt = |name: &str| -> Option<String> {
-        args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
-    };
+    let opt = |name: &str| -> Option<String> { args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned() };
     let only_fixtures: Option<Vec<String>> = opt("--fixtures").map(|s| s.split(',').map(str::to_string).collect());
     let formats: Vec<MeshFormat> = match opt("--formats") {
         Some(s) => s.split(',').filter_map(MeshFormat::parse).collect(),
@@ -280,11 +278,8 @@ fn main() {
         std::process::exit(1);
     }
 
-    let mut sources: Vec<(String, Scene)> = fixtures::all()
-        .into_iter()
-        .filter(|(n, _)| only_fixtures.as_ref().is_none_or(|o| o.iter().any(|x| x == n)))
-        .map(|(n, s)| (n.to_string(), s))
-        .collect();
+    let mut sources: Vec<(String, Scene)> =
+        fixtures::all().into_iter().filter(|(n, _)| only_fixtures.as_ref().is_none_or(|o| o.iter().any(|x| x == n))).map(|(n, s)| (n.to_string(), s)).collect();
 
     // Third-party inputs: each becomes a fixture read by OUR reader. Its own
     // native rendering is the harness's independent reference for it.
@@ -293,11 +288,7 @@ fn main() {
     // a row that quietly drops out of the matrix.
     let mut import_errors: Vec<Value> = Vec::new();
     if let Some(dir) = opt("--import") {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .expect("import dir")
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_file())
-            .collect();
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir).expect("import dir").filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect();
         entries.sort();
         for p in entries {
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_string();
@@ -435,16 +426,11 @@ fn main() {
         // Every direction: read src/<from> with our reader, write <to>.
         for &from in &formats {
             let sdir = fdir.join("src").join(from.as_str());
-            let primary = cases
-                .iter()
-                .find(|c| c.fixture == *name && c.from == "scene" && c.to == from.as_str())
-                .and_then(|c| c.files.first().cloned());
+            let primary = cases.iter().find(|c| c.fixture == *name && c.from == "scene" && c.to == from.as_str()).and_then(|c| c.files.first().cloned());
             for &to in &formats {
                 let dir = fdir.join("conv").join(format!("{}__{}", from.as_str(), to.as_str()));
                 let caps = from.capabilities(package_mode).intersect(to.capabilities(package_mode));
-                let expected = want_expected(
-                    from.prepare(scene, package_mode).and_then(|s| to.prepare(&s, package_mode)),
-                );
+                let expected = want_expected(from.prepare(scene, package_mode).and_then(|s| to.prepare(&s, package_mode)));
                 let mut case = Case {
                     expected_key: expected.clone().ok(),
                     expected_error: expected.err(),
@@ -514,10 +500,7 @@ fn main() {
             ];
             for &from in &formats {
                 let sdir = fdir.join("src").join(from.as_str());
-                let primary = cases
-                    .iter()
-                    .find(|c| c.fixture == *name && c.from == "scene" && c.to == from.as_str())
-                    .and_then(|c| c.files.first().cloned());
+                let primary = cases.iter().find(|c| c.fixture == *name && c.from == "scene" && c.to == from.as_str()).and_then(|c| c.files.first().cloned());
                 keep_cases.push(KeepSpec {
                     from: from.as_str(),
                     dir: fdir.join("conv").join(format!("{}__dae-keep", from.as_str())),
@@ -605,10 +588,8 @@ fn main() {
                 }];
                 for &from in &formats {
                     let sdir = fdir.join("src").join(from.as_str());
-                    let primary = cases
-                        .iter()
-                        .find(|c| c.fixture == *name && c.from == "scene" && c.to == from.as_str())
-                        .and_then(|c| c.files.first().cloned());
+                    let primary =
+                        cases.iter().find(|c| c.fixture == *name && c.from == "scene" && c.to == from.as_str()).and_then(|c| c.files.first().cloned());
                     specs.push(KeepSpec {
                         from: from.as_str(),
                         dir: fdir.join("conv").join(format!("{}__{vname}", from.as_str())),

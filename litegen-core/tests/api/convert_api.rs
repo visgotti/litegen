@@ -29,12 +29,7 @@ async fn post_convert(app: &Router, query: &str, body: impl Fn() -> Body) -> axu
     for _ in 0..1000 {
         let resp = app
             .clone()
-            .oneshot(
-                Request::post(format!("/v1/utils/models3d/convert{query}"))
-                    .header("content-type", "application/octet-stream")
-                    .body(body())
-                    .unwrap(),
-            )
+            .oneshot(Request::post(format!("/v1/utils/models3d/convert{query}")).header("content-type", "application/octet-stream").body(body()).unwrap())
             .await
             .unwrap();
         if resp.status() != StatusCode::SERVICE_UNAVAILABLE {
@@ -61,11 +56,7 @@ async fn every_pair_matches_the_library_byte_for_byte() {
             let resp = convert(&app, &format!("?from={from}&to={to}"), source.clone()).await;
             assert_eq!(resp.status(), StatusCode::OK, "{from} -> {to}");
             let ct = resp.headers()["content-type"].to_str().unwrap().to_string();
-            assert_eq!(
-                ct,
-                litegen::proxy::storage::model3d_content_type(&to, "application/octet-stream"),
-                "{from} -> {to}"
-            );
+            assert_eq!(ct, litegen::proxy::storage::model3d_content_type(&to, "application/octet-stream"), "{from} -> {to}");
             let cd = resp.headers()["content-disposition"].to_str().unwrap().to_string();
             assert!(cd.ends_with(&format!(".{to}\"")), "{from} -> {to}: {cd}");
             let got = body_bytes(resp).await;
@@ -153,22 +144,14 @@ async fn the_losses_header_names_exactly_what_the_library_reports() {
     // rigged, morphing and textured scenes against containers that cannot hold
     // those features, which is where losses come from.
     for (name, scene) in mesh::fixtures::all() {
-        let glb = mesh::write_scene(&scene, MeshFormat::Glb, mesh::WriteOptions::default())
-            .unwrap()
-            .package
-            .files
-            .remove(0)
-            .bytes;
+        let glb = mesh::write_scene(&scene, MeshFormat::Glb, mesh::WriteOptions::default()).unwrap().package.files.remove(0).bytes;
         for to in derivable_formats() {
             let to_fmt = MeshFormat::parse(&to).unwrap();
             let want = mesh::convert_scene(&glb, MeshFormat::Glb, &mesh::NoSidecars, to_fmt, mesh::WriteOptions { self_contained: true, ..Default::default() })
                 .unwrap();
             let resp = convert(&app, &format!("?from=glb&to={to}"), glb.clone()).await;
             assert_eq!(resp.status(), StatusCode::OK, "{name} -> {to}");
-            let got = resp
-                .headers()
-                .get("x-litegen-conversion-losses")
-                .map(|v| v.to_str().unwrap().to_string());
+            let got = resp.headers().get("x-litegen-conversion-losses").map(|v| v.to_str().unwrap().to_string());
             assert_eq!(got, expected_losses_header(&want.losses), "{name} -> {to}");
             assert!(!got.as_deref().unwrap_or_default().contains(' '), "{name} -> {to}: {got:?}");
             saw_loss |= got.is_some();
@@ -185,12 +168,7 @@ async fn a_rigged_animated_model_to_stl_reports_what_stl_cannot_hold() {
     // The case a caller most needs warning about: STL keeps the bent pose and
     // nothing that made it move.
     let (app, _db) = harness::app_with_mock_3d().await;
-    let glb = mesh::write_scene(&mesh::fixtures::skinned(), MeshFormat::Glb, mesh::WriteOptions::default())
-        .unwrap()
-        .package
-        .files
-        .remove(0)
-        .bytes;
+    let glb = mesh::write_scene(&mesh::fixtures::skinned(), MeshFormat::Glb, mesh::WriteOptions::default()).unwrap().package.files.remove(0).bytes;
     let resp = convert(&app, "?from=glb&to=stl", glb).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let header = resp.headers()["x-litegen-conversion-losses"].to_str().unwrap().to_string();
@@ -208,11 +186,8 @@ async fn a_rigged_animated_model_to_stl_reports_what_stl_cannot_hold() {
 async fn hostile_or_broken_input_is_a_client_error_never_a_5xx() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let glb = cube_glb();
-    let mut cases: Vec<(String, Vec<u8>)> = vec![
-        ("empty body".into(), Vec::new()),
-        ("glb magic only".into(), b"glTF".to_vec()),
-        ("garbage".into(), vec![0xAB; 4096]),
-    ];
+    let mut cases: Vec<(String, Vec<u8>)> =
+        vec![("empty body".into(), Vec::new()), ("glb magic only".into(), b"glTF".to_vec()), ("garbage".into(), vec![0xAB; 4096])];
     for cut in [12, 20, glb.len() / 2, glb.len() - 1] {
         cases.push((format!("glb truncated to {cut}"), glb[..cut].to_vec()));
     }
@@ -246,11 +221,7 @@ async fn converting_creates_no_generation() {
     let resp = convert(&app, "?from=glb&to=stl", cube_glb()).await;
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let resp = app
-        .clone()
-        .oneshot(Request::get("/v1/generations").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::get("/v1/generations").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = harness::json_body(resp).await;
     assert_eq!(body["total"], 0, "a conversion is not a generation: {body}");
@@ -259,11 +230,7 @@ async fn converting_creates_no_generation() {
 #[tokio::test]
 async fn formats_lists_exactly_what_the_converter_does() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app
-        .clone()
-        .oneshot(Request::get("/v1/utils/models3d/formats").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::get("/v1/utils/models3d/formats").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = harness::json_body(resp).await;
     let formats: Vec<String> = serde_json::from_value(body["formats"].clone()).unwrap();
@@ -274,27 +241,19 @@ async fn formats_lists_exactly_what_the_converter_does() {
 #[tokio::test]
 async fn both_routes_are_in_the_openapi_spec() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app
-        .clone()
-        .oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap()).await.unwrap();
     let spec = harness::json_body(resp).await;
     let post = &spec["paths"]["/v1/utils/models3d/convert"]["post"];
     assert!(post.is_object(), "convert missing from spec");
     assert!(spec["paths"]["/v1/utils/models3d/formats"]["get"].is_object(), "formats missing from spec");
     // A file, not an integer array, or the SDKs type the upload as `number[]`.
-    for schema in [
-        &post["requestBody"]["content"]["application/octet-stream"]["schema"],
-        &post["responses"]["200"]["content"]["application/octet-stream"]["schema"],
-    ] {
+    for schema in
+        [&post["requestBody"]["content"]["application/octet-stream"]["schema"], &post["responses"]["200"]["content"]["application/octet-stream"]["schema"]]
+    {
         assert_eq!(schema["type"], "string", "{schema}");
         assert_eq!(schema["format"], "binary", "{schema}");
     }
-    assert!(
-        post["responses"]["200"]["headers"]["X-Litegen-Conversion-Losses"].is_object(),
-        "the losses header must be documented on the 200"
-    );
+    assert!(post["responses"]["200"]["headers"]["X-Litegen-Conversion-Losses"].is_object(), "the losses header must be documented on the 200");
 }
 
 /// A generation request for the mock image model.
@@ -327,10 +286,7 @@ async fn a_conversion_never_takes_a_generation_slot() {
     let held = app.clone();
     let upload = tokio::spawn(async move {
         held.oneshot(
-            Request::post("/v1/utils/models3d/convert?from=glb&to=obj")
-                .header("content-type", "application/octet-stream")
-                .body(stalled_upload())
-                .unwrap(),
+            Request::post("/v1/utils/models3d/convert?from=glb&to=obj").header("content-type", "application/octet-stream").body(stalled_upload()).unwrap(),
         )
         .await
     });
@@ -363,10 +319,9 @@ async fn an_upload_that_breaks_off_is_400_not_413() {
 #[tokio::test]
 async fn repeated_and_unknown_parameters_get_litegen_errors() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    for (query, code, param) in [
-        ("?from=glb&from=obj&to=stl", "param_repeated", "from"),
-        ("?from=glb&to=stl&self_contained=false", "unknown_field", "self_contained"),
-    ] {
+    for (query, code, param) in
+        [("?from=glb&from=obj&to=stl", "param_repeated", "from"), ("?from=glb&to=stl&self_contained=false", "unknown_field", "self_contained")]
+    {
         let resp = convert(&app, query, cube_glb()).await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{query}");
         let body = harness::json_body(resp).await;
@@ -385,9 +340,7 @@ async fn webp_textures_survive_conversion_as_png() {
     let mut scene = mesh::fixtures::textured();
     let img = image::load_from_memory_with_format(&scene.images[0].data, image::ImageFormat::Png).unwrap();
     let mut webp = Vec::new();
-    image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
-        .encode(img.as_bytes(), img.width(), img.height(), img.color().into())
-        .unwrap();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut webp).encode(img.as_bytes(), img.width(), img.height(), img.color().into()).unwrap();
     scene.images[0].format = mesh::scene::ImageFormat::Webp;
     scene.images[0].data = webp;
     let glb = mesh::glb::write_scene(&scene).unwrap();
@@ -659,8 +612,18 @@ async fn light_units_apply_at_their_end() {
         ("?from=glb&to=fbx&usd_light_units=blender", "param_unsupported", "usd_light_units", Some(wrong_usd)),
         ("?from=glb&to=obj&usd_light_units=blender", "param_unsupported", "usd_light_units", Some(wrong_usd)),
         ("?from=glb&to=fbx&fbx_light_units=watts", "param_invalid", "fbx_light_units", Some("`fbx_light_units` is \"watts\"; it takes photometric or blender")),
-        ("?from=glb&to=usdz&usd_light_units=watts", "param_invalid", "usd_light_units", Some("`usd_light_units` is \"watts\"; it takes photometric or blender")),
-        ("?from=glb&to=fbx&fbx_light_units=%20Watts%20", "param_invalid", "fbx_light_units", Some("`fbx_light_units` is \" Watts \"; it takes photometric or blender")),
+        (
+            "?from=glb&to=usdz&usd_light_units=watts",
+            "param_invalid",
+            "usd_light_units",
+            Some("`usd_light_units` is \"watts\"; it takes photometric or blender"),
+        ),
+        (
+            "?from=glb&to=fbx&fbx_light_units=%20Watts%20",
+            "param_invalid",
+            "fbx_light_units",
+            Some("`fbx_light_units` is \" Watts \"; it takes photometric or blender"),
+        ),
         ("?from=glb&to=fbx&fbx_light_units=", "param_invalid", "fbx_light_units", Some("`fbx_light_units` is \"\"; it takes photometric or blender")),
         ("?from=glb&to=fbx&fbx_light_units=blender&fbx_light_units=blender", "param_repeated", "fbx_light_units", None),
     ] {
@@ -724,12 +687,7 @@ async fn the_light_units_parameters_are_in_the_openapi_spec() {
 
 /// The `textured` fixture as a GLB: three materials, one with a PNG map.
 fn textured_glb() -> Vec<u8> {
-    mesh::write_scene(&mesh::fixtures::textured(), MeshFormat::Glb, mesh::WriteOptions::default())
-        .unwrap()
-        .package
-        .files
-        .remove(0)
-        .bytes
+    mesh::write_scene(&mesh::fixtures::textured(), MeshFormat::Glb, mesh::WriteOptions::default()).unwrap().package.files.remove(0).bytes
 }
 
 /// A zip body's entries, in order, read by litegen's own archive reader.
@@ -739,10 +697,7 @@ fn unzip(bytes: &[u8]) -> Vec<mesh::PackageFile> {
 }
 
 fn loss_kinds(resp: &axum::response::Response) -> Vec<String> {
-    resp.headers()
-        .get("x-litegen-conversion-losses")
-        .map(|v| v.to_str().unwrap().split(',').map(str::to_string).collect())
-        .unwrap_or_default()
+    resp.headers().get("x-litegen-conversion-losses").map(|v| v.to_str().unwrap().split(',').map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// The headers a converted file is described by.
@@ -1193,12 +1148,7 @@ async fn the_ktx2_textures_parameter_is_in_the_openapi_spec() {
 
 /// The `morph` fixture (two targets, a weight animation) as a GLB.
 fn morph_glb() -> Vec<u8> {
-    mesh::write_scene(&mesh::fixtures::morph(), MeshFormat::Glb, mesh::WriteOptions::default())
-        .unwrap()
-        .package
-        .files
-        .remove(0)
-        .bytes
+    mesh::write_scene(&mesh::fixtures::morph(), MeshFormat::Glb, mesh::WriteOptions::default()).unwrap().package.files.remove(0).bytes
 }
 
 /// `dae_morphs=keep` writes the targets as `<morph>` controllers (the
@@ -1439,7 +1389,10 @@ async fn usdc_converts_both_ways_and_the_crate_reads_back() {
     assert!(from_crate == transforms_at_f32(read(&text, MeshFormat::Usda), &from_crate), "the crate and the text layer are one scene (transforms at f32)");
 
     let via_usdc = body_bytes(convert(&app, "?from=usdc&to=glb", crate_bytes.clone()).await).await;
-    assert_eq!(mesh::read_scene(&via_usdc, MeshFormat::Glb, &mesh::NoSidecars).unwrap().scene.triangle_count(), read(&crate_bytes, MeshFormat::Usdc).triangle_count());
+    assert_eq!(
+        mesh::read_scene(&via_usdc, MeshFormat::Glb, &mesh::NoSidecars).unwrap().scene.triangle_count(),
+        read(&crate_bytes, MeshFormat::Usdc).triangle_count()
+    );
     assert!(body_bytes(convert(&app, "?from=usda&to=glb", crate_bytes.clone()).await).await == via_usdc, "from=usda reads a crate, as it always did");
     // A text layer holds its transforms at the decimal and its crate at f32 (rulings U16, U18), so
     // their glbs are not the same bytes; the name `from` gives the reader changes nothing.
@@ -1464,7 +1417,9 @@ async fn usdz_root_usdc_writes_a_crate_rooted_usdz() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let glb = textured_glb();
     let staged = mesh::read_scene(&glb, MeshFormat::Glb, &mesh::NoSidecars).unwrap().scene;
-    let written = |usdz_root| mesh::write_scene(&staged, MeshFormat::Usdz, mesh::WriteOptions { usdz_root, ..Default::default() }).unwrap().package.files[0].bytes.clone();
+    let written = |usdz_root| {
+        mesh::write_scene(&staged, MeshFormat::Usdz, mesh::WriteOptions { usdz_root, ..Default::default() }).unwrap().package.files[0].bytes.clone()
+    };
     let first_entry = |usdz: &[u8]| mesh::zip::Archive::parse(usdz).expect("a zip").entries[0].name.clone();
     let (crated, texted) = (written(mesh::UsdzRoot::Usdc), written(mesh::UsdzRoot::Usda));
     assert_eq!((first_entry(&crated).as_str(), first_entry(&texted).as_str()), ("model.usdc", "model.usda"));
@@ -1479,7 +1434,10 @@ async fn usdz_root_usdc_writes_a_crate_rooted_usdz() {
         assert!(body_bytes(resp).await == texted, "{query}: today's file");
     }
     // Read back, the crate-rooted package is the scene the default one is.
-    let (a, b) = (mesh::read_scene(&crated, MeshFormat::Usdz, &mesh::NoSidecars).unwrap().scene, mesh::read_scene(&texted, MeshFormat::Usdz, &mesh::NoSidecars).unwrap().scene);
+    let (a, b) = (
+        mesh::read_scene(&crated, MeshFormat::Usdz, &mesh::NoSidecars).unwrap().scene,
+        mesh::read_scene(&texted, MeshFormat::Usdz, &mesh::NoSidecars).unwrap().scene,
+    );
     assert!(a == transforms_at_f32(b, &a), "the crate-rooted package reads as the default one (transforms at f32)");
     // `usd_clips` is taken where a USD file is written, in either case and
     // with spaces. (How many clips each word keeps is
@@ -1510,7 +1468,13 @@ async fn usd_clips_decides_how_many_clips_a_converted_usd_keeps() {
     };
     for (to, format) in [("usda", MeshFormat::Usda), ("usdc", MeshFormat::Usdc), ("usdz", MeshFormat::Usdz)] {
         let clips_of = |bytes: &[u8]| -> Vec<Option<String>> {
-            mesh::read_scene(bytes, format, &mesh::NoSidecars).unwrap_or_else(|e| panic!("read as {format}: {e}")).scene.animations.iter().map(|a| a.name.clone()).collect()
+            mesh::read_scene(bytes, format, &mesh::NoSidecars)
+                .unwrap_or_else(|e| panic!("read as {format}: {e}"))
+                .scene
+                .animations
+                .iter()
+                .map(|a| a.name.clone())
+                .collect()
         };
         let asked = |query: &str| {
             let (app, glb) = (app.clone(), glb.clone());
@@ -1665,7 +1629,9 @@ async fn a_draco_glb_is_refused_naming_the_setting_while_the_server_turns_draco_
     let (status, code, message) = refusal_of(convert(&off, "?from=glb&to=obj", draco_glb()).await).await;
     assert_eq!((status, code.as_str()), (StatusCode::UNPROCESSABLE_ENTITY, "mesh_unsupported"), "{message}");
     assert!(
-        message.contains("is Draco-compressed (KHR_draco_mesh_compression)") && message.contains("mesh.draco.enabled") && message.contains("LITEGEN__MESH__DRACO__ENABLED"),
+        message.contains("is Draco-compressed (KHR_draco_mesh_compression)")
+            && message.contains("mesh.draco.enabled")
+            && message.contains("LITEGEN__MESH__DRACO__ENABLED"),
         "{message}"
     );
     assert_eq!(convert(&off, "?from=glb&to=obj", cube_glb()).await.status(), StatusCode::OK, "a GLB without Draco");

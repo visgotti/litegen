@@ -254,13 +254,7 @@ const CLIP: SourceClip = SourceClip { listed: false, cut_to_length: false };
 /// beside the clip is `references` (empty when it takes none). It has no
 /// length to ask for, so what it makes is as long as its source.
 const fn on_a_clip(id: &'static str, path: &'static str, references: &'static str) -> FalModel {
-    FalModel {
-        id,
-        text: Some(plain(path)),
-        references: if references.is_empty() { None } else { Some(refers(path, references)) },
-        source: Some(CLIP),
-        ..MODEL
-    }
+    FalModel { id, text: Some(plain(path)), references: if references.is_empty() { None } else { Some(refers(path, references)) }, source: Some(CLIP), ..MODEL }
 }
 
 /// The resolutions fal prices FLUX 3's first-last and keyframe endpoints at:
@@ -302,12 +296,7 @@ pub const MODELS: &[FalModel] = &[
     // LTX Video — the base endpoint is text-to-video only and has no
     // `image_url`; image-to-video is a separate endpoint. Neither takes a
     // duration, a ratio or a resolution.
-    FalModel {
-        id: "fal/video",
-        text: Some(plain("fal-ai/ltx-video")),
-        image: Some(opens("fal-ai/ltx-video/image-to-video", "image_url")),
-        ..MODEL
-    },
+    FalModel { id: "fal/video", text: Some(plain("fal-ai/ltx-video")), image: Some(opens("fal-ai/ltx-video/image-to-video", "image_url")), ..MODEL },
     // LTX-2.3 (Pro): duration 6 | 8 | 10, resolution 1080p | 1440p | 2160p,
     // aspect_ratio 16:9 | 9:16 (image-to-video also `auto`), fps, generate_audio
     // — no seed.
@@ -400,12 +389,7 @@ pub const MODELS: &[FalModel] = &[
     },
     // FLUX 3 extend-video: "Extend a video, continuing from the source clip's
     // final frames". The draft takes no `resolution`.
-    FalModel {
-        id: "fal/flux-3-extend-video",
-        text: Some(plain("blackforestlabs/flux-3/extend-video")),
-        source: Some(CLIP),
-        ..FLUX_3
-    },
+    FalModel { id: "fal/flux-3-extend-video", text: Some(plain("blackforestlabs/flux-3/extend-video")), source: Some(CLIP), ..FLUX_3 },
     FalModel {
         id: "fal/flux-3-extend-video-draft",
         text: Some(plain("blackforestlabs/flux-3/extend-video/draft")),
@@ -483,7 +467,11 @@ pub const MODELS: &[FalModel] = &[
         id: "fal/kling-video-v4",
         text: Some(plain("kling/v4/text-to-video")),
         image: Some(shaped(ends("kling/v4/image-to-video", "start_image_url", "end_image_url"))),
-        references: Some(Endpoint { references: References::Urls("image_urls"), needs_prompt: true, ..ends("kling/v4/reference-to-video", "start_image_url", "end_image_url") }),
+        references: Some(Endpoint {
+            references: References::Urls("image_urls"),
+            needs_prompt: true,
+            ..ends("kling/v4/reference-to-video", "start_image_url", "end_image_url")
+        }),
         hdr_at: &["1080p", "4k"],
         ..USUAL
     },
@@ -491,7 +479,11 @@ pub const MODELS: &[FalModel] = &[
         id: "fal/kling-video-v4-flash",
         text: Some(plain("kling/v4/flash/text-to-video")),
         image: Some(shaped(opens("kling/v4/flash/image-to-video", "start_image_url"))),
-        references: Some(Endpoint { references: References::Urls("image_urls"), needs_prompt: true, ..opens("kling/v4/flash/reference-to-video", "start_image_url") }),
+        references: Some(Endpoint {
+            references: References::Urls("image_urls"),
+            needs_prompt: true,
+            ..opens("kling/v4/flash/reference-to-video", "start_image_url")
+        }),
         ..USUAL
     },
     FalModel {
@@ -532,7 +524,10 @@ pub const MODELS: &[FalModel] = &[
         id: "fal/kling-video-o3-standard",
         text: Some(plain("fal-ai/kling-video/o3/standard/text-to-video")),
         image: Some(shaped(ends("fal-ai/kling-video/o3/standard/image-to-video", "image_url", "end_image_url"))),
-        references: Some(Endpoint { references: References::Urls("image_urls"), ..ends("fal-ai/kling-video/o3/standard/reference-to-video", "start_image_url", "end_image_url") }),
+        references: Some(Endpoint {
+            references: References::Urls("image_urls"),
+            ..ends("fal-ai/kling-video/o3/standard/reference-to-video", "start_image_url", "end_image_url")
+        }),
         audio_priced: true,
         ..KLING_3
     },
@@ -540,7 +535,10 @@ pub const MODELS: &[FalModel] = &[
         id: "fal/kling-video-o3-pro",
         text: Some(plain("fal-ai/kling-video/o3/pro/text-to-video")),
         image: Some(shaped(ends("fal-ai/kling-video/o3/pro/image-to-video", "image_url", "end_image_url"))),
-        references: Some(Endpoint { references: References::Urls("image_urls"), ..ends("fal-ai/kling-video/o3/pro/reference-to-video", "start_image_url", "end_image_url") }),
+        references: Some(Endpoint {
+            references: References::Urls("image_urls"),
+            ..ends("fal-ai/kling-video/o3/pro/reference-to-video", "start_image_url", "end_image_url")
+        }),
         audio_priced: true,
         ..KLING_3
     },
@@ -548,7 +546,10 @@ pub const MODELS: &[FalModel] = &[
         id: "fal/kling-video-o3-4k",
         text: Some(plain("fal-ai/kling-video/o3/4k/text-to-video")),
         image: Some(shaped(ends("fal-ai/kling-video/o3/4k/image-to-video", "image_url", "end_image_url"))),
-        references: Some(Endpoint { references: References::Urls("image_urls"), ..ends("fal-ai/kling-video/o3/4k/reference-to-video", "start_image_url", "end_image_url") }),
+        references: Some(Endpoint {
+            references: References::Urls("image_urls"),
+            ..ends("fal-ai/kling-video/o3/4k/reference-to-video", "start_image_url", "end_image_url")
+        }),
         ..KLING_3
     },
     // ─── Google ──────────────────────────────────────────────────────────
@@ -567,7 +568,11 @@ pub const MODELS: &[FalModel] = &[
         text: Some(plain("fal-ai/veo3.1/fast")),
         image: Some(opens("fal-ai/veo3.1/fast/image-to-video", "image_url")),
         first_last: Some(ends("fal-ai/veo3.1/fast/first-last-frame-to-video", "first_frame_url", "last_frame_url")),
-        references: Some(Endpoint { seconds: Some((8, 8)), lacks: &["seed", "negative_prompt"], ..refers("fal-ai/veo3.1/fast/reference-to-video", "image_urls") }),
+        references: Some(Endpoint {
+            seconds: Some((8, 8)),
+            lacks: &["seed", "negative_prompt"],
+            ..refers("fal-ai/veo3.1/fast/reference-to-video", "image_urls")
+        }),
         ..VEO
     },
     FalModel {
@@ -577,13 +582,7 @@ pub const MODELS: &[FalModel] = &[
         first_last: Some(ends("fal-ai/veo3.1/lite/first-last-frame-to-video", "first_frame_url", "last_frame_url")),
         ..VEO
     },
-    FalModel {
-        id: "fal/veo-3.1-extend-video",
-        text: Some(plain("fal-ai/veo3.1/extend-video")),
-        source: Some(CLIP),
-        length: Length::Text(&[7], "s"),
-        ..VEO
-    },
+    FalModel { id: "fal/veo-3.1-extend-video", text: Some(plain("fal-ai/veo3.1/extend-video")), source: Some(CLIP), length: Length::Text(&[7], "s"), ..VEO },
     FalModel {
         id: "fal/veo-3.1-fast-extend-video",
         text: Some(plain("fal-ai/veo3.1/fast/extend-video")),
@@ -657,7 +656,11 @@ pub const MODELS: &[FalModel] = &[
         id: "fal/wan-2.7-video",
         text: Some(plain("fal-ai/wan/v2.7/text-to-video")),
         image: Some(shaped(ends("fal-ai/wan/v2.7/image-to-video", "image_url", "end_image_url"))),
-        references: Some(Endpoint { seconds: Some((2, 10)), lacks: &["extra.enable_prompt_expansion"], ..refers("fal-ai/wan/v2.7/reference-to-video", "reference_image_urls") }),
+        references: Some(Endpoint {
+            seconds: Some((2, 10)),
+            lacks: &["extra.enable_prompt_expansion"],
+            ..refers("fal-ai/wan/v2.7/reference-to-video", "reference_image_urls")
+        }),
         ..USUAL
     },
     // "Duration: 2-10s", and its `duration` "truncates from the start."
@@ -729,11 +732,7 @@ pub const MODELS: &[FalModel] = &[
         length: Length::Text(&[6, 10], ""),
         ..MODEL
     },
-    FalModel {
-        id: "fal/hailuo-2.3-fast-pro",
-        image: Some(opens("fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video", "image_url")),
-        ..MODEL
-    },
+    FalModel { id: "fal/hailuo-2.3-fast-pro", image: Some(opens("fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video", "image_url")), ..MODEL },
     // ─── PixVerse ────────────────────────────────────────────────────────
     FalModel {
         id: "fal/pixverse-v7",
@@ -751,13 +750,7 @@ pub const MODELS: &[FalModel] = &[
         first_last: Some(ends("fal-ai/pixverse/v6/transition", "first_image_url", "end_image_url")),
         ..PIXVERSE_V6
     },
-    FalModel {
-        id: "fal/pixverse-v6-extend-video",
-        text: Some(plain("fal-ai/pixverse/v6/extend")),
-        source: Some(CLIP),
-        aspect_ratio: false,
-        ..PIXVERSE_V6
-    },
+    FalModel { id: "fal/pixverse-v6-extend-video", text: Some(plain("fal-ai/pixverse/v6/extend")), source: Some(CLIP), aspect_ratio: false, ..PIXVERSE_V6 },
     FalModel {
         id: "fal/pixverse-v6-max",
         text: Some(plain("pixverse/v6/max/text-to-video")),
@@ -786,35 +779,34 @@ pub const MODELS: &[FalModel] = &[
         id: "fal/vidu-q3",
         text: Some(plain("fal-ai/vidu/q3/text-to-video")),
         image: Some(shaped(opens("fal-ai/vidu/q3/image-to-video", "image_url"))),
-        first_last: Some(Endpoint { tiers: Tiers::Makes(&["540p", "720p", "1080p"]), ..shaped(ends("fal-ai/vidu/q3/image-to-video", "image_url", "end_image_url")) }),
+        first_last: Some(Endpoint {
+            tiers: Tiers::Makes(&["540p", "720p", "1080p"]),
+            ..shaped(ends("fal-ai/vidu/q3/image-to-video", "image_url", "end_image_url"))
+        }),
         ..AUDIO_NAMED
     },
     FalModel {
         id: "fal/vidu-q3-turbo",
         text: Some(plain("fal-ai/vidu/q3/text-to-video/turbo")),
         image: Some(shaped(opens("fal-ai/vidu/q3/image-to-video/turbo", "image_url"))),
-        first_last: Some(Endpoint { tiers: Tiers::Makes(&["540p", "720p", "1080p"]), ..shaped(ends("fal-ai/vidu/q3/image-to-video/turbo", "image_url", "end_image_url")) }),
+        first_last: Some(Endpoint {
+            tiers: Tiers::Makes(&["540p", "720p", "1080p"]),
+            ..shaped(ends("fal-ai/vidu/q3/image-to-video/turbo", "image_url", "end_image_url"))
+        }),
         ..AUDIO_NAMED
     },
-    FalModel {
-        id: "fal/vidu-q3-mix",
-        references: Some(refers("fal-ai/vidu/q3/reference-to-video/mix", "reference_image_urls")),
-        ..AUDIO_NAMED
-    },
-    FalModel {
-        id: "fal/vidu-q2-extend-video",
-        text: Some(plain("fal-ai/vidu/q2/video-extension/pro")),
-        source: Some(CLIP),
-        aspect_ratio: false,
-        ..USUAL
-    },
+    FalModel { id: "fal/vidu-q3-mix", references: Some(refers("fal-ai/vidu/q3/reference-to-video/mix", "reference_image_urls")), ..AUDIO_NAMED },
+    FalModel { id: "fal/vidu-q2-extend-video", text: Some(plain("fal-ai/vidu/q2/video-extension/pro")), source: Some(CLIP), aspect_ratio: false, ..USUAL },
     // ─── xAI ─────────────────────────────────────────────────────────────
     // 1.5's reference-to-video makes 480p and 720p; 1.0's makes 1 to 10 s.
     FalModel {
         id: "fal/grok-imagine-video-1.5",
         text: Some(plain("xai/grok-imagine-video/v1.5/text-to-video")),
         image: Some(shaped(ends("xai/grok-imagine-video/v1.5/image-to-video", "image_url", "end_image_url"))),
-        references: Some(Endpoint { tiers: Tiers::Makes(&["480p", "720p"]), ..refers("xai/grok-imagine-video/v1.5/reference-to-video", "reference_image_urls") }),
+        references: Some(Endpoint {
+            tiers: Tiers::Makes(&["480p", "720p"]),
+            ..refers("xai/grok-imagine-video/v1.5/reference-to-video", "reference_image_urls")
+        }),
         ..USUAL
     },
     FalModel {
@@ -907,8 +899,17 @@ pub const MODELS: &[FalModel] = &[
     on_a_clip("fal/kling-o3-4k-edit-video", "fal-ai/kling-video/o3/4k/video-to-video/edit", "image_urls"),
     FalModel { resolution: Resolution::AsNamed, ..on_a_clip("fal/gemini-omni-flash-1.1-edit-video", "google/gemini-omni-flash/v1.1/edit", "") },
     FalModel { resolution: Resolution::AsNamed, ..on_a_clip("fal/gemini-omni-flash-1.2-edit-video", "google/gemini-omni-flash/v1.2/edit", "") },
-    FalModel { resolution: Resolution::AsNamed, audio: "audio", ..on_a_clip("fal/happy-wan-edit-video", "alibaba/happy-wan/edit-video", "reference_image_urls") },
-    FalModel { length: Length::Whole(&[]), resolution: Resolution::AsNamed, audio: "audio", ..on_a_clip("fal/happy-wan-extend-video", "alibaba/happy-wan/extend-video", "") },
+    FalModel {
+        resolution: Resolution::AsNamed,
+        audio: "audio",
+        ..on_a_clip("fal/happy-wan-edit-video", "alibaba/happy-wan/edit-video", "reference_image_urls")
+    },
+    FalModel {
+        length: Length::Whole(&[]),
+        resolution: Resolution::AsNamed,
+        audio: "audio",
+        ..on_a_clip("fal/happy-wan-extend-video", "alibaba/happy-wan/extend-video", "")
+    },
     FalModel {
         resolution: Resolution::AsNamed,
         audio: "audio",

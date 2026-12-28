@@ -111,29 +111,30 @@
 mod ancestry;
 mod budget;
 mod corners;
+#[doc(hidden)]
+pub mod fixtures;
 pub mod humanoid;
 pub mod inspect;
 pub mod ir;
 pub mod ktx2;
+pub mod math;
 mod names;
 pub mod normalize;
-pub mod math;
 pub mod polygon;
 pub mod pose;
 pub mod scene;
-#[doc(hidden)]
-pub mod fixtures;
 
-pub mod glb;
-pub mod package;
-pub mod xml;
-pub mod zip;
 pub mod dae;
+mod draco;
 pub mod fbx;
 mod fbx_dom;
 mod fbx_read;
 mod fbx_write;
+pub mod glb;
+mod memory;
+mod meshopt;
 pub mod obj;
+pub mod package;
 pub mod ply;
 pub mod stl;
 pub mod threemf;
@@ -143,24 +144,23 @@ mod usd_stage;
 mod usd_write;
 mod usda;
 mod usdc;
-mod meshopt;
-mod draco;
-mod memory;
 mod vp8l;
 pub mod webp;
+pub mod xml;
+pub mod zip;
 
 #[cfg(test)]
-mod tests;
+mod fbx_layers_tests;
+#[cfg(test)]
+mod isolation_tests;
 #[cfg(test)]
 mod matrix_tests;
 #[cfg(test)]
 mod scene_matrix_tests;
 #[cfg(test)]
+mod tests;
+#[cfg(test)]
 mod writer_tests;
-#[cfg(test)]
-mod fbx_layers_tests;
-#[cfg(test)]
-mod isolation_tests;
 
 pub use ir::Mesh;
 pub use package::{NoSidecars, Package, PackageFile, Sidecars};
@@ -457,7 +457,12 @@ impl fmt::Display for MeshError {
             MeshError::Malformed(d) => write!(f, "malformed mesh: {d}"),
             MeshError::Unsupported(d) => write!(f, "unsupported mesh feature: {d}"),
             MeshError::Memory { what, needs, most } => {
-                write!(f, "too large to work on here: it takes {} MB of memory ({what}), and there are {} MB for it", needs.div_ceil(1_000_000), most / 1_000_000)
+                write!(
+                    f,
+                    "too large to work on here: it takes {} MB of memory ({what}), and there are {} MB for it",
+                    needs.div_ceil(1_000_000),
+                    most / 1_000_000
+                )
             }
             MeshError::Empty => f.write_str("mesh contains no triangles, lines or points"),
         }
@@ -536,10 +541,7 @@ const MAX_EXPANDED_BYTES: usize = 8 * MAX_INPUT_BYTES;
 
 fn check_size(bytes: &[u8]) -> Result<(), MeshError> {
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(MeshError::Unsupported(format!(
-            "input is {} bytes, over the {MAX_INPUT_BYTES}-byte limit",
-            bytes.len()
-        )));
+        return Err(MeshError::Unsupported(format!("input is {} bytes, over the {MAX_INPUT_BYTES}-byte limit", bytes.len())));
     }
     Ok(())
 }
@@ -912,13 +914,7 @@ fn nothing_the_target_holds(scene: &Scene, to: MeshFormat, caps: &Capabilities) 
         }
     }
     let count = |topology: scene::Topology| -> usize {
-        scene
-            .meshes
-            .iter()
-            .flat_map(|m| &m.primitives)
-            .filter(|p| p.topology == topology)
-            .map(|p| p.indices.len() / topology.indices_per_element())
-            .sum()
+        scene.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology == topology).map(|p| p.indices.len() / topology.indices_per_element()).sum()
     };
     let noun = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let mut held = vec!["triangles".to_string()];
@@ -1204,13 +1200,7 @@ fn write_scene_within(scene: &Scene, to: MeshFormat, opts: WriteOptions, budget:
 
 /// Convert between containers at full fidelity: everything the target can
 /// hold survives, and everything it cannot is named in `losses`.
-pub fn convert_scene(
-    bytes: &[u8],
-    from: MeshFormat,
-    sidecars: &dyn Sidecars,
-    to: MeshFormat,
-    opts: WriteOptions,
-) -> Result<SceneWrite, MeshError> {
+pub fn convert_scene(bytes: &[u8], from: MeshFormat, sidecars: &dyn Sidecars, to: MeshFormat, opts: WriteOptions) -> Result<SceneWrite, MeshError> {
     // One choice of FBX colour space and of light units, at both ends.
     let read = read_scene_with(
         bytes,

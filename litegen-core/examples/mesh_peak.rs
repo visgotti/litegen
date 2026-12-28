@@ -150,10 +150,7 @@ fn main() {
         drop(held);
         drop(scene);
 
-        println!(
-            "{name}: {:.1} MB; read {reading:.1}x; one conversion up to {worst_x:.1}x (to {worst:?}); all ten held {all:.1}x",
-            len as f64 / 1e6
-        );
+        println!("{name}: {:.1} MB; read {reading:.1}x; one conversion up to {worst_x:.1}x (to {worst:?}); all ten held {all:.1}x", len as f64 / 1e6);
         for (to, p) in each {
             println!("    to {to:?}: {p:.1}x");
         }

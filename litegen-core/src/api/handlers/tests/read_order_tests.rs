@@ -26,11 +26,30 @@ impl Asked {
 
 #[async_trait::async_trait]
 impl GenerationStore for Asked {
-    async fn insert_generation(&self, _: &str, _: Option<&Uuid>, _: &str, _: &str, _: &str, _: Option<&str>, _: f64, _: Option<&str>, _: Option<&str>) -> Result<(), sqlx::Error> {
+    async fn insert_generation(
+        &self,
+        _: &str,
+        _: Option<&Uuid>,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+        _: f64,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
         Ok(())
     }
 
-    async fn update_generation_status(&self, _: &str, _: &str, _: i32, _: Option<&str>, _: Option<&str>, _: Option<chrono::DateTime<chrono::Utc>>) -> Result<(), sqlx::Error> {
+    async fn update_generation_status(
+        &self,
+        _: &str,
+        _: &str,
+        _: i32,
+        _: Option<&str>,
+        _: Option<&str>,
+        _: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), sqlx::Error> {
         Ok(())
     }
 

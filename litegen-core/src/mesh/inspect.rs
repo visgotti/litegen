@@ -264,11 +264,8 @@ pub fn inspect(scene: &Scene) -> Result<SceneFacts, MeshError> {
         uv_sets = uv_sets.max(prim.uvs.len());
         vertex_colors |= prim.colors.is_some();
     }
-    let materials = scene
-        .materials
-        .iter()
-        .map(|m| MaterialFacts { name: m.name.clone(), maps: m.texture_refs().map(|(slot, _)| slot_name(slot)).collect() })
-        .collect();
+    let materials =
+        scene.materials.iter().map(|m| MaterialFacts { name: m.name.clone(), maps: m.texture_refs().map(|(slot, _)| slot_name(slot)).collect() }).collect();
 
     let skin = scene.skins.first().map(|s| {
         let joints: Vec<String> = s.joints.iter().map(|&j| scene.nodes[j].name.clone().unwrap_or_default()).collect();
@@ -310,16 +307,7 @@ pub fn inspect(scene: &Scene) -> Result<SceneFacts, MeshError> {
         })
         .collect::<Result<_, MeshError>>()?;
 
-    Ok(SceneFacts {
-        bounds,
-        vertex_count: scene.vertex_count(),
-        triangle_count: scene.triangle_count(),
-        uv_sets,
-        vertex_colors,
-        materials,
-        skin,
-        animations,
-    })
+    Ok(SceneFacts { bounds, vertex_count: scene.vertex_count(), triangle_count: scene.triangle_count(), uv_sets, vertex_colors, materials, skin, animations })
 }
 
 /// One part of a segmented mesh: a mesh-bearing node.
@@ -362,8 +350,8 @@ pub fn parts(scene: &Scene) -> Result<Vec<PartFacts>, MeshError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::fixtures;
+    use super::*;
 
     #[test]
     fn each_mesh_node_is_a_part_with_its_own_triangles_and_world_bounds() {
@@ -384,7 +372,10 @@ mod tests {
         scene.roots = vec![0, 1];
         let cube = scene.meshes[mesh].primitives.iter().map(|p| p.triangle_count()).sum::<usize>();
         let parts = parts(&scene).unwrap();
-        assert_eq!(parts.iter().map(|p| (p.node, p.name.as_deref(), p.triangle_count)).collect::<Vec<_>>(), [(0, Some("left"), cube), (1, Some("right"), cube)]);
+        assert_eq!(
+            parts.iter().map(|p| (p.node, p.name.as_deref(), p.triangle_count)).collect::<Vec<_>>(),
+            [(0, Some("left"), cube), (1, Some("right"), cube)]
+        );
         let (l, r) = (parts[0].bounds.unwrap(), parts[1].bounds.unwrap());
         assert!(l.1[0] < 0.0 && r.0[0] > 0.0, "each part's own world bounds: {l:?} {r:?}");
     }

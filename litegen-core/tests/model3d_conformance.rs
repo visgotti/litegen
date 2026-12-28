@@ -28,17 +28,9 @@ fn every_3d_model_that_declares_formats_can_emit_glb() {
     let reg = catalog();
     for m in model3d(&reg) {
         if let Some(spec) = m.output_formats_spec() {
-            assert!(
-                spec.enum_values.iter().any(|f| f == DEFAULT_MODEL3D_FORMAT),
-                "{}: output_formats {:?} has no glb",
-                m.id, spec.enum_values
-            );
+            assert!(spec.enum_values.iter().any(|f| f == DEFAULT_MODEL3D_FORMAT), "{}: output_formats {:?} has no glb", m.id, spec.enum_values);
         }
-        assert!(
-            !m.resolve_output_formats(None).is_empty(),
-            "{}: an omitted output_formats must still promise something",
-            m.id
-        );
+        assert!(!m.resolve_output_formats(None).is_empty(), "{}: an omitted output_formats must still promise something", m.id);
     }
 }
 
@@ -65,7 +57,8 @@ fn every_default_format_set_is_satisfiable_by_its_own_model() {
             assert!(
                 vendor_jobs_needed(&default) <= max,
                 "{}: default {default:?} needs {} vendor jobs but max_items is {max}",
-                m.id, vendor_jobs_needed(&default)
+                m.id,
+                vendor_jobs_needed(&default)
             );
         }
     }
@@ -120,11 +113,7 @@ fn image_only_models_require_the_image_they_cannot_work_without() {
         if m.capabilities.text_to_3d || m.capabilities.multiview_to_3d || !m.capabilities.image_to_3d {
             continue;
         }
-        let init = m
-            .ref_inputs
-            .as_ref()
-            .and_then(|r| r.roles.get("init"))
-            .unwrap_or_else(|| panic!("{}: image-only with no init role", m.id));
+        let init = m.ref_inputs.as_ref().and_then(|r| r.roles.get("init")).unwrap_or_else(|| panic!("{}: image-only with no init role", m.id));
         assert!(init.required && init.min_count >= 1, "{}: image-only but init is optional", m.id);
     }
 }
@@ -246,7 +235,10 @@ fn meshy_rig_and_animate_take_what_meshys_endpoints_accept() {
     let reg = catalog();
     let rig = reg.get("meshy/rig").expect("meshy/rig");
     let src = source_spec(rig);
-    assert_eq!((src.formats.as_slice(), src.max_bytes, src.max_faces, src.requires_texture), (["glb".to_string()].as_slice(), Some(100_000_000), Some(320_000), true));
+    assert_eq!(
+        (src.formats.as_slice(), src.max_bytes, src.max_faces, src.requires_texture),
+        (["glb".to_string()].as_slice(), Some(100_000_000), Some(320_000), true)
+    );
     assert_eq!(string_enum(rig, "skeleton"), ["humanoid", "quadruped"]);
     assert_eq!(string_enum(rig, "joint_naming"), ["vendor", "vrm", "unity", "mixamo"], "litegen's renames of Meshy's names");
     assert!(matches!(rig.params.get("height_m"), Some(ParamSpec::Float(_))));
@@ -316,7 +308,12 @@ fn runway_mesh_rows_are_carried_with_runways_contract() {
         ("runway/tripo3d_h3_1", json!({}), &[][..], 0.20),
         ("runway/tripo3d_h3_1", json!({}), &["init"][..], 0.30),
         ("runway/tripo3d_h3_1", json!({ "extra": { "textureQuality": "detailed", "geometryQuality": "detailed" } }), &[][..], 0.50),
-        ("runway/tripo3d_h3_1", json!({ "extra": { "textureQuality": "detailed", "geometryQuality": "detailed" } }), &["view-front", "view-left", "view-back"][..], 0.60),
+        (
+            "runway/tripo3d_h3_1",
+            json!({ "extra": { "textureQuality": "detailed", "geometryQuality": "detailed" } }),
+            &["view-front", "view-left", "view-back"][..],
+            0.60,
+        ),
         // "Texture quality has no charge when both textures and PBR are disabled"; PBR alone keeps them.
         ("runway/tripo3d_h3_1", json!({ "texture": false, "pbr": false, "extra": { "textureQuality": "detailed" } }), &[][..], 0.10),
         ("runway/tripo3d_h3_1", json!({ "texture": false }), &[][..], 0.20),
@@ -332,8 +329,7 @@ fn runway_mesh_rows_are_carried_with_runways_contract() {
         let m = get(id);
         let mut req = json!({ "model": id, "prompt": "a knight" });
         req.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
-        req["reference_images"] =
-            roles.iter().map(|role| json!({ "type": "url", "value": format!("https://example.com/{role}.png"), "role": role })).collect();
+        req["reference_images"] = roles.iter().map(|role| json!({ "type": "url", "value": format!("https://example.com/{role}.png"), "role": role })).collect();
         let base: litegen::types::BaseGenerationRequest = serde_json::from_value(req.clone()).unwrap();
         let got = unit_price_usd(m, &PriceFacts::new(m, &base, &req));
         assert!((got - usd).abs() < 1e-9, "{id} {params} {roles:?}: {got} (want {usd})");
@@ -358,10 +354,7 @@ fn every_animate_model_keeps_its_sources_orientation_or_proves_its_own() {
 fn texture_remesh_and_segment_models_take_what_they_work_from_and_keep_its_axes() {
     use litegen::capabilities::ModelTask;
     let reg = catalog();
-    let ops: Vec<&ModelSchema> = model3d(&reg)
-        .into_iter()
-        .filter(|m| matches!(m.task, ModelTask::Texture | ModelTask::Remesh | ModelTask::Segment))
-        .collect();
+    let ops: Vec<&ModelSchema> = model3d(&reg).into_iter().filter(|m| matches!(m.task, ModelTask::Texture | ModelTask::Remesh | ModelTask::Segment)).collect();
     assert!(ops.len() >= 3, "a mock for each operation");
     for m in ops {
         let o = m.native_orientation.as_ref().unwrap_or_else(|| panic!("{}: no native_orientation", m.id));
@@ -416,29 +409,32 @@ const MESHY: &[&str] = &["glb", "obj", "fbx", "stl", "usdz"];
 #[test]
 fn fal_mesh_rows_offer_what_their_endpoints_take() {
     let reg = catalog();
-    assert_offers(&reg, &[
-        ("fal/hunyuan3d-v3.6", [true, true, true], 1024, Some((1_000, 2_000_000, Some(2_000_000))), &[2048, 4096, 8192], &["glb"]),
-        ("fal/meshy-v7.5", [true, true, true], 800, Some((100, 300_000, Some(300_000))), &[2048, 4096, 8192], MESHY),
-        ("fal/meshy-v7.1", [true, true, true], 600, Some((100, 300_000, Some(30_000))), &[], MESHY),
-        // "quads for 'quad' topology (100-15000 …), triangles for 'triangle' topology (100-30000 …)".
-        ("fal/meshy-t3-preview", [true, true, false], 800, Some((100, 15_000, None)), &[2048, 4096, 8192], MESHY),
-        ("fal/meshy-t2.5", [true, true, false], 600, Some((100, 30_000, Some(15_000))), &[], MESHY),
-        ("fal/meshy-t2", [true, true, false], 600, Some((100, 15_000, Some(4_000))), &[], MESHY),
-        // "Up to 2,000,000 with standard geometry and 5,000,000 with detailed geometry."
-        ("fal/tripo-h3.5", [true, true, true], 1024, Some((1_000, 2_000_000, Some(2_000_000))), &[], &["glb"]),
-        ("fal/tripo-p2", [true, true, false], 1024, Some((48, 50_000, None)), &[], &["glb"]),
-        ("fal/tripo-h3.1", [true, true, false], 1024, Some((1_000, 2_000_000, None)), &[], &["glb"]),
-        ("fal/tripo-p1", [false, true, false], 0, Some((48, 20_000, None)), &[], &["glb"]),
-        ("fal/hyper3d-rodin-v2.5", [true, true, true], 1024, None, &[], &["glb", "usdz", "fbx", "obj", "stl"]),
-        ("fal/hyper3d-rodin-v2.5-fast", [true, true, true], 1024, None, &[], &["glb", "usdz", "fbx", "obj", "stl"]),
-        ("fal/hyper3d-lowpoly", [true, true, true], 1024, Some((200, 10_000, Some(4_000))), &[2048, 4096], &["glb", "usdz", "fbx", "obj", "stl"]),
-        // "glb, usdz, 3mf and stl are single files … stl requires texture false"; 8K maps are left out.
-        ("fal/seed3d-v3", [false, true, true], 0, None, &[], &["glb", "usdz", "3mf"]),
-        ("fal/trellis-2", [false, true, false], 0, None, &[1024, 2048, 4096], &["glb"]),
-        ("fal/hi3d-v3", [false, true, true], 0, Some((100_000, 3_000_000, Some(2_000_000))), &[], &["glb", "obj", "stl", "fbx", "usdz", "3mf"]),
-        ("fal/idol-max", [false, true, false], 0, None, &[], &["glb"]),
-        ("fal/idol-max-turbo", [false, true, false], 0, None, &[], &["glb"]),
-    ]);
+    assert_offers(
+        &reg,
+        &[
+            ("fal/hunyuan3d-v3.6", [true, true, true], 1024, Some((1_000, 2_000_000, Some(2_000_000))), &[2048, 4096, 8192], &["glb"]),
+            ("fal/meshy-v7.5", [true, true, true], 800, Some((100, 300_000, Some(300_000))), &[2048, 4096, 8192], MESHY),
+            ("fal/meshy-v7.1", [true, true, true], 600, Some((100, 300_000, Some(30_000))), &[], MESHY),
+            // "quads for 'quad' topology (100-15000 …), triangles for 'triangle' topology (100-30000 …)".
+            ("fal/meshy-t3-preview", [true, true, false], 800, Some((100, 15_000, None)), &[2048, 4096, 8192], MESHY),
+            ("fal/meshy-t2.5", [true, true, false], 600, Some((100, 30_000, Some(15_000))), &[], MESHY),
+            ("fal/meshy-t2", [true, true, false], 600, Some((100, 15_000, Some(4_000))), &[], MESHY),
+            // "Up to 2,000,000 with standard geometry and 5,000,000 with detailed geometry."
+            ("fal/tripo-h3.5", [true, true, true], 1024, Some((1_000, 2_000_000, Some(2_000_000))), &[], &["glb"]),
+            ("fal/tripo-p2", [true, true, false], 1024, Some((48, 50_000, None)), &[], &["glb"]),
+            ("fal/tripo-h3.1", [true, true, false], 1024, Some((1_000, 2_000_000, None)), &[], &["glb"]),
+            ("fal/tripo-p1", [false, true, false], 0, Some((48, 20_000, None)), &[], &["glb"]),
+            ("fal/hyper3d-rodin-v2.5", [true, true, true], 1024, None, &[], &["glb", "usdz", "fbx", "obj", "stl"]),
+            ("fal/hyper3d-rodin-v2.5-fast", [true, true, true], 1024, None, &[], &["glb", "usdz", "fbx", "obj", "stl"]),
+            ("fal/hyper3d-lowpoly", [true, true, true], 1024, Some((200, 10_000, Some(4_000))), &[2048, 4096], &["glb", "usdz", "fbx", "obj", "stl"]),
+            // "glb, usdz, 3mf and stl are single files … stl requires texture false"; 8K maps are left out.
+            ("fal/seed3d-v3", [false, true, true], 0, None, &[], &["glb", "usdz", "3mf"]),
+            ("fal/trellis-2", [false, true, false], 0, None, &[1024, 2048, 4096], &["glb"]),
+            ("fal/hi3d-v3", [false, true, true], 0, Some((100_000, 3_000_000, Some(2_000_000))), &[], &["glb", "obj", "stl", "fbx", "usdz", "3mf"]),
+            ("fal/idol-max", [false, true, false], 0, None, &[], &["glb"]),
+            ("fal/idol-max-turbo", [false, true, false], 0, None, &[], &["glb"]),
+        ],
+    );
     // Meshy "1 to 4 images", Hunyuan a front and at most seven views, Rodin
     // and the low-poly model five, Tripo four by position.
     let views: [(&str, usize, &[&str]); 8] = [
@@ -472,14 +468,17 @@ fn fal_mesh_rows_offer_what_their_endpoints_take() {
 fn meshy_generation_rows_offer_what_api_v2_takes() {
     let reg = catalog();
     let all = &[2048, 4096, 8192][..];
-    assert_offers(&reg, &[
-        ("meshy/meshy-7.5", [true, true, true], 800, Some((100, 300_000, Some(300_000))), all, MESHY),
-        ("meshy/meshy-7.1", [true, true, true], 800, Some((100, 300_000, Some(300_000))), all, MESHY),
-        ("meshy/meshy-6-lite", [true, true, true], 800, Some((100, 300_000, Some(30_000))), all, MESHY),
-        ("meshy/meshy-t3-preview", [true, true, false], 800, Some((100, 15_000, None)), all, MESHY),
-        ("meshy/meshy-t2.5", [true, true, false], 800, Some((100, 30_000, Some(15_000))), all, MESHY),
-        ("meshy/meshy-t2", [true, true, false], 800, Some((100, 15_000, Some(4_000))), all, MESHY),
-    ]);
+    assert_offers(
+        &reg,
+        &[
+            ("meshy/meshy-7.5", [true, true, true], 800, Some((100, 300_000, Some(300_000))), all, MESHY),
+            ("meshy/meshy-7.1", [true, true, true], 800, Some((100, 300_000, Some(300_000))), all, MESHY),
+            ("meshy/meshy-6-lite", [true, true, true], 800, Some((100, 300_000, Some(30_000))), all, MESHY),
+            ("meshy/meshy-t3-preview", [true, true, false], 800, Some((100, 15_000, None)), all, MESHY),
+            ("meshy/meshy-t2.5", [true, true, false], 800, Some((100, 30_000, Some(15_000))), all, MESHY),
+            ("meshy/meshy-t2", [true, true, false], 800, Some((100, 15_000, Some(4_000))), all, MESHY),
+        ],
+    );
     // "`meshy-t2.5` and `meshy-t2` make triangles only, so `quad` with them returns `400`."
     for (id, topology) in [
         ("meshy/meshy-7.5", Some("triangle")),
@@ -509,12 +508,15 @@ fn meshy_generation_rows_offer_what_api_v2_takes() {
 #[test]
 fn tripo_generation_rows_offer_what_tripos_versions_take() {
     let reg = catalog();
-    assert_offers(&reg, &[
-        ("tripo/h3.5", [true, true, true], 1024, Some((1_000, 2_000_000, Some(2_000_000))), &[], &["glb"]),
-        ("tripo/h3.1", [true, true, true], 1024, Some((1_000, 1_500_000, None)), &[], &["glb"]),
-        ("tripo/p2", [true, true, true], 1024, Some((48, 50_000, None)), &[], &["glb"]),
-        ("tripo/p1", [true, true, true], 1024, Some((50, 20_000, None)), &[], &["glb"]),
-    ]);
+    assert_offers(
+        &reg,
+        &[
+            ("tripo/h3.5", [true, true, true], 1024, Some((1_000, 2_000_000, Some(2_000_000))), &[], &["glb"]),
+            ("tripo/h3.1", [true, true, true], 1024, Some((1_000, 1_500_000, None)), &[], &["glb"]),
+            ("tripo/p2", [true, true, true], 1024, Some((48, 50_000, None)), &[], &["glb"]),
+            ("tripo/p1", [true, true, true], 1024, Some((50, 20_000, None)), &[], &["glb"]),
+        ],
+    );
     for id in ["tripo/h3.5", "tripo/h3.1", "tripo/p2", "tripo/p1"] {
         let refs = reg.get(id).unwrap().ref_inputs.as_ref().unwrap();
         // "Order does not matter; the server canonicalizes": no gap to refuse.

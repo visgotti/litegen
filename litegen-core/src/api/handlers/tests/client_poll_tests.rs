@@ -9,8 +9,8 @@ use crate::capabilities::{CapabilityRegistry, ModelSchema};
 use crate::config::{AppConfig, CacheGlobalConfig};
 use crate::db::sqlite::SqliteDatabase;
 use crate::providers::{
-    AlwaysFetch, Fetch, FetchGate, KeyCheck, Model3dExtras, Model3dFile, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider,
-    ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    AlwaysFetch, Fetch, FetchGate, KeyCheck, Model3dExtras, Model3dFile, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderError,
+    ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::proxy::cache::GenerationCache;
 use crate::proxy::materializer::{MaterializedRequest, Materializer};
@@ -44,10 +44,20 @@ impl SlowVendor {
 
 #[async_trait::async_trait]
 impl VideoProvider for SlowVendor {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
-    async fn generate(&self, m: &ModelSchema, _b: &BaseGenerationRequest, _e: &VideoExtras, _r: &MaterializedRequest) -> Result<VideoGenerationHandle, ProviderError> {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    async fn generate(
+        &self,
+        m: &ModelSchema,
+        _b: &BaseGenerationRequest,
+        _e: &VideoExtras,
+        _r: &MaterializedRequest,
+    ) -> Result<VideoGenerationHandle, ProviderError> {
         Ok(VideoGenerationHandle { provider_job_id: "job-1".into(), provider: "mock".into(), model: m.id.clone() })
     }
     async fn poll_status(&self, h: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
@@ -72,10 +82,20 @@ impl VideoProvider for SlowVendor {
 
 #[async_trait::async_trait]
 impl Model3dProvider for SlowVendor {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
-    async fn generate(&self, m: &ModelSchema, _b: &BaseGenerationRequest, _e: &Model3dExtras, _r: &MaterializedRequest) -> Result<Model3dGenerationHandle, ProviderError> {
+    fn is_configured(&self) -> bool {
+        true
+    }
+    async fn generate(
+        &self,
+        m: &ModelSchema,
+        _b: &BaseGenerationRequest,
+        _e: &Model3dExtras,
+        _r: &MaterializedRequest,
+    ) -> Result<Model3dGenerationHandle, ProviderError> {
         Ok(Model3dGenerationHandle { provider_job_id: "job-1".into(), provider: "mock".into(), model: m.id.clone(), stage_context: None })
     }
     async fn poll_status(&self, h: &Model3dGenerationHandle) -> Result<Model3dGenerationPollResult, ProviderError> {
@@ -113,11 +133,7 @@ async fn app_over(vendor: Arc<SlowVendor>, dir: &std::path::Path) -> axum::Route
     registry.register_mock_model3d(vendor).await;
     let mut config = AppConfig::default();
     config.image_storage.local_dir = Some(dir.display().to_string());
-    let router = Arc::new(ProxyRouter::new(
-        registry,
-        Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-        Arc::new(config),
-    ));
+    let router = Arc::new(ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(config)));
     let state = Arc::new(AppState {
         router,
         db: Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap()),

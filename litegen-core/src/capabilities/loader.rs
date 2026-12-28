@@ -20,10 +20,7 @@ pub enum LoadError {
 }
 
 pub(crate) fn parse_file(path: &str, yaml: &str) -> Result<Vec<ModelSchema>, LoadError> {
-    let file: ModelsFile = serde_yaml::from_str(yaml).map_err(|e| LoadError::Parse {
-        path: path.to_string(),
-        message: e.to_string(),
-    })?;
+    let file: ModelsFile = serde_yaml::from_str(yaml).map_err(|e| LoadError::Parse { path: path.to_string(), message: e.to_string() })?;
     for m in &file.models {
         validate_model(path, m)?;
     }
@@ -34,24 +31,18 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     let bad = |msg: String| LoadError::Validate { path: path.to_string(), message: msg };
 
     // id format: "<provider>/<rest>"
-    let (prefix, rest) = m.id.split_once('/').ok_or_else(|| bad(format!(
-        "model id '{}' must be in form 'provider/name'", m.id
-    )))?;
+    let (prefix, rest) = m.id.split_once('/').ok_or_else(|| bad(format!("model id '{}' must be in form 'provider/name'", m.id)))?;
     if rest.is_empty() {
         return Err(bad(format!("model id '{}' must have a name after '/'", m.id)));
     }
     if prefix != m.provider {
-        return Err(bad(format!(
-            "model id '{}' provider prefix '{}' does not match field provider '{}'",
-            m.id, prefix, m.provider
-        )));
+        return Err(bad(format!("model id '{}' provider prefix '{}' does not match field provider '{}'", m.id, prefix, m.provider)));
     }
 
     // The name of a field beside the provider's key. Which names a provider has
     // is the server's to say (`proxy::registry::provider_catalog`).
     if let Some(setting) = &m.needs_setting {
-        let named = setting.starts_with(|c: char| c.is_ascii_lowercase())
-            && setting.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        let named = setting.starts_with(|c: char| c.is_ascii_lowercase()) && setting.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
         if !named {
             return Err(bad(format!("model '{}' needs_setting '{setting}' is not a setting's name, such as workspace_id", m.id)));
         }
@@ -59,30 +50,29 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
 
     // 3D doc §2 rule 1: one task per model, from its own modality's list.
     if !m.task.allowed_for(m.media_type) {
-        let allowed: Vec<&str> = ModelTask::ALL
-            .iter()
-            .filter(|t| t.allowed_for(m.media_type))
-            .map(|t| t.as_str())
-            .collect();
+        let allowed: Vec<&str> = ModelTask::ALL.iter().filter(|t| t.allowed_for(m.media_type)).map(|t| t.as_str()).collect();
         return Err(bad(format!(
             "model '{}' task '{}' is not a {} task; {} tasks are {}",
-            m.id, m.task.as_str(), m.media_type.as_str(), m.media_type.as_str(), allowed.join(" | ")
+            m.id,
+            m.task.as_str(),
+            m.media_type.as_str(),
+            m.media_type.as_str(),
+            allowed.join(" | ")
         )));
     }
     // The `*_to_3d` flags say how a 3D GENERATION is driven (its references
     // pick text, image or multiview). An operation takes a mesh instead, and
     // no other modality has a 3D mode at all.
     let c = &m.capabilities;
-    for (flag, set) in [
-        ("text_to_3d", c.text_to_3d),
-        ("image_to_3d", c.image_to_3d),
-        ("multiview_to_3d", c.multiview_to_3d),
-    ] {
+    for (flag, set) in [("text_to_3d", c.text_to_3d), ("image_to_3d", c.image_to_3d), ("multiview_to_3d", c.multiview_to_3d)] {
         if set && (m.media_type != MediaType::Model3d || m.task != ModelTask::Generate) {
             return Err(bad(format!(
                 "model '{}' sets {} on a {} '{}' model; the *_to_3d flags belong to model3d \
                  models whose task is generate",
-                m.id, flag, m.media_type.as_str(), m.task.as_str()
+                m.id,
+                flag,
+                m.media_type.as_str(),
+                m.task.as_str()
             )));
         }
     }
@@ -93,7 +83,8 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         return Err(bad(format!(
             "model '{}' is a 3D '{}' operation but declares no params.source_model; \
              say which containers, sizes and face counts its vendor takes",
-            m.id, m.task.as_str()
+            m.id,
+            m.task.as_str()
         )));
     }
     if let Some(ParamSpec::SourceModel(src)) = m.params.get("source_model") {
@@ -102,9 +93,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         }
         let vocab: Vec<&str> = Model3dFormat::ALL.iter().map(|f| f.as_str()).collect();
         if let Some(f) = src.formats.iter().find(|f| !vocab.contains(&f.as_str())) {
-            return Err(bad(format!(
-                "model '{}' source_model format '{}' is not one of {:?}", m.id, f, vocab
-            )));
+            return Err(bad(format!("model '{}' source_model format '{}' is not one of {:?}", m.id, f, vocab)));
         }
     }
 
@@ -116,33 +105,27 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         use crate::mesh::normalize::Axis;
         if o.up == "source" || o.front == "source" {
             if o.up != o.front {
-                return Err(bad(format!(
-                    "model '{}' native_orientation keeps its source's axes only as a pair: up and front both `source`", m.id
-                )));
+                return Err(bad(format!("model '{}' native_orientation keeps its source's axes only as a pair: up and front both `source`", m.id)));
             }
             if m.task == ModelTask::Generate {
-                return Err(bad(format!(
-                    "model '{}' native_orientation is `source`, but a generation model has no source to keep", m.id
-                )));
+                return Err(bad(format!("model '{}' native_orientation is `source`, but a generation model has no source to keep", m.id)));
             }
         }
         // Spelled exactly as the API reports it.
-        let axis = |name: &str, v: &str| Axis::parse(v).filter(|a| a.as_str() == v).ok_or_else(|| bad(format!(
-            "model '{}' native_orientation.{} '{}' is not one of +x, -x, +y, -y, +z, -z", m.id, name, v
-        )));
+        let axis = |name: &str, v: &str| {
+            Axis::parse(v)
+                .filter(|a| a.as_str() == v)
+                .ok_or_else(|| bad(format!("model '{}' native_orientation.{} '{}' is not one of +x, -x, +y, -y, +z, -z", m.id, name, v)))
+        };
         let keeps_source = o.up == "source";
         if !keeps_source {
-        let (up, front) = (axis("up", &o.up)?, axis("front", &o.front)?);
-        if up.as_str()[1..] == front.as_str()[1..] {
-            return Err(bad(format!(
-                "model '{}' native_orientation up '{}' and front '{}' are not at right angles", m.id, o.up, o.front
-            )));
-        }
+            let (up, front) = (axis("up", &o.up)?, axis("front", &o.front)?);
+            if up.as_str()[1..] == front.as_str()[1..] {
+                return Err(bad(format!("model '{}' native_orientation up '{}' and front '{}' are not at right angles", m.id, o.up, o.front)));
+            }
         }
         if o.evidence.trim().is_empty() {
-            return Err(bad(format!(
-                "model '{}' native_orientation names no evidence; an orientation nobody has seen is a guess", m.id
-            )));
+            return Err(bad(format!("model '{}' native_orientation names no evidence; an orientation nobody has seen is a guess", m.id)));
         }
     }
 
@@ -154,13 +137,12 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
             if name == "mask" {
                 if role.convention.is_none() {
                     return Err(bad(format!(
-                        "model '{}' mask role names no convention (white_edits | black_edits | transparent_edits): the vendor's own", m.id
+                        "model '{}' mask role names no convention (white_edits | black_edits | transparent_edits): the vendor's own",
+                        m.id
                     )));
                 }
             } else if role.convention.is_some() || role.native_grow {
-                return Err(bad(format!(
-                    "model '{}' role '{}' declares a mask convention or native_grow, which only the mask role has", m.id, name
-                )));
+                return Err(bad(format!("model '{}' role '{}' declares a mask convention or native_grow, which only the mask role has", m.id, name)));
             }
         }
     }
@@ -192,9 +174,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
             return Err(bad(format!("model '{}' views value '{}' is not one of {:?}", m.id, v, views)));
         }
     }
-    if m.task == ModelTask::Multiview
-        && !(m.params.contains_key("views") && m.ref_inputs.as_ref().is_some_and(|r| r.roles.contains_key("init")))
-    {
+    if m.task == ModelTask::Multiview && !(m.params.contains_key("views") && m.ref_inputs.as_ref().is_some_and(|r| r.roles.contains_key("init"))) {
         return Err(bad(format!("model '{}' is a multiview model: it declares the views it makes and takes an init image", m.id)));
     }
 
@@ -203,9 +183,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     let segments = m.media_type == MediaType::Image && m.task == ModelTask::Segment;
     match (segments, m.params.get("prompts")) {
         (true, None) => {
-            return Err(bad(format!(
-                "model '{}' is a segmentation model but declares no params.prompts: say which prompt types it takes", m.id
-            )));
+            return Err(bad(format!("model '{}' is a segmentation model but declares no params.prompts: say which prompt types it takes", m.id)));
         }
         (false, Some(_)) => {
             return Err(bad(format!("model '{}' declares prompts, which only image models whose task is segment take", m.id)));
@@ -221,9 +199,8 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         _ => {}
     }
     if segments {
-        if let Some((flag, _)) = [("text_to_image", c.text_to_image), ("image_to_image", c.image_to_image), ("inpainting", c.inpainting)]
-            .into_iter()
-            .find(|(_, set)| *set)
+        if let Some((flag, _)) =
+            [("text_to_image", c.text_to_image), ("image_to_image", c.image_to_image), ("inpainting", c.inpainting)].into_iter().find(|(_, set)| *set)
         {
             return Err(bad(format!("model '{}' sets {} but a segmentation model makes no images", m.id, flag)));
         }
@@ -306,9 +283,8 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         if m.media_type != MediaType::Image || m.task != ModelTask::Generate {
             return refuse("only image models whose task is generate remove backgrounds".into());
         }
-        if let Some((flag, _)) = [("text_to_image", c.text_to_image), ("image_to_image", c.image_to_image), ("inpainting", c.inpainting)]
-            .into_iter()
-            .find(|(_, set)| *set)
+        if let Some((flag, _)) =
+            [("text_to_image", c.text_to_image), ("image_to_image", c.image_to_image), ("inpainting", c.inpainting)].into_iter().find(|(_, set)| *set)
         {
             return refuse(format!("it sets {flag} too; a matting model only removes backgrounds"));
         }
@@ -332,10 +308,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         // An ordered view list names views the model takes, each once.
         for (i, v) in refs.view_order.iter().enumerate() {
             if !refs.roles.contains_key(&format!("view-{v}")) || refs.view_order[..i].contains(v) {
-                return Err(bad(format!(
-                    "model '{}' view_order {:?}: each entry must be a view-<name> role the model declares, once",
-                    m.id, refs.view_order
-                )));
+                return Err(bad(format!("model '{}' view_order {:?}: each entry must be a view-<name> role the model declares, once", m.id, refs.view_order)));
             }
         }
     }
@@ -385,10 +358,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         for (name, role) in &refs.roles {
             for other in &role.not_with {
                 let Some(o) = refs.roles.get(other).filter(|_| other != name) else {
-                    return Err(bad(format!(
-                        "model '{}' role '{name}' names '{other}' in not_with: name another role the model declares",
-                        m.id
-                    )));
+                    return Err(bad(format!("model '{}' role '{name}' names '{other}' in not_with: name another role the model declares", m.id)));
                 };
                 if role.required || o.required {
                     return Err(bad(format!(
@@ -405,9 +375,9 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     // or which names it in its own, is not that frame.
     if let Some(refs) = &m.ref_inputs {
         for (name, role) in refs.roles.iter().filter(|(_, r)| r.needs_first_frame) {
-            let beside_one = ["first_frame", "init"].into_iter().any(|start| {
-                refs.roles.get(start).is_some_and(|s| !role.not_with.iter().any(|n| n == start) && !s.not_with.iter().any(|n| n == name))
-            });
+            let beside_one = ["first_frame", "init"]
+                .into_iter()
+                .any(|start| refs.roles.get(start).is_some_and(|s| !role.not_with.iter().any(|n| n == start) && !s.not_with.iter().any(|n| n == name)));
             if !beside_one {
                 return Err(bad(format!(
                     "model '{}' role '{name}' sets needs_first_frame, but not_with keeps it from every first_frame (or init) role, so it could never be sent",
@@ -433,7 +403,9 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         if !ParamSpec::EXTRA_KINDS.contains(&spec.kind()) {
             return Err(bad(format!(
                 "model '{}' extra_params '{key}' is kind `{}`; an extra is one of {}",
-                m.id, spec.kind(), ParamSpec::EXTRA_KINDS.join(", ")
+                m.id,
+                spec.kind(),
+                ParamSpec::EXTRA_KINDS.join(", ")
             )));
         }
         if m.params.contains_key(key) {
@@ -472,7 +444,9 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     for (key, spec) in numbers {
         let listed: Vec<f64> = match spec {
             ParamSpec::Float(f) => f.values.iter().copied().filter(|v| f.min.is_some_and(|m| *v < m) || f.max.is_some_and(|m| *v > m)).collect(),
-            ParamSpec::Int(i) => i.values.iter().copied().filter(|v| i.min.is_some_and(|m| *v < m) || i.max.is_some_and(|m| *v > m)).map(|v| v as f64).collect(),
+            ParamSpec::Int(i) => {
+                i.values.iter().copied().filter(|v| i.min.is_some_and(|m| *v < m) || i.max.is_some_and(|m| *v > m)).map(|v| v as f64).collect()
+            }
             _ => Vec::new(),
         };
         if let Some(v) = listed.first() {
@@ -518,9 +492,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
             return Err(bad(format!("model '{}' pricing rule reads '{long_prompt}', but the model takes no prompt", m.id)));
         }
         let derived = |fact: &str| super::pricing::DERIVED_FACTS.contains(&fact) || super::pricing::SOURCE_FACTS.contains(&fact);
-        let role_count = |fact: &str| {
-            fact.strip_prefix("references.").is_some_and(|role| m.ref_inputs.as_ref().is_some_and(|ri| ri.roles.contains_key(role)))
-        };
+        let role_count = |fact: &str| fact.strip_prefix("references.").is_some_and(|role| m.ref_inputs.as_ref().is_some_and(|ri| ri.roles.contains_key(role)));
         if let Some(list) = rule.per_item.as_deref().filter(|l| !derived(l) && !role_count(l)) {
             return Err(bad(format!("model '{}' pricing rule counts '{list}', which is not a fact litegen counts", m.id)));
         }
@@ -544,10 +516,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
             if let serde_json::Value::Object(range) = want {
                 let bounds = super::pricing::RANGE_BOUNDS;
                 if range.is_empty() || range.iter().any(|(b, n)| !bounds.contains(&b.as_str()) || !n.is_number()) {
-                    return Err(bad(format!(
-                        "model '{}' pricing rule's range for '{fact}' must give a number for one or more of {bounds:?}",
-                        m.id
-                    )));
+                    return Err(bad(format!("model '{}' pricing rule's range for '{fact}' must give a number for one or more of {bounds:?}", m.id)));
                 }
             }
             let known = m.params.contains_key(fact)
@@ -620,17 +589,13 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
             seen.push(&p.id);
             if let Some(c) = &p.canonical {
                 if !vocab.contains(&c.as_str()) {
-                    return Err(bad(format!(
-                        "model '{}' animations preset '{}' is tagged '{}', which is not one of {:?}", m.id, p.id, c, vocab
-                    )));
+                    return Err(bad(format!("model '{}' animations preset '{}' is tagged '{}', which is not one of {:?}", m.id, p.id, c, vocab)));
                 }
             }
         }
         if let Some(t) = &a.text_to_motion {
             if !(t.min_duration_s > 0.0 && t.min_duration_s <= t.max_duration_s) {
-                return Err(bad(format!(
-                    "model '{}' animations.text_to_motion needs 0 < min_duration_s <= max_duration_s", m.id
-                )));
+                return Err(bad(format!("model '{}' animations.text_to_motion needs 0 < min_duration_s <= max_duration_s", m.id)));
             }
         }
         if a.presets.is_empty() && a.text_to_motion.is_none() {
@@ -645,24 +610,18 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     // `max_length: 0` is how a model says it takes no prompt; requiring one as
     // well would make every request unsatisfiable.
     if m.prompt.max_length == Some(0) && m.prompt.required {
-        return Err(bad(format!(
-            "model '{}' prompt is required but max_length is 0 (which means no prompt)", m.id
-        )));
+        return Err(bad(format!("model '{}' prompt is required but max_length is 0 (which means no prompt)", m.id)));
     }
     // N3: it refuses a text-to-video request with no prompt, which only a video
     // model with a text-to-video mode can be sent.
     if m.prompt.required_for_text_to_video && !(m.media_type == MediaType::Video && m.capabilities.text_to_video) {
-        return Err(bad(format!(
-            "model '{}' sets prompt.required_for_text_to_video, which only a video model with a text-to-video mode takes", m.id
-        )));
+        return Err(bad(format!("model '{}' sets prompt.required_for_text_to_video, which only a video model with a text-to-video mode takes", m.id)));
     }
 
     // E4a: where a result goes, where it is stored and who sees it are
     // litegen's, whatever a vendor documents.
     if let Some((key, why)) = m.extra_allowlist.iter().find_map(|k| gateway_owned_extra(k).map(|why| (k, why))) {
-        return Err(bad(format!(
-            "model '{}' extra_allowlist names '{key}', a field litegen owns ({why}); remove it", m.id
-        )));
+        return Err(bad(format!("model '{}' extra_allowlist names '{key}', a field litegen owns ({why}); remove it", m.id)));
     }
     // FU-LEO2: Leonardo video starts from the request's own image, which
     // litegen uploads. A row allowlisting `imageId` or `imageType` (an older
@@ -681,20 +640,14 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
 
     for (k, spec) in &m.params {
         if !KNOWN_PARAMS.contains(&k.as_str()) {
-            return Err(bad(format!(
-                "model '{}' has unknown param key '{}'; known: {:?}",
-                m.id, k, KNOWN_PARAMS
-            )));
+            return Err(bad(format!("model '{}' has unknown param key '{}'; known: {:?}", m.id, k, KNOWN_PARAMS)));
         }
         // A wrong kind is worse than an unknown key: it loads, is advertised
         // through `GET /v1/models`, and is then refused by the validator as
         // unsupported on every request that uses it.
         let kinds = canonical_param_kinds(k);
         if !kinds.contains(&spec.kind()) {
-            return Err(bad(format!(
-                "model '{}' declares '{}' as kind: {}; it must be kind: {}",
-                m.id, k, spec.kind(), kinds.join(" | ")
-            )));
+            return Err(bad(format!("model '{}' declares '{}' as kind: {}; it must be kind: {}", m.id, k, spec.kind(), kinds.join(" | "))));
         }
     }
 
@@ -702,12 +655,9 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         // No whitespace: `Url::parse` would percent-encode it, so a docs_url
         // that swallowed a folded `description:` line would load.
         let ok = !url.chars().any(char::is_whitespace)
-            && reqwest::Url::parse(url)
-                .is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()));
+            && reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| !h.is_empty()));
         if !ok {
-            return Err(bad(format!(
-                "model '{}' docs_url '{}' must be an absolute https:// URL", m.id, url
-            )));
+            return Err(bad(format!("model '{}' docs_url '{}' must be an absolute https:// URL", m.id, url)));
         }
     }
 
@@ -717,9 +667,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     // container no observer of completion could ever find.
     let in_vocab = |param: &str, values: &[String], vocab: &[&str]| -> Result<(), LoadError> {
         match values.iter().find(|v| !vocab.contains(&v.as_str())) {
-            Some(v) => Err(bad(format!(
-                "model '{}' {} value '{}' is not one of {:?}", m.id, param, v, vocab
-            ))),
+            Some(v) => Err(bad(format!("model '{}' {} value '{}' is not one of {:?}", m.id, param, v, vocab))),
             None => Ok(()),
         }
     };
@@ -729,10 +677,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         // Computed by the server from what the vendor emits. A catalog able to
         // set it could promise conversions litegen cannot perform.
         if !s.derivable_values.is_empty() {
-            return Err(bad(format!(
-                "model '{}' sets output_formats.derivable_values, which the server computes; remove it",
-                m.id
-            )));
+            return Err(bad(format!("model '{}' sets output_formats.derivable_values, which the server computes; remove it", m.id)));
         }
     }
     // E11a: computed by the server from the fields litegen applies itself. A
@@ -790,14 +735,10 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     // would quietly disable format validation for the model.
     if let Some(spec) = m.params.get("output_formats") {
         let ParamSpec::StringArray(s) = spec else {
-            return Err(bad(format!(
-                "model '{}' output_formats must be kind: string_array", m.id
-            )));
+            return Err(bad(format!("model '{}' output_formats must be kind: string_array", m.id)));
         };
         if s.enum_values.is_empty() {
-            return Err(bad(format!(
-                "model '{}' output_formats declares no enum_values", m.id
-            )));
+            return Err(bad(format!("model '{}' output_formats declares no enum_values", m.id)));
         }
         if !s.enum_values.iter().any(|v| v == DEFAULT_MODEL3D_FORMAT) {
             return Err(bad(format!(
@@ -811,10 +752,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
                 return Err(bad(format!("model '{}' output_formats max_items is 0", m.id)));
             }
             if max > s.enum_values.len() {
-                return Err(bad(format!(
-                    "model '{}' output_formats max_items {} exceeds the {} declared enum_values",
-                    m.id, max, s.enum_values.len()
-                )));
+                return Err(bad(format!("model '{}' output_formats max_items {} exceeds the {} declared enum_values", m.id, max, s.enum_values.len())));
             }
         }
         // What a generation that keeps nothing is promised
@@ -822,9 +760,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         // its glb among them.
         for t in &s.returned_together {
             if !s.enum_values.contains(t) {
-                return Err(bad(format!(
-                    "model '{}' output_formats returned_together '{}' is not in enum_values", m.id, t
-                )));
+                return Err(bad(format!("model '{}' output_formats returned_together '{}' is not in enum_values", m.id, t)));
             }
         }
         if !s.returned_together.is_empty() && !s.returned_together.iter().any(|t| t == DEFAULT_MODEL3D_FORMAT) {
@@ -840,7 +776,8 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
     if m.params.contains_key("output_formats") && m.params.contains_key("output_format") {
         return Err(bad(format!(
             "model '{}' declares both output_formats and the superseded output_format; \
-             keep only output_formats", m.id
+             keep only output_formats",
+            m.id
         )));
     }
 
@@ -849,10 +786,7 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         if let RefProviderFormat::Multipart(mp) = &ri.provider_format {
             for k in mp.field_map.keys() {
                 if !ri.roles.contains_key(k) {
-                    return Err(bad(format!(
-                        "model '{}' ref_inputs.field_map role '{}' is not declared in roles",
-                        m.id, k
-                    )));
+                    return Err(bad(format!("model '{}' ref_inputs.field_map role '{}' is not declared in roles", m.id, k)));
                 }
             }
             if let Some(role) = ri.roles.keys().filter(|role| !mp.field_map.contains_key(*role)).min() {
@@ -864,19 +798,11 @@ pub(crate) fn validate_model(path: &str, m: &ModelSchema) -> Result<(), LoadErro
         }
         let needed: u64 = ri.roles.values().filter(|r| r.required).map(|r| u64::from(r.min_count.max(1))).sum();
         if ri.max_total == 0 || needed > u64::from(ri.max_total) {
-            return Err(bad(format!(
-                "model '{}' ref_inputs.max_total {} leaves no room for the {} images its roles need",
-                m.id,
-                ri.max_total,
-                needed.max(1)
-            )));
+            return Err(bad(format!("model '{}' ref_inputs.max_total {} leaves no room for the {} images its roles need", m.id, ri.max_total, needed.max(1))));
         }
         if let Some(default) = &ri.default_role {
             if !ri.roles.contains_key(default) {
-                return Err(bad(format!(
-                    "model '{}' ref_inputs.default_role '{}' is not declared in roles",
-                    m.id, default
-                )));
+                return Err(bad(format!("model '{}' ref_inputs.default_role '{}' is not declared in roles", m.id, default)));
             }
         }
     }
@@ -907,10 +833,7 @@ fn nothing_in(spec: &ParamSpec) -> Option<String> {
 }
 
 pub fn discover_model_files(dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
-    let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io {
-        path: dir.display().to_string(),
-        source: e,
-    })?;
+    let entries = std::fs::read_dir(dir).map_err(|e| LoadError::Io { path: dir.display().to_string(), source: e })?;
     let mut out = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| LoadError::Io { path: dir.display().to_string(), source: e })?;

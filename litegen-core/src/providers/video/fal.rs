@@ -11,16 +11,16 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ParamSpec};
-use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::vendor_api::VendorApi;
-use crate::providers::vendor_call::{job_id, send, with_json, Call, Refusal, Refused};
-use crate::providers::{
-    BaseGenerationRequest, Failure, ProviderError, ProviderInstanceConfig, CancelOutcome, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
-};
 use crate::providers::model3d::fal::{
     fal_error_message, fal_refusal, fal_result_refusal, made_by_its_type, made_by_the_run, queue_app, queue_cancel, same_origin_url,
 };
+use crate::providers::vendor_api::VendorApi;
+use crate::providers::vendor_call::{job_id, send, with_json, Call, Refusal, Refused};
+use crate::providers::{
+    BaseGenerationRequest, CancelOutcome, Failure, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
+};
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 mod models;
@@ -28,9 +28,31 @@ use models::{Endpoint, FalModel, Length, Loops, References, Resolution, SourceCl
 
 /// What litegen itself sends in a submit body; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "negative_prompt", "duration", "num_frames", "frames_per_second", "resolution", "upscale_factor", "fps", "aspect_ratio", "seed", "loop",
-    "image_url", "start_image_url", "first_frame_url", "first_image_url", "end_image_url", "last_frame_url",
-    "keyframes", "image_urls", "reference_image_urls", "image_references", "video_url", "video_urls", "start_time", "retake_mode",
+    "prompt",
+    "negative_prompt",
+    "duration",
+    "num_frames",
+    "frames_per_second",
+    "resolution",
+    "upscale_factor",
+    "fps",
+    "aspect_ratio",
+    "seed",
+    "loop",
+    "image_url",
+    "start_image_url",
+    "first_frame_url",
+    "first_image_url",
+    "end_image_url",
+    "last_frame_url",
+    "keyframes",
+    "image_urls",
+    "reference_image_urls",
+    "image_references",
+    "video_url",
+    "video_urls",
+    "start_time",
+    "retake_mode",
 ];
 
 /// How far into its clip a retake may start, in seconds: LTX's `start_time` is
@@ -98,11 +120,8 @@ fn any_of<S: AsRef<str>>(items: &[S]) -> String {
 
 impl FalVideoProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("fal", "https://queue.fal.run", crate::providers::model3d::fal::fal_auth(), Duration::from_secs(600)),
-        }
+        Self { api: VendorApi::new("fal", "https://queue.fal.run", crate::providers::model3d::fal::fal_auth(), Duration::from_secs(600)) }
     }
-
 
     /// A submitted job's status, result and cancel URLs: the ones fal answered
     /// with when they are on the configured base — the key travels with each
@@ -113,11 +132,7 @@ impl FalVideoProvider {
     ///   contains the endpoint path, for example `fal-ai/flux/schnell/requests/...`, returns `405`."
     fn queue_urls(&self, job: &Value) -> (String, String, String) {
         let base = self.api.base();
-        let rebuilt = format!(
-            "{base}/{}/requests/{}",
-            queue_app(job["endpoint"].as_str().unwrap_or("")),
-            job["request_id"].as_str().unwrap_or("")
-        );
+        let rebuilt = format!("{base}/{}/requests/{}", queue_app(job["endpoint"].as_str().unwrap_or("")), job["request_id"].as_str().unwrap_or(""));
         let trusted = |k: &str| same_origin_url(base, job[k].as_str());
         let response = trusted("response_url").unwrap_or_else(|| rebuilt.clone());
         let status = trusted("status_url").unwrap_or_else(|| format!("{rebuilt}/status"));
@@ -262,7 +277,14 @@ impl FalVideoProvider {
     /// Whether the request stays inside what the chosen endpoint takes and the
     /// model makes: fal's rules across two of a request's fields, which the
     /// catalog has no way to say.
-    fn within_limits(row: &ModelSchema, spec: &FalModel, endpoint: &Endpoint, shape: &Shape, base: &BaseGenerationRequest, extras: &VideoExtras) -> Result<(), String> {
+    fn within_limits(
+        row: &ModelSchema,
+        spec: &FalModel,
+        endpoint: &Endpoint,
+        shape: &Shape,
+        base: &BaseGenerationRequest,
+        extras: &VideoExtras,
+    ) -> Result<(), String> {
         let images = shape.says();
         let seconds = extras.duration_seconds;
         // An unasked resolution is the row's default, which is what is sent.
@@ -526,8 +548,7 @@ impl VideoProvider for FalVideoProvider {
     /// with no arm is the submit's `ModelNotSupported`, not this.
     fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
         let Some(spec) = Self::resolve_spec(&model.id) else { return Ok(()) };
-        let times: Vec<Option<f64>> =
-            base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
+        let times: Vec<Option<f64>> = base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
         Self::check_length(model, spec, extras)?;
         Self::route(model, spec, base, extras, roles, &times).map(drop)
     }
@@ -545,8 +566,7 @@ impl VideoProvider for FalVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let spec = Self::resolve_spec(&model.id)
-            .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
+        let spec = Self::resolve_spec(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
 
         // The endpoint the images' roles choose, refused as the quote refused
         // it, and the images as its fields.
@@ -574,11 +594,7 @@ impl VideoProvider for FalVideoProvider {
             "response_url": resp_json["response_url"].as_str().unwrap_or(""),
         });
 
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_data.to_string(),
-            provider: "fal".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_data.to_string(), provider: "fal".to_string(), model: model.id.clone() })
     }
 
     /// Check queue status, then fetch the result when `COMPLETED`
@@ -591,10 +607,7 @@ impl VideoProvider for FalVideoProvider {
     ///
     /// @see <https://fal.ai/docs/api-reference/inference-api/queue/result.md> — Verbatim: "If the
     ///   model returned an error, this operation returns the same error."
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let job_data: Value = serde_json::from_str(&handle.provider_job_id).unwrap_or_default();
         let (status_url, response_url, _) = self.queue_urls(&job_data);
         let failed = |error: Failure| VideoGenerationPollResult {
@@ -682,8 +695,8 @@ impl VideoProvider for FalVideoProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// L13: every catalog row has its own entry, and an id with none is refused
     /// rather than billed as another model.
@@ -709,9 +722,7 @@ mod tests {
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn make_provider(api_base: &str) -> FalVideoProvider {
@@ -749,8 +760,13 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -817,17 +833,12 @@ mod tests {
         let materialized = crate::proxy::materializer::MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef {
                 role: "init".to_string(),
-                form: crate::proxy::materializer::MaterializedRefForm::Url(
-                    "https://example.com/frame.png".to_string(),
-                ),
+                form: crate::proxy::materializer::MaterializedRefForm::Url("https://example.com/frame.png".to_string()),
                 time_s: None,
             }],
         };
 
-        provider
-            .generate(&schema, &base, &make_extras(), &materialized)
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &make_extras(), &materialized).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         assert_eq!(received.len(), 1, "should hit the i2v endpoint exactly once");
@@ -857,10 +868,7 @@ mod tests {
         extras.aspect_ratio = Some("16:9".to_string());
         assert!(extras.duration_seconds > 0.0, "duration must be set for this test to mean anything");
 
-        provider
-            .generate(&schema, &base, &extras, &empty_materialized())
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &extras, &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
@@ -882,8 +890,13 @@ mod tests {
             resolution: Some("1440p".to_string()),
             fps: Some(24),
             extra: Some(json!({ "generate_audio": false })),
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -891,9 +904,7 @@ mod tests {
         crate::proxy::materializer::MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef {
                 role: "init".to_string(),
-                form: crate::proxy::materializer::MaterializedRefForm::Url(
-                    "https://example.com/frame.png".to_string(),
-                ),
+                form: crate::proxy::materializer::MaterializedRefForm::Url("https://example.com/frame.png".to_string()),
                 time_s: None,
             }],
         }
@@ -954,10 +965,7 @@ mod tests {
         mount_ltx23_submit(&server, "fal-ai/ltx-2.3/image-to-video").await;
 
         let provider = make_provider(&server.uri());
-        provider
-            .generate(&ref_schema(LTX23), &make_base("the waves rise", LTX23), &ltx23_extras(), &start_frame())
-            .await
-            .expect("generate");
+        provider.generate(&ref_schema(LTX23), &make_base("the waves rise", LTX23), &ltx23_extras(), &start_frame()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         assert_eq!(received.len(), 1);
@@ -1010,10 +1018,7 @@ mod tests {
                 .await;
         }
         let provider = make_provider(&server.uri());
-        let handle = provider
-            .generate(&ref_schema(LTX23), &make_base("x", LTX23), &ltx23_extras(), &empty_materialized())
-            .await
-            .expect("generate");
+        let handle = provider.generate(&ref_schema(LTX23), &make_base("x", LTX23), &ltx23_extras(), &empty_materialized()).await.expect("generate");
         provider.poll_status(&handle).await.expect("poll")
     }
 
@@ -1042,11 +1047,7 @@ mod tests {
     /// (and `error_type`). That must surface as failed with fal's message.
     #[tokio::test]
     async fn ltx_2_3_completed_with_an_error_is_failed_with_the_vendor_message() {
-        let failed = ltx23_poll(
-            json!({ "status": "COMPLETED", "error": "Image could not be downloaded", "error_type": "image_load_error" }),
-            None,
-        )
-        .await;
+        let failed = ltx23_poll(json!({ "status": "COMPLETED", "error": "Image could not be downloaded", "error_type": "image_load_error" }), None).await;
         assert_eq!(failed.status, GenerationStatus::Failed);
         let err = failed.error.expect("error message");
         assert!(err.contains("Image could not be downloaded"), "{err}");
@@ -1140,7 +1141,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/fal-ai/ltx-video/requests/r1/status"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED", "error": "prompt flagged", "error_type": "content_policy_violation" })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED", "error": "prompt flagged", "error_type": "content_policy_violation" })),
+            )
             .mount(&server)
             .await;
         let job = json!({ "request_id": "r1", "endpoint": "fal-ai/ltx-video", "status_url": "", "response_url": "" });
@@ -1151,10 +1154,16 @@ mod tests {
 
         let flagged = json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "flagged", "type": "content_policy_violation" }] });
         for (answer, verdict) in [
-            (ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "field required", "type": "missing" }] })), Some(("body.prompt: field required", Made::Nothing))),
+            (
+                ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": "field required", "type": "missing" }] })),
+                Some(("body.prompt: field required", Made::Nothing)),
+            ),
             (ResponseTemplate::new(422).set_body_json(&flagged), Some(("body.prompt: flagged", Made::Maybe))),
             (ResponseTemplate::new(200).set_body_json(&flagged), Some(("body.prompt: flagged", Made::Maybe))),
-            (ResponseTemplate::new(500).set_body_json(json!({ "detail": "the model crashed", "error_type": "internal_error" })), Some(("the model crashed (internal_error)", Made::Nothing))),
+            (
+                ResponseTemplate::new(500).set_body_json(json!({ "detail": "the model crashed", "error_type": "internal_error" })),
+                Some(("the model crashed (internal_error)", Made::Nothing)),
+            ),
             (ResponseTemplate::new(502).set_body_string("<html>Bad Gateway</html>"), None),
         ] {
             let server = MockServer::start().await;
@@ -1189,7 +1198,8 @@ mod tests {
             .await;
         let mut extras = make_extras();
         extras.duration_seconds = 6.0;
-        extras.extra = Some(json!({ "prompt": "something else", "duration": 10, "image_url": "https://elsewhere.example/a.png", "enable_prompt_expansion": false }));
+        extras.extra =
+            Some(json!({ "prompt": "something else", "duration": 10, "image_url": "https://elsewhere.example/a.png", "enable_prompt_expansion": false }));
         make_provider(&server.uri()).generate(&ref_schema("fal/ltx-2.3"), &make_base("a fox", "fal/ltx-2.3"), &extras, &empty_materialized()).await.unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert_eq!((body["prompt"].as_str(), body["duration"].as_u64()), (Some("a fox"), Some(6)), "{body}");
@@ -1243,7 +1253,9 @@ mod tests {
         p.generate(&schema, &make_base("a canyon", id), &e, &empty_materialized()).await.expect("text-to-video");
         let first = || frame("first_frame", "https://cdn.example/a.png", None);
         p.generate(&schema, &make_base("a canyon", id), &make_extras(), &with_refs(vec![first()])).await.expect("image-to-video");
-        p.generate(&schema, &make_base("a canyon", id), &make_extras(), &with_refs(vec![frame("last_frame", "https://cdn.example/z.png", None), first()])).await.expect("first-last");
+        p.generate(&schema, &make_base("a canyon", id), &make_extras(), &with_refs(vec![frame("last_frame", "https://cdn.example/z.png", None), first()]))
+            .await
+            .expect("first-last");
         let keyframes = vec![
             frame("keyframe", "https://cdn.example/k3.png", Some(5.0)),
             frame("keyframe", "https://cdn.example/k1.png", Some(0.0)),
@@ -1259,7 +1271,11 @@ mod tests {
         assert!(t2v.get("seed").is_none() && t2v.get("image_url").is_none(), "{t2v}");
         assert_eq!(body_at(&received, "/blackforestlabs/flux-3/image-to-video")["image_url"], "https://cdn.example/a.png");
         let flf = body_at(&received, "/blackforestlabs/flux-3/first-last-frame-to-video");
-        assert_eq!((flf["start_image_url"].as_str(), flf["end_image_url"].as_str()), (Some("https://cdn.example/a.png"), Some("https://cdn.example/z.png")), "{flf}");
+        assert_eq!(
+            (flf["start_image_url"].as_str(), flf["end_image_url"].as_str()),
+            (Some("https://cdn.example/a.png"), Some("https://cdn.example/z.png")),
+            "{flf}"
+        );
         assert!(flf.get("image_url").is_none(), "{flf}");
         let kf = body_at(&received, "/blackforestlabs/flux-3/keyframes-to-video");
         assert_eq!(
@@ -1300,8 +1316,16 @@ mod tests {
             ("2160p with a last frame", at("2160p"), first_last()),
             ("1440p with keyframes", at("1440p"), with_refs(vec![frame("keyframe", "https://cdn.example/k.png", Some(0.0))])),
             ("a last frame alone", make_extras(), with_refs(vec![frame("last_frame", "https://cdn.example/z.png", None)])),
-            ("keyframes with a first frame", make_extras(), with_refs(vec![frame("first_frame", "https://cdn.example/a.png", None), frame("keyframe", "https://cdn.example/k.png", Some(2.0))])),
-            ("two keyframes on one frame", make_extras(), with_refs(vec![frame("keyframe", "https://cdn.example/k1.png", Some(1.0)), frame("keyframe", "https://cdn.example/k2.png", Some(1.01))])),
+            (
+                "keyframes with a first frame",
+                make_extras(),
+                with_refs(vec![frame("first_frame", "https://cdn.example/a.png", None), frame("keyframe", "https://cdn.example/k.png", Some(2.0))]),
+            ),
+            (
+                "two keyframes on one frame",
+                make_extras(),
+                with_refs(vec![frame("keyframe", "https://cdn.example/k1.png", Some(1.0)), frame("keyframe", "https://cdn.example/k2.png", Some(1.01))]),
+            ),
             ("7.5 s", odd, empty_materialized()),
         ];
         for (case, e, refs) in cases {
@@ -1329,13 +1353,18 @@ mod tests {
         e.extra = Some(json!({ "reasoning_level": "low" }));
         let ends = with_refs(vec![frame("first_frame", "https://cdn.example/a.png", None), frame("last_frame", "https://cdn.example/z.png", None)]);
         p.generate(&schema, &base, &e, &ends).await.expect("image-to-video");
-        p.generate(&schema, &make_base("a canyon", id), &make_extras(), &with_refs(vec![frame("keyframe", "https://cdn.example/k.png", Some(0.0))])).await.expect("keyframes");
+        p.generate(&schema, &make_base("a canyon", id), &make_extras(), &with_refs(vec![frame("keyframe", "https://cdn.example/k.png", Some(0.0))]))
+            .await
+            .expect("keyframes");
         p.generate(&schema, &make_base("a canyon", id), &make_extras(), &empty_materialized()).await.expect("text-to-video");
         let received = server.received_requests().await.unwrap();
         let i2v = body_at(&received, "/blackforestlabs/flux-3-max/image-to-video");
         assert_eq!((i2v["image_url"].as_str(), i2v["end_image_url"].as_str()), (Some("https://cdn.example/a.png"), Some("https://cdn.example/z.png")), "{i2v}");
         assert_eq!((&i2v["seed"], &i2v["reasoning_level"], &i2v["duration"]), (&json!(42), &json!("low"), &json!(5)), "{i2v}");
-        assert_eq!(body_at(&received, "/blackforestlabs/flux-3-max/keyframes-to-video")["keyframes"], json!([{ "frame_index": 0, "image_url": "https://cdn.example/k.png" }]));
+        assert_eq!(
+            body_at(&received, "/blackforestlabs/flux-3-max/keyframes-to-video")["keyframes"],
+            json!([{ "frame_index": 0, "image_url": "https://cdn.example/k.png" }])
+        );
         assert!(body_at(&received, "/blackforestlabs/flux-3-max/text-to-video").get("image_url").is_none());
     }
 
@@ -1406,7 +1435,10 @@ mod tests {
             let first = with_refs(vec![frame("first_frame", "https://cdn.example/a.png", None)]);
             p.generate(&schema, &make_base("a canyon", id), &make_extras(), &first).await.unwrap_or_else(|err| panic!("{id} image: {err:?}"));
             let two = with_refs(vec![frame("reference", "https://cdn.example/r1.png", None), frame("reference", "https://cdn.example/r2.png", None)]);
-            let handle = p.generate(&schema, &make_base("image 1 meets image 2", id), &make_extras(), &two).await.unwrap_or_else(|err| panic!("{id} references: {err:?}"));
+            let handle = p
+                .generate(&schema, &make_base("image 1 meets image 2", id), &make_extras(), &two)
+                .await
+                .unwrap_or_else(|err| panic!("{id} references: {err:?}"));
             assert_eq!(serde_json::from_str::<Value>(&handle.provider_job_id).unwrap()["endpoint"], format!("{base}/reference-to-video"), "{id}");
             let received = server.received_requests().await.unwrap();
             assert_eq!(
@@ -1440,7 +1472,14 @@ mod tests {
     }
 
     fn clip(bytes: Vec<u8>, content_type: &str) -> crate::providers::VideoSource {
-        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0) }
+        crate::providers::VideoSource {
+            bytes: bytes.into(),
+            content_type: content_type.into(),
+            duration_s: 6.0,
+            width: Some(1280),
+            height: Some(720),
+            fps: Some(24.0),
+        }
     }
 
     /// FLUX 3's extend-video on fal continues a source clip: the clip goes as
@@ -1489,10 +1528,7 @@ mod tests {
         let server = MockServer::start().await;
         let p = make_provider(&server.uri());
         for id in ["fal/flux-3-extend-video", "fal/flux-3-extend-video-draft"] {
-            for (source, says) in [
-                (Some(clip(b"GIF".to_vec(), "image/gif")), "takes an MP4 source"),
-                (None, "needs a source_video"),
-            ] {
+            for (source, says) in [(Some(clip(b"GIF".to_vec(), "image/gif")), "takes an MP4 source"), (None, "needs a source_video")] {
                 let e = VideoExtras { source, ..make_extras() };
                 let err = p.generate(&ref_schema(id), &make_base("x", id), &e, &empty_materialized()).await.expect_err(says);
                 assert!(matches!(&err, ProviderError::InvalidRequest(why) if why.contains(says)), "{id} ({says}): {err:?}");
@@ -1538,7 +1574,13 @@ mod tests {
         }
         let sent = server.received_requests().await.unwrap().len();
         let id = "fal/ltx-2.5-fast";
-        for (resolution, fps, ok) in [(None, None, true), (Some("720p"), Some(24), true), (Some("1440p"), None, false), (Some("2160p"), Some(24), false), (Some("1080p"), Some(48), false)] {
+        for (resolution, fps, ok) in [
+            (None, None, true),
+            (Some("720p"), Some(24), true),
+            (Some("1440p"), None, false),
+            (Some("2160p"), Some(24), false),
+            (Some("1080p"), Some(48), false),
+        ] {
             let mut e = make_extras();
             e.duration_seconds = 20.0;
             e.resolution = resolution.map(str::to_string);
@@ -1610,7 +1652,8 @@ mod tests {
             ..frame(role, "", None)
         };
         let id = "fal/seedance-2.6";
-        let (_, body) = submitted(id, &make_base("a canyon", id), &make_extras(), with_refs(vec![upload("first_frame", &jpeg), upload("last_frame", &webp)])).await;
+        let (_, body) =
+            submitted(id, &make_base("a canyon", id), &make_extras(), with_refs(vec![upload("first_frame", &jpeg), upload("last_frame", &webp)])).await;
         assert_eq!(body["image_url"], format!("data:image/jpeg;base64,{jpeg}"));
         assert_eq!(body["end_image_url"], format!("data:image/webp;base64,{webp}"));
     }
@@ -1645,12 +1688,17 @@ mod tests {
                 b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
                 b
             };
-            sends(id, "a canyon", &e, vec![
-                (empty_materialized(), &format!("{at}/text-to-video"), body(json!({}))),
-                (first(), &format!("{at}/image-to-video"), body(json!({ "image_url": A }))),
-                (both_ends(), &format!("{at}/image-to-video"), body(json!({ "image_url": A, "end_image_url": Z }))),
-                (two_references(), &format!("{at}/reference-to-video"), body(json!({ "image_urls": [R1, R2] }))),
-            ])
+            sends(
+                id,
+                "a canyon",
+                &e,
+                vec![
+                    (empty_materialized(), &format!("{at}/text-to-video"), body(json!({}))),
+                    (first(), &format!("{at}/image-to-video"), body(json!({ "image_url": A }))),
+                    (both_ends(), &format!("{at}/image-to-video"), body(json!({ "image_url": A, "end_image_url": Z }))),
+                    (two_references(), &format!("{at}/reference-to-video"), body(json!({ "image_urls": [R1, R2] }))),
+                ],
+            )
             .await;
         }
         // An unasked resolution is the row's default, and an optional prompt left empty isn't sent.
@@ -1668,27 +1716,66 @@ mod tests {
             e.extra = Some(json!({ "hdr": true }));
         });
         let framed = with_refs(vec![frame("reference", R1, None), frame("last_frame", Z, None), frame("first_frame", A, None), frame("reference", R2, None)]);
-        sends("fal/kling-video-v4", "x", &e, vec![
-            (empty_materialized(), "kling/v4/text-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true })),
-            (first(), "kling/v4/image-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A })),
-            (both_ends(), "kling/v4/image-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A, "end_image_url": Z })),
-            (two_references(), "kling/v4/reference-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "image_urls": [R1, R2] })),
-            (framed, "kling/v4/reference-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A, "end_image_url": Z, "image_urls": [R1, R2] })),
-        ])
+        sends(
+            "fal/kling-video-v4",
+            "x",
+            &e,
+            vec![
+                (empty_materialized(), "kling/v4/text-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true })),
+                (first(), "kling/v4/image-to-video", json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A })),
+                (
+                    both_ends(),
+                    "kling/v4/image-to-video",
+                    json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A, "end_image_url": Z }),
+                ),
+                (
+                    two_references(),
+                    "kling/v4/reference-to-video",
+                    json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "image_urls": [R1, R2] }),
+                ),
+                (
+                    framed,
+                    "kling/v4/reference-to-video",
+                    json!({ "prompt": "x", "duration": 12, "resolution": "4k", "hdr": true, "start_image_url": A, "end_image_url": Z, "image_urls": [R1, R2] }),
+                ),
+            ],
+        )
         .await;
         let five = make_extras();
         let framed = with_refs(vec![frame("reference", R1, None), frame("first_frame", A, None)]);
-        sends("fal/kling-video-v4-flash", "x", &five, vec![
-            (empty_materialized(), "kling/v4/flash/text-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p" })),
-            (first(), "kling/v4/flash/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "start_image_url": A })),
-            (framed, "kling/v4/flash/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "start_image_url": A, "image_urls": [R1] })),
-        ])
+        sends(
+            "fal/kling-video-v4-flash",
+            "x",
+            &five,
+            vec![
+                (empty_materialized(), "kling/v4/flash/text-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p" })),
+                (first(), "kling/v4/flash/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "start_image_url": A })),
+                (
+                    framed,
+                    "kling/v4/flash/reference-to-video",
+                    json!({ "prompt": "x", "duration": 5, "resolution": "720p", "start_image_url": A, "image_urls": [R1] }),
+                ),
+            ],
+        )
         .await;
-        sends("fal/kling-video-v4.5-preview", "x", &five, vec![
-            (empty_materialized(), "kling/v4.5-preview/text-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p" })),
-            (both_ends(), "kling/v4.5-preview/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "start_image_url": A, "end_image_url": Z })),
-            (two_references(), "kling/v4.5-preview/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "image_urls": [R1, R2] })),
-        ])
+        sends(
+            "fal/kling-video-v4.5-preview",
+            "x",
+            &five,
+            vec![
+                (empty_materialized(), "kling/v4.5-preview/text-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "1080p" })),
+                (
+                    both_ends(),
+                    "kling/v4.5-preview/image-to-video",
+                    json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "start_image_url": A, "end_image_url": Z }),
+                ),
+                (
+                    two_references(),
+                    "kling/v4.5-preview/reference-to-video",
+                    json!({ "prompt": "x", "duration": 5, "resolution": "1080p", "image_urls": [R1, R2] }),
+                ),
+            ],
+        )
         .await;
     }
 
@@ -1701,24 +1788,51 @@ mod tests {
         let e = make_extras();
         for tier in ["standard", "pro"] {
             let at = |mode: &str| format!("fal-ai/kling-video/v3/{tier}/{mode}");
-            sends(&format!("fal/kling-video-v3-{tier}"), "x", &e, vec![
-                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": true })),
-                (both_ends(), &at("image-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": true, "start_image_url": A, "end_image_url": Z })),
-            ])
+            sends(
+                &format!("fal/kling-video-v3-{tier}"),
+                "x",
+                &e,
+                vec![
+                    (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": true })),
+                    (
+                        both_ends(),
+                        &at("image-to-video"),
+                        json!({ "prompt": "x", "duration": "5", "generate_audio": true, "start_image_url": A, "end_image_url": Z }),
+                    ),
+                ],
+            )
             .await;
             let at = |mode: &str| format!("fal-ai/kling-video/v3/turbo/{tier}/{mode}");
-            sends(&format!("fal/kling-video-v3-turbo-{tier}"), "x", &e, vec![
-                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5" })),
-                (first(), &at("image-to-video"), json!({ "prompt": "x", "duration": "5", "image_url": A })),
-            ])
+            sends(
+                &format!("fal/kling-video-v3-turbo-{tier}"),
+                "x",
+                &e,
+                vec![
+                    (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5" })),
+                    (first(), &at("image-to-video"), json!({ "prompt": "x", "duration": "5", "image_url": A })),
+                ],
+            )
             .await;
             let at = |mode: &str| format!("fal-ai/kling-video/o3/{tier}/{mode}");
             let framed = with_refs(vec![frame("reference", R1, None), frame("first_frame", A, None), frame("last_frame", Z, None)]);
-            sends(&format!("fal/kling-video-o3-{tier}"), "x", &e, vec![
-                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": false })),
-                (both_ends(), &at("image-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": false, "image_url": A, "end_image_url": Z })),
-                (framed, &at("reference-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": false, "start_image_url": A, "end_image_url": Z, "image_urls": [R1] })),
-            ])
+            sends(
+                &format!("fal/kling-video-o3-{tier}"),
+                "x",
+                &e,
+                vec![
+                    (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": "5", "generate_audio": false })),
+                    (
+                        both_ends(),
+                        &at("image-to-video"),
+                        json!({ "prompt": "x", "duration": "5", "generate_audio": false, "image_url": A, "end_image_url": Z }),
+                    ),
+                    (
+                        framed,
+                        &at("reference-to-video"),
+                        json!({ "prompt": "x", "duration": "5", "generate_audio": false, "start_image_url": A, "end_image_url": Z, "image_urls": [R1] }),
+                    ),
+                ],
+            )
             .await;
         }
         // 4K costs the same either way: the switch goes out only when named.
@@ -1752,7 +1866,9 @@ mod tests {
             b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
             b
         };
-        for (id, at, references) in [("fal/veo-3.1", "fal-ai/veo3.1", true), ("fal/veo-3.1-fast", "fal-ai/veo3.1/fast", true), ("fal/veo-3.1-lite", "fal-ai/veo3.1/lite", false)] {
+        for (id, at, references) in
+            [("fal/veo-3.1", "fal-ai/veo3.1", true), ("fal/veo-3.1-fast", "fal-ai/veo3.1/fast", true), ("fal/veo-3.1-lite", "fal-ai/veo3.1/lite", false)]
+        {
             let (i2v, pair, r2v) = (format!("{at}/image-to-video"), format!("{at}/first-last-frame-to-video"), format!("{at}/reference-to-video"));
             let mut cases = vec![
                 (empty_materialized(), at, veo(json!({}))),
@@ -1767,10 +1883,15 @@ mod tests {
         let e = lasting(8.0, |e| e.resolution = Some("4k".into()));
         for (id, v) in [("fal/gemini-omni-flash-1.2", "v1.2"), ("fal/gemini-omni-flash-1.1", "v1.1")] {
             let at = |mode: &str| format!("google/gemini-omni-flash/{v}/{mode}");
-            sends(id, "x", &e, vec![
-                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": 8, "resolution": "4k" })),
-                (both_ends(), &at("image-to-video"), json!({ "prompt": "x", "duration": 8, "resolution": "4k", "image_url": A, "end_image_url": Z })),
-            ])
+            sends(
+                id,
+                "x",
+                &e,
+                vec![
+                    (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": 8, "resolution": "4k" })),
+                    (both_ends(), &at("image-to-video"), json!({ "prompt": "x", "duration": 8, "resolution": "4k", "image_url": A, "end_image_url": Z })),
+                ],
+            )
             .await;
         }
         let (path, body) = submitted("fal/gemini-omni-flash-1.1", &make_base("x", "fal/gemini-omni-flash-1.1"), &e, two_references()).await;
@@ -1782,7 +1903,12 @@ mod tests {
     /// 2.7 name them otherwise. HappyWan ends a clip on a last frame alone.
     #[tokio::test]
     async fn alibaba_on_fal_picks_its_endpoint_from_the_images() {
-        for (id, at) in [("fal/happy-wan", "alibaba/happy-wan"), ("fal/happy-wan-prime", "alibaba/happy-wan/prime"), ("fal/wan-3.0", "alibaba/wan-3.0"), ("fal/wan-3.0-prime", "alibaba/wan-3.0-prime")] {
+        for (id, at) in [
+            ("fal/happy-wan", "alibaba/happy-wan"),
+            ("fal/happy-wan-prime", "alibaba/happy-wan/prime"),
+            ("fal/wan-3.0", "alibaba/wan-3.0"),
+            ("fal/wan-3.0-prime", "alibaba/wan-3.0-prime"),
+        ] {
             let e = lasting(7.0, |e| e.audio = Some(false));
             let body = |images: Value| {
                 let mut b = json!({ "prompt": "x", "duration": 7, "resolution": "1080p", "audio": false });
@@ -1801,22 +1927,47 @@ mod tests {
             sends(id, "x", &e, cases).await;
         }
         let e = lasting(4.0, |e| e.resolution = Some("720p".into()));
-        sends("fal/happy-horse-1.1", "x", &e, vec![
-            (first(), "alibaba/happy-horse/v1.1/image-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_url": A })),
-            (two_references(), "alibaba/happy-horse/v1.1/reference-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_urls": [R1, R2] })),
-        ])
+        sends(
+            "fal/happy-horse-1.1",
+            "x",
+            &e,
+            vec![
+                (first(), "alibaba/happy-horse/v1.1/image-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_url": A })),
+                (
+                    two_references(),
+                    "alibaba/happy-horse/v1.1/reference-to-video",
+                    json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_urls": [R1, R2] }),
+                ),
+            ],
+        )
         .await;
-        sends("fal/wan-2.7-video", "x", &e, vec![
-            (empty_materialized(), "fal-ai/wan/v2.7/text-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p" })),
-            (both_ends(), "fal-ai/wan/v2.7/image-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_url": A, "end_image_url": Z })),
-            (two_references(), "fal-ai/wan/v2.7/reference-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p", "reference_image_urls": [R1, R2] })),
-        ])
+        sends(
+            "fal/wan-2.7-video",
+            "x",
+            &e,
+            vec![
+                (empty_materialized(), "fal-ai/wan/v2.7/text-to-video", json!({ "prompt": "x", "duration": 4, "resolution": "720p" })),
+                (
+                    both_ends(),
+                    "fal-ai/wan/v2.7/image-to-video",
+                    json!({ "prompt": "x", "duration": 4, "resolution": "720p", "image_url": A, "end_image_url": Z }),
+                ),
+                (
+                    two_references(),
+                    "fal-ai/wan/v2.7/reference-to-video",
+                    json!({ "prompt": "x", "duration": 4, "resolution": "720p", "reference_image_urls": [R1, R2] }),
+                ),
+            ],
+        )
         .await;
         let hdr = lasting(5.0, |e| {
             e.resolution = Some("4k".into());
             e.extra = Some(json!({ "hdr": true }));
         });
-        assert_eq!(submitted("fal/happy-wan-prime", &make_base("x", "fal/happy-wan-prime"), &hdr, empty_materialized()).await.1, json!({ "prompt": "x", "duration": 5, "resolution": "4k", "hdr": true }));
+        assert_eq!(
+            submitted("fal/happy-wan-prime", &make_base("x", "fal/happy-wan-prime"), &hdr, empty_materialized()).await.1,
+            json!({ "prompt": "x", "duration": 5, "resolution": "4k", "hdr": true })
+        );
     }
 
     /// MiniMax: H3 takes a last frame alone; H3 Max a fraction of a second
@@ -1824,39 +1975,85 @@ mod tests {
     /// Pro, and never a resolution.
     #[tokio::test]
     async fn minimax_on_fal_picks_its_endpoint_from_the_images() {
-        for (id, at, seconds, resolution) in [("fal/minimax-h3", "minimax/h3", 6.0, "2K"), ("fal/minimax-h3-max", "minimax/h3-max", 2.5, "768P"), ("fal/minimax-h3-max-turbo", "minimax/h3-max-turbo", 2.5, "768P")] {
+        for (id, at, seconds, resolution) in [
+            ("fal/minimax-h3", "minimax/h3", 6.0, "2K"),
+            ("fal/minimax-h3-max", "minimax/h3-max", 2.5, "768P"),
+            ("fal/minimax-h3-max-turbo", "minimax/h3-max-turbo", 2.5, "768P"),
+        ] {
             let duration = if id == "fal/minimax-h3" { json!(6) } else { json!(2.5) };
             let body = |images: Value| {
                 let mut b = json!({ "prompt": "x", "duration": duration, "resolution": resolution });
                 b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
                 b
             };
-            sends(id, "x", &lasting(seconds, |_| {}), vec![
-                (empty_materialized(), &format!("{at}/text-to-video"), body(json!({}))),
-                (both_ends(), &format!("{at}/image-to-video"), body(json!({ "image_url": A, "end_image_url": Z }))),
-                (with_refs(vec![frame("last_frame", Z, None)]), &format!("{at}/image-to-video"), body(json!({ "end_image_url": Z }))),
-                (two_references(), &format!("{at}/reference-to-video"), body(json!({ "reference_image_urls": [R1, R2] }))),
-            ])
+            sends(
+                id,
+                "x",
+                &lasting(seconds, |_| {}),
+                vec![
+                    (empty_materialized(), &format!("{at}/text-to-video"), body(json!({}))),
+                    (both_ends(), &format!("{at}/image-to-video"), body(json!({ "image_url": A, "end_image_url": Z }))),
+                    (with_refs(vec![frame("last_frame", Z, None)]), &format!("{at}/image-to-video"), body(json!({ "end_image_url": Z }))),
+                    (two_references(), &format!("{at}/reference-to-video"), body(json!({ "reference_image_urls": [R1, R2] }))),
+                ],
+            )
             .await;
         }
         // H3 Max's loops have endpoints of their own; asked not to loop, it says nothing of it.
         let looped = lasting(8.5, |e| e.r#loop = Some(true));
-        sends("fal/minimax-h3-max", "x", &looped, vec![
-            (empty_materialized(), "minimax/h3-max/text-to-video/loop", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P" })),
-            (first(), "minimax/h3-max/image-to-video/loop", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P", "image_url": A })),
-        ])
+        sends(
+            "fal/minimax-h3-max",
+            "x",
+            &looped,
+            vec![
+                (empty_materialized(), "minimax/h3-max/text-to-video/loop", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P" })),
+                (first(), "minimax/h3-max/image-to-video/loop", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P", "image_url": A })),
+            ],
+        )
         .await;
         let once = lasting(8.5, |e| e.r#loop = Some(false));
-        sends("fal/minimax-h3-max", "x", &once, vec![(first(), "minimax/h3-max/image-to-video", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P", "image_url": A }))]).await;
-        let ten = lasting(10.0, |e| e.extra = Some(json!({ "prompt_optimizer": false })));
-        sends("fal/hailuo-2.3-standard", "x", &ten, vec![
-            (empty_materialized(), "fal-ai/minimax/hailuo-2.3/standard/text-to-video", json!({ "prompt": "x", "duration": "10", "prompt_optimizer": false })),
-            (first(), "fal-ai/minimax/hailuo-2.3/standard/image-to-video", json!({ "prompt": "x", "duration": "10", "prompt_optimizer": false, "image_url": A })),
-        ])
+        sends(
+            "fal/minimax-h3-max",
+            "x",
+            &once,
+            vec![(first(), "minimax/h3-max/image-to-video", json!({ "prompt": "x", "duration": 8.5, "resolution": "768P", "image_url": A }))],
+        )
         .await;
-        sends("fal/hailuo-2.3-pro", "x", &make_extras(), vec![(empty_materialized(), "fal-ai/minimax/hailuo-2.3/pro/text-to-video", json!({ "prompt": "x" }))]).await;
-        sends("fal/hailuo-2.3-fast-standard", "x", &lasting(6.0, |_| {}), vec![(first(), "fal-ai/minimax/hailuo-2.3-fast/standard/image-to-video", json!({ "prompt": "x", "duration": "6", "image_url": A }))]).await;
-        sends("fal/hailuo-2.3-fast-pro", "x", &make_extras(), vec![(first(), "fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video", json!({ "prompt": "x", "image_url": A }))]).await;
+        let ten = lasting(10.0, |e| e.extra = Some(json!({ "prompt_optimizer": false })));
+        sends(
+            "fal/hailuo-2.3-standard",
+            "x",
+            &ten,
+            vec![
+                (
+                    empty_materialized(),
+                    "fal-ai/minimax/hailuo-2.3/standard/text-to-video",
+                    json!({ "prompt": "x", "duration": "10", "prompt_optimizer": false }),
+                ),
+                (
+                    first(),
+                    "fal-ai/minimax/hailuo-2.3/standard/image-to-video",
+                    json!({ "prompt": "x", "duration": "10", "prompt_optimizer": false, "image_url": A }),
+                ),
+            ],
+        )
+        .await;
+        sends("fal/hailuo-2.3-pro", "x", &make_extras(), vec![(empty_materialized(), "fal-ai/minimax/hailuo-2.3/pro/text-to-video", json!({ "prompt": "x" }))])
+            .await;
+        sends(
+            "fal/hailuo-2.3-fast-standard",
+            "x",
+            &lasting(6.0, |_| {}),
+            vec![(first(), "fal-ai/minimax/hailuo-2.3-fast/standard/image-to-video", json!({ "prompt": "x", "duration": "6", "image_url": A }))],
+        )
+        .await;
+        sends(
+            "fal/hailuo-2.3-fast-pro",
+            "x",
+            &make_extras(),
+            vec![(first(), "fal-ai/minimax/hailuo-2.3-fast/pro/image-to-video", json!({ "prompt": "x", "image_url": A }))],
+        )
+        .await;
     }
 
     /// PixVerse: the switch is `generate_audio_switch`, always sent where it
@@ -1878,16 +2075,32 @@ mod tests {
         for v in ["v6", "c1"] {
             let id = format!("fal/pixverse-{v}");
             let at = |mode: &str| format!("fal-ai/pixverse/{v}/{mode}");
-            sends(&id, "x", &e, vec![
-                (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false })),
-                (first(), &at("image-to-video"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false, "image_url": A })),
-                (both_ends(), &at("transition"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false, "first_image_url": A, "end_image_url": Z })),
-            ])
+            sends(
+                &id,
+                "x",
+                &e,
+                vec![
+                    (empty_materialized(), &at("text-to-video"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false })),
+                    (
+                        first(),
+                        &at("image-to-video"),
+                        json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false, "image_url": A }),
+                    ),
+                    (
+                        both_ends(),
+                        &at("transition"),
+                        json!({ "prompt": "x", "duration": 5, "resolution": "720p", "generate_audio_switch": false, "first_image_url": A, "end_image_url": Z }),
+                    ),
+                ],
+            )
             .await;
         }
         let (path, body) = submitted("fal/pixverse-c1", &make_base("x", "fal/pixverse-c1"), &e, two_references()).await;
         assert_eq!(path, "fal-ai/pixverse/c1/reference-to-video");
-        assert_eq!(body["image_references"], json!([{ "image_url": R1, "ref_name": "image1", "type": "subject" }, { "image_url": R2, "ref_name": "image2", "type": "subject" }]));
+        assert_eq!(
+            body["image_references"],
+            json!([{ "image_url": R1, "ref_name": "image1", "type": "subject" }, { "image_url": R2, "ref_name": "image2", "type": "subject" }])
+        );
         let loud = lasting(8.0, |e| {
             e.audio = Some(true);
             e.extra = Some(json!({ "style": "clay", "thinking_type": "auto", "generate_multi_clip_switch": true }));
@@ -1905,17 +2118,56 @@ mod tests {
     #[tokio::test]
     async fn the_other_resold_models_on_fal_pick_their_endpoint_from_the_images() {
         let e = make_extras();
-        sends("fal/vidu-q4", "x", &e, vec![(first(), "fal-ai/vidu/q4/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "image_url": A }))]).await;
+        sends(
+            "fal/vidu-q4",
+            "x",
+            &e,
+            vec![(first(), "fal-ai/vidu/q4/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "image_url": A }))],
+        )
+        .await;
         let quiet = lasting(5.0, |e| e.audio = Some(false));
-        sends("fal/vidu-q4", "x", &quiet, vec![(two_references(), "fal-ai/vidu/q4/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false, "reference_image_urls": [R1, R2] }))]).await;
+        sends(
+            "fal/vidu-q4",
+            "x",
+            &quiet,
+            vec![(
+                two_references(),
+                "fal-ai/vidu/q4/reference-to-video",
+                json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false, "reference_image_urls": [R1, R2] }),
+            )],
+        )
+        .await;
         for (id, tail) in [("fal/vidu-q3", ""), ("fal/vidu-q3-turbo", "/turbo")] {
-            sends(id, "x", &quiet, vec![
-                (empty_materialized(), &format!("fal-ai/vidu/q3/text-to-video{tail}"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false })),
-                (both_ends(), &format!("fal-ai/vidu/q3/image-to-video{tail}"), json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false, "image_url": A, "end_image_url": Z })),
-            ])
+            sends(
+                id,
+                "x",
+                &quiet,
+                vec![
+                    (
+                        empty_materialized(),
+                        &format!("fal-ai/vidu/q3/text-to-video{tail}"),
+                        json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false }),
+                    ),
+                    (
+                        both_ends(),
+                        &format!("fal-ai/vidu/q3/image-to-video{tail}"),
+                        json!({ "prompt": "x", "duration": 5, "resolution": "720p", "audio": false, "image_url": A, "end_image_url": Z }),
+                    ),
+                ],
+            )
             .await;
         }
-        sends("fal/vidu-q3-mix", "x", &e, vec![(two_references(), "fal-ai/vidu/q3/reference-to-video/mix", json!({ "prompt": "x", "duration": 5, "resolution": "720p", "reference_image_urls": [R1, R2] }))]).await;
+        sends(
+            "fal/vidu-q3-mix",
+            "x",
+            &e,
+            vec![(
+                two_references(),
+                "fal-ai/vidu/q3/reference-to-video/mix",
+                json!({ "prompt": "x", "duration": 5, "resolution": "720p", "reference_image_urls": [R1, R2] }),
+            )],
+        )
+        .await;
 
         let plain = json!({ "prompt": "x", "duration": 5, "resolution": "720p" });
         let with = |images: Value| {
@@ -1923,51 +2175,110 @@ mod tests {
             b.as_object_mut().unwrap().extend(images.as_object().unwrap().clone());
             b
         };
-        sends("fal/grok-imagine-video-1.5", "x", &e, vec![
-            (empty_materialized(), "xai/grok-imagine-video/v1.5/text-to-video", plain.clone()),
-            (both_ends(), "xai/grok-imagine-video/v1.5/image-to-video", with(json!({ "image_url": A, "end_image_url": Z }))),
-            (two_references(), "xai/grok-imagine-video/v1.5/reference-to-video", with(json!({ "reference_image_urls": [R1, R2] }))),
-        ])
+        sends(
+            "fal/grok-imagine-video-1.5",
+            "x",
+            &e,
+            vec![
+                (empty_materialized(), "xai/grok-imagine-video/v1.5/text-to-video", plain.clone()),
+                (both_ends(), "xai/grok-imagine-video/v1.5/image-to-video", with(json!({ "image_url": A, "end_image_url": Z }))),
+                (two_references(), "xai/grok-imagine-video/v1.5/reference-to-video", with(json!({ "reference_image_urls": [R1, R2] }))),
+            ],
+        )
         .await;
-        sends("fal/grok-imagine-video-1.5-lite", "x", &e, vec![
-            (empty_materialized(), "xai/grok-imagine-video/v1.5/lite/text-to-video", plain.clone()),
-            (first(), "xai/grok-imagine-video/v1.5/lite/image-to-video", with(json!({ "image_url": A }))),
-        ])
+        sends(
+            "fal/grok-imagine-video-1.5-lite",
+            "x",
+            &e,
+            vec![
+                (empty_materialized(), "xai/grok-imagine-video/v1.5/lite/text-to-video", plain.clone()),
+                (first(), "xai/grok-imagine-video/v1.5/lite/image-to-video", with(json!({ "image_url": A }))),
+            ],
+        )
         .await;
         for (id, at) in [("fal/grok-imagine-video", "xai/grok-imagine-video"), ("fal/muse-video-2", "meta/muse-video-2")] {
-            sends(id, "x", &e, vec![
-                (empty_materialized(), &format!("{at}/text-to-video"), plain.clone()),
-                (first(), &format!("{at}/image-to-video"), with(json!({ "image_url": A }))),
-                (two_references(), &format!("{at}/reference-to-video"), with(json!({ "reference_image_urls": [R1, R2] }))),
-            ])
+            sends(
+                id,
+                "x",
+                &e,
+                vec![
+                    (empty_materialized(), &format!("{at}/text-to-video"), plain.clone()),
+                    (first(), &format!("{at}/image-to-video"), with(json!({ "image_url": A }))),
+                    (two_references(), &format!("{at}/reference-to-video"), with(json!({ "reference_image_urls": [R1, R2] }))),
+                ],
+            )
             .await;
         }
         let looped = lasting(5.0, |e| e.r#loop = Some(true));
-        sends("fal/luma-ray-3.2", "x", &looped, vec![
-            (empty_materialized(), "luma/agent/ray/v3.2/text-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "loop": true })),
-            (first(), "luma/agent/ray/v3.2/image-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "loop": true, "image_url": A })),
-        ])
+        sends(
+            "fal/luma-ray-3.2",
+            "x",
+            &looped,
+            vec![
+                (empty_materialized(), "luma/agent/ray/v3.2/text-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "loop": true })),
+                (first(), "luma/agent/ray/v3.2/image-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "loop": true, "image_url": A })),
+            ],
+        )
         .await;
-        sends("fal/luma-ray-3.2", "x", &e, vec![(both_ends(), "luma/agent/ray/v3.2/image-to-video", json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "image_url": A, "end_image_url": Z }))]).await;
-        sends("fal/magi-2", "x", &e, vec![
-            (both_ends(), "sand-ai/magi-2/image-to-video", json!({ "prompt": "x", "duration": 5, "image_url": A, "end_image_url": Z })),
-            (two_references(), "sand-ai/magi-2/reference-to-video", json!({ "prompt": "x", "duration": 5, "reference_image_urls": [R1, R2] })),
-        ])
+        sends(
+            "fal/luma-ray-3.2",
+            "x",
+            &e,
+            vec![(
+                both_ends(),
+                "luma/agent/ray/v3.2/image-to-video",
+                json!({ "prompt": "x", "duration": "5s", "resolution": "540p", "image_url": A, "end_image_url": Z }),
+            )],
+        )
         .await;
-        sends("fal/heygen-video", "x", &e, vec![
-            (first(), "heygen/heygen-video/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "768p", "image_url": A })),
-            (two_references(), "heygen/heygen-video/reference-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "768p", "reference_image_urls": [R1, R2] })),
-        ])
+        sends(
+            "fal/magi-2",
+            "x",
+            &e,
+            vec![
+                (both_ends(), "sand-ai/magi-2/image-to-video", json!({ "prompt": "x", "duration": 5, "image_url": A, "end_image_url": Z })),
+                (two_references(), "sand-ai/magi-2/reference-to-video", json!({ "prompt": "x", "duration": 5, "reference_image_urls": [R1, R2] })),
+            ],
+        )
         .await;
-        sends("fal/mischief-2", "x", &quiet, vec![
-            (empty_materialized(), "tbc/mischief/mischief-2/image-to-video", json!({ "prompt": "x", "duration": 5, "audio": false })),
-            (both_ends(), "tbc/mischief/mischief-2/image-to-video", json!({ "prompt": "x", "duration": 5, "audio": false, "image_url": A, "end_image_url": Z })),
-        ])
+        sends(
+            "fal/heygen-video",
+            "x",
+            &e,
+            vec![
+                (first(), "heygen/heygen-video/image-to-video", json!({ "prompt": "x", "duration": 5, "resolution": "768p", "image_url": A })),
+                (
+                    two_references(),
+                    "heygen/heygen-video/reference-to-video",
+                    json!({ "prompt": "x", "duration": 5, "resolution": "768p", "reference_image_urls": [R1, R2] }),
+                ),
+            ],
+        )
+        .await;
+        sends(
+            "fal/mischief-2",
+            "x",
+            &quiet,
+            vec![
+                (empty_materialized(), "tbc/mischief/mischief-2/image-to-video", json!({ "prompt": "x", "duration": 5, "audio": false })),
+                (
+                    both_ends(),
+                    "tbc/mischief/mischief-2/image-to-video",
+                    json!({ "prompt": "x", "duration": 5, "audio": false, "image_url": A, "end_image_url": Z }),
+                ),
+            ],
+        )
         .await;
         // Kandinsky makes 480p, and 1080p by its upscaler's factor.
         sends("fal/kandinsky-6-pro", "x", &e, vec![(empty_materialized(), "fal-ai/kandinsky6-pro/text-to-video", json!({ "prompt": "x" }))]).await;
         let sharp = lasting(5.0, |e| e.resolution = Some("1080p".into()));
-        sends("fal/kandinsky-6-pro", "x", &sharp, vec![(first(), "fal-ai/kandinsky6-pro/image-to-video", json!({ "prompt": "x", "upscale_factor": 2.25, "image_url": A }))]).await;
+        sends(
+            "fal/kandinsky-6-pro",
+            "x",
+            &sharp,
+            vec![(first(), "fal-ai/kandinsky6-pro/image-to-video", json!({ "prompt": "x", "upscale_factor": 2.25, "image_url": A }))],
+        )
+        .await;
     }
 
     /// LTX-2.3 Quality is asked in frames and pixels: 24 frames a second and
@@ -1977,11 +2288,16 @@ mod tests {
     #[tokio::test]
     async fn ltx_2_3_quality_on_fal_is_asked_in_frames_and_pixels() {
         let id = "fal/ltx-2.3-quality";
-        sends(id, "x", &make_extras(), vec![(
-            empty_materialized(),
-            "fal-ai/ltx-2.3-quality/text-to-video",
-            json!({ "prompt": "x", "num_frames": 121, "frames_per_second": 24, "resolution": { "width": 1280, "height": 704 } }),
-        )])
+        sends(
+            id,
+            "x",
+            &make_extras(),
+            vec![(
+                empty_materialized(),
+                "fal-ai/ltx-2.3-quality/text-to-video",
+                json!({ "prompt": "x", "num_frames": 121, "frames_per_second": 24, "resolution": { "width": 1280, "height": 704 } }),
+            )],
+        )
         .await;
         let row = ref_schema(id);
         let Some(crate::capabilities::ParamSpec::AspectRatio(ratios)) = row.params.get("aspect_ratio") else { panic!("{id} aspect_ratio") };
@@ -2047,21 +2363,63 @@ mod tests {
             ("fal/veo-3.1", base("fal/veo-3.1"), lasting(4.0, |_| {}), two_references(), "makes 8 s clips only with reference images, not 4 s"),
             ("fal/veo-3.1-fast", seeded("fal/veo-3.1-fast"), lasting(8.0, |_| {}), two_references(), "takes no seed with reference images"),
             ("fal/veo-3.1", base("fal/veo-3.1"), lasting(5.0, |_| {}), empty_materialized(), "takes duration one of [4, 6, 8]; got 5"),
-            ("fal/gemini-omni-flash-1.2", base("fal/gemini-omni-flash-1.2"), lasting(11.0, |_| {}), both_ends(), "makes clips of 3 to 10 s with a first and a last frame, not 11 s"),
+            (
+                "fal/gemini-omni-flash-1.2",
+                base("fal/gemini-omni-flash-1.2"),
+                lasting(11.0, |_| {}),
+                both_ends(),
+                "makes clips of 3 to 10 s with a first and a last frame, not 11 s",
+            ),
             ("fal/happy-wan-prime", base("fal/happy-wan-prime"), hdr_at("1080p"), empty_materialized(), "makes HDR at 4k only, not 1080p"),
-            ("fal/wan-2.7-video", base("fal/wan-2.7-video"), lasting(11.0, |_| {}), two_references(), "makes clips of 2 to 10 s with reference images, not 11 s"),
-            ("fal/wan-2.7-video", base("fal/wan-2.7-video"), lasting(5.0, |e| e.extra = Some(json!({ "enable_prompt_expansion": false }))), two_references(), "takes no enable_prompt_expansion with reference images"),
+            (
+                "fal/wan-2.7-video",
+                base("fal/wan-2.7-video"),
+                lasting(11.0, |_| {}),
+                two_references(),
+                "makes clips of 2 to 10 s with reference images, not 11 s",
+            ),
+            (
+                "fal/wan-2.7-video",
+                base("fal/wan-2.7-video"),
+                lasting(5.0, |e| e.extra = Some(json!({ "enable_prompt_expansion": false }))),
+                two_references(),
+                "takes no enable_prompt_expansion with reference images",
+            ),
             ("fal/pixverse-v6", base("fal/pixverse-v6"), ratio(), first(), "takes no aspect_ratio with a first frame alone"),
             ("fal/pixverse-c1", long(1025), make_extras(), empty_materialized(), "takes a prompt of at most 2048 bytes in UTF-8; this one is 2050"),
             ("fal/vidu-q4", base("fal/vidu-q4"), lasting(5.0, |e| e.audio = Some(true)), first(), "takes no audio with a first frame alone"),
             ("fal/vidu-q4", silent("fal/vidu-q4"), make_extras(), two_references(), "reference images need a prompt"),
             ("fal/vidu-q4", base("fal/vidu-q4"), make_extras(), empty_materialized(), "needs an image"),
             ("fal/vidu-q3-turbo", base("fal/vidu-q3-turbo"), at("360p"), both_ends(), "makes 540p, 720p or 1080p only with a first and a last frame, not 360p"),
-            ("fal/grok-imagine-video-1.5", base("fal/grok-imagine-video-1.5"), at("1080p"), two_references(), "makes 480p or 720p only with reference images, not 1080p"),
-            ("fal/grok-imagine-video", base("fal/grok-imagine-video"), lasting(11.0, |_| {}), two_references(), "makes clips of 1 to 10 s with reference images, not 11 s"),
+            (
+                "fal/grok-imagine-video-1.5",
+                base("fal/grok-imagine-video-1.5"),
+                at("1080p"),
+                two_references(),
+                "makes 480p or 720p only with reference images, not 1080p",
+            ),
+            (
+                "fal/grok-imagine-video",
+                base("fal/grok-imagine-video"),
+                lasting(11.0, |_| {}),
+                two_references(),
+                "makes clips of 1 to 10 s with reference images, not 11 s",
+            ),
             ("fal/luma-ray-3.2", base("fal/luma-ray-3.2"), lasting(5.0, |e| e.r#loop = Some(true)), both_ends(), "a loop takes no image but a first frame"),
-            ("fal/minimax-h3-max", base("fal/minimax-h3-max"), lasting(8.5, |e| e.r#loop = Some(true)), two_references(), "a loop takes no image but a first frame"),
-            ("fal/minimax-h3-max", base("fal/minimax-h3-max"), lasting(5.0, |e| e.r#loop = Some(true)), empty_materialized(), "a loop lasts 2.125, 4.25, 6.375, 8.5, 10.625 or 12.75 s, not 5 s"),
+            (
+                "fal/minimax-h3-max",
+                base("fal/minimax-h3-max"),
+                lasting(8.5, |e| e.r#loop = Some(true)),
+                two_references(),
+                "a loop takes no image but a first frame",
+            ),
+            (
+                "fal/minimax-h3-max",
+                base("fal/minimax-h3-max"),
+                lasting(5.0, |e| e.r#loop = Some(true)),
+                empty_materialized(),
+                "a loop lasts 2.125, 4.25, 6.375, 8.5, 10.625 or 12.75 s, not 5 s",
+            ),
             (
                 "fal/minimax-h3-max",
                 base("fal/minimax-h3-max"),
@@ -2070,7 +2428,13 @@ mod tests {
                 "takes no audio with a loop",
             ),
             ("fal/ltx-2.3-quality", base("fal/ltx-2.3-quality"), lasting(12.0, |_| {}), empty_materialized(), "makes clips over 11 s only at 480p"),
-            ("fal/ltx-2.3-quality", base("fal/ltx-2.3-quality"), lasting(6.0, |e| e.resolution = Some("1080p".into())), empty_materialized(), "makes clips over 5 s only at 480p or 720p"),
+            (
+                "fal/ltx-2.3-quality",
+                base("fal/ltx-2.3-quality"),
+                lasting(6.0, |e| e.resolution = Some("1080p".into())),
+                empty_materialized(),
+                "makes clips over 5 s only at 480p or 720p",
+            ),
         ];
         for (id, b, e, refs, says) in cases {
             let row = ref_schema(id);
@@ -2099,12 +2463,42 @@ mod tests {
         };
         let uri = "data:video/mp4;base64,TVA0";
         for (id, path, e, body) in [
-            ("fal/veo-3.1-extend-video", "fal-ai/veo3.1/extend-video", on(7.0, |_| {}), json!({ "prompt": "x", "duration": "7s", "resolution": "720p", "generate_audio": true, "video_url": uri })),
-            ("fal/veo-3.1-fast-extend-video", "fal-ai/veo3.1/fast/extend-video", on(7.0, |e| e.audio = Some(false)), json!({ "prompt": "x", "duration": "7s", "resolution": "720p", "generate_audio": false, "video_url": uri })),
-            ("fal/gemini-omni-flash-1.2-extend-video", "google/gemini-omni-flash/v1.2/extend", on(8.0, |e| e.resolution = Some("1080p".into())), json!({ "prompt": "x", "duration": 8, "resolution": "1080p", "video_url": uri })),
-            ("fal/minimax-h3-max-turbo-extend-video", "minimax/h3-max-turbo/extend-video", on(2.5, |e| e.aspect_ratio = Some("16:9".into())), json!({ "prompt": "x", "duration": 2.5, "resolution": "768P", "aspect_ratio": "16:9", "video_url": uri })),
-            ("fal/pixverse-v6-extend-video", "fal-ai/pixverse/v6/extend", on(8.0, |_| {}), json!({ "prompt": "x", "duration": 8, "resolution": "720p", "generate_audio_switch": false, "video_url": uri })),
-            ("fal/vidu-q2-extend-video", "fal-ai/vidu/q2/video-extension/pro", on(4.0, |_| {}), json!({ "prompt": "x", "duration": 4, "resolution": "720p", "video_url": uri })),
+            (
+                "fal/veo-3.1-extend-video",
+                "fal-ai/veo3.1/extend-video",
+                on(7.0, |_| {}),
+                json!({ "prompt": "x", "duration": "7s", "resolution": "720p", "generate_audio": true, "video_url": uri }),
+            ),
+            (
+                "fal/veo-3.1-fast-extend-video",
+                "fal-ai/veo3.1/fast/extend-video",
+                on(7.0, |e| e.audio = Some(false)),
+                json!({ "prompt": "x", "duration": "7s", "resolution": "720p", "generate_audio": false, "video_url": uri }),
+            ),
+            (
+                "fal/gemini-omni-flash-1.2-extend-video",
+                "google/gemini-omni-flash/v1.2/extend",
+                on(8.0, |e| e.resolution = Some("1080p".into())),
+                json!({ "prompt": "x", "duration": 8, "resolution": "1080p", "video_url": uri }),
+            ),
+            (
+                "fal/minimax-h3-max-turbo-extend-video",
+                "minimax/h3-max-turbo/extend-video",
+                on(2.5, |e| e.aspect_ratio = Some("16:9".into())),
+                json!({ "prompt": "x", "duration": 2.5, "resolution": "768P", "aspect_ratio": "16:9", "video_url": uri }),
+            ),
+            (
+                "fal/pixverse-v6-extend-video",
+                "fal-ai/pixverse/v6/extend",
+                on(8.0, |_| {}),
+                json!({ "prompt": "x", "duration": 8, "resolution": "720p", "generate_audio_switch": false, "video_url": uri }),
+            ),
+            (
+                "fal/vidu-q2-extend-video",
+                "fal-ai/vidu/q2/video-extension/pro",
+                on(4.0, |_| {}),
+                json!({ "prompt": "x", "duration": 4, "resolution": "720p", "video_url": uri }),
+            ),
             (
                 "fal/luma-ray-3.2-edit-video",
                 "luma/agent/ray/v3.2/video-to-video",
@@ -2160,7 +2554,13 @@ mod tests {
         let uri = "data:video/mp4;base64,TVA0";
         let none = empty_materialized;
         for (id, path, e, refs, body) in [
-            ("fal/flux-3-edit-video", "blackforestlabs/flux-3/edit-video", with(|e| e.extra = Some(json!({ "safety_tolerance": 4 }))), none(), json!({ "prompt": "x", "safety_tolerance": 4, "video_url": uri })),
+            (
+                "fal/flux-3-edit-video",
+                "blackforestlabs/flux-3/edit-video",
+                with(|e| e.extra = Some(json!({ "safety_tolerance": 4 }))),
+                none(),
+                json!({ "prompt": "x", "safety_tolerance": 4, "video_url": uri }),
+            ),
             (
                 "fal/kling-v4-edit-video",
                 "kling/v4/video-to-video/edit",
@@ -2172,11 +2572,35 @@ mod tests {
                 json!({ "prompt": "x", "resolution": "1080p", "aspect_ratio": "9:16", "hdr": true, "keep_audio": true, "image_urls": [R1, R2], "video_url": uri }),
             ),
             ("fal/kling-v4-flash-edit-video", "kling/v4/flash/video-to-video", with(|_| {}), none(), json!({ "prompt": "x", "video_url": uri })),
-            ("fal/kling-o3-standard-edit-video", "fal-ai/kling-video/o3/standard/video-to-video/edit", with(|_| {}), two_references(), json!({ "prompt": "x", "image_urls": [R1, R2], "video_url": uri })),
-            ("fal/kling-o3-pro-edit-video", "fal-ai/kling-video/o3/pro/video-to-video/edit", with(|e| e.extra = Some(json!({ "keep_audio": false }))), none(), json!({ "prompt": "x", "keep_audio": false, "video_url": uri })),
+            (
+                "fal/kling-o3-standard-edit-video",
+                "fal-ai/kling-video/o3/standard/video-to-video/edit",
+                with(|_| {}),
+                two_references(),
+                json!({ "prompt": "x", "image_urls": [R1, R2], "video_url": uri }),
+            ),
+            (
+                "fal/kling-o3-pro-edit-video",
+                "fal-ai/kling-video/o3/pro/video-to-video/edit",
+                with(|e| e.extra = Some(json!({ "keep_audio": false }))),
+                none(),
+                json!({ "prompt": "x", "keep_audio": false, "video_url": uri }),
+            ),
             ("fal/kling-o3-4k-edit-video", "fal-ai/kling-video/o3/4k/video-to-video/edit", with(|_| {}), none(), json!({ "prompt": "x", "video_url": uri })),
-            ("fal/gemini-omni-flash-1.1-edit-video", "google/gemini-omni-flash/v1.1/edit", with(|e| e.resolution = Some("4k".into())), none(), json!({ "prompt": "x", "resolution": "4k", "video_url": uri })),
-            ("fal/gemini-omni-flash-1.2-edit-video", "google/gemini-omni-flash/v1.2/edit", with(|_| {}), none(), json!({ "prompt": "x", "resolution": "720p", "video_url": uri })),
+            (
+                "fal/gemini-omni-flash-1.1-edit-video",
+                "google/gemini-omni-flash/v1.1/edit",
+                with(|e| e.resolution = Some("4k".into())),
+                none(),
+                json!({ "prompt": "x", "resolution": "4k", "video_url": uri }),
+            ),
+            (
+                "fal/gemini-omni-flash-1.2-edit-video",
+                "google/gemini-omni-flash/v1.2/edit",
+                with(|_| {}),
+                none(),
+                json!({ "prompt": "x", "resolution": "720p", "video_url": uri }),
+            ),
             (
                 "fal/happy-wan-edit-video",
                 "alibaba/happy-wan/edit-video",
@@ -2184,7 +2608,13 @@ mod tests {
                 two_references(),
                 json!({ "prompt": "x", "resolution": "1080p", "audio": false, "reference_image_urls": [R1, R2], "video_url": uri }),
             ),
-            ("fal/happy-wan-extend-video", "alibaba/happy-wan/extend-video", with(|e| e.duration_seconds = 45.0), none(), json!({ "prompt": "x", "duration": 45, "resolution": "1080p", "video_url": uri })),
+            (
+                "fal/happy-wan-extend-video",
+                "alibaba/happy-wan/extend-video",
+                with(|e| e.duration_seconds = 45.0),
+                none(),
+                json!({ "prompt": "x", "duration": 45, "resolution": "1080p", "video_url": uri }),
+            ),
             (
                 "fal/happy-wan-prime-edit-video",
                 "alibaba/happy-wan/prime/edit-video",
@@ -2195,7 +2625,13 @@ mod tests {
                 none(),
                 json!({ "prompt": "x", "resolution": "4k", "hdr": true, "video_url": uri }),
             ),
-            ("fal/happy-wan-prime-extend-video", "alibaba/happy-wan/prime/extend-video", with(|e| e.duration_seconds = 2.0), none(), json!({ "prompt": "x", "duration": 2, "resolution": "1080p", "video_url": uri })),
+            (
+                "fal/happy-wan-prime-extend-video",
+                "alibaba/happy-wan/prime/extend-video",
+                with(|e| e.duration_seconds = 2.0),
+                none(),
+                json!({ "prompt": "x", "duration": 2, "resolution": "1080p", "video_url": uri }),
+            ),
             (
                 "fal/happy-horse-edit-video",
                 "alibaba/happy-horse/video-edit",
@@ -2203,8 +2639,20 @@ mod tests {
                 two_references(),
                 json!({ "prompt": "x", "resolution": "1080p", "audio_setting": "origin", "reference_image_urls": [R1, R2], "video_url": uri }),
             ),
-            ("fal/grok-imagine-edit-video", "xai/grok-imagine-video/edit-video", with(|_| {}), none(), json!({ "prompt": "x", "resolution": "480p", "video_url": uri })),
-            ("fal/grok-imagine-extend-video", "xai/grok-imagine-video/extend-video", with(|e| e.duration_seconds = 10.0), none(), json!({ "prompt": "x", "duration": 10, "video_url": uri })),
+            (
+                "fal/grok-imagine-edit-video",
+                "xai/grok-imagine-video/edit-video",
+                with(|_| {}),
+                none(),
+                json!({ "prompt": "x", "resolution": "480p", "video_url": uri }),
+            ),
+            (
+                "fal/grok-imagine-extend-video",
+                "xai/grok-imagine-video/extend-video",
+                with(|e| e.duration_seconds = 10.0),
+                none(),
+                json!({ "prompt": "x", "duration": 10, "video_url": uri }),
+            ),
             (
                 "fal/muse-video-2-extend-video",
                 "meta/muse-video-2/continue-video",
@@ -2227,7 +2675,13 @@ mod tests {
                 none(),
                 json!({ "prompt": "x", "resolution": "540p", "aspect_ratio": "21:9", "video_url": uri }),
             ),
-            ("fal/bria-erase-video", "bria/video/erase/prompt", with(|e| e.extra = Some(json!({ "preserve_audio": false }))), none(), json!({ "prompt": "x", "preserve_audio": false, "video_url": uri })),
+            (
+                "fal/bria-erase-video",
+                "bria/video/erase/prompt",
+                with(|e| e.extra = Some(json!({ "preserve_audio": false }))),
+                none(),
+                json!({ "prompt": "x", "preserve_audio": false, "video_url": uri }),
+            ),
         ] {
             assert_eq!(submitted(id, &make_base("x", id), &e, refs).await, (path.to_string(), body), "{id}");
         }
@@ -2279,7 +2733,10 @@ mod tests {
         ] {
             let (path, body) = submitted(id, &make_base("x", id), &e, empty_materialized()).await;
             assert_eq!(path, "fal-ai/ltx-2.3/retake-video");
-            assert_eq!(body, json!({ "prompt": "x", "start_time": start, "duration": seconds, "retake_mode": mode, "video_url": "data:video/mp4;base64,TVA0" }));
+            assert_eq!(
+                body,
+                json!({ "prompt": "x", "start_time": start, "duration": seconds, "retake_mode": mode, "video_url": "data:video/mp4;base64,TVA0" })
+            );
         }
         // Asked at the quote too.
         let p = make_provider("http://127.0.0.1:9");

@@ -2,11 +2,11 @@
 //! request (never reference bytes), and a submit whose row could not be
 //! written fails instead of answering with an id nothing can poll.
 
-use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::prelude::*;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -14,11 +14,7 @@ use tower::ServiceExt;
 use crate::harness;
 
 async fn post(app: &axum::Router, path: &str, body: &Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 8 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -167,12 +163,17 @@ async fn the_row_records_the_request_but_never_reference_bytes() {
     let (app, db) = harness::app_with_mock_3d().await;
     let png = litegen::providers::image::mock::MockProvider::placeholder_png();
     let b64 = base64::engine::general_purpose::STANDARD.encode(&png);
-    let (status, submitted) = post(&app, "/v1/models3d/generations", &json!({
-        "model": "mock/mesh-3d",
-        "prompt": "a red chair",
-        "target_polycount": 5000,
-        "reference_images": [{ "type": "base64", "value": b64, "role": "init" }],
-    })).await;
+    let (status, submitted) = post(
+        &app,
+        "/v1/models3d/generations",
+        &json!({
+            "model": "mock/mesh-3d",
+            "prompt": "a red chair",
+            "target_polycount": 5000,
+            "reference_images": [{ "type": "base64", "value": b64, "role": "init" }],
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{submitted}");
     let id = submitted["id"].as_str().unwrap();
     let row = db.get_generation(id).await.unwrap().expect("row written before the response");
@@ -214,7 +215,9 @@ async fn deleting_an_org_lets_go_of_its_tracked_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let (app, state) = harness::app_and_state_in(db, dir.path(), |_| {}, Some("test-master-key"), litegen::config::Mode::Hosted).await;
-    let (status, headers, body) = send(&app, "POST", "/v1/auth/signup", Some(json!({ "email": "gone@example.com", "password": "a-long-test-password-1", "org_name": "Gone" })), &[]).await;
+    let (status, headers, body) =
+        send(&app, "POST", "/v1/auth/signup", Some(json!({ "email": "gone@example.com", "password": "a-long-test-password-1", "org_name": "Gone" })), &[])
+            .await;
     assert_eq!(status, StatusCode::OK, "signup: {body}");
     let cookie = headers
         .get_all("set-cookie")
@@ -253,7 +256,8 @@ async fn deleting_an_org_lets_go_of_its_tracked_jobs() {
 /// A new hosted account and its org, signed in: the session cookie and its
 /// CSRF token.
 async fn signed_up(app: &axum::Router, email: &str, org_name: &str) -> (String, String) {
-    let (status, headers, body) = send(app, "POST", "/v1/auth/signup", Some(json!({ "email": email, "password": "a-long-test-password-1", "org_name": org_name })), &[]).await;
+    let (status, headers, body) =
+        send(app, "POST", "/v1/auth/signup", Some(json!({ "email": email, "password": "a-long-test-password-1", "org_name": org_name })), &[]).await;
     assert_eq!(status, StatusCode::OK, "signup: {body}");
     let cookie = headers
         .get_all("set-cookie")
@@ -333,16 +337,16 @@ async fn a_deleted_orgs_untracked_job_is_stopped_on_the_orgs_own_key() {
         dir.path(),
         |c| {
             c.secrets_key = Some(base64::engine::general_purpose::STANDARD.encode([7u8; 32]));
-            c.providers.insert(
-                "runway".into(),
-                serde_json::from_value(json!({ "enabled": true, "api_key": "PLATFORM_RUNWAY_KEY", "api_base": api_base })).unwrap(),
-            );
+            c.providers
+                .insert("runway".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "PLATFORM_RUNWAY_KEY", "api_base": api_base })).unwrap());
         },
         Some("test-master-key"),
         litegen::config::Mode::Hosted,
     )
     .await;
-    let (status, headers, body) = send(&app, "POST", "/v1/auth/signup", Some(json!({ "email": "away@example.com", "password": "a-long-test-password-1", "org_name": "Away" })), &[]).await;
+    let (status, headers, body) =
+        send(&app, "POST", "/v1/auth/signup", Some(json!({ "email": "away@example.com", "password": "a-long-test-password-1", "org_name": "Away" })), &[])
+            .await;
     assert_eq!(status, StatusCode::OK, "signup: {body}");
     let cookie = headers
         .get_all("set-cookie")
@@ -368,7 +372,8 @@ async fn a_deleted_orgs_untracked_job_is_stopped_on_the_orgs_own_key() {
     let (status, _, key) = send(&app, "POST", "/v1/keys", Some(json!({ "name": "k", "scopes": "generate,read" })), &session).await;
     assert_eq!(status, StatusCode::CREATED, "{key}");
     let bearer = format!("Bearer {}", key["key"].as_str().expect("secret"));
-    let (status, _, made) = send(&app, "POST", "/v1/videos/generations", Some(json!({ "model": "runway/veo3.1", "prompt": "a wave" })), &[("authorization", &bearer)]).await;
+    let (status, _, made) =
+        send(&app, "POST", "/v1/videos/generations", Some(json!({ "model": "runway/veo3.1", "prompt": "a wave" })), &[("authorization", &bearer)]).await;
     assert_eq!(status, StatusCode::OK, "{made}");
     let id = made["id"].as_str().expect("job id").to_string();
     assert!(state.router.take_video_job(&id).await.is_some(), "tracked here until another replica's is simulated");

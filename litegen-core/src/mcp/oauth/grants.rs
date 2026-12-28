@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::audit::{audit, email_of, Change};
 use crate::api::errors::{error, forbidden, internal};
+use crate::api::extract::{ApiPath, ApiQuery};
 use crate::api::middleware::{granted_org, is_platform_admin, person_or_master_key_required, within_grant, AppState, KeyContext};
 use crate::api::pagination::{rows_of, RowsQuery};
-use crate::api::extract::{ApiPath, ApiQuery};
 
 /// An app a person signed in to LiteGen with, and what it may do.
 #[derive(Debug, Serialize, utoipa::ToSchema)]

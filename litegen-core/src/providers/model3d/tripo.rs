@@ -62,14 +62,13 @@ use std::time::{Duration, Instant};
 
 use super::download::{Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
-    Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig, SourceDelivery,
-    SourceInput,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
+    ProviderInstanceConfig, SourceDelivery, SourceInput,
 };
 use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::types::*;
@@ -97,24 +96,11 @@ const CHECK_BUDGET: Duration = Duration::from_secs(100);
 
 /// The litegen models served here. A test ties it to `models/tripo.yaml`
 /// both ways.
-pub const MODELS: &[&str] = &[
-    "tripo/rig",
-    "tripo/animate",
-    "tripo/h3.5",
-    "tripo/h3.1",
-    "tripo/p2",
-    "tripo/p1",
-    "tripo/texture",
-    "tripo/texture-s1",
-];
+pub const MODELS: &[&str] = &["tripo/rig", "tripo/animate", "tripo/h3.5", "tripo/h3.1", "tripo/p2", "tripo/p1", "tripo/texture", "tripo/texture-s1"];
 
 /// The generation models: a litegen id, and the `model` version Tripo takes.
-const GENERATORS: &[(&str, &str)] = &[
-    ("tripo/h3.5", "v3.5-20261108"),
-    ("tripo/h3.1", "v3.1-20260211"),
-    ("tripo/p2", "P2-20260801"),
-    ("tripo/p1", "P1-20260311"),
-];
+const GENERATORS: &[(&str, &str)] =
+    &[("tripo/h3.5", "v3.5-20261108"), ("tripo/h3.1", "v3.1-20260211"), ("tripo/p2", "P2-20260801"), ("tripo/p1", "P1-20260311")];
 
 /// The texture models, the same way.
 const TEXTURERS: &[(&str, &str)] = &[("tripo/texture", "v3.5-20260815"), ("tripo/texture-s1", "S-v1.0-20261209")];
@@ -131,8 +117,22 @@ const VIEWS: [&str; 4] = ["front", "left", "back", "right"];
 /// that named another model, or asked for parts or quads, would be billed at
 /// a price litegen did not quote.
 const RESERVED: &[&str] = &[
-    "model", "prompt", "input", "inputs", "texture", "pbr", "face_limit", "model_seed", "texture_prompt", "texture_version", "quad",
-    "smart_low_poly", "generate_parts", "parameters", "export_orientation", "compress",
+    "model",
+    "prompt",
+    "input",
+    "inputs",
+    "texture",
+    "pbr",
+    "face_limit",
+    "model_seed",
+    "texture_prompt",
+    "texture_version",
+    "quad",
+    "smart_low_poly",
+    "generate_parts",
+    "parameters",
+    "export_orientation",
+    "compress",
 ];
 
 /// Tripo's refusal of a source by task id: "Invalid source task or expired
@@ -295,16 +295,12 @@ impl TripoModel3dProvider {
             .map_err(|e| ProviderError::InvalidRequest(format!("tripo upload: {e}")))?;
         let form = reqwest::multipart::Form::new().part("file", part);
         let data = self.call(self.api.post("files")?.multipart(form), Call::Free).await?;
-        data["file_token"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "Tripo took an upload and named no file_token".into(),
-                status_code: None,
-                provider_error: Some(data.clone()),
-                retryable: false,
-            })
+        data["file_token"].as_str().filter(|t| !t.is_empty()).map(str::to_string).ok_or_else(|| ProviderError::RequestFailed {
+            message: "Tripo took an upload and named no file_token".into(),
+            status_code: None,
+            provider_error: Some(data.clone()),
+            retryable: false,
+        })
     }
 
     /// The source as Tripo's `input`: its own task id when the source came from
@@ -319,12 +315,7 @@ impl TripoModel3dProvider {
     /// Create a task on a source: by its own task id when a Tripo job on this
     /// account made it, else, or when Tripo no longer has that task, from an
     /// uploaded file. Answers the new task's id with the `input` that worked.
-    async fn create_from(
-        &self,
-        endpoint: &str,
-        source: &SourceInput,
-        body: impl Fn(&str) -> Value,
-    ) -> Result<(String, String, SourceDelivery), ProviderError> {
+    async fn create_from(&self, endpoint: &str, source: &SourceInput, body: impl Fn(&str) -> Value) -> Result<(String, String, SourceDelivery), ProviderError> {
         let (mut input, mut delivery) = self.input(source).await?;
         let mut created = self.call(with_json(self.api.post(endpoint)?, body(&input)), Call::Billed).await;
         if matches!((&created, &delivery), (Err(e), SourceDelivery::VendorTask) if refuses_the_task(e)) {
@@ -443,10 +434,7 @@ impl TripoModel3dProvider {
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
         let has_prompt = !base.prompt.trim().is_empty();
         let style = match materialized.refs.iter().find(|r| r.role == "style") {
             Some(image) => {
@@ -498,11 +486,7 @@ impl TripoModel3dProvider {
     /// rest. Its own fbx when one was promised and `format_source` lets the
     /// vendor make it (`asks_vendor_for`); with `format_source: glb`, its glb.
     fn out_format(extras: &Model3dExtras) -> &'static str {
-        if extras
-            .output_formats
-            .iter()
-            .any(|f| f.eq_ignore_ascii_case("fbx") && crate::proxy::model3d_convert::asks_vendor_for(f, extras.format_source))
-        {
+        if extras.output_formats.iter().any(|f| f.eq_ignore_ascii_case("fbx") && crate::proxy::model3d_convert::asks_vendor_for(f, extras.format_source)) {
             "fbx"
         } else {
             "glb"
@@ -511,23 +495,18 @@ impl TripoModel3dProvider {
 
     /// Retarget presets onto a Tripo rig: `POST /v3/animations/retarget`.
     async fn submit_retarget(&self, model: &ModelSchema, extras: &Model3dExtras) -> Result<Model3dGenerationHandle, ProviderError> {
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
-        let input = source.vendor_task_id.clone().ok_or_else(|| {
-            ProviderError::InvalidRequest("Tripo retargets only onto a rig it made on this account; rig with tripo/rig first".into())
-        })?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let input = source
+            .vendor_task_id
+            .clone()
+            .ok_or_else(|| ProviderError::InvalidRequest("Tripo retargets only onto a rig it made on this account; rig with tripo/rig first".into()))?;
         let presets = extras
             .animations
             .iter()
             .map(|c| c.preset.clone().ok_or_else(|| ProviderError::InvalidRequest(format!("clip '{}': Tripo makes no motion from a prompt", c.name))))
             .collect::<Result<Vec<_>, _>>()?;
         if presets.is_empty() || presets.len() > MAX_RETARGET_CLIPS {
-            return Err(ProviderError::InvalidRequest(format!(
-                "Tripo retargets 1 to {MAX_RETARGET_CLIPS} presets per call; {} asked",
-                presets.len()
-            )));
+            return Err(ProviderError::InvalidRequest(format!("Tripo retargets 1 to {MAX_RETARGET_CLIPS} presets per call; {} asked", presets.len())));
         }
         // Always glb: an fbx litegen reads keeps one take, so Tripo's own fbx
         // of several clips would fail delivery after Tripo billed it; every
@@ -637,10 +616,7 @@ impl Model3dProvider for TripoModel3dProvider {
         if !matches!(model.id.as_str(), "tripo/rig" | "tripo/animate") {
             return Ok(Preflight::Proceed { context: None });
         }
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
         if model.id == "tripo/animate" {
             // Retarget takes nothing but the task id of a rig Tripo made.
             return Ok(match source.vendor_task_id {
@@ -659,10 +635,7 @@ impl Model3dProvider for TripoModel3dProvider {
                 "success" => {
                     let found = t["output"]["rig_type"].as_str().unwrap_or("").to_string();
                     if t["output"]["riggable"].as_bool() != Some(true) {
-                        return Ok(Preflight::Refuse {
-                            code: "not_riggable",
-                            message: "Tripo's rig-check says this mesh cannot be rigged".into(),
-                        });
+                        return Ok(Preflight::Refuse { code: "not_riggable", message: "Tripo's rig-check says this mesh cannot be rigged".into() });
                     }
                     // rig-check never reports `others`, so `other` is never
                     // contradicted.
@@ -670,10 +643,7 @@ impl Model3dProvider for TripoModel3dProvider {
                         if !found.is_empty() && rig_type(want) != Some(found.as_str()) {
                             return Ok(Preflight::Refuse {
                                 code: "not_riggable",
-                                message: format!(
-                                    "Tripo's rig-check reads this mesh as a {} skeleton, not the {want} asked for",
-                                    skeleton_of(&found)
-                                ),
+                                message: format!("Tripo's rig-check reads this mesh as a {} skeleton, not the {want} asked for", skeleton_of(&found)),
                             });
                         }
                     }
@@ -681,15 +651,10 @@ impl Model3dProvider for TripoModel3dProvider {
                         SourceDelivery::VendorTask => "vendor_task",
                         _ => "upload",
                     };
-                    return Ok(Preflight::Proceed {
-                        context: Some(json!({ "input": input, "delivery": delivery, "rig_type": found })),
-                    });
+                    return Ok(Preflight::Proceed { context: Some(json!({ "input": input, "delivery": delivery, "rig_type": found })) });
                 }
                 "failed" | "banned" | "expired" => {
-                    return Ok(Preflight::Refuse {
-                        code: "not_riggable",
-                        message: format!("Tripo's rig-check failed: {}", task_error(&t)),
-                    });
+                    return Ok(Preflight::Refuse { code: "not_riggable", message: format!("Tripo's rig-check failed: {}", task_error(&t)) });
                 }
                 "cancelled" => {
                     return Err(ProviderError::RequestFailed {
@@ -732,10 +697,7 @@ impl Model3dProvider for TripoModel3dProvider {
         if model.id == "tripo/animate" {
             return self.submit_retarget(model, extras).await;
         }
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
         let pre = extras.preflight.clone().unwrap_or(Value::Null);
         // The requested skeleton, else what rig-check found, else Tripo's own
         // default (biped).
@@ -837,8 +799,15 @@ mod tests {
 
     fn base() -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: String::new(), model: "tripo/rig".into(), n: 1, negative_prompt: None, seed: None,
-            reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: String::new(),
+            model: "tripo/rig".into(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
@@ -859,16 +828,34 @@ mod tests {
     fn extras(formats: &[&str], skeleton: Option<&str>, naming: Option<&str>, src: SourceInput) -> Model3dExtras {
         Model3dExtras {
             output_formats: formats.iter().map(|f| f.to_string()).collect(),
-            texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
+            texture: None,
+            pbr: None,
+            target_polycount: None,
+            symmetry: None,
+            topology: None,
+            rig: None,
             skeleton: skeleton.map(str::to_string),
             joint_naming: naming.map(str::to_string),
             height_m: None,
             extra: None,
             source: Some(src),
-            animations: Vec::new(), fps: None,
-            preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-            texture_resolution: None, keep_uvs: None,
-            ground: None, center: None,
+            animations: Vec::new(),
+            fps: None,
+            preflight: None,
+            fbx_color_space: None,
+            fbx_light_units: None,
+            fbx_encoding: None,
+            usd_light_units: None,
+            dae_morphs: None,
+            usdz_root: None,
+            usd_clips: None,
+            format_source: None,
+            output_packages: None,
+            ktx2_textures: None,
+            texture_resolution: None,
+            keep_uvs: None,
+            ground: None,
+            center: None,
         }
     }
 
@@ -905,10 +892,15 @@ mod tests {
             .respond_with(ok(json!({ "task_id": "chk-1" })))
             .mount(server)
             .await;
-        mount_task(server, "chk-1", json!({
-            "task_id": "chk-1", "type": "animate_prerigcheck", "status": "success", "progress": 100,
-            "output": { "riggable": riggable, "rig_type": rig_type },
-        })).await;
+        mount_task(
+            server,
+            "chk-1",
+            json!({
+                "task_id": "chk-1", "type": "animate_prerigcheck", "status": "success", "progress": 100,
+                "output": { "riggable": riggable, "rig_type": rig_type },
+            }),
+        )
+        .await;
     }
 
     async fn received(server: &MockServer, at: &str) -> Vec<Request> {
@@ -950,10 +942,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_upload(&server, "file_abc").await;
         mount_check(&server, "file_abc", true, "quadruped").await;
-        let verdict = provider(&server)
-            .preflight(&ref_schema("tripo/rig"), &extras(&["glb"], Some("humanoid"), None, source(None)))
-            .await
-            .unwrap();
+        let verdict = provider(&server).preflight(&ref_schema("tripo/rig"), &extras(&["glb"], Some("humanoid"), None, source(None))).await.unwrap();
         let Preflight::Refuse { code, message } = verdict else { panic!("{verdict:?}") };
         assert_eq!(code, "not_riggable");
         assert!(message.contains("quadruped") && message.contains("humanoid"), "{message}");
@@ -963,10 +952,7 @@ mod tests {
     async fn a_chained_source_goes_to_tripo_by_its_own_task_id() {
         let server = MockServer::start().await;
         mount_check(&server, "tripo-gen-1", true, "biped").await;
-        let verdict = provider(&server)
-            .preflight(&ref_schema("tripo/rig"), &extras(&["glb"], None, None, source(Some("tripo-gen-1"))))
-            .await
-            .unwrap();
+        let verdict = provider(&server).preflight(&ref_schema("tripo/rig"), &extras(&["glb"], None, None, source(Some("tripo-gen-1")))).await.unwrap();
         let Preflight::Proceed { context: Some(ctx) } = verdict else { panic!("{verdict:?}") };
         assert_eq!((ctx["input"].as_str(), ctx["delivery"].as_str()), (Some("tripo-gen-1"), Some("vendor_task")));
         assert!(received(&server, "/v3/files").await.is_empty(), "no upload");
@@ -997,7 +983,8 @@ mod tests {
             &server,
             extras(&["glb"], Some("humanoid"), Some("vrm"), source(None)),
             json!({ "input": "file_abc", "delivery": "upload", "rig_type": "biped" }),
-        ).await;
+        )
+        .await;
         assert_eq!(body, json!({ "input": "file_abc", "model": "v3.0-20260909", "rig_type": "biped", "spec": "vrm", "out_format": "glb" }));
         assert_eq!(h.provider_job_id, "rig-1");
         assert_eq!(h.stage_context, Some(json!({ "task_id": "rig-1" })));
@@ -1011,7 +998,8 @@ mod tests {
             &server,
             extras(&["glb"], Some("quadruped"), None, source(None)),
             json!({ "input": "file_abc", "delivery": "upload", "rig_type": "quadruped" }),
-        ).await;
+        )
+        .await;
         assert_eq!(body, json!({ "input": "file_abc", "model": "v2.5-20260210", "rig_type": "quadruped", "out_format": "glb" }));
     }
 
@@ -1022,7 +1010,8 @@ mod tests {
             &server,
             extras(&["glb"], None, None, source(Some("tripo-gen-1"))),
             json!({ "input": "tripo-gen-1", "delivery": "vendor_task", "rig_type": "avian" }),
-        ).await;
+        )
+        .await;
         assert_eq!(body["rig_type"], "avian");
         assert_eq!(body["input"], "tripo-gen-1");
         assert_eq!(x.source.as_ref().unwrap().delivery(), Some(SourceDelivery::VendorTask));
@@ -1035,7 +1024,8 @@ mod tests {
             &server,
             extras(&["glb", "fbx"], Some("humanoid"), None, source(None)),
             json!({ "input": "file_abc", "delivery": "upload", "rig_type": "biped" }),
-        ).await;
+        )
+        .await;
         assert_eq!(body["out_format"], "fbx");
     }
 
@@ -1152,12 +1142,15 @@ mod tests {
         let server = MockServer::start().await;
         let x = animate_extras(Some("rig-task-9"), clips(&[("walk", "preset:walk", Some(true)), ("idle", "preset:idle", Some(true))]));
         let (h, body) = retarget(&server, &x).await;
-        assert_eq!(body, json!({
-            "input": "rig-task-9",
-            "animations": ["preset:walk", "preset:idle"],
-            "out_format": "glb",
-            "animate_in_place": true,
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "input": "rig-task-9",
+                "animations": ["preset:walk", "preset:idle"],
+                "out_format": "glb",
+                "animate_in_place": true,
+            })
+        );
         assert_eq!(h.stage_context, Some(json!({ "task_id": "anim-1" })));
         assert_eq!(x.source.as_ref().unwrap().delivery(), Some(SourceDelivery::VendorTask));
     }
@@ -1213,15 +1206,16 @@ mod tests {
     async fn a_finished_rig_is_downloaded_and_tagged() {
         let server = MockServer::start().await;
         let rig = crate::providers::model3d::humanoid::rigged_humanoid_glb(&crate::providers::model3d::humanoid::MOCK_JOINTS);
-        Mock::given(method("GET"))
-            .and(path("/cdn/rigged.glb"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(rig.clone()))
-            .mount(&server)
-            .await;
-        mount_task(&server, "rig-1", json!({
-            "task_id": "rig-1", "type": "animate_rig", "status": "success", "progress": 100,
-            "output": { "model_url": format!("{}/cdn/rigged.glb?Expires=1", server.uri()) },
-        })).await;
+        Mock::given(method("GET")).and(path("/cdn/rigged.glb")).respond_with(ResponseTemplate::new(200).set_body_bytes(rig.clone())).mount(&server).await;
+        mount_task(
+            &server,
+            "rig-1",
+            json!({
+                "task_id": "rig-1", "type": "animate_rig", "status": "success", "progress": 100,
+                "output": { "model_url": format!("{}/cdn/rigged.glb?Expires=1", server.uri()) },
+            }),
+        )
+        .await;
         let done = provider(&server).poll_status(&rig_handle()).await.unwrap();
         assert_eq!(done.status, GenerationStatus::Completed, "{:?}", done.error);
         assert_eq!(done.files.len(), 1);
@@ -1261,10 +1255,15 @@ mod tests {
         for at in ["/cdn/rigged.glb", "/cdn/preview.png"] {
             Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_bytes(b"x".to_vec())).mount(&server).await;
         }
-        mount_task(&server, "rig-1", json!({
-            "task_id": "rig-1", "status": "success", "progress": 100,
-            "output": { "model_url": format!("{}/cdn/rigged.glb", server.uri()), "rendered_image_url": format!("{}/cdn/preview.png", server.uri()) },
-        })).await;
+        mount_task(
+            &server,
+            "rig-1",
+            json!({
+                "task_id": "rig-1", "status": "success", "progress": 100,
+                "output": { "model_url": format!("{}/cdn/rigged.glb", server.uri()), "rendered_image_url": format!("{}/cdn/preview.png", server.uri()) },
+            }),
+        )
+        .await;
         let r = provider(&server).poll_status_gated(&rig_handle(), &Refuse).await.unwrap();
         assert_eq!(r.status, GenerationStatus::Processing);
         assert!(r.files.is_empty() && r.error.is_none() && r.progress < 100, "{:?} {:?} {}", r.files.len(), r.error, r.progress);
@@ -1351,13 +1350,18 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).insert_header("content-type", "image/webp").set_body_bytes(vec![0u8; 4 << 20]))
             .mount(&server)
             .await;
-        mount_task(&server, "rig-1", json!({
-            "task_id": "rig-1", "status": "success", "progress": 100,
-            "output": {
-                "model_url": format!("{}/cdn/rigged.glb?Expires=1", server.uri()),
-                "rendered_image_url": format!("{}/cdn/preview.webp", server.uri()),
-            },
-        })).await;
+        mount_task(
+            &server,
+            "rig-1",
+            json!({
+                "task_id": "rig-1", "status": "success", "progress": 100,
+                "output": {
+                    "model_url": format!("{}/cdn/rigged.glb?Expires=1", server.uri()),
+                    "rendered_image_url": format!("{}/cdn/preview.webp", server.uri()),
+                },
+            }),
+        )
+        .await;
         let r = provider(&server).poll_status_gated(&rig_handle(), &LinksOnly(Duration::ZERO)).await.unwrap();
         assert_eq!(r.status, GenerationStatus::Completed, "{:?}", r.error);
         let files: Vec<(Model3dAssetKind, String, Option<u64>, usize)> =
@@ -1382,10 +1386,15 @@ mod tests {
         for (status, retried) in [(404, false), (503, true)] {
             let server = MockServer::start().await;
             Mock::given(method("GET")).and(path("/cdn/rigged.glb")).respond_with(ResponseTemplate::new(status)).mount(&server).await;
-            mount_task(&server, "rig-1", json!({
-                "task_id": "rig-1", "status": "success", "progress": 100,
-                "output": { "model_url": format!("{}/cdn/rigged.glb", server.uri()) },
-            })).await;
+            mount_task(
+                &server,
+                "rig-1",
+                json!({
+                    "task_id": "rig-1", "status": "success", "progress": 100,
+                    "output": { "model_url": format!("{}/cdn/rigged.glb", server.uri()) },
+                }),
+            )
+            .await;
             let r = provider(&server).poll_status_gated(&rig_handle(), &LinksOnly(Duration::ZERO)).await;
             if retried {
                 assert!(r.unwrap_err().is_retryable(), "{status}");
@@ -1404,13 +1413,18 @@ mod tests {
         let server = MockServer::start().await;
         mount_range(&server, "/cdn/rigged.glb", 1_000, "model/gltf-binary").await;
         Mock::given(method("GET")).and(path("/cdn/preview.webp")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
-        mount_task(&server, "rig-1", json!({
-            "task_id": "rig-1", "status": "success", "progress": 100,
-            "output": {
-                "model_url": format!("{}/cdn/rigged.glb", server.uri()),
-                "rendered_image_url": format!("{}/cdn/preview.webp", server.uri()),
-            },
-        })).await;
+        mount_task(
+            &server,
+            "rig-1",
+            json!({
+                "task_id": "rig-1", "status": "success", "progress": 100,
+                "output": {
+                    "model_url": format!("{}/cdn/rigged.glb", server.uri()),
+                    "rendered_image_url": format!("{}/cdn/preview.webp", server.uri()),
+                },
+            }),
+        )
+        .await;
         let r = provider(&server).poll_status_gated(&rig_handle(), &LinksOnly(Duration::ZERO)).await.unwrap();
         assert_eq!(r.status, GenerationStatus::Completed, "{:?}", r.error);
         assert_eq!(r.files.iter().map(|f| f.kind).collect::<Vec<_>>(), [Model3dAssetKind::Mesh]);
@@ -1472,11 +1486,7 @@ mod tests {
     #[tokio::test]
     async fn a_poll_tripo_cannot_answer_yet_is_retried_and_a_lost_task_is_not() {
         let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v3/tasks/rig-1"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&server)
-            .await;
+        Mock::given(method("GET")).and(path("/v3/tasks/rig-1")).respond_with(ResponseTemplate::new(503)).mount(&server).await;
         assert!(provider(&server).poll_status(&rig_handle()).await.unwrap_err().is_retryable());
         let gone = MockServer::start().await;
         Mock::given(method("GET"))
@@ -1492,11 +1502,8 @@ mod tests {
     #[test]
     fn every_tripo_row_is_served_here_and_every_model_here_is_in_the_catalog() {
         let catalog = crate::capabilities::CapabilityRegistry::shipped();
-        let rows: Vec<String> = catalog
-            .for_provider("tripo")
-            .filter(|m| m.media_type == crate::capabilities::MediaType::Model3d)
-            .map(|m| m.id.clone())
-            .collect();
+        let rows: Vec<String> =
+            catalog.for_provider("tripo").filter(|m| m.media_type == crate::capabilities::MediaType::Model3d).map(|m| m.id.clone()).collect();
         let mut sorted_rows = rows.clone();
         sorted_rows.sort();
         let mut served: Vec<String> = MODELS.iter().map(|m| m.to_string()).collect();
@@ -1581,7 +1588,9 @@ mod tests {
         let body = created("tripo/h3.5", "/v3/generation/text-to-model", "a small house", None, &x, &[]).await;
         assert_eq!((&body["texture"], &body["pbr"]), (&json!(false), &json!(true)));
         let x = Model3dExtras {
-            texture: Some(false), pbr: Some(false), target_polycount: Some(40_000),
+            texture: Some(false),
+            pbr: Some(false),
+            target_polycount: Some(40_000),
             extra: Some(json!({ "geometry_quality": "detailed", "model": "v3.0-20250812" })),
             ..Model3dExtras::for_formats(&["glb"])
         };
@@ -1716,7 +1725,11 @@ mod tests {
                 (answer(200, balance(10000.0)), Accepted, ""),
                 (answer(200, balance(0.0)), Accepted, "no credit"),
                 // What a made-up key got on 2026-12-23.
-                (answer(401, json!({ "code": 2, "status": "error", "message": "Invalid API key", "suggestion": "Check if your credentials is valid" })), Refused, "Invalid API key"),
+                (
+                    answer(401, json!({ "code": 2, "status": "error", "message": "Invalid API key", "suggestion": "Check if your credentials is valid" })),
+                    Refused,
+                    "Invalid API key",
+                ),
                 (answer(403, json!({ "code": 2010, "status": "error", "message": "Insufficient balance" })), Accepted, "no credit: Insufficient balance"),
                 (answer(200, json!({ "code": 1000, "message": "Unknown error on server side" })), Unknown, "Unknown error"),
             ],

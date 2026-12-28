@@ -83,12 +83,7 @@ impl From<sqlx::Error> for ClientError {
 
 /// The client `client_id` names: its metadata document (fetched when not
 /// cached or older than a day), or its dynamic registration.
-pub async fn resolve_client(
-    store: &dyn McpOAuthStore,
-    fetcher: &dyn MetadataFetcher,
-    client_id: &str,
-    now: DateTime<Utc>,
-) -> Result<OAuthClient, ClientError> {
+pub async fn resolve_client(store: &dyn McpOAuthStore, fetcher: &dyn MetadataFetcher, client_id: &str, now: DateTime<Utc>) -> Result<OAuthClient, ClientError> {
     if is_metadata_url(client_id) && client_id.len() > MAX_CLIENT_URL_CHARS {
         return Err(ClientError::InvalidMetadata(format!("a client_id that is a URL may have at most {MAX_CLIENT_URL_CHARS} characters")));
     }
@@ -101,10 +96,8 @@ pub async fn resolve_client(
     if let Some(fresh) = known.as_ref().filter(|c| c.registration == Registration::Cimd && now - c.refreshed_at < METADATA_TTL) {
         return Ok(fresh.clone());
     }
-    let bytes = fetcher
-        .fetch(client_id)
-        .await
-        .map_err(|e| ClientError::InvalidMetadata(format!("the client's metadata document could not be fetched: {e}")))?;
+    let bytes =
+        fetcher.fetch(client_id).await.map_err(|e| ClientError::InvalidMetadata(format!("the client's metadata document could not be fetched: {e}")))?;
     let client = metadata_client(client_id, &bytes, now)?;
     // A fetch again keeps when the client registered and was last used.
     let client = match known {
@@ -214,11 +207,7 @@ fn valid_redirect_uri(uri: &str) -> bool {
 
 /// Metadata's `redirect_uris`: one to ten valid URIs, or why not.
 fn redirect_uris(meta: &Map<String, Value>) -> Result<Vec<String>, String> {
-    let list = meta
-        .get("redirect_uris")
-        .and_then(Value::as_array)
-        .filter(|l| !l.is_empty())
-        .ok_or("redirect_uris must list at least one URI")?;
+    let list = meta.get("redirect_uris").and_then(Value::as_array).filter(|l| !l.is_empty()).ok_or("redirect_uris must list at least one URI")?;
     if list.len() > MAX_REDIRECT_URIS {
         return Err(format!("redirect_uris may list at most {MAX_REDIRECT_URIS} URIs"));
     }
@@ -324,7 +313,11 @@ pub async fn register(State(shared): State<Arc<OAuthShared>>, body: Bytes) -> Re
     };
     if let Err(e) = store.upsert_client(&client).await {
         tracing::error!(error = %e, "OAuth client registration failed");
-        let (status, code) = if crate::db::is_away(&e) { (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable") } else { (StatusCode::INTERNAL_SERVER_ERROR, "server_error") };
+        let (status, code) = if crate::db::is_away(&e) {
+            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+        } else {
+            (StatusCode::INTERNAL_SERVER_ERROR, "server_error")
+        };
         return registration_error(status, code, "the client could not be stored");
     }
 

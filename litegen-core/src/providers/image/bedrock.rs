@@ -4,13 +4,12 @@ use serde_json::json;
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::{sigv4, AuthSpec, ProviderCredentials};
 use crate::providers::vendor_call::{send, Call};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, CredentialPool, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
 };
+use crate::proxy::materializer::MaterializedRequest;
 
 /// Check an AWS credential, for both Bedrock adapters: list one of the
 /// account's asynchronous jobs at `base`, Bedrock's runtime host, signed for
@@ -31,8 +30,8 @@ use crate::providers::{
 ///   expired: date is now earlier than date", "Signature not yet current: date is still later than date"
 pub(crate) async fn check_key(client: &Client, base: &str, region: &str, creds: Result<ProviderCredentials, ProviderError>) -> KeyCheck {
     let request = creds.and_then(|creds| {
-        let url = reqwest::Url::parse(&format!("{base}/async-invoke?maxResults=1"))
-            .map_err(|e| ProviderError::InvalidRequest(format!("bad bedrock url: {e}")))?;
+        let url =
+            reqwest::Url::parse(&format!("{base}/async-invoke?maxResults=1")).map_err(|e| ProviderError::InvalidRequest(format!("bad bedrock url: {e}")))?;
         let signed = sigv4::sign(&creds, "bedrock", region, "GET", &url, &[], b"")?;
         Ok((signed.into_iter().fold(client.get(url), |request, (name, value)| request.header(name, value)), creds))
     });
@@ -81,11 +80,7 @@ impl BedrockImageProvider {
     }
 
     fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("bedrock".into()))?;
+        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("bedrock".into()))?;
         if let Some(pool) = &self.cred_pool {
             return Ok(base.with_signing(pool.next()));
         }
@@ -95,10 +90,7 @@ impl BedrockImageProvider {
     /// `api_base` (a proxy, or a test's mock), else Bedrock's runtime host in
     /// `region`.
     fn host_base(&self, region: &str) -> String {
-        self.config
-            .as_ref()
-            .and_then(|c| c.api_base.clone())
-            .unwrap_or_else(|| format!("https://bedrock-runtime.{region}.amazonaws.com"))
+        self.config.as_ref().and_then(|c| c.api_base.clone()).unwrap_or_else(|| format!("https://bedrock-runtime.{region}.amazonaws.com"))
     }
 
     fn endpoint(&self, region: &str, model: &str) -> String {
@@ -169,9 +161,7 @@ impl ImageProvider for BedrockImageProvider {
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.cred_pool.is_some())
+        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.cred_pool.is_some())
     }
 
     /// What Bedrock's Stability models can't take, refused before anything
@@ -195,10 +185,7 @@ impl ImageProvider for BedrockImageProvider {
         let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
         let native = Self::resolve_model(&model.id);
-        let kind = stability_model(native).ok_or_else(|| ProviderError::ModelNotSupported {
-            model: model.id.clone(),
-            provider: "bedrock".into(),
-        })?;
+        let kind = stability_model(native).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "bedrock".into() })?;
         let creds = self.creds()?;
         // Not the credential's region: these models run in us-west-2 only (a
         // fixed host, so no tenant value reaches it).
@@ -246,15 +233,7 @@ impl ImageProvider for BedrockImageProvider {
         let body_bytes = serde_json::to_vec(&body).map_err(|e| ProviderError::InvalidRequest(e.to_string()))?;
 
         let url = reqwest::Url::parse(&endpoint).map_err(|e| ProviderError::InvalidRequest(format!("bad bedrock url: {e}")))?;
-        let signed = sigv4::sign(
-            &creds,
-            "bedrock",
-            &region,
-            "POST",
-            &url,
-            &[("content-type".to_string(), "application/json".to_string())],
-            &body_bytes,
-        )?;
+        let signed = sigv4::sign(&creds, "bedrock", &region, "POST", &url, &[("content-type".to_string(), "application/json".to_string())], &body_bytes)?;
 
         let mut req = self.client.post(url).header("content-type", "application/json");
         for (k, v) in &signed {
@@ -271,7 +250,8 @@ impl ImageProvider for BedrockImageProvider {
             let made = if reason.contains("output") { Made::Maybe } else { Made::Nothing };
             return Err(super::failed(Failure::new(format!("Bedrock {native} refused the request: {reason}"), made), &answer));
         }
-        let b64 = answer["images"][0].as_str().ok_or_else(|| super::failed(super::by_its_list(&answer["images"], "Bedrock response missing images[0]"), &answer))?;
+        let b64 =
+            answer["images"][0].as_str().ok_or_else(|| super::failed(super::by_its_list(&answer["images"], "Bedrock response missing images[0]"), &answer))?;
         let bytes = super::inline_image(b64, "Bedrock")?;
         let mut metadata = HashMap::from([("model".to_string(), json!(native))]);
         if let Some(seed) = answer["seeds"][0].as_u64() {
@@ -289,8 +269,8 @@ impl ImageProvider for BedrockImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
     use crate::proxy::materializer::MaterializedRefForm;
+    use crate::types::*;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use serde_json::Value;
     use wiremock::matchers::{method, path};
@@ -341,22 +321,42 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 3, negative_prompt: Some("blurry".into()),
-            seed: Some(7), reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 3,
+            negative_prompt: Some("blurry".into()),
+            seed: Some(7),
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(),
-            output_format: None, background: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -385,7 +385,11 @@ mod tests {
 
     fn init_image() -> MaterializedRequest {
         MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(B64.encode(b"SOURCE")), time_s: None }],
+            refs: vec![crate::proxy::materializer::MaterializedRef {
+                role: "init".into(),
+                form: MaterializedRefForm::Base64(B64.encode(b"SOURCE")),
+                time_s: None,
+            }],
         }
     }
 
@@ -431,7 +435,10 @@ mod tests {
         let server = answering("stability.sd3-5-large-v1:0", ok_answer()).await;
         make_provider(&server.uri()).generate(&ref_schema(SD35), &make_base("in watercolor", SD35), &extras, &init_image()).await.expect("generated");
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
-        assert_eq!((body["mode"].as_str(), body["image"].as_str(), body["strength"].as_f64()), (Some("image-to-image"), Some(B64.encode(b"SOURCE").as_str()), Some(0.5)));
+        assert_eq!(
+            (body["mode"].as_str(), body["image"].as_str(), body["strength"].as_f64()),
+            (Some("image-to-image"), Some(B64.encode(b"SOURCE").as_str()), Some(0.5))
+        );
         assert!(body.get("aspect_ratio").is_none(), "{body}");
 
         let server = answering("stability.stable-image-ultra-v1:1", ok_answer()).await;
@@ -489,7 +496,8 @@ mod tests {
         use crate::providers::key_check::testing::{answer, image, reads, video};
         use crate::providers::KeyVerdict::*;
         let error = |kind: &str, message: &str| {
-            answer(403, json!({ "message": message })).insert_header("x-amzn-errortype", format!("{kind}:http://internal.amazon.com/coral/com.amazon.coral.service/"))
+            answer(403, json!({ "message": message }))
+                .insert_header("x-amzn-errortype", format!("{kind}:http://internal.amazon.com/coral/com.amazon.coral.service/"))
         };
         let sent = reads(
             &[image::<BedrockImageProvider>(), video::<crate::providers::video::bedrock::BedrockVideoProvider>()],
@@ -498,14 +506,26 @@ mod tests {
             &[
                 (answer(200, json!({ "asyncInvokeSummaries": [] })), Accepted, ""),
                 // What AWS's own example credential got on 2026-12-23.
-                (error("UnrecognizedClientException", "The security token included in the request is invalid."), Refused, "The security token included in the request is invalid"),
+                (
+                    error("UnrecognizedClientException", "The security token included in the request is invalid."),
+                    Refused,
+                    "The security token included in the request is invalid",
+                ),
                 (error("ExpiredTokenException", "The security token included in the request is expired"), Refused, "expired"),
                 // A clock that is off is no bad key.
                 // @see https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-troubleshooting.html (2026-12-23)
                 (error("InvalidSignatureException", "Signature expired: 20261223T150000Z is now earlier than 20261223T161433Z"), Unknown, "clock"),
                 (error("InvalidSignatureException", "Signature not yet current: 20261223T180000Z is still later than 20261223T161433Z"), Unknown, "clock"),
-                (error("InvalidSignatureException", "The request signature we calculated does not match the signature you provided."), Refused, "does not match"),
-                (error("AccessDeniedException", "User: arn:aws:iam::123456789012:user/x is not authorized to perform: bedrock:ListAsyncInvokes"), Accepted, "bedrock:ListAsyncInvokes"),
+                (
+                    error("InvalidSignatureException", "The request signature we calculated does not match the signature you provided."),
+                    Refused,
+                    "does not match",
+                ),
+                (
+                    error("AccessDeniedException", "User: arn:aws:iam::123456789012:user/x is not authorized to perform: bedrock:ListAsyncInvokes"),
+                    Accepted,
+                    "bedrock:ListAsyncInvokes",
+                ),
             ],
         )
         .await;

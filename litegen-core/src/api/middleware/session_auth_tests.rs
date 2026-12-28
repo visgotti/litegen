@@ -14,15 +14,12 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use crate::api::middleware::{
-        auth_middleware, csrf_middleware,
-        AppState, KeyContext,
-    };
+    use crate::api::middleware::{auth_middleware, csrf_middleware, AppState, KeyContext};
     use crate::auth::tokens::{generate_csrf_token, generate_session_token};
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
-    use crate::db::sqlite::SqliteDatabase;
     use crate::db::prelude::*;
+    use crate::db::sqlite::SqliteDatabase;
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
@@ -57,10 +54,7 @@ mod tests {
         Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"))
     }
 
-    async fn seed_user_and_session(
-        db: &Arc<SqliteDatabase>,
-        role: Role,
-    ) -> (User, Session) {
+    async fn seed_user_and_session(db: &Arc<SqliteDatabase>, role: Role) -> (User, Session) {
         let user = User {
             id: format!("user-{}", uuid::Uuid::new_v4()),
             email: "test@example.com".to_string(),
@@ -99,15 +93,13 @@ mod tests {
             StatusCode::OK
         }
         let state_for_mw = state.clone();
-        Router::new()
-            .route("/test", get(noop_handler))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
-                let s = state_for_mw.clone();
-                async move {
-                    let headers = req.headers().clone();
-                    auth_middleware(headers, s, req, next).await
-                }
-            }))
+        Router::new().route("/test", get(noop_handler)).layer(middleware::from_fn(move |req: Request, next: Next| {
+            let s = state_for_mw.clone();
+            async move {
+                let headers = req.headers().clone();
+                auth_middleware(headers, s, req, next).await
+            }
+        }))
     }
 
     fn build_csrf_router(state: Arc<AppState>) -> Router {
@@ -116,19 +108,15 @@ mod tests {
         }
         let state_for_auth = state.clone();
         let state_for_csrf = state.clone();
-        Router::new()
-            .route("/test", post(noop_handler))
-            .layer(middleware::from_fn_with_state(
-                state_for_csrf.clone(),
-                csrf_middleware,
-            ))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
+        Router::new().route("/test", post(noop_handler)).layer(middleware::from_fn_with_state(state_for_csrf.clone(), csrf_middleware)).layer(
+            middleware::from_fn(move |req: Request, next: Next| {
                 let s = state_for_auth.clone();
                 async move {
                     let headers = req.headers().clone();
                     auth_middleware(headers, s, req, next).await
                 }
-            }))
+            }),
+        )
     }
 
     // ─── Cookie session auth builds UserContext ───────────────────────────────
@@ -140,9 +128,7 @@ mod tests {
         let state = build_state_with_db(db).await;
 
         // Handler that inspects the extension
-        async fn ctx_handler(
-            axum::extract::Extension(ctx): axum::extract::Extension<KeyContext>,
-        ) -> impl IntoResponse {
+        async fn ctx_handler(axum::extract::Extension(ctx): axum::extract::Extension<KeyContext>) -> impl IntoResponse {
             if ctx.user.is_some() {
                 StatusCode::OK
             } else {
@@ -151,22 +137,15 @@ mod tests {
         }
 
         let state_for_mw = state.clone();
-        let app = Router::new()
-            .route("/test", get(ctx_handler))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
-                let s = state_for_mw.clone();
-                async move {
-                    let headers = req.headers().clone();
-                    auth_middleware(headers, s, req, next).await
-                }
-            }));
+        let app = Router::new().route("/test", get(ctx_handler)).layer(middleware::from_fn(move |req: Request, next: Next| {
+            let s = state_for_mw.clone();
+            async move {
+                let headers = req.headers().clone();
+                auth_middleware(headers, s, req, next).await
+            }
+        }));
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("cookie", format!("litegen_session={}", sess.id))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("cookie", format!("litegen_session={}", sess.id)).body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "Cookie auth should build user context");
@@ -207,12 +186,7 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("cookie", format!("litegen_session={}", session_token))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("cookie", format!("litegen_session={}", session_token)).body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Expired session should return 401");
@@ -349,11 +323,7 @@ mod tests {
             .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "Requesting an org the user is not a member of must be 403"
-        );
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "Requesting an org the user is not a member of must be 403");
     }
 
     // ─── App belonging to a different org → 403 ──────────────────────────────
@@ -413,11 +383,7 @@ mod tests {
             .unwrap();
 
         let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "App belonging to a different org must be 403"
-        );
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "App belonging to a different org must be 403");
     }
 
     // ─── CSRF protection on admin/state-changing routes (router assembly) ─────
@@ -448,11 +414,7 @@ mod tests {
             .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "Cookie session admin mutation without CSRF token must be 403"
-        );
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "Cookie session admin mutation without CSRF token must be 403");
     }
 
     /// Regression (a): the SAME cookie request WITH a valid CSRF token succeeds.
@@ -474,11 +436,7 @@ mod tests {
             .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "Cookie session admin mutation WITH valid CSRF token must succeed"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "Cookie session admin mutation WITH valid CSRF token must succeed");
     }
 
     /// Regression (b) — THE CRITICAL ONE: a Bearer (API-key) request to a
@@ -500,11 +458,7 @@ mod tests {
             .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "Bearer/API-key admin mutation must NOT be blocked by CSRF"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "Bearer/API-key admin mutation must NOT be blocked by CSRF");
     }
 
     /// Regression (c): a safe cookie GET (no CSRF token) still works — CSRF
@@ -517,19 +471,10 @@ mod tests {
         let app = crate::api::handlers::create_router(state);
 
         // GET /v1/keys is an Admin-scope read route; no CSRF token provided.
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/keys")
-            .header("cookie", format!("litegen_session={}", sess.id))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/v1/keys").header("cookie", format!("litegen_session={}", sess.id)).body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "Safe cookie GET without CSRF token must still succeed"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "Safe cookie GET without CSRF token must still succeed");
     }
 
     // ─── Hosted mode: the single-tenant dev bypass must be disabled ─────────────
@@ -562,17 +507,10 @@ mod tests {
     }
 
     /// Seed an active API key with the given scopes/quota and return its raw bearer token + id.
-    async fn seed_api_key(
-        db: &Arc<SqliteDatabase>,
-        scopes: &str,
-        token_quota: Option<f64>,
-    ) -> (String, uuid::Uuid) {
+    async fn seed_api_key(db: &Arc<SqliteDatabase>, scopes: &str, token_quota: Option<f64>) -> (String, uuid::Uuid) {
         let token = format!("sk-test-{}", generate_session_token());
         let hash = crate::auth::secrets::sha256_hex(&token);
-        let key = db
-            .create_api_key("test-key", &hash, "sk-test", token_quota, None, scopes, None)
-            .await
-            .expect("create api key");
+        let key = db.create_api_key("test-key", &hash, "sk-test", token_quota, None, scopes, None).await.expect("create api key");
         (token, key.id)
     }
 
@@ -581,18 +519,9 @@ mod tests {
         let db = build_test_db().await;
         let state = build_state_hosted_no_master(db).await;
         let app = build_auth_router(state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("authorization", "Bearer anything-goes")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer anything-goes").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "hosted mode must not honor the dev bypass for an arbitrary Bearer token"
-        );
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "hosted mode must not honor the dev bypass for an arbitrary Bearer token");
     }
 
     #[tokio::test]
@@ -600,17 +529,9 @@ mod tests {
         let db = build_test_db().await;
         let state = build_state_hosted_no_master(db).await;
         let app = build_auth_router(state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "hosted mode must reject unauthenticated requests (no dev bypass)"
-        );
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "hosted mode must reject unauthenticated requests (no dev bypass)");
     }
 
     // ─── API key lifecycle ──────────────────────────────────────────────────────
@@ -624,18 +545,9 @@ mod tests {
         assert!(db.revoke_api_key(&id).await.unwrap(), "revoke should report success");
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("authorization", format!("Bearer {}", token))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", format!("Bearer {}", token)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "a revoked (is_active=false) API key must be rejected"
-        );
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "a revoked (is_active=false) API key must be rejected");
     }
 
     #[tokio::test]
@@ -646,12 +558,7 @@ mod tests {
         db.atomic_charge_tokens(&id, 1.0).await.unwrap();
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("authorization", format!("Bearer {}", token))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", format!("Bearer {}", token)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(
             resp.status(),
@@ -677,11 +584,7 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from("{}"))
             .unwrap();
-        assert_eq!(
-            app.clone().oneshot(req).await.unwrap().status(),
-            StatusCode::FORBIDDEN,
-            "a read-scope key must be denied on an Admin-scope route"
-        );
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "a read-scope key must be denied on an Admin-scope route");
 
         // Generate-scope route.
         let req = Request::builder()
@@ -691,11 +594,7 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from("{}"))
             .unwrap();
-        assert_eq!(
-            app.clone().oneshot(req).await.unwrap().status(),
-            StatusCode::FORBIDDEN,
-            "a read-scope key must be denied on a Generate-scope route"
-        );
+        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "a read-scope key must be denied on a Generate-scope route");
     }
 
     // ─── Cross-org header: a session cannot act on an org it doesn't belong to ────
@@ -715,11 +614,7 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "supplying an org id the session user is not a member of must be 403"
-        );
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "supplying an org id the session user is not a member of must be 403");
     }
 
     /// A still-valid session for a user whose account has been deactivated
@@ -755,18 +650,9 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("cookie", format!("litegen_session={}", sess.id))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("cookie", format!("litegen_session={}", sess.id)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "a deactivated user's session must be rejected with 401"
-        );
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "a deactivated user's session must be rejected with 401");
     }
 
     /// The unauthenticated config route is reachable without any credential
@@ -776,17 +662,9 @@ mod tests {
         let db = build_test_db().await;
         let state = build_state_with_db(db).await;
         let app = crate::api::handlers::create_router(state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/config")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/v1/auth/config").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "/v1/auth/config must be reachable with no auth"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "/v1/auth/config must be reachable with no auth");
     }
 
     /// Review of security fix 4: a membership lookup that fails answers 5xx,
@@ -798,21 +676,14 @@ mod tests {
         let (_user, sess) = seed_user_and_session(&db, Role::Owner).await;
         sqlx::query("DROP TABLE organization_members").execute(db.pool()).await.expect("break the lookup");
         let state = build_state_with_db(db).await;
-        let app = Router::new()
-            .route("/test", get(|| async { StatusCode::OK }))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
-                let s = state.clone();
-                async move {
-                    let headers = req.headers().clone();
-                    auth_middleware(headers, s, req, next).await
-                }
-            }));
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("cookie", format!("litegen_session={}", sess.id))
-            .body(Body::empty())
-            .unwrap();
+        let app = Router::new().route("/test", get(|| async { StatusCode::OK })).layer(middleware::from_fn(move |req: Request, next: Next| {
+            let s = state.clone();
+            async move {
+                let headers = req.headers().clone();
+                auth_middleware(headers, s, req, next).await
+            }
+        }));
+        let req = Request::builder().method("GET").uri("/test").header("cookie", format!("litegen_session={}", sess.id)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
@@ -864,12 +735,7 @@ mod tests {
                 auth_middleware(headers, s, req, next).await
             }
         }));
-        let req = Request::builder()
-            .method("GET")
-            .uri("/ctx")
-            .header("cookie", format!("litegen_session={}", sess.id))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/ctx").header("cookie", format!("litegen_session={}", sess.id)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{mode:?}, account role {role:?}");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();

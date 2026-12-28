@@ -39,7 +39,11 @@ fn on_one_line(event: &str) -> Cow<'_, str> {
     }
     let mut line = String::with_capacity(event.len() + 16);
     for c in text.chars() {
-        if breaks(c) { line.extend(c.escape_default()) } else { line.push(c) }
+        if breaks(c) {
+            line.extend(c.escape_default())
+        } else {
+            line.push(c)
+        }
     }
     line.push_str(end);
     line.into()
@@ -115,7 +119,11 @@ fn log_filter(text: &str) -> EnvFilter {
     // library three times of every call that it began and ended.
     let quiet = |text: &str| EnvFilter::new(format!("sqlx::postgres::notice=warn,rmcp=warn,{text}"));
     let filter = EnvFilter::new(text);
-    if filter.max_level_hint().is_none_or(|most| most >= LevelFilter::INFO) { quiet(text) } else { filter }
+    if filter.max_level_hint().is_none_or(|most| most >= LevelFilter::INFO) {
+        quiet(text)
+    } else {
+        filter
+    }
 }
 
 /// Set up the log and, when `OTEL_EXPORTER_OTLP_ENDPOINT` names a collector, the

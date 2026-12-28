@@ -3,11 +3,11 @@
 //! the result is the whole canvas with the source at (left, top), and every
 //! image reports the size it came back at.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use image::{ImageBuffer, Rgba, RgbaImage};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -37,10 +37,14 @@ async fn post(app: &axum::Router, body: Value) -> (StatusCode, Value) {
 #[tokio::test]
 async fn the_canvas_grows_by_each_side_with_the_source_at_left_top() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (status, resp) = post(&app, json!({
-        "model": "mock/expand-image", "prompt": "more sky", "reference_images": init(), "response_format": "b64_json",
-        "expand": { "left": 5, "top": 7, "right": 3, "bottom": 0 },
-    })).await;
+    let (status, resp) = post(
+        &app,
+        json!({
+            "model": "mock/expand-image", "prompt": "more sky", "reference_images": init(), "response_format": "b64_json",
+            "expand": { "left": 5, "top": 7, "right": 3, "bottom": 0 },
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     let data = &resp["data"][0];
     assert_eq!((data["width"].as_u64(), data["height"].as_u64()), (Some(48), Some(37)), "the delivered canvas size: {data}");
@@ -63,8 +67,14 @@ async fn an_expansion_the_model_cannot_make_is_refused_before_billing() {
     let model = "mock/expand-image";
     for (body, code) in [
         (json!({ "model": model, "prompt": "x", "expand": { "left": 4, "top": 0, "right": 0, "bottom": 0 } }), "init_required"),
-        (json!({ "model": model, "prompt": "x", "reference_images": init(), "expand": { "left": 0, "top": 0, "right": 0, "bottom": 0 } }), "param_out_of_range"),
-        (json!({ "model": model, "prompt": "x", "reference_images": init(), "expand": { "left": 600, "top": 0, "right": 0, "bottom": 0 } }), "param_out_of_range"),
+        (
+            json!({ "model": model, "prompt": "x", "reference_images": init(), "expand": { "left": 0, "top": 0, "right": 0, "bottom": 0 } }),
+            "param_out_of_range",
+        ),
+        (
+            json!({ "model": model, "prompt": "x", "reference_images": init(), "expand": { "left": 600, "top": 0, "right": 0, "bottom": 0 } }),
+            "param_out_of_range",
+        ),
         (json!({ "model": "mock/format-image", "prompt": "x", "expand": { "left": 4, "top": 0, "right": 0, "bottom": 0 } }), "param_unsupported"),
     ] {
         let (s, resp) = post(&app, body.clone()).await;

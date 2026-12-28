@@ -19,7 +19,8 @@ use super::budget::{Budget, Cost};
 use super::ir::Mesh;
 use super::math::{self, Mat4};
 use super::scene::{
-    AnimPath, Channel, Interpolation, MorphTarget, Node, Primitive, Scene, SceneMesh, SkinWeights, TextureSlot, Topology, Transform, MAX_MORPH_VALUES, MAX_SCENE_VERTICES,
+    AnimPath, Channel, Interpolation, MorphTarget, Node, Primitive, Scene, SceneMesh, SkinWeights, TextureSlot, Topology, Transform, MAX_MORPH_VALUES,
+    MAX_SCENE_VERTICES,
 };
 use super::MeshError;
 
@@ -231,11 +232,7 @@ pub fn sample_channel(ch: &Channel, t: f32, stride: usize) -> Vec<f32> {
     let mut out = match ch.interpolation {
         Interpolation::Step => a.to_vec(),
         Interpolation::Linear if ch.path == AnimPath::Rotation => {
-            let q = math::slerp(
-                [a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64],
-                [b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64],
-                u as f64,
-            );
+            let q = math::slerp([a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64], [b[0] as f64, b[1] as f64, b[2] as f64, b[3] as f64], u as f64);
             q.iter().map(|v| *v as f32).collect()
         }
         Interpolation::Linear => a.iter().zip(b).map(|(x, y)| x + (y - x) * u).collect(),
@@ -248,9 +245,7 @@ pub fn sample_channel(ch: &Channel, t: f32, stride: usize) -> Vec<f32> {
             let h10 = u3 - 2.0 * u2 + u;
             let h01 = -2.0 * u3 + 3.0 * u2;
             let h11 = u3 - u2;
-            (0..stride)
-                .map(|i| h00 * a[i] + h10 * dt * out_tan[i] + h01 * b[i] + h11 * dt * in_tan[i])
-                .collect()
+            (0..stride).map(|i| h00 * a[i] + h10 * dt * out_tan[i] + h01 * b[i] + h11 * dt * in_tan[i]).collect()
         }
     };
     if ch.path == AnimPath::Rotation && ch.interpolation != Interpolation::Linear {
@@ -405,12 +400,7 @@ pub fn morphed(prim: &Primitive, weights: &[f32]) -> (Vec<[f32; 3]>, Option<Vec<
 /// Linear-blend skinning in place. Weights are normalised per vertex, as
 /// three.js's loaders do on import; an all-zero vertex is bound wholly to its
 /// first listed joint, which is three.js's behaviour too.
-pub fn skin_in_place(
-    positions: &mut [[f32; 3]],
-    normals: Option<&mut Vec<[f32; 3]>>,
-    sw: &super::scene::SkinWeights,
-    joint_mats: &[Mat4],
-) {
+pub fn skin_in_place(positions: &mut [[f32; 3]], normals: Option<&mut Vec<[f32; 3]>>, sw: &super::scene::SkinWeights, joint_mats: &[Mat4]) {
     let blend = |v: usize| -> Mat4 {
         let (js, ws) = sw.vertex(v);
         let sum: f32 = ws.iter().sum();
@@ -476,12 +466,7 @@ pub fn bake(scene: &Scene, pose: &Pose) -> Result<Scene, MeshError> {
         }
         out.meshes.push(SceneMesh { name: wp.name.clone(), primitives: vec![primitive], ..Default::default() });
         let mesh = out.meshes.len() - 1;
-        out.add_root(Node {
-            name: scene.nodes[wp.node].name.clone(),
-            transform: Transform::default(),
-            mesh: Some(mesh),
-            ..Default::default()
-        });
+        out.add_root(Node { name: scene.nodes[wp.node].name.clone(), transform: Transform::default(), mesh: Some(mesh), ..Default::default() });
     }
     Ok(out)
 }
@@ -542,8 +527,7 @@ pub fn flatten(scene: &Scene) -> Result<Mesh, MeshError> {
     let mut base_color = None;
     let mut name = None;
     for wp in &prims {
-        let base = u32::try_from(positions.len())
-            .map_err(|_| MeshError::Unsupported("merged mesh exceeds 2^32 vertices".into()))?;
+        let base = u32::try_from(positions.len()).map_err(|_| MeshError::Unsupported("merged mesh exceeds 2^32 vertices".into()))?;
         if any_normals {
             match &wp.normals {
                 Some(n) => normals.extend_from_slice(n),
@@ -570,14 +554,7 @@ pub fn flatten(scene: &Scene) -> Result<Mesh, MeshError> {
             name = scene.meshes[wp.mesh].name.clone().filter(|s| !s.is_empty());
         }
     }
-    Ok(Mesh {
-        positions,
-        indices,
-        normals: any_normals.then_some(normals),
-        uvs: any_uvs.then_some(uvs),
-        base_color,
-        name,
-    })
+    Ok(Mesh { positions, indices, normals: any_normals.then_some(normals), uvs: any_uvs.then_some(uvs), base_color, name })
 }
 
 /// Area-weighted vertex normals.
@@ -665,11 +642,7 @@ pub(super) fn by_corner(p: &Primitive) -> Option<Primitive> {
         }),
         indices: (0..p.indices.len() as u32).collect(),
         material: p.material,
-        targets: p
-            .targets
-            .iter()
-            .map(|t| MorphTarget { positions: gather(&t.positions, &at), normals: t.normals.as_ref().map(|v| gather(v, &at)) })
-            .collect(),
+        targets: p.targets.iter().map(|t| MorphTarget { positions: gather(&t.positions, &at), normals: t.normals.as_ref().map(|v| gather(v, &at)) }).collect(),
         topology: p.topology,
     })
 }
@@ -1055,13 +1028,7 @@ pub fn bake_shear(s: &mut Scene) {
     let mut moved = Vec::new();
     for &(n, anchor, rel) in &plan.lights_and_cameras {
         let Some(transform) = view_frame(&rel) else { continue };
-        let node = Node {
-            name: s.nodes[n].name.clone(),
-            transform,
-            light: s.nodes[n].light.take(),
-            camera: s.nodes[n].camera.take(),
-            ..Default::default()
-        };
+        let node = Node { name: s.nodes[n].name.clone(), transform, light: s.nodes[n].light.take(), camera: s.nodes[n].camera.take(), ..Default::default() };
         match anchor {
             Some(a) => {
                 s.nodes.push(node);
@@ -1091,10 +1058,7 @@ pub fn bake_shear(s: &mut Scene) {
             // the sum renormalised: scaled by how much the base stretches, it
             // still sums to the transformed direction.
             let stretch: Vec<f32> = match &p.normals {
-                Some(ns) => ns
-                    .iter()
-                    .map(|v| Some(len(math::transform_dir3(&nm, *v))).filter(|l| *l > 0.0 && l.is_finite()).unwrap_or(1.0))
-                    .collect(),
+                Some(ns) => ns.iter().map(|v| Some(len(math::transform_dir3(&nm, *v))).filter(|l| *l > 0.0 && l.is_finite()).unwrap_or(1.0)).collect(),
                 None => Vec::new(),
             };
             for tgt in p.targets.iter_mut() {
@@ -1134,12 +1098,7 @@ pub fn bake_shear(s: &mut Scene) {
             }
         }
         s.meshes.push(mesh);
-        let node = Node {
-            name: s.nodes[n].name.clone(),
-            mesh: Some(s.meshes.len() - 1),
-            weights: s.nodes[n].weights.take(),
-            ..Default::default()
-        };
+        let node = Node { name: s.nodes[n].name.clone(), mesh: Some(s.meshes.len() - 1), weights: s.nodes[n].weights.take(), ..Default::default() };
         s.nodes[n].mesh = None;
         let new = match anchor {
             Some(a) => {
@@ -1219,8 +1178,7 @@ pub const MAX_RESAMPLED_VALUES: usize = 32_000_000;
 pub fn check_resample_budget(scene: &Scene, fps: f32, weight_values: impl Fn(&SceneMesh) -> usize) -> Result<(), MeshError> {
     let mut total: usize = 0;
     for (ai, a) in scene.animations.iter().enumerate() {
-        let nodes: std::collections::BTreeSet<usize> =
-            a.channels.iter().filter(|c| c.path != AnimPath::Weights).map(|c| c.node).collect();
+        let nodes: std::collections::BTreeSet<usize> = a.channels.iter().filter(|c| c.path != AnimPath::Weights).map(|c| c.node).collect();
         let drawn: Vec<&SceneMesh> = a
             .channels
             .iter()
@@ -1383,8 +1341,8 @@ fn merge_group(topology: Topology, group: &[&WorldPrimitive]) -> Primitive {
 /// `scene::losses` order a material's uv sets by these slots' bindings alone
 /// ([`UvSetPlan`]): a map the container drops uses no set in its output.
 pub fn kept_texture_slots(caps: &super::scene::Capabilities) -> Vec<TextureSlot> {
-    use super::scene::{MaterialLayer, MaterialSupport};
     use super::scene::TextureSlot::{BaseColor, Emissive, MetallicRoughness, Normal, Occlusion};
+    use super::scene::{MaterialLayer, MaterialSupport};
     if !caps.textures {
         return Vec::new();
     }
@@ -1470,10 +1428,8 @@ impl UvSetPlan {
                 kept.push(slot);
             }
         }
-        let mut orders: Vec<Option<Vec<u32>>> = materials
-            .iter()
-            .map(|m| Some(sampled_set_order(m, &kept)).filter(|order| order.iter().any(|&set| set as usize >= keep)))
-            .collect();
+        let mut orders: Vec<Option<Vec<u32>>> =
+            materials.iter().map(|m| Some(sampled_set_order(m, &kept)).filter(|order| order.iter().any(|&set| set as usize >= keep))).collect();
         // Degenerate materials: any binding, in any slot, on a set that a
         // primitive drawing the material lacks.
         for p in meshes.iter().flat_map(|m| &m.primitives) {
@@ -1516,9 +1472,11 @@ impl UvSetPlan {
     /// plan. These are the maps the container keeps, so `scene::losses` counts
     /// a binding lost when this index is past the sets the container holds.
     pub fn planned_binding_sets<'a>(&'a self, scene: &'a Scene) -> impl Iterator<Item = u32> + 'a {
-        scene.materials.iter().enumerate().flat_map(move |(i, m)| {
-            m.texture_refs().filter(move |(slot, _)| self.slots.contains(slot)).map(move |(_, r)| self.set_index(i, r.uv_set))
-        })
+        scene
+            .materials
+            .iter()
+            .enumerate()
+            .flat_map(move |(i, m)| m.texture_refs().filter(move |(slot, _)| self.slots.contains(slot)).map(move |(_, r)| self.set_index(i, r.uv_set)))
     }
 
     /// Reorder every planned primitive's uv sets, and renumber every binding
@@ -1528,12 +1486,7 @@ impl UvSetPlan {
             let Some(order) = p.material.and_then(|m| self.orders.get(m)).and_then(Option::as_ref) else { continue };
             let mut sets: Vec<Option<Vec<[f32; 2]>>> = std::mem::take(&mut p.uvs).into_iter().map(Some).collect();
             let rest: Vec<usize> = (0..sets.len()).filter(|&i| !order.contains(&(i as u32))).collect();
-            p.uvs = order
-                .iter()
-                .map(|&s| s as usize)
-                .chain(rest)
-                .filter_map(|i| sets.get_mut(i).and_then(Option::take))
-                .collect();
+            p.uvs = order.iter().map(|&s| s as usize).chain(rest).filter_map(|i| sets.get_mut(i).and_then(Option::take)).collect();
         }
         for (i, m) in scene.materials.iter_mut().enumerate() {
             for (_, r) in m.texture_refs_mut() {
@@ -1602,11 +1555,7 @@ pub fn degrade(scene: &Scene, caps: &super::scene::Capabilities) -> Result<Scene
 /// maps it keeps; this way it copies the materials alone for that, and the
 /// scene is copied once, here, as [`degrade`] copies it. Only the codecs'
 /// `prepare` calls it, so it isn't part of the library's public surface.
-pub(super) fn degrade_with_materials(
-    scene: &Scene,
-    materials: Vec<super::scene::Material>,
-    caps: &super::scene::Capabilities,
-) -> Result<Scene, MeshError> {
+pub(super) fn degrade_with_materials(scene: &Scene, materials: Vec<super::scene::Material>, caps: &super::scene::Capabilities) -> Result<Scene, MeshError> {
     debug_assert_eq!(materials.len(), scene.materials.len(), "one material for each of the scene's, in order");
     reduce(scene, Some(materials), caps)
 }
@@ -1617,11 +1566,7 @@ fn reduce(scene: &Scene, materials: Option<Vec<super::scene::Material>>, caps: &
     // Decided from the bindings the material model below keeps, before it
     // drops the others, and from the scene `scene::losses` reports on.
     let uv_plan = UvSetPlan::of(materials.as_deref().unwrap_or(&scene.materials), &scene.meshes, caps.uv_sets, &kept_texture_slots(caps));
-    let mut s = if !caps.skinning || !caps.morph_targets || !caps.hierarchy {
-        bake_default(scene)?
-    } else {
-        scene.clone()
-    };
+    let mut s = if !caps.skinning || !caps.morph_targets || !caps.hierarchy { bake_default(scene)? } else { scene.clone() };
     if let Some(m) = materials {
         s.materials = m;
     }
@@ -1682,9 +1627,8 @@ fn reduce(scene: &Scene, materials: Option<Vec<super::scene::Material>>, caps: &
         }
     }
     let uv_sets = caps.uv_sets as u32;
-    let keep = |r: &Option<super::scene::TextureRef>| -> Option<super::scene::TextureRef> {
-        r.as_ref().filter(|r| caps.textures && r.uv_set < uv_sets).cloned()
-    };
+    let keep =
+        |r: &Option<super::scene::TextureRef>| -> Option<super::scene::TextureRef> { r.as_ref().filter(|r| caps.textures && r.uv_set < uv_sets).cloned() };
     match caps.materials {
         MaterialSupport::None => {
             s.materials.clear();
@@ -2009,7 +1953,9 @@ fn mr_image_means(s: &Scene) -> HashMap<usize, Option<[f32; 4]>> {
         };
         by_image.entry(image).or_insert_with(|| {
             let img = s.images.get(image)?;
-            *by_file.entry((img.format.extension(), img.data.as_slice())).or_insert_with(|| super::normalize::channel_means_within(&img.data, img.format, &budget))
+            *by_file
+                .entry((img.format.extension(), img.data.as_slice()))
+                .or_insert_with(|| super::normalize::channel_means_within(&img.data, img.format, &budget))
         });
     }
     by_image
@@ -2017,15 +1963,11 @@ fn mr_image_means(s: &Scene) -> HashMap<usize, Option<[f32; 4]>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::scene::{Animation, Skin};
+    use super::*;
 
     fn tri() -> Primitive {
-        Primitive {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        }
+        Primitive { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() }
     }
 
     fn scene_with(prim: Primitive, transform: Transform) -> Scene {
@@ -2036,20 +1978,14 @@ mod tests {
 
     #[test]
     fn baking_applies_the_node_transform() {
-        let s = scene_with(
-            tri(),
-            Transform::Trs { translation: [10.0, 0.0, 0.0], rotation: math::QUAT_IDENTITY, scale: [2.0; 3] },
-        );
+        let s = scene_with(tri(), Transform::Trs { translation: [10.0, 0.0, 0.0], rotation: math::QUAT_IDENTITY, scale: [2.0; 3] });
         let m = flatten(&s).unwrap();
         assert_eq!(m.positions, vec![[10.0, 0.0, 0.0], [12.0, 0.0, 0.0], [10.0, 2.0, 0.0]]);
     }
 
     #[test]
     fn a_mirror_flips_the_winding_so_the_face_still_points_out() {
-        let s = scene_with(
-            tri(),
-            Transform::Trs { translation: [0.0; 3], rotation: math::QUAT_IDENTITY, scale: [-1.0, 1.0, 1.0] },
-        );
+        let s = scene_with(tri(), Transform::Trs { translation: [0.0; 3], rotation: math::QUAT_IDENTITY, scale: [-1.0, 1.0, 1.0] });
         let m = flatten(&s).unwrap();
         // Original normal +Z; mirrored in X it would point -Z without the flip.
         let tri = [m.positions[m.indices[0] as usize], m.positions[m.indices[1] as usize], m.positions[m.indices[2] as usize]];
@@ -2139,10 +2075,7 @@ mod tests {
 
     #[test]
     fn sample_pose_leaves_unanimated_paths_alone() {
-        let mut s = scene_with(
-            tri(),
-            Transform::Trs { translation: [0.0; 3], rotation: math::QUAT_IDENTITY, scale: [3.0; 3] },
-        );
+        let mut s = scene_with(tri(), Transform::Trs { translation: [0.0; 3], rotation: math::QUAT_IDENTITY, scale: [3.0; 3] });
         s.animations.push(Animation {
             name: None,
             channels: vec![channel(AnimPath::Translation, Interpolation::Linear, vec![0.0, 1.0], vec![0.0, 0.0, 0.0, 2.0, 0.0, 0.0])],
@@ -2156,10 +2089,7 @@ mod tests {
     #[test]
     fn resample_includes_source_keys_and_regular_samples() {
         let mut s = scene_with(tri(), Transform::default());
-        s.animations.push(Animation {
-            name: None,
-            channels: vec![channel(AnimPath::Translation, Interpolation::Linear, vec![0.0, 0.33, 1.0], vec![0.0; 9])],
-        });
+        s.animations.push(Animation { name: None, channels: vec![channel(AnimPath::Translation, Interpolation::Linear, vec![0.0, 0.33, 1.0], vec![0.0; 9])] });
         let t = resample_times(&s, 0, 10.0);
         assert!(t.contains(&0.33));
         assert_eq!(t.first(), Some(&0.0));
@@ -2177,11 +2107,7 @@ mod tests {
         let mut s = scene_with(p, Transform::default());
         s.materials.push(Material {
             base_color_texture: Some(TextureRef { texture: 0, uv_set: 0, transform: None }),
-            emissive_texture: Some(TextureRef {
-                texture: 0,
-                uv_set: 0,
-                transform: Some(UvTransform { offset: [0.5, 0.0], rotation: 0.0, scale: [1.0, 1.0] }),
-            }),
+            emissive_texture: Some(TextureRef { texture: 0, uv_set: 0, transform: Some(UvTransform { offset: [0.5, 0.0], rotation: 0.0, scale: [1.0, 1.0] }) }),
             ..Default::default()
         });
         let before = s.meshes[0].primitives[0].uvs.clone();
@@ -2216,9 +2142,9 @@ mod tests {
         s.animations.push(Animation {
             name: Some("clip".into()),
             channels: vec![
-                ch(AnimPath::Translation, vec![1.0, 2.0, 3.0, 1.0, 2.0, 3.0]), // where it stands: dropped
+                ch(AnimPath::Translation, vec![1.0, 2.0, 3.0, 1.0, 2.0, 3.0]),         // where it stands: dropped
                 ch(AnimPath::Rotation, vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -1.0]), // identity, either sign: dropped
-                ch(AnimPath::Scale, vec![2.0, 2.0, 2.0, 2.0, 2.0, 2.0]), // constant but elsewhere: kept
+                ch(AnimPath::Scale, vec![2.0, 2.0, 2.0, 2.0, 2.0, 2.0]),               // constant but elsewhere: kept
             ],
         });
         let mut t = s.clone();
@@ -2344,14 +2270,11 @@ mod tests {
     /// A unit quad with `sets` distinct uv sets: set `i` maps the corners to
     /// `((u + i) / 8, (v + 7 − i) / 8)`, exact in every text format.
     fn quad_with_sets(sets: usize, material: Option<usize>) -> Primitive {
-        let corners: [([f32; 2], [f32; 2]); 4] =
-            [([0.0, 0.0], [0.0, 1.0]), ([1.0, 0.0], [1.0, 1.0]), ([1.0, 1.0], [1.0, 0.0]), ([0.0, 1.0], [0.0, 0.0])];
+        let corners: [([f32; 2], [f32; 2]); 4] = [([0.0, 0.0], [0.0, 1.0]), ([1.0, 0.0], [1.0, 1.0]), ([1.0, 1.0], [1.0, 0.0]), ([0.0, 1.0], [0.0, 0.0])];
         Primitive {
             positions: corners.iter().map(|(p, _)| [p[0], p[1], 0.0]).collect(),
             normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
-            uvs: (0..sets)
-                .map(|i| corners.iter().map(|(_, [u, v])| [(u + i as f32) / 8.0, (v + 7.0 - i as f32) / 8.0]).collect())
-                .collect(),
+            uvs: (0..sets).map(|i| corners.iter().map(|(_, [u, v])| [(u + i as f32) / 8.0, (v + 7.0 - i as f32) / 8.0]).collect()).collect(),
             indices: vec![0, 1, 2, 0, 2, 3],
             material,
             ..Default::default()
@@ -2577,13 +2500,7 @@ mod tests {
         // set kept, the sampled ones first in first-use order, the rest by
         // index; the bindings follow. With every slot kept, multiuv's base
         // colour (set 3) and occlusion (set 1) lead.
-        let every = [
-            TextureSlot::BaseColor,
-            TextureSlot::MetallicRoughness,
-            TextureSlot::Normal,
-            TextureSlot::Occlusion,
-            TextureSlot::Emissive,
-        ];
+        let every = [TextureSlot::BaseColor, TextureSlot::MetallicRoughness, TextureSlot::Normal, TextureSlot::Occlusion, TextureSlot::Emissive];
         let mut s = fixtures::multiuv();
         let source = s.meshes[0].primitives[0].uvs.clone();
         order_sampled_sets_first(&mut s, &every);
@@ -2632,13 +2549,8 @@ mod tests {
         // The glTF reader takes any u32 texCoord, so a hostile file can bind
         // a map to set 4294967295. Renumbering it must not walk every index
         // below it.
-        let hostile = || Material {
-            base_color_texture: on(0, 0),
-            normal_texture: on(0, 1),
-            occlusion_texture: on(1, u32::MAX),
-            metallic: 0.0,
-            ..Default::default()
-        };
+        let hostile =
+            || Material { base_color_texture: on(0, 0), normal_texture: on(0, 1), occlusion_texture: on(1, u32::MAX), metallic: 0.0, ..Default::default() };
         let package = WriteOptions { self_contained: false, ..Default::default() };
         // b) On a material no primitive draws, which nothing makes
         //    degenerate: 3MF's reorder plans it, and so does the OBJ cut (its
@@ -2703,9 +2615,14 @@ mod tests {
             s.images.push(Image { name: Some(name.into()), format: ImageFormat::Png, data: vec![i as u8] });
             s.textures.push(Texture { name: None, image: i, sampler: Default::default() });
         }
-        s.materials.push(Material { base_color_texture: on(2, 0), clearcoat: Some(Clearcoat { factor: 1.0, texture: on(1, 0), ..Default::default() }), ..Default::default() });
+        s.materials.push(Material {
+            base_color_texture: on(2, 0),
+            clearcoat: Some(Clearcoat { factor: 1.0, texture: on(1, 0), ..Default::default() }),
+            ..Default::default()
+        });
         prune_unused_textures(&mut s);
-        let image = |r: &Option<TextureRef>| r.as_ref().and_then(|r| s.textures.get(r.texture)).and_then(|t| s.images.get(t.image)).and_then(|i| i.name.clone());
+        let image =
+            |r: &Option<TextureRef>| r.as_ref().and_then(|r| s.textures.get(r.texture)).and_then(|t| s.images.get(t.image)).and_then(|i| i.name.clone());
         let m = &s.materials[0];
         let coat = m.clearcoat.as_ref().map(|c| &c.texture).expect("the clearcoat layer");
         assert_eq!((coat.as_ref().map(|r| r.texture), image(coat)), (Some(0), Some("coat".into())));
@@ -2825,11 +2742,18 @@ mod tests {
         let shear = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 2.0, 3.0, 1.0];
 
         let mut s = scene_with(tri(), Transform::default());
-        s.lights.push(Light { name: Some("lamp".into()), kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 }, color: [1.0; 3], intensity: 10.0, range: None });
+        s.lights.push(Light {
+            name: Some("lamp".into()),
+            kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 },
+            color: [1.0; 3],
+            intensity: 10.0,
+            range: None,
+        });
         s.cameras.push(camera());
         let rig = s.add_root(Node { name: Some("rig".into()), ..Default::default() });
         let lean = child(&mut s, rig, Node { name: Some("lean".into()), transform: Transform::Matrix(shear), ..Default::default() });
-        let aim = math::quat_mul(math::quat_from_axis_angle([0.0, 1.0, 0.0], 30f64.to_radians()), math::quat_from_axis_angle([1.0, 0.0, 0.0], (-20f64).to_radians()));
+        let aim =
+            math::quat_mul(math::quat_from_axis_angle([0.0, 1.0, 0.0], 30f64.to_radians()), math::quat_from_axis_angle([1.0, 0.0, 0.0], (-20f64).to_radians()));
         let placed = Transform::Trs { translation: [0.5, 1.0, 4.0], rotation: aim, scale: [1.0; 3] };
         let eye = child(&mut s, lean, Node { name: Some("eye_node".into()), transform: placed, light: Some(0), camera: Some(0), ..Default::default() });
         child(&mut s, eye, Node { name: Some("tail".into()), ..Default::default() });
@@ -2849,7 +2773,11 @@ mod tests {
             assert!(squared.abs() < 1e-12, "{t:?}: the up is square to the view: {squared}");
         }
         let holder = s.nodes.iter().position(|n| n.camera.is_some()).unwrap();
-        assert_eq!((s.nodes[holder].name.as_deref(), s.nodes[holder].light), (Some("eye_node"), Some(0)), "the new node has the old one's name, and the light too");
+        assert_eq!(
+            (s.nodes[holder].name.as_deref(), s.nodes[holder].light),
+            (Some("eye_node"), Some(0)),
+            "the new node has the old one's name, and the light too"
+        );
         assert!(s.nodes[rig].children.contains(&holder), "hung from the animated rig");
         let old = &s.nodes[eye];
         assert!(old.light.is_none() && old.camera.is_none() && old.name.as_deref() == Some("eye_node_shear") && old.children.len() == 1, "{old:?}");
@@ -2895,7 +2823,13 @@ mod tests {
         s.animations.push(Animation {
             name: None,
             channels: vec![
-                Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: vec![0.0, 0.0, 0.0, 2.0, 0.0, 1.0] },
+                Channel {
+                    node: 0,
+                    path: AnimPath::Translation,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, 1.0],
+                    values: vec![0.0, 0.0, 0.0, 2.0, 0.0, 1.0],
+                },
                 Channel { node: 0, path: AnimPath::Rotation, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: turn },
             ],
         });
@@ -2921,11 +2855,7 @@ mod tests {
         }
         assert!(moved[0] != moved[1] && moved[1] != moved[2], "the clip does move them: {moved:?}");
         let (turned, near) = ([[2.0, 0.0, 1.0], [2.0, 1.0, 1.0], [1.0, 0.0, 1.0]], |a: f32, b: f32| (a - b).abs() < 1e-5);
-        assert!(
-            moved[2].iter().zip(turned).all(|(got, want)| (0..3).all(|k| near(got[k], want[k]))),
-            "a quarter turn about Z, then (2, 0, 1): {:?}",
-            moved[2]
-        );
+        assert!(moved[2].iter().zip(turned).all(|(got, want)| (0..3).all(|k| near(got[k], want[k]))), "a quarter turn about Z, then (2, 0, 1): {:?}", moved[2]);
 
         let mut mirrored = s.clone();
         mirrored.nodes[0].transform = Transform::Trs { translation: [0.0; 3], rotation: math::QUAT_IDENTITY, scale: [-1.0, 1.0, 1.0] };
@@ -3165,10 +3095,7 @@ mod tests {
         let mut baked: Vec<(Topology, Vec<u32>)> =
             s.nodes.iter().filter_map(|n| n.mesh).flat_map(|m| &s.meshes[m].primitives).map(|p| (p.topology, p.indices.clone())).collect();
         baked.sort_by_key(|(topology, _)| *topology as u8);
-        assert_eq!(
-            baked,
-            [(Topology::Triangles, vec![0, 2, 1, 2, 0, 1]), (Topology::Lines, vec![0, 1, 1, 2, 2, 0]), (Topology::Points, vec![2, 0, 1])]
-        );
+        assert_eq!(baked, [(Topology::Triangles, vec![0, 2, 1, 2, 0, 1]), (Topology::Lines, vec![0, 1, 1, 2, 2, 0]), (Topology::Points, vec![2, 0, 1])]);
     }
 
     /// Ruling B28 (mesh-gaps item 2's final wave): a texture transform is
@@ -3199,7 +3126,9 @@ mod tests {
         let want = uvs(&MeshFormat::Usdz.prepare(&scene, plain).unwrap());
         let raw = uvs(&scene);
         assert!(want.iter().zip(&raw).any(|(w, r)| (w[0] - r[0]).abs() > 0.1 || (w[1] - r[1]).abs() > 0.1), "the transform moves the coordinates");
-        for (fmt, opts) in [(MeshFormat::Obj, one_file), (MeshFormat::Ply, plain), (MeshFormat::Dae, one_file), (MeshFormat::Usda, one_file), (MeshFormat::Usdc, one_file)] {
+        for (fmt, opts) in
+            [(MeshFormat::Obj, one_file), (MeshFormat::Ply, plain), (MeshFormat::Dae, one_file), (MeshFormat::Usda, one_file), (MeshFormat::Usdc, one_file)]
+        {
             let caps = fmt.capabilities(opts);
             assert!(!caps.textures && caps.uv_sets > 0 && !caps.texture_transforms, "{fmt}: keeps UVs, not textures or their transforms");
             let got = uvs(&fmt.prepare(&scene, opts).unwrap_or_else(|e| panic!("{fmt}: {e}")));
@@ -3221,8 +3150,11 @@ mod tests {
         use super::super::scene::Capabilities;
         let glb = include_bytes!("testdata/gltf/gltfpack/textured.cc.glb");
         let scene = read_scene(glb, MeshFormat::Glb, &NoSidecars).unwrap_or_else(|e| panic!("textured.cc.glb: {e}")).scene;
-        let uvs = |s: &Scene| -> Vec<Vec<[f32; 2]>> { s.meshes.iter().flat_map(|m| &m.primitives).map(|p| p.uvs.first().cloned().unwrap_or_default()).collect() };
-        let transforms = |s: &Scene| -> Vec<UvTransform> { s.materials.iter().flat_map(|m| m.texture_refs().filter_map(|(_, r)| r.transform).collect::<Vec<_>>()).collect() };
+        let uvs =
+            |s: &Scene| -> Vec<Vec<[f32; 2]>> { s.meshes.iter().flat_map(|m| &m.primitives).map(|p| p.uvs.first().cloned().unwrap_or_default()).collect() };
+        let transforms = |s: &Scene| -> Vec<UvTransform> {
+            s.materials.iter().flat_map(|m| m.texture_refs().filter_map(|(_, r)| r.transform).collect::<Vec<_>>()).collect()
+        };
         assert!(!transforms(&scene).is_empty(), "the input carries a texture transform");
         let caps = MeshFormat::Gltf.capabilities(WriteOptions::default());
         assert!(caps.textures && caps.texture_transforms);
@@ -3266,8 +3198,15 @@ mod tests {
     #[test]
     fn the_last_of_a_nodes_channels_for_a_path_moves_it() {
         let mut s = scene_with(tri(), Transform::default());
-        let ch = |path, end: f32, width: usize| Channel { node: 0, path, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: [vec![0.0; width], vec![end; width]].concat() };
-        s.animations.push(Animation { name: None, channels: vec![ch(AnimPath::Translation, 8.0, 3), ch(AnimPath::Scale, 6.0, 3), ch(AnimPath::Translation, 2.0, 3)] });
+        let ch = |path, end: f32, width: usize| Channel {
+            node: 0,
+            path,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: [vec![0.0; width], vec![end; width]].concat(),
+        };
+        s.animations
+            .push(Animation { name: None, channels: vec![ch(AnimPath::Translation, 8.0, 3), ch(AnimPath::Scale, 6.0, 3), ch(AnimPath::Translation, 2.0, 3)] });
         let moves = Moved::by(&s, &s.animations[0].channels);
         assert_eq!(moves.trs(0, 0.5), sample_pose(&s, 0, 0.5).trs[0]);
         assert_eq!(moves.trs(0, 0.5).map(|(t, _, s)| (t, s)), Some(([1.0; 3], [3.0; 3])));
@@ -3390,7 +3329,8 @@ mod tests {
         let moving = |clips: usize| {
             let mut s = crowd(4, 3, 0);
             let key = |node, path, value: &[f32]| Channel { node, path, interpolation: Interpolation::Linear, times: vec![0.0], values: value.to_vec() };
-            let clip: Vec<Channel> = (0..4).flat_map(|n| [key(n, AnimPath::Translation, &[1.0, 2.0, 3.0]), key(n, AnimPath::Weights, &[0.5, 0.25, 0.125])]).collect();
+            let clip: Vec<Channel> =
+                (0..4).flat_map(|n| [key(n, AnimPath::Translation, &[1.0, 2.0, 3.0]), key(n, AnimPath::Weights, &[0.5, 0.25, 0.125])]).collect();
             s.animations = vec![Animation { name: None, channels: clip }; clips];
             s
         };

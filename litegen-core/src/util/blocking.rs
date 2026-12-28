@@ -18,8 +18,7 @@ const HAND_OFF_FROM: usize = 1024 * 1024;
 /// Not for a `LocalSet` on a multi-thread runtime, where `block_in_place`
 /// panics too; litegen has none.
 pub fn cpu_heavy<T>(bytes: usize, f: impl FnOnce() -> T) -> T {
-    let multi_thread = tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    let multi_thread = tokio::runtime::Handle::try_current().is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
     if multi_thread && bytes >= HAND_OFF_FROM {
         tokio::task::block_in_place(f)
     } else {

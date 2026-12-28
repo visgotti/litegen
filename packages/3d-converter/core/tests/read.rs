@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 
 use litegen_3d_converter::{
-    check_input_size, convert, ErrorCode, FbxColorSpace, FileRole, Format, HumanoidNaming, Input, InputFile, LightUnits, Model, OptionName,
-    ReadOptions, TextureMap, Unit, UpAxis, VrmBone, WriteOptions as ConvertWriteOptions, MAX_INPUT_BYTES,
+    ErrorCode, FbxColorSpace, FileRole, Format, HumanoidNaming, Input, InputFile, LightUnits, MAX_INPUT_BYTES, Model, OptionName, ReadOptions, TextureMap,
+    Unit, UpAxis, VrmBone, WriteOptions as ConvertWriteOptions, check_input_size, convert,
 };
-use litegen_mesh::{fixtures, inspect, package::Package, write_scene, zip, MeshFormat, Scene, WriteOptions};
+use litegen_mesh::{MeshFormat, Scene, WriteOptions, fixtures, inspect, package::Package, write_scene, zip};
 
 fn written(scene: &Scene, f: Format, self_contained: bool) -> Package {
     let opts = WriteOptions {
@@ -101,10 +101,7 @@ fn oversize_input_is_refused_before_parsing() {
     let e = Model::read(Input::Bytes(&big), &ReadOptions { from: Some(Format::Glb), ..Default::default() }).unwrap_err();
     assert_eq!(e.code, ErrorCode::InputTooLarge);
     let half = vec![0u8; MAX_INPUT_BYTES / 2 + 1];
-    let files = [
-        InputFile { name: "model.gltf".into(), data: half.as_slice().into() },
-        InputFile { name: "model.bin".into(), data: half.as_slice().into() },
-    ];
+    let files = [InputFile { name: "model.gltf".into(), data: half.as_slice().into() }, InputFile { name: "model.bin".into(), data: half.as_slice().into() }];
     assert_eq!(read(Input::Files(&files)).unwrap_err().code, ErrorCode::InputTooLarge);
 }
 
@@ -343,7 +340,8 @@ fn assert_info_is_inspects(data: &[u8], format: Format) -> litegen_3d_converter:
     match (&i.skin, &f.skin) {
         (Some(s), Some(fs)) => {
             assert_eq!((s.joints as usize, s.root.as_deref(), s.bind_pose.as_str()), (fs.joints.len(), fs.root.as_deref(), fs.bind_pose.as_str()));
-            let humanoid = s.humanoid.as_ref().map(|h| (h.naming.as_str(), h.bones.iter().map(|b| (b.bone.as_str().to_string(), b.joint.clone())).collect::<Vec<_>>()));
+            let humanoid =
+                s.humanoid.as_ref().map(|h| (h.naming.as_str(), h.bones.iter().map(|b| (b.bone.as_str().to_string(), b.joint.clone())).collect::<Vec<_>>()));
             let want = fs.humanoid.as_ref().map(|(table, map)| (*table, map.clone()));
             assert_eq!(humanoid, want);
         }
@@ -351,8 +349,7 @@ fn assert_info_is_inspects(data: &[u8], format: Format) -> litegen_3d_converter:
         (got, want) => panic!("skin {got:?} vs inspect's {want:?}"),
     }
     let clips: Vec<_> = i.animations.iter().map(|a| (a.name.clone(), a.duration_s, a.root_travel_m, a.in_place)).collect();
-    let want: Vec<_> =
-        f.animations.iter().map(|c| (c.name.clone(), f64::from(c.duration_s), c.root_travel_m.map(f64::from), c.in_place())).collect();
+    let want: Vec<_> = f.animations.iter().map(|c| (c.name.clone(), f64::from(c.duration_s), c.root_travel_m.map(f64::from), c.in_place())).collect();
     assert_eq!(clips, want);
     i
 }
@@ -535,7 +532,15 @@ fn a_humanoid_rig_names_its_bones() {
     use VrmBone::*;
     assert_eq!(
         bones,
-        [(Hips, "hips"), (Spine, "torso"), (Head, "head"), (LeftUpperArm, "arm_l"), (RightUpperArm, "arm_r"), (LeftUpperLeg, "leg_l"), (RightUpperLeg, "leg_r")]
+        [
+            (Hips, "hips"),
+            (Spine, "torso"),
+            (Head, "head"),
+            (LeftUpperArm, "arm_l"),
+            (RightUpperArm, "arm_r"),
+            (LeftUpperLeg, "leg_l"),
+            (RightUpperLeg, "leg_r")
+        ]
     );
     let plain = read(Input::Bytes(&one(&fixtures::skinned(), Format::Glb))).unwrap();
     assert_eq!(plain.info().unwrap().skin.as_ref().unwrap().humanoid, None);

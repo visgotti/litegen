@@ -45,7 +45,8 @@ pub async fn test_webhook(
 
     // Firing a webhook is a write-ish action on the key: gate session users.
     if let Err(resp) = authorize_key_for_session(
-        key_ctx.as_ref(), &key,
+        key_ctx.as_ref(),
+        &key,
         crate::auth::permissions::Permission::KeyTestWebhookAny,
         crate::auth::permissions::Permission::KeyTestWebhookOwn,
     ) {
@@ -104,18 +105,10 @@ pub async fn test_webhook(
         Ok(resp) => {
             let status = resp.status().as_u16();
             let delivered = resp.status().is_success();
-            (StatusCode::OK, Json(WebhookTestResult {
-                delivered,
-                status_code: Some(status),
-                error: None,
-            })).into_response()
+            (StatusCode::OK, Json(WebhookTestResult { delivered, status_code: Some(status), error: None })).into_response()
         }
         Err(e) => {
-            (StatusCode::OK, Json(WebhookTestResult {
-                delivered: false,
-                status_code: None,
-                error: Some(crate::util::http_clients::cause(e)),
-            })).into_response()
+            (StatusCode::OK, Json(WebhookTestResult { delivered: false, status_code: None, error: Some(crate::util::http_clients::cause(e)) })).into_response()
         }
     }
 }
@@ -384,9 +377,7 @@ pub async fn list_webhook_deliveries(
             let deliveries = deliveries_for_reader(&state, key_ctx.as_ref(), deliveries).await;
             crate::api::pagination::page_of(deliveries, total as u64, page, per_page)
         }
-        Err(e) => {
-            internal_error_response("Failed to list webhook deliveries", &e)
-        }
+        Err(e) => internal_error_response("Failed to list webhook deliveries", &e),
     }
 }
 

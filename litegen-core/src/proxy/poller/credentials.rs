@@ -43,11 +43,7 @@ impl JobCredential {
 ///
 /// `Unavailable` never falls back to the gateway's key, which knows no such
 /// job: the poller skips the row, and a cancel leaves the vendor job running.
-pub(crate) async fn resolve_job_credential(
-    db: &Arc<dyn DatabaseStore>,
-    secrets_key: Option<[u8; 32]>,
-    gen: &crate::types::Generation,
-) -> JobCredential {
+pub(crate) async fn resolve_job_credential(db: &Arc<dyn DatabaseStore>, secrets_key: Option<[u8; 32]>, gen: &crate::types::Generation) -> JobCredential {
     resolve_job_credential_logging(db, secrets_key, gen, true).await
 }
 

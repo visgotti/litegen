@@ -243,7 +243,9 @@ pub fn data_uri(mime: &str, bytes: &[u8]) -> String {
 /// names one.
 pub fn base64_data_uri(b64: &str, hint: Option<&str>) -> String {
     // A vendor may take a kind of picture that litegen doesn't know, by the name it is sent under.
-    let named = |mime: &&str| mime.strip_prefix("image/").is_some_and(|kind| !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)));
+    let named = |mime: &&str| {
+        mime.strip_prefix("image/").is_some_and(|kind| !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)))
+    };
     let hint = hint.and_then(|mime| image_mime(mime).or(Some(mime).filter(named)));
     let mime = base64_image_type(b64).or(hint).unwrap_or("application/octet-stream");
     format!("data:{mime};base64,{b64}")
@@ -269,10 +271,8 @@ pub fn shown_size(bytes: &[u8]) -> Option<(u32, u32)> {
     crate::util::blocking::cpu_heavy(bytes.len(), || {
         let mut image = open_held(bytes).ok()?;
         let (w, h) = image.dimensions();
-        let on_its_side = matches!(
-            image.orientation(),
-            Ok(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH)
-        );
+        let on_its_side =
+            matches!(image.orientation(), Ok(Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH));
         Some(if on_its_side { (h, w) } else { (w, h) })
     })
 }
@@ -358,7 +358,9 @@ mod tests {
     /// text beside it.
     fn with_profile(profile: usize, text: usize) -> Vec<u8> {
         let mut png = Vec::new();
-        image::RgbImage::from_fn(24, 16, |x, y| image::Rgb([x as u8, y as u8, 7])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        image::RgbImage::from_fn(24, 16, |x, y| image::Rgb([x as u8, y as u8, 7]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
         let mut chunk = |name: &[u8; 4], body: &[u8]| {
             let named = [name, body].concat();
             let chunk = [&(body.len() as u32).to_be_bytes()[..], &named, &crc32(&named).to_be_bytes()].concat();

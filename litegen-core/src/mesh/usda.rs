@@ -32,8 +32,8 @@ use std::rc::Rc;
 
 use super::budget::{Budget, Cost};
 use super::usd_stage::{
-    absolutize, child_path, short, AttrSpec, Layer, ListOp, PrimSpec, Prop, Reference, RelSpec, Specifier, Value, Variability,
-    MAX_LIST_OP_ITEMS, MAX_PATH_LEN, TEXT,
+    absolutize, child_path, short, AttrSpec, Layer, ListOp, PrimSpec, Prop, Reference, RelSpec, Specifier, Value, Variability, MAX_LIST_OP_ITEMS, MAX_PATH_LEN,
+    TEXT,
 };
 use super::{MeshError, MeshFormat};
 
@@ -146,8 +146,7 @@ impl<'a> Lexer<'a> {
         // Numbers, including a sign or a leading dot, and the signed infinity
         // spellings USD writes as barewords.
         let bytes = r.as_bytes();
-        let starts_number = c.is_ascii_digit()
-            || ((c == '-' || c == '+' || c == '.') && bytes.get(1).is_some_and(|b| b.is_ascii_digit() || *b == b'.'));
+        let starts_number = c.is_ascii_digit() || ((c == '-' || c == '+' || c == '.') && bytes.get(1).is_some_and(|b| b.is_ascii_digit() || *b == b'.'));
         if starts_number {
             let mut i = 0;
             if matches!(bytes[0], b'-' | b'+') {
@@ -379,7 +378,9 @@ struct Body {
 enum Frame {
     Body(Box<Body>),
     /// Inside `variantSet "set" = { ... }`, expecting `"variant" { ... }`.
-    VariantSet { set: String },
+    VariantSet {
+        set: String,
+    },
 }
 
 struct Parser<'a> {
@@ -399,17 +400,13 @@ pub fn parse(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError
     if !looks_like_usda(bytes) {
         return Err(not_usda("a USDA layer starts with `#usda 1.0`"));
     }
-    let text = std::str::from_utf8(bytes).map_err(|e| {
-        MeshError::Malformed(format!("usda: the layer is not UTF-8 (invalid byte at offset {})", e.valid_up_to()))
-    })?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|e| MeshError::Malformed(format!("usda: the layer is not UTF-8 (invalid byte at offset {})", e.valid_up_to())))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let header_end = text.find('\n').unwrap_or(text.len());
     let version = text["#usda".len()..header_end].trim();
     if !version.starts_with("1.") {
-        return Err(MeshError::Unsupported(format!(
-            "usda: text format version {:?}; only 1.x is read",
-            short(version)
-        )));
+        return Err(MeshError::Unsupported(format!("usda: text format version {:?}; only 1.x is read", short(version))));
     }
     let mut p = Parser { lx: Lexer::new(text, header_end), layer: Layer { id: id.to_string(), ..Default::default() }, budget };
     p.layer_metadata()?;
@@ -785,12 +782,7 @@ impl<'a> Parser<'a> {
                 "" | "default" => default = Some(self.typed(&ty)?),
                 "timeSamples" => samples = Some(self.time_samples(&ty)?),
                 "connect" => connections = Some(self.path_list(&body.anchor)?),
-                "spline" => {
-                    return Err(MeshError::Unsupported(format!(
-                        "usda: attribute {:?} is animated with a spline, which is not read",
-                        short(name)
-                    )))
-                }
+                "spline" => return Err(MeshError::Unsupported(format!("usda: attribute {:?} is animated with a spline, which is not read", short(name)))),
                 other => return Err(self.err(format!("unknown attribute suffix .{}", short(other)))),
             }
         }
@@ -992,9 +984,7 @@ impl<'a> Parser<'a> {
 
     fn integer(&mut self, tok: Tok<'a>) -> Result<i64, MeshError> {
         match tok {
-            Tok::Num(n) => n
-                .parse::<i64>()
-                .map_err(|_| self.err(format!("{:?} is not an integer", short(n)))),
+            Tok::Num(n) => n.parse::<i64>().map_err(|_| self.err(format!("{:?} is not an integer", short(n)))),
             Tok::Ident("true") => Ok(1),
             Tok::Ident("false") => Ok(0),
             other => Err(self.err(format!("expected an integer, found {}", describe(&other)))),
@@ -1386,9 +1376,7 @@ fn field_name(key: &str) -> &str {
 fn schema_typed(key: &str, v: Value) -> Value {
     match (key, v) {
         ("defaultPrim" | "upAxis" | "colorSpace" | "symmetryFunction", Value::Str(s)) => Value::Token(s),
-        ("metersPerUnit" | "timeCodesPerSecond" | "framesPerSecond" | "startTimeCode" | "endTimeCode", Value::Int(i)) => {
-            Value::Float(i as f64)
-        }
+        ("metersPerUnit" | "timeCodesPerSecond" | "framesPerSecond" | "startTimeCode" | "endTimeCode", Value::Int(i)) => Value::Float(i as f64),
         ("allowedTokens", Value::List(items)) if items.iter().all(|i| matches!(i, Value::Str(_))) => {
             Value::Tokens(items.into_iter().filter_map(|i| i.as_str().map(str::to_string)).collect())
         }
@@ -1717,10 +1705,8 @@ over "OverOnly" { def Xform "AddedByOver" { } }
 
         // A key that is already there replaces its value in place and does not
         // count: the same 40 again, then 24 new ones, is 64.
-        let repeated = text(
-            attr("float x = 1", (0..40).map(|i| field(i, 0)).collect())
-                + &attr("float x.timeSamples = { 0: 1 }", (0..64).map(|i| field(i, 1)).collect()),
-        );
+        let repeated =
+            text(attr("float x = 1", (0..40).map(|i| field(i, 0)).collect()) + &attr("float x.timeSamples = { 0: 1 }", (0..64).map(|i| field(i, 1)).collect()));
         let l = layer(&repeated);
         let kept = &l.specs["/A"].attr("x").unwrap().metadata;
         assert_eq!(kept.len(), 64);

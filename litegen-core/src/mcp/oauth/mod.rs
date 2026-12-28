@@ -85,11 +85,7 @@ pub fn spawn_purger(db: Arc<dyn DatabaseStore>, shutdown: impl Future<Output = (
 /// [`spawn_purger`]'s loop: one `purge` every `every` (a test passes its own)
 /// until `shutdown`, or until a purge answers `false` (a database with no
 /// OAuth store has nothing to purge).
-fn spawn_purge_loop<P, F>(
-    every: std::time::Duration,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-    mut purge: P,
-) -> tokio::task::JoinHandle<()>
+fn spawn_purge_loop<P, F>(every: std::time::Duration, shutdown: impl Future<Output = ()> + Send + 'static, mut purge: P) -> tokio::task::JoinHandle<()>
 where
     P: FnMut() -> F + Send + 'static,
     F: Future<Output = bool> + Send,

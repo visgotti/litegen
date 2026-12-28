@@ -135,19 +135,19 @@ impl Place {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-    use crate::db::sqlite::SqliteDatabase;
+    use crate::api::middleware::{rate_limit::RateLimiter, AppState};
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
+    use crate::db::sqlite::SqliteDatabase;
     use crate::proxy::cache::GenerationCache;
+    use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::proxy::materializer::Materializer;
-    use crate::api::middleware::{AppState, rate_limit::RateLimiter};
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
     use bytes::Bytes;
+    use std::sync::Arc;
+    use tower::ServiceExt;
 
     #[test]
     fn semaphore_limits_to_cap() {
@@ -224,7 +224,7 @@ mod tests {
         {
             let mut ip = MockProvider::new();
             ip.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
+                credentials: Default::default(),
                 api_key: String::new(),
                 api_keys: vec![],
                 api_base: None,
@@ -239,9 +239,7 @@ mod tests {
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
         let router = Arc::new(ProxyRouter::new(provider_registry, cache, config));
         let materializer = Arc::new(Materializer::new());
-        let cap_registry = Arc::new(
-            CapabilityRegistry::shipped()
-        );
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
             router,
             db,
@@ -285,10 +283,13 @@ mod tests {
                 .method("POST")
                 .uri("/v1/images/generations")
                 .header("content-type", "application/json")
-                .body(Body::from(serde_json::to_vec(&serde_json::json!({
-                    "model": "mock/image-gen",
-                    "prompt": "test"
-                })).unwrap()))
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({
+                        "model": "mock/image-gen",
+                        "prompt": "test"
+                    }))
+                    .unwrap(),
+                ))
                 .unwrap()
         };
 
@@ -298,10 +299,7 @@ mod tests {
         for _ in 0..4 {
             let resp = app.clone().oneshot(make_request()).await.unwrap();
             let status = resp.status();
-            let ra = resp.headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string());
+            let ra = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
             let _body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
             statuses.push(status);
             retry_afters.push(ra);
@@ -315,22 +313,12 @@ mod tests {
 
         // All 4 pre-release requests must be 503.
         for (i, s) in statuses.iter().enumerate() {
-            assert_eq!(
-                *s, StatusCode::SERVICE_UNAVAILABLE,
-                "request {i} should be 503 while at capacity"
-            );
-            assert_eq!(
-                retry_afters[i].as_deref(),
-                Some("1"),
-                "503 response {i} should carry Retry-After: 1"
-            );
+            assert_eq!(*s, StatusCode::SERVICE_UNAVAILABLE, "request {i} should be 503 while at capacity");
+            assert_eq!(retry_afters[i].as_deref(), Some("1"), "503 response {i} should carry Retry-After: 1");
         }
 
         // Post-release request must succeed.
-        assert_eq!(
-            ok_status, StatusCode::OK,
-            "request after permit release should succeed"
-        );
+        assert_eq!(ok_status, StatusCode::OK, "request after permit release should succeed");
     }
 
     /// With every turn taken a list is told to come back, and what isn't one is
@@ -356,7 +344,8 @@ mod tests {
         // One row, which may hold a whole picture, and nothing else counts how many are read.
         assert_eq!(get("/v1/logs/x/artifact").await, (StatusCode::SERVICE_UNAVAILABLE, true));
         let exports = ["/v1/audit?format=csv", "/v1/logs?format=csv"].map(str::to_string);
-        let lists = crate::api::middleware::turns::LISTS.map(|route| route.split('/').map(|part| if part.starts_with('{') { "x" } else { part }).collect::<Vec<_>>().join("/"));
+        let lists = crate::api::middleware::turns::LISTS
+            .map(|route| route.split('/').map(|part| if part.starts_with('{') { "x" } else { part }).collect::<Vec<_>>().join("/"));
         for list in lists.iter().chain(&exports) {
             assert_eq!(get(list).await, (StatusCode::SERVICE_UNAVAILABLE, true), "{list}");
         }
@@ -381,9 +370,7 @@ mod tests {
                 done.acquire().await.unwrap().forget();
             }
         };
-        let app = axum::Router::new()
-            .route("/v1/auth/me", axum::routing::get(answer))
-            .layer(axum::middleware::from_fn_with_state(state.clone(), one_of_a_few));
+        let app = axum::Router::new().route("/v1/auth/me", axum::routing::get(answer)).layer(axum::middleware::from_fn_with_state(state.clone(), one_of_a_few));
         let ask = |person: &str| {
             let mut req = Request::get("/v1/auth/me").body(Body::empty()).unwrap();
             req.extensions_mut().insert(KeyContext {
@@ -441,12 +428,7 @@ mod tests {
     const MIB: usize = 1024 * 1024;
 
     fn image_request(body: Body) -> Request<Body> {
-        Request::builder()
-            .method("POST")
-            .uri("/v1/images/generations")
-            .header("content-type", "application/json")
-            .body(body)
-            .unwrap()
+        Request::builder().method("POST").uri("/v1/images/generations").header("content-type", "application/json").body(body).unwrap()
     }
 
     fn complete_image() -> Body {
@@ -543,7 +525,10 @@ mod tests {
             let _ = may_go_on.clone().wait_for(|on| *on).await;
             "done"
         };
-        let app = axum::Router::new().route("/", axum::routing::post(handler)).with_state(state).layer(axum::middleware::from_fn(crate::api::middleware::body::until_answered));
+        let app = axum::Router::new()
+            .route("/", axum::routing::post(handler))
+            .with_state(state)
+            .layer(axum::middleware::from_fn(crate::api::middleware::body::until_answered));
         let app = app.layer(axum::Extension(crate::api::extract::MostBytes::OF_A_DOCUMENT));
         let body = serde_json::json!({ "name": "x".repeat(MIB) }).to_string();
         let request = Request::post("/").header("content-type", "application/json").body(Body::from(body)).unwrap();
@@ -570,7 +555,9 @@ mod tests {
             "done"
         };
         let app = axum::Router::new().route("/", axum::routing::post(handler)).with_state(state);
-        let app = app.layer(axum::middleware::from_fn(crate::api::middleware::finish_changes)).layer(axum::middleware::from_fn(crate::api::middleware::body::until_answered));
+        let app = app
+            .layer(axum::middleware::from_fn(crate::api::middleware::finish_changes))
+            .layer(axum::middleware::from_fn(crate::api::middleware::body::until_answered));
         let app = app.layer(axum::Extension(crate::api::extract::MostBytes::OF_A_DOCUMENT));
         let body = serde_json::json!({ "name": "x".repeat(MIB) }).to_string();
         let caller = tokio::spawn(app.oneshot(Request::post("/").header("content-type", "application/json").body(Body::from(body)).unwrap()));
@@ -610,10 +597,7 @@ mod tests {
     async fn a_body_that_breaks_off_is_answered_400_body_unreadable() {
         use crate::api::handlers::create_router;
         let app = create_router(build_test_state_with_backpressure(4).await);
-        let chunks = vec![
-            Ok(Bytes::from_static(b"{\"model\":")),
-            Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "the client went away")),
-        ];
+        let chunks = vec![Ok(Bytes::from_static(b"{\"model\":")), Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "the client went away"))];
         let (status, body) = status_and_code(app.oneshot(image_request(Body::from_stream(futures::stream::iter(chunks)))).await.unwrap()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"]["code"], "body_unreadable", "{body}");

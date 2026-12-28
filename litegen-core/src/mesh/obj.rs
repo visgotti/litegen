@@ -185,8 +185,8 @@ use super::math::{linear_to_srgb, srgb_to_linear};
 use super::names::{clip, quoted, FreeNames};
 use super::package::{self, NoSidecars, Package, PackageFile, Sidecars};
 use super::scene::{
-    AlphaMode, Anisotropy, Clearcoat, Image, ImageFormat, Loss, LossKind, Material, MaterialLayer, Node, Primitive,
-    Sampler, Scene, SceneMesh, Sheen, Texture, TextureRef, TextureSlot, Topology, UvTransform, Wrap,
+    AlphaMode, Anisotropy, Clearcoat, Image, ImageFormat, Loss, LossKind, Material, MaterialLayer, Node, Primitive, Sampler, Scene, SceneMesh, Sheen, Texture,
+    TextureRef, TextureSlot, Topology, UvTransform, Wrap,
 };
 use super::{MeshError, MeshFormat, SceneRead};
 
@@ -305,32 +305,21 @@ fn unsupported(lineno: usize, detail: impl fmt::Display) -> MeshError {
 /// geometry. Rejecting them here is the only place the whole pipeline gets to
 /// see the offending line number.
 fn number(tok: &str, lineno: usize, what: &str) -> Result<f32, MeshError> {
-    let v: f32 = tok
-        .parse()
-        .map_err(|_| malformed(lineno, format_args!("{what} {} is not a number", quoted(tok))))?;
+    let v: f32 = tok.parse().map_err(|_| malformed(lineno, format_args!("{what} {} is not a number", quoted(tok))))?;
     if !v.is_finite() {
         return Err(malformed(lineno, format_args!("{what} {} is not a finite number", quoted(tok))));
     }
     Ok(v)
 }
 
-fn required<'a>(
-    tokens: &mut impl Iterator<Item = &'a str>,
-    lineno: usize,
-    what: &str,
-) -> Result<&'a str, MeshError> {
-    tokens
-        .next()
-        .ok_or_else(|| malformed(lineno, format_args!("missing {what}")))
+fn required<'a>(tokens: &mut impl Iterator<Item = &'a str>, lineno: usize, what: &str) -> Result<&'a str, MeshError> {
+    tokens.next().ok_or_else(|| malformed(lineno, format_args!("missing {what}")))
 }
 
 /// The three components every `v` and `vn` line starts with. Takes only
 /// `&'static str` labels: this runs once per vertex line of a file that may be
 /// 128 MB, so it must not allocate a message it will not use.
-fn xyz<'a>(
-    tokens: &mut impl Iterator<Item = &'a str>,
-    lineno: usize,
-) -> Result<[f32; 3], MeshError> {
+fn xyz<'a>(tokens: &mut impl Iterator<Item = &'a str>, lineno: usize) -> Result<[f32; 3], MeshError> {
     let x = number(required(tokens, lineno, "the x component")?, lineno, "x")?;
     let y = number(required(tokens, lineno, "the y component")?, lineno, "y")?;
     let z = number(required(tokens, lineno, "the z component")?, lineno, "z")?;
@@ -361,11 +350,8 @@ fn resolve(field: &str, count: usize, lineno: usize, what: &str) -> Result<u32, 
     // i64, not usize: the value may legitimately be negative, and a hostile
     // 30-digit index has to fail as a parse error rather than wrap into a
     // plausible one.
-    let raw: i64 = field
-        .parse()
-        .map_err(|_| malformed(lineno, format_args!("{what} index {} is not an integer", quoted(field))))?;
-    let count = i64::try_from(count)
-        .map_err(|_| malformed(lineno, format_args!("{what} list is too long to index")))?;
+    let raw: i64 = field.parse().map_err(|_| malformed(lineno, format_args!("{what} index {} is not an integer", quoted(field))))?;
+    let count = i64::try_from(count).map_err(|_| malformed(lineno, format_args!("{what} list is too long to index")))?;
     let zero_based = if raw > 0 {
         raw - 1
     } else if raw < 0 {
@@ -374,22 +360,12 @@ fn resolve(field: &str, count: usize, lineno: usize, what: &str) -> Result<u32, 
         return Err(malformed(lineno, format_args!("{what} index 0; OBJ indices are 1-based")));
     };
     if zero_based < 0 || zero_based >= count {
-        return Err(malformed(
-            lineno,
-            format_args!("{what} index {raw} is out of range for {count} entries"),
-        ));
+        return Err(malformed(lineno, format_args!("{what} index {raw} is out of range for {count} entries")));
     }
-    u32::try_from(zero_based)
-        .map_err(|_| malformed(lineno, format_args!("{what} index {raw} exceeds u32")))
+    u32::try_from(zero_based).map_err(|_| malformed(lineno, format_args!("{what} index {raw} exceeds u32")))
 }
 
-fn parse_corner(
-    tok: &str,
-    lineno: usize,
-    nv: usize,
-    nvt: usize,
-    nvn: usize,
-) -> Result<Corner, MeshError> {
+fn parse_corner(tok: &str, lineno: usize, nv: usize, nvt: usize, nvn: usize) -> Result<Corner, MeshError> {
     let mut fields = tok.split('/');
     // `unwrap_or("")` cannot trigger — `split` always yields once — but an empty
     // first field is a real malformed input (`/2/3`) and `resolve` names it.
@@ -405,10 +381,7 @@ fn parse_corner(
         Some(f) => Some(resolve(f, nvn, lineno, "normal")?),
     };
     if fields.next().is_some() {
-        return Err(malformed(
-            lineno,
-            format_args!("face corner {} has more than three `/`-separated fields", quoted(tok)),
-        ));
+        return Err(malformed(lineno, format_args!("face corner {} has more than three `/`-separated fields", quoted(tok))));
     }
     Ok(Corner { v, vt, vn })
 }
@@ -521,14 +494,7 @@ fn kind_of(corners: &mut [Corner], material: Option<usize>, topology: Topology, 
 
 /// Give `prim` the vertices of one statement's `corners`, one per distinct
 /// corner, and put their numbers in `slots`, in the order of the corners.
-fn intern_corners(
-    prim: &mut PrimBuild,
-    corners: &[Corner],
-    src: &Sources,
-    budget: &Budget,
-    slots: &mut Vec<u32>,
-    lineno: usize,
-) -> Result<(), MeshError> {
+fn intern_corners(prim: &mut PrimBuild, corners: &[Corner], src: &Sources, budget: &Budget, slots: &mut Vec<u32>, lineno: usize) -> Result<(), MeshError> {
     // Interning is per corner, not per element, so a fan shares its hub vertex
     // instead of emitting it n-2 times.
     slots.clear();
@@ -644,9 +610,7 @@ fn parse_obj(bytes: &[u8], budget: &Budget) -> Result<Parsed, MeshError> {
                     // garbage) and then dropped.
                     0 => false,
                     1 => {
-                        rest[0].parse::<f32>().map_err(|_| {
-                            malformed(lineno, format!("w {} is not a number", quoted(rest[0])))
-                        })?;
+                        rest[0].parse::<f32>().map_err(|_| malformed(lineno, format!("w {} is not a number", quoted(rest[0]))))?;
                         false
                     }
                     // The `v x y z r g b` vertex-colour extension (MeshLab,
@@ -663,17 +627,9 @@ fn parse_obj(bytes: &[u8], budget: &Budget) -> Result<Parsed, MeshError> {
                     // Seven components could be `x y z w r g b` or `x y z r g b
                     // a`, and writers disagree; guessing would mean wrong
                     // positions or wrong colours.
-                    4 => {
-                        return Err(unsupported(
-                            lineno,
-                            "`v` with 7 components is ambiguous (a weight plus colour, or colour plus alpha)",
-                        ))
-                    }
+                    4 => return Err(unsupported(lineno, "`v` with 7 components is ambiguous (a weight plus colour, or colour plus alpha)")),
                     n => {
-                        return Err(malformed(
-                            lineno,
-                            format_args!("`v` takes 3, 4 or 6 components, found {}{}", n + 3, if n == 5 { " or more" } else { "" }),
-                        ))
+                        return Err(malformed(lineno, format_args!("`v` takes 3, 4 or 6 components, found {}{}", n + 3, if n == 5 { " or more" } else { "" })))
                     }
                 };
                 match colored {
@@ -739,10 +695,7 @@ fn parse_obj(bytes: &[u8], budget: &Budget) -> Result<Parsed, MeshError> {
                     corners.push(parse_corner(tok, lineno, src_v.len(), src_vt.len(), src_vn.len())?);
                 }
                 if corners.len() < 3 {
-                    return Err(malformed(
-                        lineno,
-                        format_args!("face has {} corners; a polygon needs at least 3", corners.len()),
-                    ));
+                    return Err(malformed(lineno, format_args!("face has {} corners; a polygon needs at least 3", corners.len())));
                 }
                 let kind = kind_of(&mut corners, material, Topology::Triangles, &mut uneven);
                 let obj = objects.last_mut().ok_or_else(|| malformed(lineno, "no current object"))?;
@@ -781,10 +734,7 @@ fn parse_obj(bytes: &[u8], budget: &Budget) -> Result<Parsed, MeshError> {
                     Some(o) if o.prims.is_empty() => o.name = name,
                     _ => {
                         if objects.len() >= super::scene::MAX_NODES {
-                            return Err(unsupported(
-                                lineno,
-                                format_args!("more than {} objects", super::scene::MAX_NODES),
-                            ));
+                            return Err(unsupported(lineno, format_args!("more than {} objects", super::scene::MAX_NODES)));
                         }
                         objects.push(ObjBuild { name, prims: Vec::new(), by_kind: HashMap::new() })
                     }
@@ -853,12 +803,8 @@ fn parse_obj(bytes: &[u8], budget: &Budget) -> Result<Parsed, MeshError> {
                 }
                 budget.charge(Cost::Indices, prim.indices.len() - before, format_args!("obj line {lineno}"))?;
             }
-            "curv" | "curv2" | "surf" | "cstype" | "deg" | "bmat" | "step" | "parm" | "trim"
-            | "hole" | "scrv" | "sp" => {
-                return Err(unsupported(
-                    lineno,
-                    format_args!("free-form geometry (`{kw}`); only polygonal OBJ is supported"),
-                ))
+            "curv" | "curv2" | "surf" | "cstype" | "deg" | "bmat" | "step" | "parm" | "trim" | "hole" | "scrv" | "sp" => {
+                return Err(unsupported(lineno, format_args!("free-form geometry (`{kw}`); only polygonal OBJ is supported")))
             }
             // Everything else — `g`, `s`, `usemap`, `bevel`, and any vendor
             // extension — is grouping or display state with nowhere to land in
@@ -914,7 +860,13 @@ fn parse_map(args: &str) -> Option<MapSpec> {
                 let n = take_nums(i + 1, 3);
                 if n >= 1 {
                     let u = num(toks.get(i + 1)).unwrap_or(0.0);
-                    let v = if n >= 2 { num(toks.get(i + 2)).unwrap_or(0.0) } else if opt == "-s" { 1.0 } else { 0.0 };
+                    let v = if n >= 2 {
+                        num(toks.get(i + 2)).unwrap_or(0.0)
+                    } else if opt == "-s" {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     match opt.as_str() {
                         "-o" => spec.offset = [u, v],
                         // "-s u v w … v is optional … The default is 1, 1, 1"
@@ -942,9 +894,7 @@ fn parse_map(args: &str) -> Option<MapSpec> {
             _ => {
                 spec.unknown.push(toks[i].to_string());
                 i += 1;
-                while i + 1 < toks.len()
-                    && (num(toks.get(i)).is_some() || toks[i].eq_ignore_ascii_case("on") || toks[i].eq_ignore_ascii_case("off"))
-                {
+                while i + 1 < toks.len() && (num(toks.get(i)).is_some() || toks[i].eq_ignore_ascii_case("on") || toks[i].eq_ignore_ascii_case("off")) {
                     i += 1;
                 }
             }
@@ -1110,11 +1060,7 @@ fn parse_mtl(text: &str, lib: &str, warnings: &mut Warnings, budget: &Budget) ->
 /// `uv * s + o`; with `v_down = 1 - v_up` that becomes offset
 /// `(o_u, 1 - s_v - o_v)` and scale `s`.
 fn mtl_to_transform(m: &MapSpec) -> Option<UvTransform> {
-    let t = UvTransform {
-        offset: [m.offset[0], 1.0 - m.scale[1] - m.offset[1]],
-        rotation: 0.0,
-        scale: m.scale,
-    };
+    let t = UvTransform { offset: [m.offset[0], 1.0 - m.scale[1] - m.offset[1]], rotation: 0.0, scale: m.scale };
     (!t.is_identity()).then_some(t)
 }
 
@@ -1150,7 +1096,11 @@ fn unit(v: f32) -> bool {
 fn turn_from_rotation(r: f32) -> f64 {
     let t = (f64::from(r) / std::f64::consts::TAU).rem_euclid(1.0);
     // `rem_euclid` can round up to 1 itself, just below a whole turn.
-    if t < 1.0 { t } else { 0.0 }
+    if t < 1.0 {
+        t
+    } else {
+        0.0
+    }
 }
 
 fn rotation_from_turn(t: f64) -> f32 {
@@ -1211,11 +1161,8 @@ fn read_layers(mat: &mut Material, m: &MtlMaterial, lib: &str, warnings: &mut Wa
     if let Some(strength) = m.aniso.as_ref().and_then(|s| checked(s, 0.0..=1.0, "the anisotropy was dropped", lib, warnings)) {
         if strength > 0.0 {
             let instead = format!("Blender's default rotation of {BLENDER_ANISOTROPIC_ROTATION} is used");
-            let rotation = m
-                .anisor
-                .as_ref()
-                .and_then(|s| checked(s, 0.0f64..=1.0, &instead, lib, warnings))
-                .map_or(BLENDER_ANISOTROPIC_ROTATION, rotation_from_turn);
+            let rotation =
+                m.anisor.as_ref().and_then(|s| checked(s, 0.0f64..=1.0, &instead, lib, warnings)).map_or(BLENDER_ANISOTROPIC_ROTATION, rotation_from_turn);
             mat.anisotropy = Some(Anisotropy { strength, rotation, texture: None });
         }
     }
@@ -1294,11 +1241,7 @@ fn load_map(
     };
     let Some(image) = image else { return Ok(None) };
     let wrap = if spec.clamp { Wrap::ClampToEdge } else { Wrap::Repeat };
-    scene.textures.push(Texture {
-        name: scene.images[image].name.clone(),
-        image,
-        sampler: Sampler { wrap_s: wrap, wrap_t: wrap, ..Default::default() },
-    });
+    scene.textures.push(Texture { name: scene.images[image].name.clone(), image, sampler: Sampler { wrap_s: wrap, wrap_t: wrap, ..Default::default() } });
     Ok(Some(TextureRef { texture: scene.textures.len() - 1, uv_set: 0, transform: mtl_to_transform(spec) }))
 }
 
@@ -1312,11 +1255,7 @@ pub(super) fn read_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, budget: &
     let parsed = parse_obj(bytes, budget)?;
     let mut warnings = Warnings::default();
     if parsed.fanned_concave > 0 {
-        warnings.push(format!(
-            "{} concave face(s) of more than {} corners were fan-triangulated",
-            parsed.fanned_concave,
-            super::polygon::MAX_EAR_CLIP
-        ));
+        warnings.push(format!("{} concave face(s) of more than {} corners were fan-triangulated", parsed.fanned_concave, super::polygon::MAX_EAR_CLIP));
     }
     if parsed.uneven > 0 {
         warnings.push(format!(
@@ -1335,8 +1274,7 @@ pub(super) fn read_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, budget: &
     // spec's whitespace-separated list.
     let mut names: Vec<String> = Vec::new();
     for line in &parsed.libraries {
-        let whole = line.contains(char::is_whitespace)
-            && package::resolve_relative(sidecars.model(), line).is_some_and(|p| sidecars.get(&p).is_some());
+        let whole = line.contains(char::is_whitespace) && package::resolve_relative(sidecars.model(), line).is_some_and(|p| sidecars.get(&p).is_some());
         if whole || !line.contains(char::is_whitespace) {
             names.push(line.clone());
         } else {
@@ -1344,9 +1282,7 @@ pub(super) fn read_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, budget: &
         }
     }
     if names.len() > MAX_MATERIAL_LIBRARIES {
-        warnings.push(format!(
-            "the file names more than {MAX_MATERIAL_LIBRARIES} material libraries; the first {MAX_MATERIAL_LIBRARIES} were read"
-        ));
+        warnings.push(format!("the file names more than {MAX_MATERIAL_LIBRARIES} material libraries; the first {MAX_MATERIAL_LIBRARIES} were read"));
         names.truncate(MAX_MATERIAL_LIBRARIES);
     }
     for lib in &names {
@@ -1477,13 +1413,8 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, MeshError> {
     if m.base_color.is_none() {
         // The flat mesh is the triangles alone, so its colour is theirs: a
         // line's or a point's colour, first in the file, is not the mesh's.
-        m.base_color = r
-            .scene
-            .meshes
-            .iter()
-            .flat_map(|mm| &mm.primitives)
-            .filter(|p| p.topology == Topology::Triangles)
-            .find_map(|p| p.colors.as_ref()?.first().copied());
+        m.base_color =
+            r.scene.meshes.iter().flat_map(|mm| &mm.primitives).filter(|p| p.topology == Topology::Triangles).find_map(|p| p.colors.as_ref()?.first().copied());
     }
     Ok(m)
 }
@@ -1508,9 +1439,7 @@ fn put(out: &mut String, args: fmt::Arguments<'_>) {
 /// the scene held real geometry, not a guess at what the caller meant.
 fn finite(v: [f32; 3], what: &str, i: usize) -> Result<(), MeshError> {
     if v.iter().any(|c| !c.is_finite()) {
-        return Err(MeshError::Malformed(format!(
-            "obj write: {what} {i} is not finite ({v:?})"
-        )));
+        return Err(MeshError::Malformed(format!("obj write: {what} {i} is not finite ({v:?})")));
     }
     Ok(())
 }
@@ -1527,16 +1456,7 @@ fn finite(v: [f32; 3], what: &str, i: usize) -> Result<(), MeshError> {
 /// Trim BEFORE sanitising, or trimming a trailing space re-exposes a backslash
 /// the sanitiser just neutralised.
 fn safe_name(raw: &str, allow_spaces: bool) -> String {
-    raw.trim()
-        .chars()
-        .map(|c| {
-            if c == '#' || c == '\\' || c.is_control() || (!allow_spaces && c.is_whitespace()) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect()
+    raw.trim().chars().map(|c| if c == '#' || c == '\\' || c.is_control() || (!allow_spaces && c.is_whitespace()) { '_' } else { c }).collect()
 }
 
 /// Specular exponent for a roughness, Blender's mapping (the inverse of the
@@ -1549,12 +1469,20 @@ fn roughness_to_ns(r: f32) -> f32 {
 /// `Ke` as sRGB up to 1, as `Kd`, and straight on above it: emission brighter
 /// than 1 (glTF's emissive strength) keeps its value where clamping lost it.
 fn srgb_extended(c: f32) -> f32 {
-    if c > 1.0 { c } else { linear_to_srgb(c.max(0.0)) }
+    if c > 1.0 {
+        c
+    } else {
+        linear_to_srgb(c.max(0.0))
+    }
 }
 
 /// [`srgb_extended`]'s inverse.
 fn linear_extended(c: f32) -> f32 {
-    if c > 1.0 { c } else { srgb_to_linear(c.max(0.0)) }
+    if c > 1.0 {
+        c
+    } else {
+        srgb_to_linear(c.max(0.0))
+    }
 }
 
 fn srgb3(c: [f32; 3]) -> [f32; 3] {
@@ -1637,10 +1565,7 @@ pub fn prepare(scene: &Scene, opts: super::WriteOptions) -> Result<Scene, MeshEr
     // those with none get a white `default` one in the MTL, and the reader
     // gives it back as a material of its own: the reader's own start for a
     // material the MTL leaves bare, which `Kd 1 1 1`, `Pr 1` and `Pm 0` say.
-    if !opts.self_contained
-        && !s.materials.is_empty()
-        && s.meshes.iter().flat_map(|m| &m.primitives).any(|p| p.material.is_none())
-    {
+    if !opts.self_contained && !s.materials.is_empty() && s.meshes.iter().flat_map(|m| &m.primitives).any(|p| p.material.is_none()) {
         let name = package_material_names(&s, true).pop();
         s.materials.push(Material { name, metallic: 0.0, roughness: 1.0, ..Default::default() });
         let default = s.materials.len() - 1;
@@ -1655,9 +1580,7 @@ pub fn prepare(scene: &Scene, opts: super::WriteOptions) -> Result<Scene, MeshEr
     // own, in the order the kinds are written, so the scene holds those
     // materials too. With the materials in the scene, a package of this kind
     // writes the MTL that names them.
-    if (opts.self_contained || s.materials.is_empty())
-        && s.meshes.iter().flat_map(|m| &m.primitives).any(|p| p.topology != Topology::Triangles)
-    {
+    if (opts.self_contained || s.materials.is_empty()) && s.meshes.iter().flat_map(|m| &m.primitives).any(|p| p.topology != Topology::Triangles) {
         s.materials.clear();
         let mut made: [Option<usize>; 3] = [None; 3];
         for p in s.meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()) {
@@ -1749,10 +1672,7 @@ fn mtl_mapped_materials(scene: &Scene) -> Vec<bool> {
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            [&m.base_color_texture, &m.emissive_texture, &m.normal_texture]
-                .into_iter()
-                .flatten()
-                .any(|r| (plan.set_index(i, r.uv_set) as usize) < caps.uv_sets)
+            [&m.base_color_texture, &m.emissive_texture, &m.normal_texture].into_iter().flatten().any(|r| (plan.set_index(i, r.uv_set) as usize) < caps.uv_sets)
         })
         .collect()
 }
@@ -1773,8 +1693,7 @@ fn mtl_mapped_materials(scene: &Scene) -> Vec<bool> {
 /// stripped where it stands: an original left unused would be written, with
 /// its image, and not read back.
 fn untexture_points(s: &mut Scene) {
-    let others: HashSet<usize> =
-        s.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology != Topology::Points).filter_map(|p| p.material).collect();
+    let others: HashSet<usize> = s.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology != Topology::Points).filter_map(|p| p.material).collect();
     let without_maps = |m: &Material| -> Material {
         let mut m = m.clone();
         for (_, r) in m.texture_slots_mut() {
@@ -2101,12 +2020,10 @@ pub fn losses_in_blender(prepared: &Scene) -> Vec<Loss> {
 /// sit side by side.
 pub fn write_scene(scene: &Scene, self_contained: bool) -> Result<Package, MeshError> {
     scene.validate()?;
-    let prims: Vec<(&SceneMesh, &Primitive)> =
-        scene.meshes.iter().flat_map(|m| m.primitives.iter().map(move |p| (m, p))).collect();
+    let prims: Vec<(&SceneMesh, &Primitive)> = scene.meshes.iter().flat_map(|m| m.primitives.iter().map(move |p| (m, p))).collect();
     let any_colors = prims.iter().any(|(_, p)| p.colors.is_some());
-    let mut out = String::with_capacity(
-        prims.iter().map(|(_, p)| p.positions.len() * 3 + p.indices.len() / p.topology.indices_per_element()).sum::<usize>() * 24 + 128,
-    );
+    let mut out =
+        String::with_capacity(prims.iter().map(|(_, p)| p.positions.len() * 3 + p.indices.len() / p.topology.indices_per_element()).sum::<usize>() * 24 + 128);
     put(&mut out, format_args!("# exported by litegen mesh conversion\n"));
 
     let write_mtl = !self_contained && !scene.materials.is_empty();
@@ -2380,9 +2297,9 @@ pub fn write(mesh: &Mesh) -> Result<Vec<u8>, MeshError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use super::super::package::MemorySidecars;
     use super::super::fixtures::sweeps::{layer_sweep, lean_layered};
+    use super::super::package::MemorySidecars;
+    use super::*;
 
     /// A unit quad: two triangles, four corners, every attribute present.
     /// UVs are dyadic so the `1.0 - v` flip is exact in both directions and the
@@ -2572,8 +2489,7 @@ f 1 2 3 4 5
 
     #[test]
     fn uv_v_axis_is_flipped_on_read_and_restored_on_write() {
-        let m = parse("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0.25\nvt 0 0.5\nvt 0 1\nf 1/1 2/2 3/3\n")
-            .expect("read");
+        let m = parse("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0.25\nvt 0 0.5\nvt 0 1\nf 1/1 2/2 3/3\n").expect("read");
         // OBJ 0.25 (a quarter up from the bottom) is glTF 0.75 (three quarters
         // down from the top).
         assert_eq!(m.uvs, Some(vec![[0.0, 0.75], [0.0, 0.5], [0.0, 0.0]]));
@@ -2584,8 +2500,7 @@ f 1 2 3 4 5
 
     #[test]
     fn vt_may_have_one_or_three_components() {
-        let m = parse("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.5\nvt 0.5 0.5 9\nvt 1 1\nf 1/1 2/2 3/3\n")
-            .expect("read");
+        let m = parse("v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0.5\nvt 0.5 0.5 9\nvt 1 1\nf 1/1 2/2 3/3\n").expect("read");
         let uvs = m.uvs.expect("uvs");
         assert_eq!(uvs[0], [0.5, 1.0], "a missing V is 0 in OBJ, so 1 after the flip");
         assert_eq!(uvs[1], [0.5, 0.5], "the third component is dropped");
@@ -2746,18 +2661,12 @@ f 1 2 3
 
     #[test]
     fn rejects_a_four_component_normal() {
-        assert!(matches!(
-            parse("v 0 0 0\nvn 0 0 1 1\nf 1//1 1//1 1//1\n").unwrap_err(),
-            MeshError::Malformed(_)
-        ));
+        assert!(matches!(parse("v 0 0 0\nvn 0 0 1 1\nf 1//1 1//1 1//1\n").unwrap_err(), MeshError::Malformed(_)));
     }
 
     #[test]
     fn rejects_a_four_component_uv() {
-        assert!(matches!(
-            parse("v 0 0 0\nvt 0 0 0 0\nf 1/1 1/1 1/1\n").unwrap_err(),
-            MeshError::Malformed(_)
-        ));
+        assert!(matches!(parse("v 0 0 0\nvt 0 0 0 0\nf 1/1 1/1 1/1\n").unwrap_err(), MeshError::Malformed(_)));
     }
 
     #[test]
@@ -2874,10 +2783,7 @@ f 1 2 3
 
     #[test]
     fn rejects_an_ambiguous_seven_component_vertex() {
-        assert!(matches!(
-            parse("v 0 0 0 1 1 0 0\nv 1 0 0 1 1 0 0\nv 0 1 0 1 1 0 0\nf 1 2 3\n").unwrap_err(),
-            MeshError::Unsupported(_)
-        ));
+        assert!(matches!(parse("v 0 0 0 1 1 0 0\nv 1 0 0 1 1 0 0\nv 0 1 0 1 1 0 0\nf 1 2 3\n").unwrap_err(), MeshError::Unsupported(_)));
     }
 
     // ---- objects, materials and the .mtl sidecar ---------------------------
@@ -3032,13 +2938,8 @@ f 5 6 7
         let obj = String::from_utf8(pkg.files[0].bytes.clone()).unwrap();
         assert_eq!(obj.matches("usemtl").count(), 2, "{obj}");
         let back = read_scene(&pkg.files[0].bytes, &pkg.resolver()).expect("read");
-        let colors: Vec<[f32; 4]> = back
-            .scene
-            .meshes
-            .iter()
-            .flat_map(|m| &m.primitives)
-            .map(|p| back.scene.materials[p.material.unwrap()].base_color)
-            .collect();
+        let colors: Vec<[f32; 4]> =
+            back.scene.meshes.iter().flat_map(|m| &m.primitives).map(|p| back.scene.materials[p.material.unwrap()].base_color).collect();
         assert_eq!(colors, vec![[1.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]]);
     }
 
@@ -3054,10 +2955,12 @@ f 5 6 7
         let back = read_scene(s.as_bytes(), &NoSidecars).expect("re-read");
         // The wedge is orange: some vertex must carry its colour.
         let orange = srgb_to_linear(linear_to_srgb(0.3));
-        assert!(back.scene.meshes.iter().flat_map(|m| &m.primitives).any(|p| p
-            .colors
-            .as_ref()
-            .is_some_and(|c| c.iter().any(|c| (c[1] - orange).abs() < 1e-3 && c[0] > 0.8))));
+        assert!(back
+            .scene
+            .meshes
+            .iter()
+            .flat_map(|m| &m.primitives)
+            .any(|p| p.colors.as_ref().is_some_and(|c| c.iter().any(|c| (c[1] - orange).abs() < 1e-3 && c[0] > 0.8))));
     }
 
     /// 2026-10-12 review, finding 24.4: `g` starts a part as `o` does, as
@@ -3226,14 +3129,10 @@ f 5 6 7
     #[test]
     fn the_phong_specular_follows_the_material_so_rough_surfaces_do_not_wash() {
         let mut s = Scene::default();
-        for (name, metallic, roughness, color) in [("rough", 0.0, 1.0, [0.8, 0.2, 0.2]), ("glossy", 0.0, 0.0, [0.8, 0.2, 0.2]), ("gold", 1.0, 0.0, [1.0, 0.766, 0.336])] {
-            s.materials.push(Material {
-                name: Some(name.into()),
-                base_color: [color[0], color[1], color[2], 1.0],
-                metallic,
-                roughness,
-                ..Default::default()
-            });
+        for (name, metallic, roughness, color) in
+            [("rough", 0.0, 1.0, [0.8, 0.2, 0.2]), ("glossy", 0.0, 0.0, [0.8, 0.2, 0.2]), ("gold", 1.0, 0.0, [1.0, 0.766, 0.336])]
+        {
+            s.materials.push(Material { name: Some(name.into()), base_color: [color[0], color[1], color[2], 1.0], metallic, roughness, ..Default::default() });
         }
         for m in 0..3 {
             s.meshes.push(SceneMesh {
@@ -3276,7 +3175,8 @@ f 5 6 7
     /// (their bands).
     fn layer_quads(materials: Vec<Material>, sets: usize) -> Scene {
         let mut s = Scene::default();
-        for (i, (name, data)) in [("quadrants", super::super::fixtures::quadrant_png()), ("bands", super::super::fixtures::bands_png())].into_iter().enumerate() {
+        for (i, (name, data)) in [("quadrants", super::super::fixtures::quadrant_png()), ("bands", super::super::fixtures::bands_png())].into_iter().enumerate()
+        {
             s.images.push(Image { name: Some(name.into()), format: ImageFormat::Png, data });
             s.textures.push(Texture { name: Some(name.into()), image: i, sampler: Sampler::default() });
         }
@@ -3403,7 +3303,12 @@ f 5 6 7
             sheen: Some(Sheen { color: [0.9, 0.6, 0.8], color_texture: map(0), roughness: 0.4, roughness_texture: map(1) }),
             ..Default::default()
         };
-        let felt = Material { name: Some("felt".into()), metallic: 0.0, sheen: Some(Sheen { color: [0.5; 3], roughness: 0.5, ..Default::default() }), ..Default::default() };
+        let felt = Material {
+            name: Some("felt".into()),
+            metallic: 0.0,
+            sheen: Some(Sheen { color: [0.5; 3], roughness: 0.5, ..Default::default() }),
+            ..Default::default()
+        };
         let t = through_package(&layer_quads(vec![velvet, felt], 1));
         let grey = |w: f32| Some(Sheen { color: [w; 3], color_texture: None, roughness: 0.5, roughness_texture: None });
         assert_eq!(named(&t.prepared, "velvet").sheen, grey(0.9), "prepared");
@@ -3441,10 +3346,7 @@ f 5 6 7
         for ps in ["1.2 0.5 0.5", "0.5 -0.1 0.2", "0.5 0.5", "0.5 abc 0.5", "0.1 0.2 0.3 0.4"] {
             let (m, warnings) = mtl_material(&format!("newmtl m\nPs {ps}\n"));
             assert_eq!(m.sheen, None, "Ps {ps}");
-            assert!(
-                warnings.len() == 1 && warnings[0].starts_with("m.mtl line 2: ") && warnings[0].contains(&format!("`Ps {ps}`")),
-                "Ps {ps}: {warnings:?}"
-            );
+            assert!(warnings.len() == 1 && warnings[0].starts_with("m.mtl line 2: ") && warnings[0].contains(&format!("`Ps {ps}`")), "Ps {ps}: {warnings:?}");
         }
         let (m, _) = mtl_material("newmtl m\nPs 0.9 0.6 0.8\n");
         let t = through_package(&layer_quads(vec![m], 1));
@@ -3641,7 +3543,14 @@ f 5 6 7
         let plain = |name: &str| Material { name: Some(name.into()), metallic: 0.0, ..Default::default() };
         let materials = vec![
             Material {
-                clearcoat: Some(Clearcoat { factor: 1.0, texture: map(0), roughness: 0.1, roughness_texture: map(1), normal_texture: map(0), normal_scale: 0.5 }),
+                clearcoat: Some(Clearcoat {
+                    factor: 1.0,
+                    texture: map(0),
+                    roughness: 0.1,
+                    roughness_texture: map(1),
+                    normal_texture: map(0),
+                    normal_scale: 0.5,
+                }),
                 ..plain("car_paint")
             },
             Material { anisotropy: Some(Anisotropy { strength: 0.7, rotation: -1.0, texture: map(1) }), ..plain("steel") },
@@ -3895,18 +3804,13 @@ f 5 6 7
     // ---- points and lines (mesh-gaps item 10, Task 3) -------------------------
 
     mod points_and_lines {
-        use super::*;
         use super::super::super as mesh;
+        use super::*;
         use mesh::scene::Topology;
 
         /// The elements `topology` draws in `s`: triangles, segments or points.
         fn elements(s: &Scene, topology: Topology) -> usize {
-            s.meshes
-                .iter()
-                .flat_map(|m| &m.primitives)
-                .filter(|p| p.topology == topology)
-                .map(|p| p.indices.len() / topology.indices_per_element())
-                .sum()
+            s.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology == topology).map(|p| p.indices.len() / topology.indices_per_element()).sum()
         }
 
         /// The first primitive that the node called `name` draws: an object has
@@ -4024,11 +3928,8 @@ f 5 6 7
             let r = read_ok("v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\nl 1 2\nusemtl blue\np 3\n");
             let s = &r.scene;
             assert_eq!(s.meshes.len(), 1);
-            let seen: Vec<(Topology, Option<&str>)> = s.meshes[0]
-                .primitives
-                .iter()
-                .map(|p| (p.topology, p.material.and_then(|m| s.materials[m].name.as_deref())))
-                .collect();
+            let seen: Vec<(Topology, Option<&str>)> =
+                s.meshes[0].primitives.iter().map(|p| (p.topology, p.material.and_then(|m| s.materials[m].name.as_deref()))).collect();
             assert_eq!(seen, [(Topology::Triangles, Some("red")), (Topology::Lines, Some("red")), (Topology::Points, Some("blue"))]);
         }
 
@@ -4164,7 +4065,9 @@ f 5 6 7
                 let (converted, _, _) = written(&s, self_contained);
                 assert_eq!(kinds(&converted), kinds(&text), "{ctx}: through the converter");
                 let prepared = MeshFormat::Obj.prepare(&s, mesh::WriteOptions { self_contained, ..Default::default() }).expect("prepare");
-                let sizes = |s: &Scene| -> Vec<(Topology, usize)> { s.meshes.iter().map(|m| (m.primitives[0].topology, m.primitives.iter().map(|p| p.indices.len()).sum())).collect() };
+                let sizes = |s: &Scene| -> Vec<(Topology, usize)> {
+                    s.meshes.iter().map(|m| (m.primitives[0].topology, m.primitives.iter().map(|p| p.indices.len()).sum())).collect()
+                };
                 assert_eq!(sizes(&prepared), sizes(&back.scene), "{ctx}: `prepare` holds what the file does");
             }
         }
@@ -4192,7 +4095,10 @@ f 5 6 7
                     assert_eq!((got.topology, &got.indices), (want.topology, &want.indices), "{ctx}: {name}");
                     assert_eq!(bits(got), bits(want), "{ctx}: {name}'s positions");
                     let (want, got) = (want.colors.as_ref().unwrap(), got.colors.as_ref().expect("colours"));
-                    assert!(want.iter().zip(got).all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)), "{ctx}: {name}'s colours {got:?} vs {want:?}");
+                    assert!(
+                        want.iter().zip(got).all(|(a, b)| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)),
+                        "{ctx}: {name}'s colours {got:?} vs {want:?}"
+                    );
                 }
             }
         }
@@ -4357,7 +4263,8 @@ f 5 6 7
             let along_z = |n: usize| Some(vec![[0.0, 0.0, 1.0]; n]);
             let uv = |n: usize| vec![(0..n).map(|i| [i as f32 * 0.25, 0.5]).collect::<Vec<[f32; 2]>>()];
             let pos = |n: usize| (0..n).map(|i| [i as f32, 0.0, 0.0]).collect::<Vec<[f32; 3]>>();
-            let ring = Primitive { positions: pos(3), normals: along_z(3), uvs: uv(3), indices: vec![0, 1, 1, 2], topology: Topology::Lines, ..Default::default() };
+            let ring =
+                Primitive { positions: pos(3), normals: along_z(3), uvs: uv(3), indices: vec![0, 1, 1, 2], topology: Topology::Lines, ..Default::default() };
             let dots = Primitive { positions: pos(2), normals: along_z(2), uvs: uv(2), indices: vec![0, 1], topology: Topology::Points, ..Default::default() };
             let mut s = Scene::default();
             for (name, p) in [("ring", ring), ("dots", dots)] {
@@ -4466,7 +4373,9 @@ f 5 6 7
                 assert!(!plain.iter().any(|l| l.starts_with(key)), "paint_1 has no {key}: {plain:?}");
             }
             let secs = sections(&text);
-            let uses = |object: &str| secs.iter().find(|(n, _)| n == object).map(|(_, body)| body.iter().copied().filter(|l| l.starts_with("usemtl")).collect::<Vec<_>>());
+            let uses = |object: &str| {
+                secs.iter().find(|(n, _)| n == object).map(|(_, body)| body.iter().copied().filter(|l| l.starts_with("usemtl")).collect::<Vec<_>>())
+            };
             assert_eq!((uses("tri"), uses("dots")), (Some(vec!["usemtl paint"]), Some(vec!["usemtl paint_1"])));
 
             // What the reader gives back is what `prepare` holds.
@@ -4482,7 +4391,10 @@ f 5 6 7
             assert!(got.emissive.iter().zip(want.emissive).all(|(a, b)| (a - b).abs() < 1e-6), "{:?} vs {:?}", got.emissive, want.emissive);
             assert_eq!((got.roughness, got.metallic, got.normal_scale), (want.roughness, want.metallic, want.normal_scale));
             let kept = material(btri);
-            assert!(kept.base_color_texture.is_some() && kept.emissive_texture.is_some() && kept.normal_texture.is_some(), "the triangles' material keeps its maps: {kept:?}");
+            assert!(
+                kept.base_color_texture.is_some() && kept.emissive_texture.is_some() && kept.normal_texture.is_some(),
+                "the triangles' material keeps its maps: {kept:?}"
+            );
 
             // Both are named, once, by primitive.
             let named = |kind: LossKind| -> Vec<&str> { losses.iter().filter(|l| l.kind == kind).map(|l| l.what.as_str()).collect() };

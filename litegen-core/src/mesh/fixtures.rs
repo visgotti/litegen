@@ -60,13 +60,12 @@
 //! `docs/superpowers/plans/2026-11-04-mesh-material-layers.md`.
 
 use super::math;
+use super::scene::Topology;
 use super::scene::{
-    AnimPath, Animation, Anisotropy, Channel, Clearcoat, Image, ImageFormat, Interpolation, Iridescence, Material,
-    MorphTarget, Node, Primitive, Sampler, Scene, SceneMesh, Sheen, Skin, SkinWeights, Specular, Texture, TextureRef,
-    Transform, Transmission, Volume, Wrap,
+    AnimPath, Animation, Anisotropy, Channel, Clearcoat, Image, ImageFormat, Interpolation, Iridescence, Material, MorphTarget, Node, Primitive, Sampler,
+    Scene, SceneMesh, Sheen, Skin, SkinWeights, Specular, Texture, TextureRef, Transform, Transmission, Volume, Wrap,
 };
 use super::scene::{Camera, Light, LightKind, Projection};
-use super::scene::Topology;
 
 /// Every fixture by name, in a stable order.
 pub fn all() -> Vec<(&'static str, Scene)> {
@@ -426,27 +425,11 @@ pub fn textured() -> Scene {
         roughness: 0.6,
         ..Default::default()
     });
-    s.materials.push(Material {
-        name: Some("wedge_mat".into()),
-        base_color: [0.9, 0.3, 0.1, 1.0],
-        metallic: 0.0,
-        roughness: 0.8,
-        ..Default::default()
-    });
-    s.materials.push(Material {
-        name: Some("panel_mat".into()),
-        metallic: 0.0,
-        roughness: 1.0,
-        double_sided: true,
-        ..Default::default()
-    });
+    s.materials.push(Material { name: Some("wedge_mat".into()), base_color: [0.9, 0.3, 0.1, 1.0], metallic: 0.0, roughness: 0.8, ..Default::default() });
+    s.materials.push(Material { name: Some("panel_mat".into()), metallic: 0.0, roughness: 1.0, double_sided: true, ..Default::default() });
     s.meshes.push(SceneMesh { name: Some("box".into()), primitives: vec![box_primitive(Some(0))], ..Default::default() });
     s.meshes.push(SceneMesh { name: Some("wedge".into()), primitives: vec![wedge_primitive(Some(1))], ..Default::default() });
-    s.meshes.push(SceneMesh {
-        name: Some("panel".into()),
-        primitives: vec![grid_primitive(4, 1.6, Some(2), true)],
-        ..Default::default()
-    });
+    s.meshes.push(SceneMesh { name: Some("panel".into()), primitives: vec![grid_primitive(4, 1.6, Some(2), true)], ..Default::default() });
 
     // Nodes: root, then its four children.
     s.nodes.push(Node {
@@ -492,20 +475,8 @@ pub fn metal() -> Scene {
     let mut s = Scene { name: Some("metal".into()), ..Default::default() };
     s.images.push(Image { name: Some("quadrants".into()), format: ImageFormat::Png, data: quadrant_png() });
     s.textures.push(Texture { name: Some("quadrants".into()), image: 0, sampler: Sampler::default() });
-    s.materials.push(Material {
-        name: Some("gold".into()),
-        base_color: [1.0, 0.766, 0.336, 1.0],
-        metallic: 1.0,
-        roughness: 0.3,
-        ..Default::default()
-    });
-    s.materials.push(Material {
-        name: Some("brushed".into()),
-        base_color: [0.6, 0.6, 0.65, 1.0],
-        metallic: 0.8,
-        roughness: 0.55,
-        ..Default::default()
-    });
+    s.materials.push(Material { name: Some("gold".into()), base_color: [1.0, 0.766, 0.336, 1.0], metallic: 1.0, roughness: 0.3, ..Default::default() });
+    s.materials.push(Material { name: Some("brushed".into()), base_color: [0.6, 0.6, 0.65, 1.0], metallic: 0.8, roughness: 0.55, ..Default::default() });
     s.materials.push(Material {
         name: Some("mapped".into()),
         base_color_texture: Some(TextureRef { texture: 0, uv_set: 0, transform: None }),
@@ -567,11 +538,7 @@ pub fn skinned() -> Scene {
             normals.push([cs, 0.0, sn]);
             uvs.push([k as f32 / sides as f32, 1.0 - y / height]);
             // Smooth two-bone blend around each joint at y = 1 and y = 2.
-            let (j0, j1, w1) = if y <= 1.0 {
-                (0u16, 1u16, ((y - 0.6) / 0.8).clamp(0.0, 1.0))
-            } else {
-                (1u16, 2u16, ((y - 1.6) / 0.8).clamp(0.0, 1.0))
-            };
+            let (j0, j1, w1) = if y <= 1.0 { (0u16, 1u16, ((y - 0.6) / 0.8).clamp(0.0, 1.0)) } else { (1u16, 2u16, ((y - 1.6) / 0.8).clamp(0.0, 1.0)) };
             joints.extend_from_slice(&[j0, j1, 0, 0]);
             weights.extend_from_slice(&[1.0 - w1, w1, 0.0, 0.0]);
         }
@@ -598,11 +565,7 @@ pub fn skinned() -> Scene {
     s.skins.push(Skin {
         name: Some("leg".into()),
         joints: vec![0, 1, 2],
-        inverse_bind_matrices: vec![
-            math::IDENTITY,
-            math::translation([0.0, -1.0, 0.0]),
-            math::translation([0.0, -2.0, 0.0]),
-        ],
+        inverse_bind_matrices: vec![math::IDENTITY, math::translation([0.0, -1.0, 0.0]), math::translation([0.0, -2.0, 0.0])],
         skeleton: Some(0),
     });
 
@@ -659,16 +622,7 @@ pub fn clips() -> Scene {
     // reads the nodes back in that order, and Collada and 3MF number meshes
     // and materials by the node that first uses them, so the prop leads in all
     // of them and each comes back list for list.
-    s.materials.insert(
-        0,
-        Material {
-            name: Some("prop_mat".into()),
-            base_color: [0.9, 0.35, 0.2, 1.0],
-            metallic: 0.0,
-            roughness: 0.6,
-            ..Default::default()
-        },
-    );
+    s.materials.insert(0, Material { name: Some("prop_mat".into()), base_color: [0.9, 0.35, 0.2, 1.0], metallic: 0.0, roughness: 0.6, ..Default::default() });
     for m in &mut s.meshes {
         for p in &mut m.primitives {
             if let Some(k) = &mut p.material {
@@ -698,12 +652,7 @@ pub fn clips() -> Scene {
     }
     s.nodes.insert(
         0,
-        Node {
-            name: Some("prop_node".into()),
-            transform: trs([1.2, 0.5, 0.0], math::QUAT_IDENTITY, [0.4; 3]),
-            mesh: Some(0),
-            ..Default::default()
-        },
+        Node { name: Some("prop_node".into()), transform: trs([1.2, 0.5, 0.0], math::QUAT_IDENTITY, [0.4; 3]), mesh: Some(0), ..Default::default() },
     );
     s.roots.insert(0, 0);
 
@@ -790,12 +739,7 @@ pub fn morph() -> Scene {
     }
     p.targets.push(MorphTarget { positions: bulge, normals: Some(bulge_n) });
     p.targets.push(MorphTarget { positions: twist, normals: Some(vec![[0.0; 3]; n]) });
-    s.meshes.push(SceneMesh {
-        name: Some("sheet".into()),
-        primitives: vec![p],
-        weights: vec![0.25, 0.0],
-        target_names: vec!["bulge".into(), "twist".into()],
-    });
+    s.meshes.push(SceneMesh { name: Some("sheet".into()), primitives: vec![p], weights: vec![0.25, 0.0], target_names: vec!["bulge".into(), "twist".into()] });
     s.nodes.push(Node {
         name: Some("sheet_node".into()),
         transform: trs([0.0, 0.0, 0.0], axis_angle([1.0, 0.0, 0.0], -35.0), [1.0; 3]),
@@ -865,8 +809,7 @@ pub fn cube() -> Scene {
 ///
 /// Every value is a multiple of 1/16, so `1 − v` (USD's flip) is exact.
 fn multiuv_quad(material: Option<usize>, centre: [f32; 3]) -> Primitive {
-    let corners: [([f32; 2], [f32; 2]); 4] =
-        [([-0.5, -0.5], [0.0, 1.0]), ([0.5, -0.5], [1.0, 1.0]), ([0.5, 0.5], [1.0, 0.0]), ([-0.5, 0.5], [0.0, 0.0])];
+    let corners: [([f32; 2], [f32; 2]); 4] = [([-0.5, -0.5], [0.0, 1.0]), ([0.5, -0.5], [1.0, 1.0]), ([0.5, 0.5], [1.0, 0.0]), ([-0.5, 0.5], [0.0, 0.0])];
     let maps: [fn([f32; 2]) -> [f32; 2]; 4] = [
         |[u, v]| [u, v],
         |[u, v]| [0.25 + 0.5 * u, 0.125 + 0.5 * v],
@@ -962,14 +905,7 @@ pub fn layered() -> Scene {
             base_color: [0.55, 0.04, 0.05, 1.0],
             metallic: 0.3,
             roughness: 0.5,
-            clearcoat: Some(Clearcoat {
-                factor: 1.0,
-                texture: map(0),
-                roughness: 0.1,
-                roughness_texture: map(1),
-                normal_texture: map(0),
-                normal_scale: 0.5,
-            }),
+            clearcoat: Some(Clearcoat { factor: 1.0, texture: map(0), roughness: 0.1, roughness_texture: map(1), normal_texture: map(0), normal_scale: 0.5 }),
             ..Default::default()
         },
         Material {
@@ -1005,14 +941,7 @@ pub fn layered() -> Scene {
             base_color: [0.05, 0.05, 0.06, 1.0],
             metallic: 0.0,
             roughness: 0.2,
-            iridescence: Some(Iridescence {
-                factor: 1.0,
-                texture: None,
-                ior: 1.33,
-                thickness_min: 200.0,
-                thickness_max: 500.0,
-                thickness_texture: map(0),
-            }),
+            iridescence: Some(Iridescence { factor: 1.0, texture: None, ior: 1.33, thickness_min: 200.0, thickness_max: 500.0, thickness_texture: map(0) }),
             ..Default::default()
         },
         Material {
@@ -1082,20 +1011,8 @@ fn aim(eye: [f64; 3], target: [f64; 3]) -> [f64; 4] {
 /// the spec's cones, field of view and aspect is exact in binary.
 pub fn staged() -> Scene {
     let mut s = Scene { name: Some("staged".into()), ..Default::default() };
-    s.materials.push(Material {
-        name: Some("ground_mat".into()),
-        base_color: [0.5, 0.5, 0.5, 1.0],
-        metallic: 0.0,
-        roughness: 1.0,
-        ..Default::default()
-    });
-    s.materials.push(Material {
-        name: Some("cube_mat".into()),
-        base_color: [0.75, 0.25, 0.125, 1.0],
-        metallic: 0.0,
-        roughness: 0.5,
-        ..Default::default()
-    });
+    s.materials.push(Material { name: Some("ground_mat".into()), base_color: [0.5, 0.5, 0.5, 1.0], metallic: 0.0, roughness: 1.0, ..Default::default() });
+    s.materials.push(Material { name: Some("cube_mat".into()), base_color: [0.75, 0.25, 0.125, 1.0], metallic: 0.0, roughness: 0.5, ..Default::default() });
     // The ground in the XZ plane, facing +Y.
     let ground = Primitive {
         positions: vec![[-2.0, 0.0, 2.0], [2.0, 0.0, 2.0], [2.0, 0.0, -2.0], [-2.0, 0.0, -2.0]],
@@ -1109,23 +1026,11 @@ pub fn staged() -> Scene {
     s.lights = vec![
         Light { name: Some("sun".into()), kind: LightKind::Directional, color: [1.0, 0.875, 0.75], intensity: 3.0, range: None },
         Light { name: Some("bulb".into()), kind: LightKind::Point, color: [1.0, 0.75, 0.5], intensity: 20.0, range: Some(10.0) },
-        Light {
-            name: Some("spot".into()),
-            kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 },
-            color: [0.5, 0.75, 1.0],
-            intensity: 40.0,
-            range: None,
-        },
+        Light { name: Some("spot".into()), kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 }, color: [0.5, 0.75, 1.0], intensity: 40.0, range: None },
     ];
     s.cameras = vec![
-        Camera {
-            name: Some("persp_camera".into()),
-            projection: Projection::Perspective { yfov: 0.8, aspect: Some(1.5), znear: 0.125, zfar: Some(64.0) },
-        },
-        Camera {
-            name: Some("ortho_camera".into()),
-            projection: Projection::Orthographic { xmag: 3.0, ymag: 2.0, znear: 0.0625, zfar: 20.0 },
-        },
+        Camera { name: Some("persp_camera".into()), projection: Projection::Perspective { yfov: 0.8, aspect: Some(1.5), znear: 0.125, zfar: Some(64.0) } },
+        Camera { name: Some("ortho_camera".into()), projection: Projection::Orthographic { xmag: 3.0, ymag: 2.0, znear: 0.0625, zfar: 20.0 } },
     ];
 
     s.nodes.push(Node { name: Some("ground_node".into()), mesh: Some(0), ..Default::default() });
@@ -1179,13 +1084,7 @@ pub fn staged() -> Scene {
 /// binary.
 pub fn wire() -> Scene {
     let mut s = Scene { name: Some("wire".into()), ..Default::default() };
-    s.materials.push(Material {
-        name: Some("wire_cube_mat".into()),
-        base_color: [0.75, 0.5, 0.25, 1.0],
-        metallic: 0.0,
-        roughness: 0.5,
-        ..Default::default()
-    });
+    s.materials.push(Material { name: Some("wire_cube_mat".into()), base_color: [0.75, 0.5, 0.25, 1.0], metallic: 0.0, roughness: 0.5, ..Default::default() });
     let ring = Primitive {
         positions: vec![[-0.75, 1.0, -0.75], [0.75, 1.0, -0.75], [0.75, 1.0, 0.75], [-0.75, 1.0, 0.75]],
         colors: Some(vec![[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]]),
@@ -1294,7 +1193,12 @@ pub fn crowds(n: usize) -> Vec<(&'static str, Scene)> {
         }
         (scene, first)
     };
-    let skin = |i: usize, first: usize| Skin { name: named("skin", i), joints: (first..first + 100).collect(), inverse_bind_matrices: vec![math::IDENTITY; 100], skeleton: None };
+    let skin = |i: usize, first: usize| Skin {
+        name: named("skin", i),
+        joints: (first..first + 100).collect(),
+        inverse_bind_matrices: vec![math::IDENTITY; 100],
+        skeleton: None,
+    };
     let base = || drawn(one_mesh(vec![facet(0, None)]));
 
     let mut meshes = with_nodes(base(), n - 1, &|i| Node { mesh: Some(i), ..Default::default() });
@@ -1302,7 +1206,8 @@ pub fn crowds(n: usize) -> Vec<(&'static str, Scene)> {
     let mut parts = drawn(one_mesh((0..n).map(|i| facet(i, Some(i % 2))).collect()));
     parts.materials = vec![Material::default(); 2];
     let mut materials = drawn(one_mesh((0..n).map(|i| facet(i, Some(i))).collect()));
-    materials.materials = (0..n).map(|i| Material { name: named("material", i), base_color: [0.5, 0.25, (i % 251) as f32 / 251.0, 1.0], ..Default::default() }).collect();
+    materials.materials =
+        (0..n).map(|i| Material { name: named("material", i), base_color: [0.5, 0.25, (i % 251) as f32 / 251.0, 1.0], ..Default::default() }).collect();
     let mut textures = materials.clone();
     for (i, material) in textures.materials.iter_mut().enumerate() {
         let pixels = [[i as u8, (i >> 8) as u8, 9, 255]; 4].concat();
@@ -1342,7 +1247,8 @@ pub fn crowds(n: usize) -> Vec<(&'static str, Scene)> {
     let mut weights = drawn(shaped(0));
     let times: Vec<f32> = (0..n / 100).map(|k| k as f32 / 30.0).collect();
     let values = (0..times.len() * 100).map(|k| (k % 7) as f32 / 7.0).collect();
-    weights.animations = vec![Animation { name: None, channels: vec![Channel { node: 0, path: AnimPath::Weights, interpolation: Interpolation::Linear, times, values }] }];
+    weights.animations =
+        vec![Animation { name: None, channels: vec![Channel { node: 0, path: AnimPath::Weights, interpolation: Interpolation::Linear, times, values }] }];
     let mut long_names = textures.clone();
     long_names.materials.truncate(n / 10);
     long_names.images.truncate(n / 10);
@@ -1598,7 +1504,11 @@ pub(crate) mod lightcam {
 
     fn unit(v: [f64; 3]) -> [f64; 3] {
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        if l > 0.0 { [v[0] / l, v[1] / l, v[2] / l] } else { v }
+        if l > 0.0 {
+            [v[0] / l, v[1] / l, v[2] / l]
+        } else {
+            v
+        }
     }
 
     /// Every light and camera a node of `scene` places, in world space at
@@ -1868,8 +1778,7 @@ mod tests {
         assert_eq!(names.len(), total, "{names:?}");
 
         // The clip moves the loop's node and no other, and does move it.
-        let moved: Vec<Option<&str>> =
-            s.animations[0].channels.iter().map(|c| s.nodes[c.node].name.as_deref()).collect();
+        let moved: Vec<Option<&str>> = s.animations[0].channels.iter().map(|c| s.nodes[c.node].name.as_deref()).collect();
         assert!(!moved.is_empty() && moved.iter().all(|n| *n == Some("wire_loop_node")), "{moved:?}");
         assert_eq!(s.nodes[s.nodes.iter().position(|n| n.mesh == Some(1)).unwrap()].name.as_deref(), Some("wire_loop_node"));
         let centre_at = |t: f32| {
@@ -1900,8 +1809,8 @@ mod tests {
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let cube = s.nodes.iter().position(|n| n.name.as_deref() == Some("cube_node")).unwrap();
         let mut eyes = Vec::new();
-        let poses = std::iter::once(super::super::pose::default_pose(&s))
-            .chain(sample_times(&s).into_iter().map(|t| super::super::pose::sample_pose(&s, 0, t)));
+        let poses =
+            std::iter::once(super::super::pose::default_pose(&s)).chain(sample_times(&s).into_iter().map(|t| super::super::pose::sample_pose(&s, 0, t)));
         for (k, pose) in poses.enumerate() {
             let world = super::super::scene::world_from_locals(&s, &pose.locals());
             let centre = math::transform_point_f64(&world[cube], [0.0; 3]);

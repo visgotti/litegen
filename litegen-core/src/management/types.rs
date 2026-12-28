@@ -1042,7 +1042,11 @@ impl PatchProviderConfigRequest {
     /// a field sent as `null`), and the stored one for each it leaves out.
     pub fn applied_to(&self, stored: ProviderSettings, sent: ProviderSettings) -> ProviderSettings {
         fn pick<T, U>(field: &Option<U>, sent: Option<T>, stored: Option<T>) -> Option<T> {
-            if field.is_some() { sent } else { stored }
+            if field.is_some() {
+                sent
+            } else {
+                stored
+            }
         }
         ProviderSettings {
             api_base: pick(&self.api_base, sent.api_base, stored.api_base),
@@ -1138,9 +1142,15 @@ pub struct RouteDeployment {
     pub rpm_limit: u32,
 }
 
-fn default_weight() -> u32 { 1 }
-fn default_retries() -> u32 { 2 }
-fn default_timeout() -> u64 { 120 }
+fn default_weight() -> u32 {
+    1
+}
+fn default_retries() -> u32 {
+    2
+}
+fn default_timeout() -> u64 {
+    120
+}
 
 /// A model route: which providers serve models matching `model`, and how.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]

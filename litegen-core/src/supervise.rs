@@ -165,7 +165,11 @@ mod tests {
             let mut times = 0;
             let answer = from_database(&BOOT_RETRY_WAITS, async || {
                 times += 1;
-                if times <= fails { Err(with()) } else { Ok(times) }
+                if times <= fails {
+                    Err(with())
+                } else {
+                    Ok(times)
+                }
             })
             .await;
             (answer.ok(), times)

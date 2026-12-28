@@ -108,7 +108,12 @@ fn functions_of(file: &str, source: &str, by_name: &HashMap<String, u16>) -> Vec
         }
         let body = open..closes(&code, open);
         let inside = |k: &usize| body.contains(&words[*k].0);
-        let bound: BTreeSet<&str> = (n + 2..words.len()).take_while(|k| words[*k].0 < body.end).filter(inside).filter(|k| ["let", "mut"].contains(&words[k - 1].1.as_str())).map(|k| words[k].1.as_str()).collect();
+        let bound: BTreeSet<&str> = (n + 2..words.len())
+            .take_while(|k| words[*k].0 < body.end)
+            .filter(inside)
+            .filter(|k| ["let", "mut"].contains(&words[k - 1].1.as_str()))
+            .map(|k| words[k].1.as_str())
+            .collect();
         let mut function = Function { file: file.into(), name: name.clone(), operation: operation.take(), statuses: BTreeSet::new(), calls: BTreeSet::new() };
         for k in (n + 2..words.len()).take_while(|k| words[*k].0 < body.end).filter(inside) {
             let (at, word) = &words[k];
@@ -162,9 +167,8 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 /// The functions of `src/api`, its tests left out.
 fn functions_of_the_api() -> Vec<Function> {
     let api = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/api");
-    let statuses: HashMap<String, u16> = (100..600)
-        .filter_map(|n| Some((StatusCode::from_u16(n).ok()?.canonical_reason()?.to_uppercase().replace([' ', '-'], "_"), n)))
-        .collect();
+    let statuses: HashMap<String, u16> =
+        (100..600).filter_map(|n| Some((StatusCode::from_u16(n).ok()?.canonical_reason()?.to_uppercase().replace([' ', '-'], "_"), n))).collect();
     let mut paths = Vec::new();
     sources(&api, &mut paths);
     paths.sort();
@@ -215,7 +219,8 @@ fn the_reader_follows_a_refusal_through_the_functions_that_make_it() {
         fn missing() -> Response { (StatusCode::NOT_FOUND, "not (here").into_response() }
         fn refused() -> Response { (StatusCode::FOUND, "elsewhere").into_response() }
     "#;
-    let statuses = HashMap::from([("CONFLICT", 409), ("NOT_FOUND", 404), ("FOUND", 302), ("CREATED", 201), ("GONE", 410)].map(|(name, n)| (name.to_string(), n)));
+    let statuses =
+        HashMap::from([("CONFLICT", 409), ("NOT_FOUND", 404), ("FOUND", 302), ("CREATED", 201), ("GONE", 410)].map(|(name, n)| (name.to_string(), n)));
     let all = functions_of("things.rs", source, &statuses);
     assert_eq!(all[0].operation, Some(("get".to_string(), "/v1/things/{id}".to_string())));
     let by_name = all.iter().enumerate().map(|(i, f)| (f.name.as_str(), vec![i])).collect();

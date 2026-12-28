@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::image::runway::{cancel_task, made_of, runway_uri, submit_task, RUNWAY_VERSION};
 use crate::providers::auth::AuthSpec;
+use crate::providers::image::runway::{cancel_task, made_of, runway_uri, submit_task, RUNWAY_VERSION};
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, CancelOutcome, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// Runway video generation provider: gen4.5 (text- and image-to-video),
@@ -106,75 +106,119 @@ const NO_SIZES: &[Size] = &[];
 const PIXVERSE_V7_PROMPT_BYTES: usize = 2048;
 
 /// veo3.1, veo3.1_fast.
-const VEO3_1_SIZES: &[Size] = &[
-    ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
-    ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"),
-];
+const VEO3_1_SIZES: &[Size] = &[("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080")];
 
 /// gemini_omni_flash.
-const GEMINI_OMNI_FLASH_SIZES: &[Size] = &[
-    ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
-];
+const GEMINI_OMNI_FLASH_SIZES: &[Size] = &[("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720")];
 
 /// gemini_omni_flash_1.1, gemini_omni_flash_1.2.
 const GEMINI_OMNI_FLASH_1_1_SIZES: &[Size] = &[
-    ("9:16", "360p", "360:640"), ("16:9", "360p", "640:360"),
-    ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
-    ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"),
-    ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"),
+    ("9:16", "360p", "360:640"),
+    ("16:9", "360p", "640:360"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("9:16", "4k", "2160:3840"),
+    ("16:9", "4k", "3840:2160"),
 ];
 
 /// kling2.5_turbo_pro.
 const KLING2_5_TURBO_PRO_SIZES: &[Size] = &[
-    ("1:1", "720p", "720:720"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
-    ("1:1", "1080p", "1440:1440"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"),
+    ("1:1", "720p", "720:720"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("1:1", "1080p", "1440:1440"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
 ];
 
 /// kling3.0_standard, klingO3_standard.
-const KLING3_0_STANDARD_SIZES: &[Size] = &[
-    ("1:1", "", "960:960"), ("9:16", "", "720:1280"), ("16:9", "", "1280:720"),
-];
+const KLING3_0_STANDARD_SIZES: &[Size] = &[("1:1", "", "960:960"), ("9:16", "", "720:1280"), ("16:9", "", "1280:720")];
 
 /// kling3.0_pro, klingO3_pro.
-const KLING3_0_PRO_SIZES: &[Size] = &[
-    ("1:1", "", "1440:1440"), ("9:16", "", "1080:1920"), ("16:9", "", "1920:1080"),
-];
+const KLING3_0_PRO_SIZES: &[Size] = &[("1:1", "", "1440:1440"), ("9:16", "", "1080:1920"), ("16:9", "", "1920:1080")];
 
 /// kling3.0_4k, klingO3_4k.
-const KLING3_0_4K_SIZES: &[Size] = &[
-    ("1:1", "", "2880:2880"), ("9:16", "", "2160:3840"), ("16:9", "", "3840:2160"),
-];
+const KLING3_0_4K_SIZES: &[Size] = &[("1:1", "", "2880:2880"), ("9:16", "", "2160:3840"), ("16:9", "", "3840:2160")];
 
 /// kling_4.
 const KLING_4_SIZES: &[Size] = &[
-    ("1:1", "720p", "940:940"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1460:624"),
-    ("1:1", "1080p", "1440:1440"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2200:940"),
-    ("1:1", "4k", "2880:2880"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4396:1884"),
+    ("1:1", "720p", "940:940"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1460:624"),
+    ("1:1", "1080p", "1440:1440"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("21:9", "1080p", "2200:940"),
+    ("1:1", "4k", "2880:2880"),
+    ("9:16", "4k", "2160:3840"),
+    ("16:9", "4k", "3840:2160"),
+    ("21:9", "4k", "4396:1884"),
 ];
 
 /// kling_4_5: "480p ratios generate a draft preview".
 const KLING_4_5_SIZES: &[Size] = &[
-    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
+    ("1:1", "480p", "640:640"),
+    ("3:4", "480p", "560:752"),
+    ("4:3", "480p", "752:560"),
+    ("9:16", "480p", "480:854"),
+    ("16:9", "480p", "854:480"),
+    ("21:9", "480p", "992:432"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1664"),
+    ("4:3", "1080p", "1664:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("21:9", "1080p", "2206:946"),
 ];
 
 /// kling_4_flash.
-const KLING_4_FLASH_SIZES: &[Size] = &[
-    ("1:1", "", "960:960"), ("9:16", "", "720:1280"), ("16:9", "", "1280:720"), ("21:9", "", "1464:628"),
-];
+const KLING_4_FLASH_SIZES: &[Size] = &[("1:1", "", "960:960"), ("9:16", "", "720:1280"), ("16:9", "", "1280:720"), ("21:9", "", "1464:628")];
 
 /// seedance2.
 const SEEDANCE2_SIZES: &[Size] = &[
-    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "496:864"), ("16:9", "480p", "864:496"), ("21:9", "480p", "992:432"),
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
-    ("1:1", "4k", "3840:3840"), ("3:4", "4k", "2880:3840"), ("4:3", "4k", "3840:2880"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "3840:1646"),
+    ("1:1", "480p", "640:640"),
+    ("3:4", "480p", "560:752"),
+    ("4:3", "480p", "752:560"),
+    ("9:16", "480p", "496:864"),
+    ("16:9", "480p", "864:496"),
+    ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "834:1112"),
+    ("4:3", "720p", "1112:834"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1664"),
+    ("4:3", "1080p", "1664:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("21:9", "1080p", "2206:946"),
+    ("1:1", "4k", "3840:3840"),
+    ("3:4", "4k", "2880:3840"),
+    ("4:3", "4k", "3840:2880"),
+    ("9:16", "4k", "2160:3840"),
+    ("16:9", "4k", "3840:2160"),
+    ("21:9", "4k", "3840:1646"),
 ];
 
 /// seedance2_fast, seedance2_mini.
 const SEEDANCE2_FAST_SIZES: &[Size] = &[
-    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "496:864"), ("16:9", "480p", "864:496"), ("21:9", "480p", "992:432"),
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
+    ("1:1", "480p", "640:640"),
+    ("3:4", "480p", "560:752"),
+    ("4:3", "480p", "752:560"),
+    ("9:16", "480p", "496:864"),
+    ("16:9", "480p", "864:496"),
+    ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "834:1112"),
+    ("4:3", "720p", "1112:834"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1470:630"),
 ];
 
 /// seedance2_5. Runway deprecates its first 4K sizes for these: `3840:1646`
@@ -182,64 +226,181 @@ const SEEDANCE2_FAST_SIZES: &[Size] = &[
 /// `3840:3840` "Use \"2880:2880\" instead.", `2880:3840` "Use \"2494:3326\"
 /// instead." (`x-stainless-enum-deprecations`, 2026-12-23).
 const SEEDANCE2_5_SIZES: &[Size] = &[
-    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
-    ("1:1", "4k", "2880:2880"), ("3:4", "4k", "2494:3326"), ("4:3", "4k", "3326:2494"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4398:1886"),
+    ("1:1", "480p", "640:640"),
+    ("3:4", "480p", "560:752"),
+    ("4:3", "480p", "752:560"),
+    ("9:16", "480p", "480:854"),
+    ("16:9", "480p", "854:480"),
+    ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "834:1112"),
+    ("4:3", "720p", "1112:834"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1664"),
+    ("4:3", "1080p", "1664:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("21:9", "1080p", "2206:946"),
+    ("1:1", "4k", "2880:2880"),
+    ("3:4", "4k", "2494:3326"),
+    ("4:3", "4k", "3326:2494"),
+    ("9:16", "4k", "2160:3840"),
+    ("16:9", "4k", "3840:2160"),
+    ("21:9", "4k", "4398:1886"),
 ];
 
 /// seedance2_5_flash.
 const SEEDANCE2_5_FLASH_SIZES: &[Size] = &[
-    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
+    ("1:1", "480p", "640:640"),
+    ("3:4", "480p", "560:752"),
+    ("4:3", "480p", "752:560"),
+    ("9:16", "480p", "480:854"),
+    ("16:9", "480p", "854:480"),
+    ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "834:1112"),
+    ("4:3", "720p", "1112:834"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1470:630"),
 ];
 
 /// seedance2_6: "there is no 480p output"; its 4K sizes as on seedance2_5.
 const SEEDANCE2_6_SIZES: &[Size] = &[
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
-    ("1:1", "4k", "2880:2880"), ("3:4", "4k", "2494:3326"), ("4:3", "4k", "3326:2494"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4398:1886"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "834:1112"),
+    ("4:3", "720p", "1112:834"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1664"),
+    ("4:3", "1080p", "1664:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("21:9", "1080p", "2206:946"),
+    ("1:1", "4k", "2880:2880"),
+    ("3:4", "4k", "2494:3326"),
+    ("4:3", "4k", "3326:2494"),
+    ("9:16", "4k", "2160:3840"),
+    ("16:9", "4k", "3840:2160"),
+    ("21:9", "4k", "4398:1886"),
 ];
 
 /// grok_imagine_1_5_lite.
 const GROK_IMAGINE_1_5_LITE_SIZES: &[Size] = &[
-    ("1:1", "480p", "480:480"), ("2:3", "480p", "480:720"), ("3:2", "480p", "720:480"), ("3:4", "480p", "480:640"), ("4:3", "480p", "640:480"), ("9:16", "480p", "480:848"), ("16:9", "480p", "848:480"),
-    ("1:1", "720p", "720:720"), ("2:3", "720p", "720:1088"), ("3:2", "720p", "1088:720"), ("3:4", "720p", "720:960"), ("4:3", "720p", "960:720"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
-    ("1:1", "1080p", "1424:1424"), ("2:3", "1080p", "1152:1744"), ("3:2", "1080p", "1744:1152"), ("3:4", "1080p", "1232:1648"), ("4:3", "1080p", "1648:1232"), ("9:16", "1080p", "1072:1904"), ("16:9", "1080p", "1904:1072"),
+    ("1:1", "480p", "480:480"),
+    ("2:3", "480p", "480:720"),
+    ("3:2", "480p", "720:480"),
+    ("3:4", "480p", "480:640"),
+    ("4:3", "480p", "640:480"),
+    ("9:16", "480p", "480:848"),
+    ("16:9", "480p", "848:480"),
+    ("1:1", "720p", "720:720"),
+    ("2:3", "720p", "720:1088"),
+    ("3:2", "720p", "1088:720"),
+    ("3:4", "720p", "720:960"),
+    ("4:3", "720p", "960:720"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("1:1", "1080p", "1424:1424"),
+    ("2:3", "1080p", "1152:1744"),
+    ("3:2", "1080p", "1744:1152"),
+    ("3:4", "1080p", "1232:1648"),
+    ("4:3", "1080p", "1648:1232"),
+    ("9:16", "1080p", "1072:1904"),
+    ("16:9", "1080p", "1904:1072"),
 ];
 
 /// wan3, wan3_prime.
 const WAN3_SIZES: &[Size] = &[
-    ("1:1", "480p", "624:624"), ("3:4", "480p", "544:720"), ("4:3", "480p", "720:544"), ("9:16", "480p", "480:832"), ("16:9", "480p", "832:480"),
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "832:1104"), ("4:3", "720p", "1104:832"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1648"), ("4:3", "1080p", "1648:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"),
+    ("1:1", "480p", "624:624"),
+    ("3:4", "480p", "544:720"),
+    ("4:3", "480p", "720:544"),
+    ("9:16", "480p", "480:832"),
+    ("16:9", "480p", "832:480"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "832:1104"),
+    ("4:3", "720p", "1104:832"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1648"),
+    ("4:3", "1080p", "1648:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
 ];
 
 /// happywan.
 const HAPPYWAN_SIZES: &[Size] = &[
-    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
+    ("1:1", "480p", "640:640"),
+    ("3:4", "480p", "560:752"),
+    ("4:3", "480p", "752:560"),
+    ("9:16", "480p", "480:854"),
+    ("16:9", "480p", "854:480"),
+    ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "834:1112"),
+    ("4:3", "720p", "1112:834"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1664"),
+    ("4:3", "1080p", "1664:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("21:9", "1080p", "2206:946"),
 ];
 
 /// happywan_prime: happywan's sizes and a 4K tier (UHD at 16:9; the 17:9 DCI
 /// `4096:2160` exists at no other tier, so it is not offered).
 const HAPPYWAN_PRIME_SIZES: &[Size] = &[
-    ("1:1", "480p", "640:640"), ("3:4", "480p", "560:752"), ("4:3", "480p", "752:560"), ("9:16", "480p", "480:854"), ("16:9", "480p", "854:480"), ("21:9", "480p", "992:432"),
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "834:1112"), ("4:3", "720p", "1112:834"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"), ("21:9", "720p", "1470:630"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1664"), ("4:3", "1080p", "1664:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"), ("21:9", "1080p", "2206:946"),
-    ("1:1", "4k", "2880:2880"), ("3:4", "4k", "2502:3336"), ("4:3", "4k", "3336:2502"), ("9:16", "4k", "2160:3840"), ("16:9", "4k", "3840:2160"), ("21:9", "4k", "4410:1890"),
+    ("1:1", "480p", "640:640"),
+    ("3:4", "480p", "560:752"),
+    ("4:3", "480p", "752:560"),
+    ("9:16", "480p", "480:854"),
+    ("16:9", "480p", "854:480"),
+    ("21:9", "480p", "992:432"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "834:1112"),
+    ("4:3", "720p", "1112:834"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("21:9", "720p", "1470:630"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1664"),
+    ("4:3", "1080p", "1664:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
+    ("21:9", "1080p", "2206:946"),
+    ("1:1", "4k", "2880:2880"),
+    ("3:4", "4k", "2502:3336"),
+    ("4:3", "4k", "3336:2502"),
+    ("9:16", "4k", "2160:3840"),
+    ("16:9", "4k", "3840:2160"),
+    ("21:9", "4k", "4410:1890"),
 ];
 
 /// muse_video_2.
-const MUSE_VIDEO_2_SIZES: &[Size] = &[
-    ("1:1", "", "720:720"), ("3:4", "", "720:960"), ("4:3", "", "960:720"), ("9:16", "", "720:1280"), ("16:9", "", "1280:720"), ("21:9", "", "1680:720"),
-];
+const MUSE_VIDEO_2_SIZES: &[Size] =
+    &[("1:1", "", "720:720"), ("3:4", "", "720:960"), ("4:3", "", "960:720"), ("9:16", "", "720:1280"), ("16:9", "", "1280:720"), ("21:9", "", "1680:720")];
 
 /// happyhorse_1_0.
 const HAPPYHORSE_1_0_SIZES: &[Size] = &[
-    ("1:1", "720p", "960:960"), ("3:4", "720p", "832:1108"), ("4:3", "720p", "1108:832"), ("9:16", "720p", "720:1280"), ("16:9", "720p", "1280:720"),
-    ("1:1", "1080p", "1440:1440"), ("3:4", "1080p", "1248:1662"), ("4:3", "1080p", "1662:1248"), ("9:16", "1080p", "1080:1920"), ("16:9", "1080p", "1920:1080"),
+    ("1:1", "720p", "960:960"),
+    ("3:4", "720p", "832:1108"),
+    ("4:3", "720p", "1108:832"),
+    ("9:16", "720p", "720:1280"),
+    ("16:9", "720p", "1280:720"),
+    ("1:1", "1080p", "1440:1440"),
+    ("3:4", "1080p", "1248:1662"),
+    ("4:3", "1080p", "1662:1248"),
+    ("9:16", "1080p", "1080:1920"),
+    ("16:9", "1080p", "1920:1080"),
 ];
 
 /// Every resold video model litegen carries (models/runway.yaml). Not carried:
@@ -247,38 +408,422 @@ const HAPPYHORSE_1_0_SIZES: &[Size] = &[
 /// guide.
 /// @see <https://docs.dev.runwayml.com/guides/pricing.md> (2026-12-23)
 const RESOLD: &[ResoldVideo] = &[
-    ResoldVideo { wire: "veo3.1", sizes: VEO3_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "veo3.1_fast", sizes: VEO3_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "gemini_omni_flash", sizes: GEMINI_OMNI_FLASH_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "gemini_omni_flash_1.1", sizes: GEMINI_OMNI_FLASH_1_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 5, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "gemini_omni_flash_1.2", sizes: GEMINI_OMNI_FLASH_1_1_SIZES, t2v: Shape::Size, i2v: Shape::Size, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 5, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "kling2.5_turbo_pro", sizes: KLING2_5_TURBO_PRO_SIZES, t2v: Shape::Size, i2v: Shape::None, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "kling3.0_standard", sizes: KLING3_0_STANDARD_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "kling3.0_pro", sizes: KLING3_0_PRO_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "kling3.0_4k", sizes: KLING3_0_4K_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "klingO3_standard", sizes: KLING3_0_STANDARD_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 7, t2v_needs_prompt: false },
-    ResoldVideo { wire: "klingO3_pro", sizes: KLING3_0_PRO_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 7, t2v_needs_prompt: false },
-    ResoldVideo { wire: "klingO3_4k", sizes: KLING3_0_4K_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 7, t2v_needs_prompt: false },
-    ResoldVideo { wire: "kling_4", sizes: KLING_4_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 10, t2v_needs_prompt: true },
-    ResoldVideo { wire: "kling_4_flash", sizes: KLING_4_FLASH_SIZES, t2v: Shape::Size, i2v: Shape::None, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 10, t2v_needs_prompt: true },
-    ResoldVideo { wire: "kling_4_5", sizes: KLING_4_5_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "hailuo3", sizes: NO_SIZES, t2v: Shape::Named, i2v: Shape::NamedIfAsked, auto_tiers: false, resolution: &[("768P", "768p"), ("2K", "2k")], resolution_t2v: true, resolution_i2v: true, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "h3_max", sizes: NO_SIZES, t2v: Shape::None, i2v: Shape::None, auto_tiers: false, resolution: &[("480P", "480p"), ("768P", "768p")], resolution_t2v: true, resolution_i2v: true, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "seedance2", sizes: SEEDANCE2_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "seedance2_fast", sizes: SEEDANCE2_FAST_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "seedance2_mini", sizes: SEEDANCE2_FAST_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 9, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "seedance2_5", sizes: SEEDANCE2_5_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 30, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "seedance2_5_flash", sizes: SEEDANCE2_5_FLASH_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "seedance2_6", sizes: SEEDANCE2_6_SIZES, t2v: Shape::Size, i2v: Shape::TierBySize, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 30, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "grok_imagine_1_5", sizes: NO_SIZES, t2v: Shape::Named, i2v: Shape::None, auto_tiers: false, resolution: &[("480p", "480p"), ("720p", "720p"), ("1080p", "1080p")], resolution_t2v: true, resolution_i2v: true, references_t2v: 7, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "grok_imagine_1_5_lite", sizes: GROK_IMAGINE_1_5_LITE_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "wan3", sizes: WAN3_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "wan3_prime", sizes: WAN3_SIZES, t2v: Shape::Size, i2v: Shape::AutoTier, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 10, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "happywan", sizes: HAPPYWAN_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 50, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "happywan_prime", sizes: HAPPYWAN_PRIME_SIZES, t2v: Shape::Size, i2v: Shape::SizeIfAsked, auto_tiers: true, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 50, references_i2v: 0, t2v_needs_prompt: false },
-    ResoldVideo { wire: "happyhorse_1_0", sizes: HAPPYHORSE_1_0_SIZES, t2v: Shape::Size, i2v: Shape::None, auto_tiers: false, resolution: &[("720p", "720p"), ("1080p", "1080p")], resolution_t2v: false, resolution_i2v: true, references_t2v: 0, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "pixverse_v7", sizes: NO_SIZES, t2v: Shape::Named, i2v: Shape::None, auto_tiers: false, resolution: &[("480p", "480p"), ("720p", "720p"), ("1080p", "1080p"), ("2k", "2k")], resolution_t2v: true, resolution_i2v: true, references_t2v: 30, references_i2v: 0, t2v_needs_prompt: true },
-    ResoldVideo { wire: "muse_video_2", sizes: MUSE_VIDEO_2_SIZES, t2v: Shape::Size, i2v: Shape::NoMode, auto_tiers: false, resolution: &[], resolution_t2v: false, resolution_i2v: false, references_t2v: 20, references_i2v: 0, t2v_needs_prompt: false },
+    ResoldVideo {
+        wire: "veo3.1",
+        sizes: VEO3_1_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::Size,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "veo3.1_fast",
+        sizes: VEO3_1_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::Size,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "gemini_omni_flash",
+        sizes: GEMINI_OMNI_FLASH_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::Size,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "gemini_omni_flash_1.1",
+        sizes: GEMINI_OMNI_FLASH_1_1_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::Size,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 5,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "gemini_omni_flash_1.2",
+        sizes: GEMINI_OMNI_FLASH_1_1_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::Size,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 5,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "kling2.5_turbo_pro",
+        sizes: KLING2_5_TURBO_PRO_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::None,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "kling3.0_standard",
+        sizes: KLING3_0_STANDARD_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "kling3.0_pro",
+        sizes: KLING3_0_PRO_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "kling3.0_4k",
+        sizes: KLING3_0_4K_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "klingO3_standard",
+        sizes: KLING3_0_STANDARD_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 7,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "klingO3_pro",
+        sizes: KLING3_0_PRO_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 7,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "klingO3_4k",
+        sizes: KLING3_0_4K_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 7,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "kling_4",
+        sizes: KLING_4_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::AutoTier,
+        auto_tiers: true,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 10,
+        references_i2v: 10,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "kling_4_flash",
+        sizes: KLING_4_FLASH_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::None,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 10,
+        references_i2v: 10,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "kling_4_5",
+        sizes: KLING_4_5_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::AutoTier,
+        auto_tiers: true,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "hailuo3",
+        sizes: NO_SIZES,
+        t2v: Shape::Named,
+        i2v: Shape::NamedIfAsked,
+        auto_tiers: false,
+        resolution: &[("768P", "768p"), ("2K", "2k")],
+        resolution_t2v: true,
+        resolution_i2v: true,
+        references_t2v: 9,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "h3_max",
+        sizes: NO_SIZES,
+        t2v: Shape::None,
+        i2v: Shape::None,
+        auto_tiers: false,
+        resolution: &[("480P", "480p"), ("768P", "768p")],
+        resolution_t2v: true,
+        resolution_i2v: true,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "seedance2",
+        sizes: SEEDANCE2_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::TierBySize,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 9,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "seedance2_fast",
+        sizes: SEEDANCE2_FAST_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::TierBySize,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 9,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "seedance2_mini",
+        sizes: SEEDANCE2_FAST_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::TierBySize,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 9,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "seedance2_5",
+        sizes: SEEDANCE2_5_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::TierBySize,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 30,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "seedance2_5_flash",
+        sizes: SEEDANCE2_5_FLASH_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::TierBySize,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 10,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "seedance2_6",
+        sizes: SEEDANCE2_6_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::TierBySize,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 30,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "grok_imagine_1_5",
+        sizes: NO_SIZES,
+        t2v: Shape::Named,
+        i2v: Shape::None,
+        auto_tiers: false,
+        resolution: &[("480p", "480p"), ("720p", "720p"), ("1080p", "1080p")],
+        resolution_t2v: true,
+        resolution_i2v: true,
+        references_t2v: 7,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "grok_imagine_1_5_lite",
+        sizes: GROK_IMAGINE_1_5_LITE_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::AutoTier,
+        auto_tiers: true,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "wan3",
+        sizes: WAN3_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::AutoTier,
+        auto_tiers: true,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 10,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "wan3_prime",
+        sizes: WAN3_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::AutoTier,
+        auto_tiers: true,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 10,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "happywan",
+        sizes: HAPPYWAN_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: true,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 50,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "happywan_prime",
+        sizes: HAPPYWAN_PRIME_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::SizeIfAsked,
+        auto_tiers: true,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 50,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
+    ResoldVideo {
+        wire: "happyhorse_1_0",
+        sizes: HAPPYHORSE_1_0_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::None,
+        auto_tiers: false,
+        resolution: &[("720p", "720p"), ("1080p", "1080p")],
+        resolution_t2v: false,
+        resolution_i2v: true,
+        references_t2v: 0,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "pixverse_v7",
+        sizes: NO_SIZES,
+        t2v: Shape::Named,
+        i2v: Shape::None,
+        auto_tiers: false,
+        resolution: &[("480p", "480p"), ("720p", "720p"), ("1080p", "1080p"), ("2k", "2k")],
+        resolution_t2v: true,
+        resolution_i2v: true,
+        references_t2v: 30,
+        references_i2v: 0,
+        t2v_needs_prompt: true,
+    },
+    ResoldVideo {
+        wire: "muse_video_2",
+        sizes: MUSE_VIDEO_2_SIZES,
+        t2v: Shape::Size,
+        i2v: Shape::NoMode,
+        auto_tiers: false,
+        resolution: &[],
+        resolution_t2v: false,
+        resolution_i2v: false,
+        references_t2v: 20,
+        references_i2v: 0,
+        t2v_needs_prompt: false,
+    },
 ];
 
 /// Which request a catalog id takes.
@@ -291,9 +836,7 @@ enum Native {
 
 impl RunwayProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("runway", "https://api.dev.runwayml.com/v1", AuthSpec::bearer(), Duration::from_secs(600)),
-        }
+        Self { api: VendorApi::new("runway", "https://api.dev.runwayml.com/v1", AuthSpec::bearer(), Duration::from_secs(600)) }
     }
 
     /// A call with its key, naming the version of the API it is written for.
@@ -350,11 +893,7 @@ impl RunwayProvider {
         }
 
         // Choose endpoint: image_to_video if image provided, else text_to_video
-        let endpoint = if prompt_image.is_some() {
-            "image_to_video"
-        } else {
-            "text_to_video"
-        };
+        let endpoint = if prompt_image.is_some() { "image_to_video" } else { "text_to_video" };
 
         let duration = extras.duration_seconds as u64;
 
@@ -482,10 +1021,9 @@ impl RunwayProvider {
                 Some("a frame takes no 16:9 at 4k: leave aspect_ratio out for the frame's own shape".into())
             }
             // "Prompts accept up to 2,048 UTF-8 bytes": the row counts characters.
-            "pixverse_v7" if base.prompt.len() > PIXVERSE_V7_PROMPT_BYTES => Some(format!(
-                "takes a prompt of at most {PIXVERSE_V7_PROMPT_BYTES} UTF-8 bytes; this one is {}",
-                base.prompt.len()
-            )),
+            "pixverse_v7" if base.prompt.len() > PIXVERSE_V7_PROMPT_BYTES => {
+                Some(format!("takes a prompt of at most {PIXVERSE_V7_PROMPT_BYTES} UTF-8 bytes; this one is {}", base.prompt.len()))
+            }
             _ => None,
         }
     }
@@ -540,9 +1078,12 @@ impl RunwayProvider {
                 _ => None,
             });
             if let Some(tier) = tier {
-                let wire = r.resolution.iter().find(|(t, _)| *t == tier).map(|(_, w)| *w).ok_or_else(|| {
-                    ProviderError::InvalidRequest(format!("{} has no resolution {tier}", model.id))
-                })?;
+                let wire = r
+                    .resolution
+                    .iter()
+                    .find(|(t, _)| *t == tier)
+                    .map(|(_, w)| *w)
+                    .ok_or_else(|| ProviderError::InvalidRequest(format!("{} has no resolution {tier}", model.id)))?;
                 body["resolution"] = Value::String(wire.to_string());
             }
         }
@@ -613,21 +1154,14 @@ impl VideoProvider for RunwayProvider {
             None => return Err(ProviderError::ModelNotSupported { model: model.id.clone(), provider: "runway".into() }),
         };
         let job_id = submit_task(with_json(self.request(reqwest::Method::POST, endpoint)?, body)).await?;
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_id,
-            provider: "runway".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_id, provider: "runway".to_string(), model: model.id.clone() })
     }
 
     /// Poll a task (`GET {api_base}/tasks/{id}`), reading `status`
     /// (`SUCCEEDED`/`FAILED`/`RUNNING`/`THROTTLED`) and the `output[]` URLs.
     ///
     /// @see <https://docs.dev.runwayml.com/api/> — Task management (retrieve a task)
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let request = self.request(reqwest::Method::GET, &format!("tasks/{}", handle.provider_job_id))?;
         // A 404 is "the referenced resource is not available", not a task
         // still running; a 5xx or 429 is asked again.
@@ -645,11 +1179,7 @@ impl VideoProvider for RunwayProvider {
             other => return Ok(super::unknown_state("runway", other)),
         };
 
-        let video_url = data["output"]
-            .as_array()
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-            .map(String::from);
+        let video_url = data["output"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()).map(String::from);
 
         let mut error = (status == GenerationStatus::Failed).then(|| {
             let why = data["failure"].as_str().or_else(|| data["failureCode"].as_str());
@@ -668,15 +1198,7 @@ impl VideoProvider for RunwayProvider {
             _ => 0,
         };
 
-        Ok(VideoGenerationPollResult {
-            status,
-            progress,
-            video_url,
-            video_data: None,
-            content_type: Some("video/mp4".into()),
-            error,
-            metadata: HashMap::new(),
-        })
+        Ok(VideoGenerationPollResult { status, progress, video_url, video_data: None, content_type: Some("video/mp4".into()), error, metadata: HashMap::new() })
     }
 
     /// Cancel a task that has not finished ([`cancel_task`]).
@@ -694,8 +1216,8 @@ impl VideoProvider for RunwayProvider {
 mod tests {
     use super::*;
     use crate::proxy::materializer::MaterializedRefForm;
-    use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// L13: every catalog row has its own arm, and an id with none is refused
     /// rather than billed as another model.
@@ -739,11 +1261,19 @@ mod tests {
             let m = catalog.get(&id).unwrap_or_else(|| panic!("{id} is not in the catalog"));
             let reference = m.ref_inputs.as_ref().and_then(|refs| refs.roles.get("reference"));
             if reference.is_some() != (r.references_t2v > 0 || r.references_i2v > 0) {
-                wrong.push(format!("{id}: a reference role is {}, but Runway takes {} on text-to-video and {} on image-to-video", if reference.is_some() { "declared" } else { "missing" }, r.references_t2v, r.references_i2v));
+                wrong.push(format!(
+                    "{id}: a reference role is {}, but Runway takes {} on text-to-video and {} on image-to-video",
+                    if reference.is_some() { "declared" } else { "missing" },
+                    r.references_t2v,
+                    r.references_i2v
+                ));
             }
             let needs = r.references_t2v == 0 && r.references_i2v > 0;
             if reference.is_some_and(|role| role.needs_first_frame) != needs {
-                wrong.push(format!("{id}: the reference role's needs_first_frame should be {needs} (references_t2v {}, references_i2v {})", r.references_t2v, r.references_i2v));
+                wrong.push(format!(
+                    "{id}: the reference role's needs_first_frame should be {needs} (references_t2v {}, references_i2v {})",
+                    r.references_t2v, r.references_i2v
+                ));
             }
         }
         assert!(wrong.is_empty(), "{} rows:\n{}", wrong.len(), wrong.join("\n"));
@@ -755,9 +1285,7 @@ mod tests {
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn make_provider(api_base: &str) -> RunwayProvider {
@@ -795,8 +1323,13 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -892,10 +1425,7 @@ mod tests {
                 time_s: None,
             }],
         };
-        provider
-            .generate(&schema, &base, &make_extras(), &materialized)
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &make_extras(), &materialized).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
@@ -913,15 +1443,9 @@ mod tests {
         let provider = make_provider(&server.uri());
         let schema = ref_schema("runway/gen4-turbo");
         let base = make_base("a city at night", "runway/gen4-turbo");
-        let err = provider
-            .generate(&schema, &base, &make_extras(), &empty_materialized())
-            .await
-            .expect_err("gen4_turbo cannot do text-to-video");
+        let err = provider.generate(&schema, &base, &make_extras(), &empty_materialized()).await.expect_err("gen4_turbo cannot do text-to-video");
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "got {err:?}");
-        assert!(
-            server.received_requests().await.unwrap().is_empty(),
-            "no request may reach Runway"
-        );
+        assert!(server.received_requests().await.unwrap().is_empty(), "no request may reach Runway");
     }
 
     /// The quality tier is `gen4.5` (dot, not underscore) per the spec's
@@ -938,10 +1462,7 @@ mod tests {
         let provider = make_provider(&server.uri());
         let schema = ref_schema("runway/gen4.5");
         let base = make_base("a slow push through a canyon", "runway/gen4.5");
-        provider
-            .generate(&schema, &base, &make_extras(), &empty_materialized())
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &make_extras(), &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
@@ -964,28 +1485,20 @@ mod tests {
         let provider = make_provider(&server.uri());
         let schema = ref_schema("runway/gen4.5");
         let base = make_base("a city at night", "runway/gen4.5");
-        provider
-            .generate(&schema, &base, &make_extras(), &empty_materialized())
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &make_extras(), &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
         const T2V_RATIOS: [&str; 2] = ["1280:720", "720:1280"];
         let ratio = body["ratio"].as_str().expect("ratio must always be sent");
-        assert!(
-            T2V_RATIOS.contains(&ratio),
-            "ratio {ratio:?} is not in the gen4.5 text_to_video enum {T2V_RATIOS:?}"
-        );
+        assert!(T2V_RATIOS.contains(&ratio), "ratio {ratio:?} is not in the gen4.5 text_to_video enum {T2V_RATIOS:?}");
     }
 
     /// Every catalog ratio must also be a member of the vendor enum — the
     /// validator accepts anything in `allowed` and forwards it verbatim.
     #[test]
     fn catalog_video_ratios_are_all_in_the_gen4_enum() {
-        const GEN4_RATIOS: [&str; 6] = [
-            "1280:720", "720:1280", "1104:832", "832:1104", "960:960", "1584:672",
-        ];
+        const GEN4_RATIOS: [&str; 6] = ["1280:720", "720:1280", "1104:832", "832:1104", "960:960", "1584:672"];
         for id in ["runway/gen4-turbo", "runway/gen4.5"] {
             let schema = ref_schema(id);
             let allowed: Vec<String> = match schema.params.get("aspect_ratio") {
@@ -994,10 +1507,7 @@ mod tests {
             };
             assert!(!allowed.is_empty(), "{id} declares no aspect_ratio.allowed");
             for ar in allowed {
-                assert!(
-                    GEN4_RATIOS.contains(&ar.as_str()),
-                    "{id} allows ratio {ar:?}, which Runway's gen4 enum rejects"
-                );
+                assert!(GEN4_RATIOS.contains(&ar.as_str()), "{id} allows ratio {ar:?}, which Runway's gen4 enum rejects");
             }
         }
     }
@@ -1017,11 +1527,8 @@ mod tests {
             .await;
 
         let provider = make_provider(&server.uri());
-        let handle = VideoGenerationHandle {
-            provider_job_id: "task-cancelled".to_string(),
-            provider: "runway".to_string(),
-            model: "runway/gen4-turbo".to_string(),
-        };
+        let handle =
+            VideoGenerationHandle { provider_job_id: "task-cancelled".to_string(), provider: "runway".to_string(), model: "runway/gen4-turbo".to_string() };
 
         let poll = provider.poll_status(&handle).await.expect("poll");
         assert_eq!(poll.status, GenerationStatus::Failed);
@@ -1083,10 +1590,7 @@ mod tests {
     /// Runway answers every submit with a 400, so only the outbound body matters.
     async fn refusing_server() -> MockServer {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "stop" }))).mount(&server).await;
         server
     }
 
@@ -1095,9 +1599,7 @@ mod tests {
     }
 
     fn with_init(form: MaterializedRefForm) -> MaterializedRequest {
-        MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form, time_s: None }],
-        }
+        MaterializedRequest { refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form, time_s: None }] }
     }
 
     // ─── Resold models (2026-11-10) ─────────────────────────────────────────
@@ -1159,7 +1661,8 @@ mod tests {
                 Some(crate::capabilities::schema::ParamSpec::String(s)) => s.enum_values.iter().cloned().map(Some).collect(),
                 _ => vec![None],
             };
-            let frame_shapes = matches!(m.params.get("aspect_ratio"), Some(crate::capabilities::schema::ParamSpec::AspectRatio(a)) if a.frames_set_shape.is_some());
+            let frame_shapes =
+                matches!(m.params.get("aspect_ratio"), Some(crate::capabilities::schema::ParamSpec::AspectRatio(a)) if a.frames_set_shape.is_some());
             for (mode, materialized) in [("/text_to_video", empty_materialized()), ("/image_to_video", refs(&["first_frame"]))] {
                 // Muse Video 2 is on /v1/text_to_video only.
                 if mode == "/image_to_video" && !m.capabilities.image_to_video {
@@ -1193,7 +1696,11 @@ mod tests {
                             let aspect = aspect.as_deref().unwrap_or_else(|| panic!("{} sent ratio {ratio} with no aspect", m.id));
                             let f = |s: &str| s.split_once(':').map(|(a, b)| (a.parse::<f64>().unwrap(), b.parse::<f64>().unwrap())).unwrap();
                             let ((w, h), (a, b)) = (f(ratio), f(aspect));
-                            assert!((frame_shapes && mode == "/image_to_video") || ((w / h) / (a / b)).ln().abs() < 0.045, "{} {mode} {aspect} {tier:?} sent {ratio}", m.id);
+                            assert!(
+                                (frame_shapes && mode == "/image_to_video") || ((w / h) / (a / b)).ln().abs() < 0.045,
+                                "{} {mode} {aspect} {tier:?} sent {ratio}",
+                                m.id
+                            );
                             assert!(w * h > last_pixels, "{} {mode} {aspect}: {tier:?} ({ratio}) is no larger than the tier below", m.id);
                             last_pixels = w * h;
                         }
@@ -1229,11 +1736,17 @@ mod tests {
         e.audio = Some(false);
         let (path, body) = send("runway/veo3.1", e, empty_materialized(), Some(5), Some("blur")).await;
         assert_eq!(path, "/text_to_video");
-        assert_eq!(body, json!({ "model": "veo3.1", "promptText": "a lighthouse at dusk", "ratio": "1080:1920", "duration": 6, "audio": false, "seed": 5, "negativePrompt": "blur" }));
+        assert_eq!(
+            body,
+            json!({ "model": "veo3.1", "promptText": "a lighthouse at dusk", "ratio": "1080:1920", "duration": 6, "audio": false, "seed": 5, "negativePrompt": "blur" })
+        );
         // …and image-to-video from first and last frames, in that order, at its default size.
         let (path, body) = send("runway/veo3.1", extras_with(None, None, 8.0), refs(&["last_frame", "first_frame"]), None, None).await;
         assert_eq!(path, "/image_to_video");
-        assert_eq!(body["promptImage"], json!([{ "uri": "https://example.com/first_frame1.png", "position": "first" }, { "uri": "https://example.com/last_frame0.png", "position": "last" }]));
+        assert_eq!(
+            body["promptImage"],
+            json!([{ "uri": "https://example.com/first_frame1.png", "position": "first" }, { "uri": "https://example.com/last_frame0.png", "position": "last" }])
+        );
         assert_eq!((body["ratio"].as_str(), body.get("audio")), (Some("1280:720"), None));
 
         // Kling 4.0 image-to-video: the tier as auto_<tier>, references beside the frame.
@@ -1307,13 +1820,19 @@ mod tests {
         e.audio = Some(false);
         let (path, body) = send("runway/pixverse_v7", e, refs(&["reference"]), Some(9), None).await;
         assert_eq!(path, "/text_to_video");
-        assert_eq!(body, json!({
-            "model": "pixverse_v7", "promptText": "a lighthouse at dusk", "ratio": "2:3", "resolution": "2k", "duration": 8, "audio": false, "seed": 9,
-            "references": [{ "uri": "https://example.com/reference0.png" }],
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "model": "pixverse_v7", "promptText": "a lighthouse at dusk", "ratio": "2:3", "resolution": "2k", "duration": 8, "audio": false, "seed": 9,
+                "references": [{ "uri": "https://example.com/reference0.png" }],
+            })
+        );
         let (path, body) = send("runway/pixverse_v7", extras_with(None, None, 5.0), refs(&["first_frame"]), None, None).await;
         assert_eq!(path, "/image_to_video");
-        assert_eq!(body, json!({ "model": "pixverse_v7", "promptText": "a lighthouse at dusk", "promptImage": "https://example.com/first_frame0.png", "resolution": "720p", "duration": 5 }));
+        assert_eq!(
+            body,
+            json!({ "model": "pixverse_v7", "promptText": "a lighthouse at dusk", "promptImage": "https://example.com/first_frame0.png", "resolution": "720p", "duration": 5 })
+        );
 
         // HappyWan: a frame's own shape unless an aspect is asked, always at
         // the priced tier; Prime's 4K and its HDR.
@@ -1329,10 +1848,13 @@ mod tests {
         // Muse Video 2: text and references only, one 720p tier.
         let (path, body) = send("runway/muse_video_2", extras_with(Some("21:9"), None, 10.0), refs(&["reference"]), None, None).await;
         assert_eq!(path, "/text_to_video");
-        assert_eq!(body, json!({
-            "model": "muse_video_2", "promptText": "a lighthouse at dusk", "ratio": "1680:720", "duration": 10,
-            "references": [{ "uri": "https://example.com/reference0.png" }],
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "model": "muse_video_2", "promptText": "a lighthouse at dusk", "ratio": "1680:720", "duration": 10,
+                "references": [{ "uri": "https://example.com/reference0.png" }],
+            })
+        );
     }
 
     /// Requests a branch cannot take are refused before any call:
@@ -1415,9 +1937,7 @@ mod tests {
     async fn gen4_turbo_without_a_prompt_sends_no_prompt_text() {
         let server = refusing_server().await;
         let refs = with_init(MaterializedRefForm::Url("https://example.com/first.png".into()));
-        let _ = make_provider(&server.uri())
-            .generate(&ref_schema("runway/gen4-turbo"), &make_base("", "runway/gen4-turbo"), &make_extras(), &refs)
-            .await;
+        let _ = make_provider(&server.uri()).generate(&ref_schema("runway/gen4-turbo"), &make_base("", "runway/gen4-turbo"), &make_extras(), &refs).await;
         let body = &sent_bodies(&server).await[0];
         assert!(body.get("promptText").is_none(), "{body}");
         assert_eq!(body["promptImage"], "https://example.com/first.png");
@@ -1440,14 +1960,8 @@ mod tests {
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
 
         let limited = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(429).set_body_json(json!({ "error": "Too many requests" })))
-            .mount(&limited)
-            .await;
-        let err = make_provider(&limited.uri())
-            .generate(&schema, &make_base("x", "runway/gen4.5"), &make_extras(), &empty_materialized())
-            .await
-            .unwrap_err();
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(429).set_body_json(json!({ "error": "Too many requests" }))).mount(&limited).await;
+        let err = make_provider(&limited.uri()).generate(&schema, &make_base("x", "runway/gen4.5"), &make_extras(), &empty_materialized()).await.unwrap_err();
         assert!(matches!(err, ProviderError::RequestFailed { retryable: true, status_code: Some(429), .. }), "{err:?}");
     }
 
@@ -1485,11 +1999,7 @@ mod tests {
             ("running", 200, json!({ "id": "running", "status": "RUNNING", "progress": 0.42 })),
             ("empty", 200, json!({ "id": "empty", "status": "SUCCEEDED", "output": [] })),
         ] {
-            Mock::given(method("GET"))
-                .and(path(format!("/tasks/{id}")))
-                .respond_with(ResponseTemplate::new(status).set_body_json(body))
-                .mount(&server)
-                .await;
+            Mock::given(method("GET")).and(path(format!("/tasks/{id}"))).respond_with(ResponseTemplate::new(status).set_body_json(body)).mount(&server).await;
         }
         let provider = make_provider(&server.uri());
         let handle = |id: &str| VideoGenerationHandle { provider_job_id: id.into(), provider: "runway".into(), model: "runway/gen4.5".into() };

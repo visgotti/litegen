@@ -69,11 +69,20 @@ pub enum SourceError {
     NotReady(String),
     /// A container litegen cannot read, or cannot turn into one the vendor takes.
     FormatUnsupported(String),
-    TooLarge { bytes: u64, max: u64 },
+    TooLarge {
+        bytes: u64,
+        max: u64,
+    },
     /// Reading or converting it takes `needs` bytes of memory at least, more
     /// than it may ([`prepare`]).
-    TakesTooMuch { needs: usize, why: String },
-    TooManyFaces { faces: u64, max: u64 },
+    TakesTooMuch {
+        needs: usize,
+        why: String,
+    },
+    TooManyFaces {
+        faces: u64,
+        max: u64,
+    },
     NotRigged,
     NotTextured,
     /// A URL source could not be fetched.
@@ -84,7 +93,9 @@ pub enum SourceError {
     /// No room to hold the source, or no slot to read it in, right now.
     Busy,
     /// The files its request names come to more than litegen holds for one.
-    TooMuchNamed { most: u64 },
+    TooMuchNamed {
+        most: u64,
+    },
 }
 
 impl SourceError {
@@ -114,7 +125,9 @@ impl SourceError {
 
     pub fn message(&self) -> String {
         match self {
-            SourceError::NotFound(m) | SourceError::NotReady(m) | SourceError::FormatUnsupported(m) | SourceError::Fetch(m) | SourceError::Unavailable(m) => m.clone(),
+            SourceError::NotFound(m) | SourceError::NotReady(m) | SourceError::FormatUnsupported(m) | SourceError::Fetch(m) | SourceError::Unavailable(m) => {
+                m.clone()
+            }
             SourceError::TooLarge { bytes, max } => format!("the source is {bytes} bytes; for this model it may have at most {max} here"),
             SourceError::TakesTooMuch { why, .. } => format!("the source is {why}"),
             SourceError::TooManyFaces { faces, max } => format!("the source has {faces} triangles; this model takes at most {max}"),
@@ -155,9 +168,15 @@ impl From<NoRoom> for SourceError {
 /// over `most` ([`max_mesh_bytes`], for a caller's). It takes no more than so
 /// many bytes of `memory` beside the file: one that would is refused for that
 /// ([`SourceError::memory_needed`]). CPU work: call from a blocking thread.
-pub fn prepare(bytes: Bytes, format: &str, spec: &ParamSpecSourceModel, most: u64, draco: crate::mesh::DracoOptions, memory: Option<usize>) -> Result<PreparedSource, SourceError> {
-    let from = MeshFormat::parse(format)
-        .ok_or_else(|| SourceError::FormatUnsupported(format!("litegen does not read '{format}' meshes")))?;
+pub fn prepare(
+    bytes: Bytes,
+    format: &str,
+    spec: &ParamSpecSourceModel,
+    most: u64,
+    draco: crate::mesh::DracoOptions,
+    memory: Option<usize>,
+) -> Result<PreparedSource, SourceError> {
+    let from = MeshFormat::parse(format).ok_or_else(|| SourceError::FormatUnsupported(format!("litegen does not read '{format}' meshes")))?;
     let packed = crate::mesh::is_package(&bytes, from);
     let accepted = |f: &str| !packed && spec.formats.iter().any(|a| a.eq_ignore_ascii_case(f));
     let max_bytes = spec.max_bytes.unwrap_or(u64::MAX).min(most);
@@ -215,7 +234,8 @@ pub fn prepare(bytes: Bytes, format: &str, spec: &ParamSpecSourceModel, most: u6
         converted.ok_or_else(|| {
             SourceError::FormatUnsupported(format!(
                 "this model takes {}, and the {} source could not be converted to any of them: {last}",
-                crate::util::words::listed(&spec.formats, "or"), from.as_str()
+                crate::util::words::listed(&spec.formats, "or"),
+                from.as_str()
             ))
         })?
     };
@@ -349,12 +369,18 @@ mod tests {
 
     #[test]
     fn a_source_in_another_container_is_converted_to_one_the_vendor_takes() {
-        let fbx = crate::mesh::convert_scene(&glb_of(&fixtures::cube()), MeshFormat::Glb, &crate::mesh::package::NoSidecars, MeshFormat::Fbx, WriteOptions::default())
-            .unwrap()
-            .package
-            .files
-            .remove(0)
-            .bytes;
+        let fbx = crate::mesh::convert_scene(
+            &glb_of(&fixtures::cube()),
+            MeshFormat::Glb,
+            &crate::mesh::package::NoSidecars,
+            MeshFormat::Fbx,
+            WriteOptions::default(),
+        )
+        .unwrap()
+        .package
+        .files
+        .remove(0)
+        .bytes;
         let p = prepared(fbx.clone(), "fbx", &spec(&["glb"])).unwrap();
         assert_eq!(&p.bytes[..4], b"glTF", "what the vendor takes");
         assert_eq!((p.format.as_str(), p.received_format.as_str()), ("glb", "fbx"));
@@ -365,7 +391,8 @@ mod tests {
     /// zip: a file of that container with all of it inside.
     #[test]
     fn a_zipped_source_goes_out_as_one_file() {
-        let write = |format| crate::mesh::write_scene(&fixtures::textured(), format, WriteOptions { self_contained: false, ..Default::default() }).unwrap().package;
+        let write =
+            |format| crate::mesh::write_scene(&fixtures::textured(), format, WriteOptions { self_contained: false, ..Default::default() }).unwrap().package;
         for (format, takes) in [(MeshFormat::Gltf, "gltf"), (MeshFormat::Obj, "glb"), (MeshFormat::Glb, "glb")] {
             let zip = crate::mesh::zip::write_package(&write(format)).unwrap();
             let p = prepared(zip.clone(), format.as_str(), &spec(&[takes])).unwrap();

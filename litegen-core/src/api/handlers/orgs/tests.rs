@@ -26,11 +26,7 @@ use crate::types::{Role, Session, User};
 use uuid::Uuid;
 
 async fn build_db() -> Arc<SqliteDatabase> {
-    Arc::new(
-        SqliteDatabase::connect("sqlite::memory:")
-            .await
-            .expect("in-memory db"),
-    )
+    Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"))
 }
 
 /// Hosted-mode state with an optional secrets key. master_key=None so auth is
@@ -41,11 +37,7 @@ async fn build_state(db: Arc<SqliteDatabase>, secrets_key: Option<[u8; 32]>) -> 
 
 /// Like `build_state` but with an explicit master key, so tests can exercise the
 /// platform-admin (master key) auth path in hosted mode.
-async fn build_state_full(
-    db: Arc<SqliteDatabase>,
-    secrets_key: Option<[u8; 32]>,
-    master_key: Option<String>,
-) -> Arc<AppState> {
+async fn build_state_full(db: Arc<SqliteDatabase>, secrets_key: Option<[u8; 32]>, master_key: Option<String>) -> Arc<AppState> {
     let registry = Arc::new(ProviderRegistry::new());
     let config = Arc::new(AppConfig::default());
     let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
@@ -104,9 +96,7 @@ fn cookie(sess: &str) -> String {
 }
 
 async fn body_json(resp: axum::response::Response) -> serde_json::Value {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     if bytes.is_empty() {
         return json!(null);
     }
@@ -138,10 +128,7 @@ async fn owner_creates_org_app_and_lists() {
 
     // Caller should be Owner member of the new org.
     let owner_user = db.get_user_by_email("owner@test.com").await.unwrap().unwrap();
-    assert_eq!(
-        db.get_membership(&org_id, &owner_user.id).await.unwrap(),
-        Some(Role::Owner)
-    );
+    assert_eq!(db.get_membership(&org_id, &owner_user.id).await.unwrap(), Some(Role::Owner));
 
     // Create an app in the org.
     let req = Request::builder()
@@ -156,11 +143,7 @@ async fn owner_creates_org_app_and_lists() {
     assert_eq!(resp.status(), StatusCode::OK);
 
     // List apps → should include the default app + Worker.
-    let req = Request::builder()
-        .uri(format!("/v1/orgs/{}/apps", org_id))
-        .header("cookie", cookie(&sess))
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().uri(format!("/v1/orgs/{}/apps", org_id)).header("cookie", cookie(&sess)).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let apps = body_json(resp).await;
@@ -469,10 +452,8 @@ async fn an_orgs_pending_invitations_are_listed_without_their_tokens() {
     let org_id = new_org(&app, &owner_sess, &owner_csrf, "Acme").await;
     let other_org = new_org(&app, &owner_sess, &owner_csrf, "Other").await;
     db.add_org_member(&org_id, &member.id, Role::Member).await.unwrap();
-    let older = crate::types::Invitation {
-        invited_by: Some(owner.id.clone()),
-        ..stored_invitation(&org_id, "older@test.com", Duration::hours(2), Duration::days(7))
-    };
+    let older =
+        crate::types::Invitation { invited_by: Some(owner.id.clone()), ..stored_invitation(&org_id, "older@test.com", Duration::hours(2), Duration::days(7)) };
     let newer = stored_invitation(&org_id, "newer@test.com", Duration::hours(1), Duration::days(7));
     let expired = stored_invitation(&org_id, "expired@test.com", Duration::days(8), Duration::days(7));
     let accepted = stored_invitation(&org_id, "accepted@test.com", Duration::hours(3), Duration::days(7));
@@ -482,9 +463,8 @@ async fn an_orgs_pending_invitations_are_listed_without_their_tokens() {
     }
     assert_eq!(db.accept_for_a_new_account(&accepted.token).await.unwrap(), crate::db::Accepted::Joined);
 
-    let list = |auth: (&'static str, String)| {
-        Request::builder().uri(format!("/v1/orgs/{org_id}/invitations")).header(auth.0, auth.1).body(Body::empty()).unwrap()
-    };
+    let list =
+        |auth: (&'static str, String)| Request::builder().uri(format!("/v1/orgs/{org_id}/invitations")).header(auth.0, auth.1).body(Body::empty()).unwrap();
     for (who, auth) in [("the owner", ("cookie", cookie(&owner_sess))), ("the master key", ("authorization", "Bearer mk".to_string()))] {
         let resp = app.clone().oneshot(list(auth)).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{who}");
@@ -538,10 +518,9 @@ async fn a_revoked_invitation_no_longer_accepts() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "a member may not revoke");
     // Review A6: an accepted invitation is a 409 (remove the member instead),
     // told apart from one the org doesn't have.
-    for (inv, why, status, code) in [
-        (&theirs, "another org's", StatusCode::NOT_FOUND, "invitation_not_found"),
-        (&accepted, "an accepted one", StatusCode::CONFLICT, "invitation_accepted"),
-    ] {
+    for (inv, why, status, code) in
+        [(&theirs, "another org's", StatusCode::NOT_FOUND, "invitation_not_found"), (&accepted, "an accepted one", StatusCode::CONFLICT, "invitation_accepted")]
+    {
         let resp = app.clone().oneshot(revoke(&inv.id, &owner_sess, &owner_csrf)).await.unwrap();
         assert_eq!(resp.status(), status, "{why}");
         assert_eq!(body_json(resp).await["error"]["code"], code, "{why}");
@@ -618,10 +597,8 @@ async fn a_demotion_and_a_removal_audit_the_invitations_they_revoke() {
     let app = create_router(build_state(db.clone(), None).await);
     let org_id = new_org(&app, &owner_sess, &owner_csrf, "Acme").await;
     db.add_org_member(&org_id, &admin.id, Role::Admin).await.unwrap();
-    let sent_before_demotion = crate::types::Invitation {
-        invited_by: Some(admin.id.clone()),
-        ..stored_invitation(&org_id, "first@test.com", Duration::hours(1), Duration::days(7))
-    };
+    let sent_before_demotion =
+        crate::types::Invitation { invited_by: Some(admin.id.clone()), ..stored_invitation(&org_id, "first@test.com", Duration::hours(1), Duration::days(7)) };
     db.create_invitation(&sent_before_demotion).await.unwrap();
     let req = Request::builder()
         .method("PATCH")
@@ -633,10 +610,8 @@ async fn a_demotion_and_a_removal_audit_the_invitations_they_revoke() {
         .unwrap();
     assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK, "the owner demotes the admin");
 
-    let sent_before_removal = crate::types::Invitation {
-        invited_by: Some(admin.id.clone()),
-        ..stored_invitation(&org_id, "second@test.com", Duration::hours(1), Duration::days(7))
-    };
+    let sent_before_removal =
+        crate::types::Invitation { invited_by: Some(admin.id.clone()), ..stored_invitation(&org_id, "second@test.com", Duration::hours(1), Duration::days(7)) };
     let to_them = stored_invitation(&org_id, "admin@test.com", Duration::hours(1), Duration::days(7));
     for inv in [&sent_before_removal, &to_them] {
         db.create_invitation(inv).await.unwrap();
@@ -684,11 +659,7 @@ async fn non_member_gets_403_listing_members() {
     let org_id = org["id"].as_str().unwrap().to_string();
 
     // Outsider (not a member) listing members → 403.
-    let req = Request::builder()
-        .uri(format!("/v1/orgs/{}/members", org_id))
-        .header("cookie", cookie(&outsider_sess))
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().uri(format!("/v1/orgs/{}/members", org_id)).header("cookie", cookie(&outsider_sess)).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
@@ -769,20 +740,12 @@ async fn non_member_403_on_get_app() {
     let app_id = apps[0].id.clone();
 
     // Owner can read it.
-    let req = Request::builder()
-        .uri(format!("/v1/apps/{}", app_id))
-        .header("cookie", cookie(&owner_sess))
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().uri(format!("/v1/apps/{}", app_id)).header("cookie", cookie(&owner_sess)).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
     // Outsider → 403.
-    let req = Request::builder()
-        .uri(format!("/v1/apps/{}", app_id))
-        .header("cookie", cookie(&outsider_sess))
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().uri(format!("/v1/apps/{}", app_id)).header("cookie", cookie(&outsider_sess)).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
@@ -902,11 +865,7 @@ async fn delete_app_returns_2xx_and_app_gone() {
         .body(Body::empty())
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
-    assert!(
-        resp.status().is_success(),
-        "delete app should return 2xx, got {}",
-        resp.status()
-    );
+    assert!(resp.status().is_success(), "delete app should return 2xx, got {}", resp.status());
 
     // Verify via DB — application should no longer exist.
     let gone = db.get_application(&app_id).await.unwrap();
@@ -1000,10 +959,7 @@ fn derive_display_hint_covers_pools_and_singles() {
     use super::derive_display_hint;
 
     // Single bearer key → last 4 chars.
-    assert_eq!(
-        derive_display_hint(&json!({ "api_key": "sk-secret1234" })).as_deref(),
-        Some("…1234")
-    );
+    assert_eq!(derive_display_hint(&json!({ "api_key": "sk-secret1234" })).as_deref(), Some("…1234"));
 
     // Weighted key pool → first key's last 4 + a count of the rest.
     assert_eq!(
@@ -1026,10 +982,7 @@ fn derive_display_hint_covers_pools_and_singles() {
     );
 
     // Single signing credential → key_id's last 4 (the secret is never shown).
-    assert_eq!(
-        derive_display_hint(&json!({ "key_id": "AKIAEXAMPLE4321", "key_secret": "top" })).as_deref(),
-        Some("…4321")
-    );
+    assert_eq!(derive_display_hint(&json!({ "key_id": "AKIAEXAMPLE4321", "key_secret": "top" })).as_deref(), Some("…4321"));
 
     // Nothing usable → no hint.
     assert_eq!(derive_display_hint(&json!({ "note": "n/a" })), None);
@@ -1048,12 +1001,7 @@ fn derive_display_hint_covers_pools_and_singles() {
 
 /// Create an org via HTTP (the caller becomes Owner+member) and return
 /// `(org_id, default_app_id)`.
-async fn create_org_returning_app(
-    app: &axum::Router,
-    sess: &str,
-    csrf: &str,
-    name: &str,
-) -> (String, String) {
+async fn create_org_returning_app(app: &axum::Router, sess: &str, csrf: &str, name: &str) -> (String, String) {
     let req = Request::builder()
         .method("POST")
         .uri("/v1/orgs")
@@ -1066,11 +1014,7 @@ async fn create_org_returning_app(
     assert_eq!(resp.status(), StatusCode::OK, "setup: create org");
     let org_id = body_json(resp).await["id"].as_str().unwrap().to_string();
 
-    let req = Request::builder()
-        .uri(format!("/v1/orgs/{}/apps", org_id))
-        .header("cookie", cookie(sess))
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().uri(format!("/v1/orgs/{}/apps", org_id)).header("cookie", cookie(sess)).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "setup: list apps");
     let apps = body_json(resp).await;
@@ -1087,16 +1031,8 @@ async fn cross_tenant_cannot_read_or_modify_org() {
     let (org_a, _app_a) = create_org_returning_app(&app, &sess_a, &csrf_a, "OrgA").await;
 
     // READ
-    let req = Request::builder()
-        .uri(format!("/v1/orgs/{}", org_a))
-        .header("cookie", cookie(&sess_b))
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant GET org must be 403"
-    );
+    let req = Request::builder().uri(format!("/v1/orgs/{}", org_a)).header("cookie", cookie(&sess_b)).body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant GET org must be 403");
 
     // RENAME (valid CSRF for B → denial is authorization, not CSRF)
     let req = Request::builder()
@@ -1107,11 +1043,7 @@ async fn cross_tenant_cannot_read_or_modify_org() {
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&json!({ "name": "Pwned" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant PATCH org must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant PATCH org must be 403");
 
     // DELETE
     let req = Request::builder()
@@ -1121,11 +1053,7 @@ async fn cross_tenant_cannot_read_or_modify_org() {
         .header("x-csrf-token", &csrf_b)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant DELETE org must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant DELETE org must be 403");
 
     // OrgA survives unchanged.
     let still = db.get_organization(&org_a).await.unwrap();
@@ -1141,16 +1069,8 @@ async fn cross_tenant_cannot_touch_apps() {
     let app = create_router(build_state(db.clone(), None).await);
     let (_org_a, app_a) = create_org_returning_app(&app, &sess_a, &csrf_a, "OrgA").await;
 
-    let req = Request::builder()
-        .uri(format!("/v1/apps/{}", app_a))
-        .header("cookie", cookie(&sess_b))
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant GET app must be 403"
-    );
+    let req = Request::builder().uri(format!("/v1/apps/{}", app_a)).header("cookie", cookie(&sess_b)).body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant GET app must be 403");
 
     let req = Request::builder()
         .method("PATCH")
@@ -1160,11 +1080,7 @@ async fn cross_tenant_cannot_touch_apps() {
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&json!({ "name": "Pwned" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant PATCH app must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant PATCH app must be 403");
 
     let req = Request::builder()
         .method("DELETE")
@@ -1173,16 +1089,9 @@ async fn cross_tenant_cannot_touch_apps() {
         .header("x-csrf-token", &csrf_b)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant DELETE app must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant DELETE app must be 403");
 
-    assert!(
-        db.get_application(&app_a).await.unwrap().is_some(),
-        "app A must survive cross-tenant attempts"
-    );
+    assert!(db.get_application(&app_a).await.unwrap().is_some(), "app A must survive cross-tenant attempts");
 }
 
 #[tokio::test]
@@ -1200,15 +1109,9 @@ async fn cross_tenant_cannot_manage_members() {
         .header("cookie", cookie(&sess_b))
         .header("x-csrf-token", &csrf_b)
         .header("content-type", "application/json")
-        .body(Body::from(
-            serde_json::to_vec(&json!({ "email": "mole@evil.com", "role": "admin" })).unwrap(),
-        ))
+        .body(Body::from(serde_json::to_vec(&json!({ "email": "mole@evil.com", "role": "admin" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant invite member must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant invite member must be 403");
 
     // CHANGE owner A's role.
     let req = Request::builder()
@@ -1219,11 +1122,7 @@ async fn cross_tenant_cannot_manage_members() {
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&json!({ "role": "viewer" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant patch member must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant patch member must be 403");
 
     // REMOVE owner A.
     let req = Request::builder()
@@ -1233,11 +1132,7 @@ async fn cross_tenant_cannot_manage_members() {
         .header("x-csrf-token", &csrf_b)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant remove member must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant remove member must be 403");
 
     // TRANSFER ownership of OrgA.
     let req = Request::builder()
@@ -1246,22 +1141,12 @@ async fn cross_tenant_cannot_manage_members() {
         .header("cookie", cookie(&sess_b))
         .header("x-csrf-token", &csrf_b)
         .header("content-type", "application/json")
-        .body(Body::from(
-            serde_json::to_vec(&json!({ "new_owner_user_id": owner_a.id })).unwrap(),
-        ))
+        .body(Body::from(serde_json::to_vec(&json!({ "new_owner_user_id": owner_a.id })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant transfer-owner must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant transfer-owner must be 403");
 
     // Owner A remains the Owner of OrgA.
-    assert_eq!(
-        db.get_membership(&org_a, &owner_a.id).await.unwrap(),
-        Some(Role::Owner),
-        "owner A must remain Owner after cross-tenant attempts"
-    );
+    assert_eq!(db.get_membership(&org_a, &owner_a.id).await.unwrap(), Some(Role::Owner), "owner A must remain Owner after cross-tenant attempts");
 }
 
 #[tokio::test]
@@ -1273,16 +1158,8 @@ async fn cross_tenant_cannot_touch_app_storage() {
     let (_org_a, app_a) = create_org_returning_app(&app, &sess_a, &csrf_a, "OrgA").await;
 
     // READ another tenant's storage config.
-    let req = Request::builder()
-        .uri(format!("/v1/apps/{}/storage", app_a))
-        .header("cookie", cookie(&sess_b))
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant GET app storage must be 403"
-    );
+    let req = Request::builder().uri(format!("/v1/apps/{}/storage", app_a)).header("cookie", cookie(&sess_b)).body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant GET app storage must be 403");
 
     // DELETE another tenant's storage config.
     let req = Request::builder()
@@ -1292,11 +1169,7 @@ async fn cross_tenant_cannot_touch_app_storage() {
         .header("x-csrf-token", &csrf_b)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant DELETE app storage must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant DELETE app storage must be 403");
 }
 
 /// CSRF is enforced on mutating cookie-session requests. Each mutation below is
@@ -1324,13 +1197,7 @@ async fn session_mutations_require_csrf_token() {
             .body(Body::from("{}"))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::FORBIDDEN,
-            "{} {} without CSRF token must be 403",
-            method,
-            uri
-        );
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{} {} without CSRF token must be 403", method, uri);
     }
 
     // Sanity: the SAME mutation WITH a valid CSRF token is not blocked by CSRF.
@@ -1342,11 +1209,7 @@ async fn session_mutations_require_csrf_token() {
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&json!({ "name": "WithCsrf" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::OK,
-        "a valid CSRF token must allow the mutation"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK, "a valid CSRF token must allow the mutation");
 }
 
 #[tokio::test]
@@ -1367,11 +1230,7 @@ async fn viewer_denied_app_writes() {
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&json!({ "name": "Nope" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "viewer must not create apps"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "viewer must not create apps");
 
     // PATCH app.
     let req = Request::builder()
@@ -1382,11 +1241,7 @@ async fn viewer_denied_app_writes() {
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&json!({ "name": "Nope" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "viewer must not modify apps"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "viewer must not modify apps");
 
     // DELETE app.
     let req = Request::builder()
@@ -1396,11 +1251,7 @@ async fn viewer_denied_app_writes() {
         .header("x-csrf-token", &csrf_v)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "viewer must not delete apps"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "viewer must not delete apps");
 }
 
 #[tokio::test]
@@ -1421,11 +1272,7 @@ async fn member_denied_member_management() {
         .header("content-type", "application/json")
         .body(Body::from(serde_json::to_vec(&json!({ "role": "viewer" })).unwrap()))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "member must not change member roles"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "member must not change member roles");
 
     // A plain Member cannot remove a member.
     let req = Request::builder()
@@ -1435,18 +1282,10 @@ async fn member_denied_member_management() {
         .header("x-csrf-token", &csrf_m)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "member must not remove members"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "member must not remove members");
 
     // Owner is untouched.
-    assert_eq!(
-        db.get_membership(&org_id, &owner.id).await.unwrap(),
-        Some(Role::Owner),
-        "owner membership must be unchanged"
-    );
+    assert_eq!(db.get_membership(&org_id, &owner.id).await.unwrap(), Some(Role::Owner), "owner membership must be unchanged");
 }
 
 // ─── Org provider credentials: store, list, delete ───────────────────────────
@@ -1474,16 +1313,8 @@ async fn org_provider_credential_cross_tenant_403() {
     let org_a = body_json(resp).await["id"].as_str().unwrap().to_string();
 
     // Outsider: GET → 403.
-    let req = Request::builder()
-        .uri(format!("/v1/orgs/{}/provider-credentials", org_a))
-        .header("cookie", cookie(&sess_b))
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant GET provider-credentials must be 403"
-    );
+    let req = Request::builder().uri(format!("/v1/orgs/{}/provider-credentials", org_a)).header("cookie", cookie(&sess_b)).body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant GET provider-credentials must be 403");
 
     // Outsider: POST → 403.
     let req = Request::builder()
@@ -1492,16 +1323,15 @@ async fn org_provider_credential_cross_tenant_403() {
         .header("cookie", cookie(&sess_b))
         .header("x-csrf-token", &csrf_b)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({
-            "provider": "openai",
-            "credentials": { "api_key": "sk-hax0r" }
-        })).unwrap()))
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "provider": "openai",
+                "credentials": { "api_key": "sk-hax0r" }
+            }))
+            .unwrap(),
+        ))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant POST provider-credentials must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant POST provider-credentials must be 403");
 
     // Outsider: DELETE → 403.
     let req = Request::builder()
@@ -1511,11 +1341,7 @@ async fn org_provider_credential_cross_tenant_403() {
         .header("x-csrf-token", &csrf_b)
         .body(Body::empty())
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::FORBIDDEN,
-        "cross-tenant DELETE provider-credentials must be 403"
-    );
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN, "cross-tenant DELETE provider-credentials must be 403");
 }
 
 /// Without a secrets key (`build_state(db, None)`), POST to
@@ -1548,19 +1374,18 @@ async fn org_provider_credential_post_400_without_secrets_key() {
         .header("cookie", cookie(&sess))
         .header("x-csrf-token", &csrf)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({
-            "provider": "openai",
-            "credentials": { "api_key": "sk-test" }
-        })).unwrap()))
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "provider": "openai",
+                "credentials": { "api_key": "sk-test" }
+            }))
+            .unwrap(),
+        ))
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "must be 400 when secrets key absent");
     let body = body_json(resp).await;
-    assert_eq!(
-        body["error"]["code"].as_str().unwrap_or(""),
-        "secrets_key_missing",
-        "error code must be secrets_key_missing"
-    );
+    assert_eq!(body["error"]["code"].as_str().unwrap_or(""), "secrets_key_missing", "error code must be secrets_key_missing");
 }
 
 #[tokio::test]
@@ -1570,18 +1395,25 @@ async fn org_provider_credential_store_list_delete() {
     let app = create_router(build_state(db.clone(), Some([7u8; 32])).await);
 
     // Create org → org_id.
-    let req = Request::builder().method("POST").uri("/v1/orgs")
-        .header("cookie", cookie(&sess)).header("x-csrf-token", &csrf)
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/orgs")
+        .header("cookie", cookie(&sess))
+        .header("x-csrf-token", &csrf)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({ "name": "Acme" })).unwrap())).unwrap();
+        .body(Body::from(serde_json::to_vec(&json!({ "name": "Acme" })).unwrap()))
+        .unwrap();
     let org_id = body_json(app.clone().oneshot(req).await.unwrap()).await["id"].as_str().unwrap().to_string();
 
     // POST a credential → masked hint, no plaintext.
-    let req = Request::builder().method("POST")
+    let req = Request::builder()
+        .method("POST")
         .uri(format!("/v1/orgs/{}/provider-credentials", org_id))
-        .header("cookie", cookie(&sess)).header("x-csrf-token", &csrf)
+        .header("cookie", cookie(&sess))
+        .header("x-csrf-token", &csrf)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({ "provider": "openai", "credentials": { "api_key": "sk-secret1234" } })).unwrap())).unwrap();
+        .body(Body::from(serde_json::to_vec(&json!({ "provider": "openai", "credentials": { "api_key": "sk-secret1234" } })).unwrap()))
+        .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let info = body_json(resp).await;
@@ -1590,15 +1422,18 @@ async fn org_provider_credential_store_list_delete() {
     assert!(!info.to_string().contains("sk-secret1234"), "plaintext must not leak");
 
     // GET list.
-    let req = Request::builder().uri(format!("/v1/orgs/{}/provider-credentials", org_id))
-        .header("cookie", cookie(&sess)).body(Body::empty()).unwrap();
+    let req = Request::builder().uri(format!("/v1/orgs/{}/provider-credentials", org_id)).header("cookie", cookie(&sess)).body(Body::empty()).unwrap();
     let list = body_json(app.clone().oneshot(req).await.unwrap()).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
 
     // DELETE → 204, then empty.
-    let req = Request::builder().method("DELETE")
+    let req = Request::builder()
+        .method("DELETE")
         .uri(format!("/v1/orgs/{}/provider-credentials/openai", org_id))
-        .header("cookie", cookie(&sess)).header("x-csrf-token", &csrf).body(Body::empty()).unwrap();
+        .header("cookie", cookie(&sess))
+        .header("x-csrf-token", &csrf)
+        .body(Body::empty())
+        .unwrap();
     assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
 }
 
@@ -1616,22 +1451,31 @@ async fn platform_admin_master_key_manages_any_org_provider_credentials() {
     let app = create_router(build_state_full(db.clone(), Some([7u8; 32]), Some("master".to_string())).await);
 
     // A tenant creates an org. The master key is NOT a member of it.
-    let req = Request::builder().method("POST").uri("/v1/orgs")
-        .header("cookie", cookie(&owner_sess)).header("x-csrf-token", &owner_csrf)
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/orgs")
+        .header("cookie", cookie(&owner_sess))
+        .header("x-csrf-token", &owner_csrf)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({ "name": "TenantOrg" })).unwrap())).unwrap();
+        .body(Body::from(serde_json::to_vec(&json!({ "name": "TenantOrg" })).unwrap()))
+        .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "setup: create org");
     let org_id = body_json(resp).await["id"].as_str().unwrap().to_string();
 
     // Master key (Bearer, no session cookie) stores a fal credential → 200.
-    let req = Request::builder().method("POST")
+    let req = Request::builder()
+        .method("POST")
         .uri(format!("/v1/orgs/{}/provider-credentials", org_id))
         .header("authorization", "Bearer master")
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({
-            "provider": "fal", "credentials": { "api_key": "fal-secret-9999" }
-        })).unwrap())).unwrap();
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "provider": "fal", "credentials": { "api_key": "fal-secret-9999" }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "platform admin must store ANY org's credential");
     let info = body_json(resp).await;
@@ -1639,19 +1483,24 @@ async fn platform_admin_master_key_manages_any_org_provider_credentials() {
     assert!(!info.to_string().contains("fal-secret-9999"), "plaintext must not leak");
 
     // Master key lists → sees exactly the stored credential.
-    let req = Request::builder().uri(format!("/v1/orgs/{}/provider-credentials", org_id))
-        .header("authorization", "Bearer master").body(Body::empty()).unwrap();
+    let req = Request::builder().uri(format!("/v1/orgs/{}/provider-credentials", org_id)).header("authorization", "Bearer master").body(Body::empty()).unwrap();
     let list = body_json(app.clone().oneshot(req).await.unwrap()).await;
     assert_eq!(list.as_array().unwrap().len(), 1, "platform admin must list ANY org's credentials");
 
     // Boundary: a logged-in NON-member session is still 403 (bypass is admin-only).
-    let req = Request::builder().method("POST")
+    let req = Request::builder()
+        .method("POST")
         .uri(format!("/v1/orgs/{}/provider-credentials", org_id))
-        .header("cookie", cookie(&outsider_sess)).header("x-csrf-token", &outsider_csrf)
+        .header("cookie", cookie(&outsider_sess))
+        .header("x-csrf-token", &outsider_csrf)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({
-            "provider": "fal", "credentials": { "api_key": "x" }
-        })).unwrap())).unwrap();
+        .body(Body::from(
+            serde_json::to_vec(&json!({
+                "provider": "fal", "credentials": { "api_key": "x" }
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
     assert_eq!(
         app.clone().oneshot(req).await.unwrap().status(),
         StatusCode::FORBIDDEN,
@@ -1659,14 +1508,13 @@ async fn platform_admin_master_key_manages_any_org_provider_credentials() {
     );
 
     // Master key deletes → 204.
-    let req = Request::builder().method("DELETE")
+    let req = Request::builder()
+        .method("DELETE")
         .uri(format!("/v1/orgs/{}/provider-credentials/fal", org_id))
-        .header("authorization", "Bearer master").body(Body::empty()).unwrap();
-    assert_eq!(
-        app.clone().oneshot(req).await.unwrap().status(),
-        StatusCode::NO_CONTENT,
-        "platform admin must delete ANY org's credential"
-    );
+        .header("authorization", "Bearer master")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT, "platform admin must delete ANY org's credential");
 }
 
 #[tokio::test]
@@ -1674,15 +1522,12 @@ async fn internal_error_does_not_leak_the_raw_detail() {
     // A raw DB/sqlx error string (table/column/constraint names) must never
     // reach an untrusted caller — it is logged server-side and the response
     // body carries only a generic message.
-    let secret_detail =
-        "error returned from database: value too long for type character varying(255) in table users";
+    let secret_detail = "error returned from database: value too long for type character varying(255) in table users";
     let resp = super::internal(secret_detail);
     let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     let text = String::from_utf8_lossy(&body);
     assert!(
-        !text.contains("character varying")
-            && !text.contains("table users")
-            && !text.contains(secret_detail),
+        !text.contains("character varying") && !text.contains("table users") && !text.contains(secret_detail),
         "500 body must not echo the raw DB error detail, got: {text}"
     );
     // But it must still be a well-formed error envelope.
@@ -1698,22 +1543,33 @@ async fn deleting_a_provider_credential_writes_an_audit_entry() {
     let (_, sess, csrf) = seed_user(&db, "owner@test.com").await;
     let app = create_router(build_state(db.clone(), Some([7u8; 32])).await);
 
-    let req = Request::builder().method("POST").uri("/v1/orgs")
-        .header("cookie", cookie(&sess)).header("x-csrf-token", &csrf)
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/orgs")
+        .header("cookie", cookie(&sess))
+        .header("x-csrf-token", &csrf)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({ "name": "Audited" })).unwrap())).unwrap();
+        .body(Body::from(serde_json::to_vec(&json!({ "name": "Audited" })).unwrap()))
+        .unwrap();
     let org_id = body_json(app.clone().oneshot(req).await.unwrap()).await["id"].as_str().unwrap().to_string();
 
-    let req = Request::builder().method("POST")
+    let req = Request::builder()
+        .method("POST")
         .uri(format!("/v1/orgs/{}/provider-credentials", org_id))
-        .header("cookie", cookie(&sess)).header("x-csrf-token", &csrf)
+        .header("cookie", cookie(&sess))
+        .header("x-csrf-token", &csrf)
         .header("content-type", "application/json")
-        .body(Body::from(serde_json::to_vec(&json!({ "provider": "openai", "credentials": { "api_key": "sk-secret1234" } })).unwrap())).unwrap();
+        .body(Body::from(serde_json::to_vec(&json!({ "provider": "openai", "credentials": { "api_key": "sk-secret1234" } })).unwrap()))
+        .unwrap();
     assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK);
 
-    let req = Request::builder().method("DELETE")
+    let req = Request::builder()
+        .method("DELETE")
         .uri(format!("/v1/orgs/{}/provider-credentials/openai", org_id))
-        .header("cookie", cookie(&sess)).header("x-csrf-token", &csrf).body(Body::empty()).unwrap();
+        .header("cookie", cookie(&sess))
+        .header("x-csrf-token", &csrf)
+        .body(Body::empty())
+        .unwrap();
     assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
 
     // log_audit is fire-and-forget (tokio::spawn); let it land.
@@ -1738,8 +1594,7 @@ async fn an_app_bucket_inside_the_deployment_is_unavailable_when_checked() {
     let key = [9u8; 32];
     let app = create_router(build_state(db.clone(), Some(key)).await);
     let (_org, app_id) = create_org_returning_app(&app, &sess, &csrf, "BucketUse").await;
-    let (secret_ciphertext, secret_nonce) =
-        crate::auth::secrets::encrypt(&key, br#"{"access_key_id":"AKIATEST","secret_access_key":"secret"}"#).unwrap();
+    let (secret_ciphertext, secret_nonce) = crate::auth::secrets::encrypt(&key, br#"{"access_key_id":"AKIATEST","secret_access_key":"secret"}"#).unwrap();
     db.upsert_app_storage(&crate::types::AppStorageUpsert {
         app_id: app_id.clone(),
         backend: "s3".into(),

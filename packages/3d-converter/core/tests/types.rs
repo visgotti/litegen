@@ -3,9 +3,8 @@
 //! which options it takes come from mesh's own capability table.
 
 use litegen_3d_converter::{
-    BindPose,
-    formats, DaeMorphs, ErrorCode, FbxColorSpace, FbxEncoding, Format, Keeps, LightUnits, LossKind, MaterialLayer, MaterialSupport,
-    OptionName, Packaging, StoredFrame, Unit, UpAxis, UsdClips, UsdzRoot,
+    BindPose, DaeMorphs, ErrorCode, FbxColorSpace, FbxEncoding, Format, Keeps, LightUnits, LossKind, MaterialLayer, MaterialSupport, OptionName, Packaging,
+    StoredFrame, Unit, UpAxis, UsdClips, UsdzRoot, formats,
 };
 use litegen_mesh::{MeshError, MeshFormat};
 
@@ -79,17 +78,7 @@ fn keeps_from(c: litegen_mesh::Capabilities) -> Keeps {
         points,
         lines,
     } = c;
-    let litegen_mesh::scene::LayerSupport {
-        clearcoat,
-        transmission,
-        volume,
-        ior,
-        specular,
-        sheen,
-        iridescence,
-        anisotropy,
-        dispersion,
-    } = layers;
+    let litegen_mesh::scene::LayerSupport { clearcoat, transmission, volume, ior, specular, sheen, iridescence, anisotropy, dispersion } = layers;
     let mut kept = Vec::new();
     for (on, layer) in [
         (clearcoat, MaterialLayer::Clearcoat),
@@ -223,10 +212,7 @@ fn extensions_and_sidecars() {
 #[test]
 fn labels_name_each_container() {
     let labels: Vec<&str> = Format::ALL.iter().map(|f| f.label()).collect();
-    assert_eq!(
-        labels,
-        ["glTF Binary", "glTF", "Wavefront OBJ", "STL", "PLY", "3MF", "COLLADA", "FBX", "USDZ", "USD (text)", "USD (binary)"]
-    );
+    assert_eq!(labels, ["glTF Binary", "glTF", "Wavefront OBJ", "STL", "PLY", "3MF", "COLLADA", "FBX", "USDZ", "USD (text)", "USD (binary)"]);
 }
 
 #[test]
@@ -270,8 +256,22 @@ fn closed_set_spellings_and_parsing() {
     assert_eq!(
         OptionName::ALL.map(OptionName::as_str),
         [
-            "from", "to", "file_name", "package", "units", "up", "from_units", "from_up", "fbx_color_space", "fbx_light_units",
-            "fbx_encoding", "usd_light_units", "dae_morphs", "usdz_root", "usd_clips", "fps",
+            "from",
+            "to",
+            "file_name",
+            "package",
+            "units",
+            "up",
+            "from_units",
+            "from_up",
+            "fbx_color_space",
+            "fbx_light_units",
+            "fbx_encoding",
+            "usd_light_units",
+            "dae_morphs",
+            "usdz_root",
+            "usd_clips",
+            "fps",
         ]
     );
 }

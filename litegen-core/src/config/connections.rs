@@ -199,10 +199,7 @@ pub struct Connections {
 /// Without `database_url`: the URL may hold a password.
 impl std::fmt::Debug for Connections {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Connections")
-            .field("redis", &self.redis)
-            .field("warnings", &self.warnings)
-            .finish_non_exhaustive()
+        f.debug_struct("Connections").field("redis", &self.redis).field("warnings", &self.warnings).finish_non_exhaustive()
     }
 }
 
@@ -232,7 +229,11 @@ pub fn resolve_connections(env: &HashMap<String, String>, configured_database_ur
 
 /// `most` connections to the database, as the setting `name` has it.
 pub(super) fn enough_connections(name: &str, most: u32) -> Result<u32, String> {
-    if (1..=1000).contains(&most) { Ok(most) } else { Err(format!("{name} must be a number of connections, 1 to 1000")) }
+    if (1..=1000).contains(&most) {
+        Ok(most)
+    } else {
+        Err(format!("{name} must be a number of connections, 1 to 1000"))
+    }
 }
 
 /// The database to open in `cwd` when no setting names one, and a warning for
@@ -279,7 +280,11 @@ pub(super) fn list(names: &[&str], joiner: &str) -> String {
 
 /// "is" for one, "are" for several.
 fn is_are(count: usize) -> &'static str {
-    if count == 1 { "is" } else { "are" }
+    if count == 1 {
+        "is"
+    } else {
+        "are"
+    }
 }
 
 /// "X is ignored because Y is set", with "are" for several.
@@ -410,7 +415,11 @@ fn resolve_database(env: &HashMap<String, String>, configured: &str, file_url: &
         if !parts_set.is_empty() {
             return Err(format!(
                 "{} {} set, but the database host is not: set {} (or {}), or set {} instead",
-                list(&parts_set, "and"), is_are(parts_set.len()), DB_HOST[0], DB_HOST[1], DB_URL[0]
+                list(&parts_set, "and"),
+                is_are(parts_set.len()),
+                DB_HOST[0],
+                DB_HOST[1],
+                DB_URL[0]
             ));
         }
         return Ok(None);
@@ -539,44 +548,73 @@ fn resolve_redis(env: &HashMap<String, String>, warnings: &mut Vec<String>) -> R
 mod tests {
     use super::*;
 
-    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> { pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
+    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
     const DEFAULT: &str = crate::config::DEFAULT_DATABASE_URL;
     /// As litegen resolves them with a `litegen.yaml` found in its directory.
     fn resolve_connections(env: &HashMap<String, String>, configured_database_url: &str) -> Result<Connections, String> {
         super::resolve_connections(env, configured_database_url, Some("litegen.yaml"))
     }
 
-    #[test] fn no_redis_variables_means_no_redis() {
+    #[test]
+    fn no_redis_variables_means_no_redis() {
         assert!(resolve_connections(&env(&[]), DEFAULT).unwrap().redis.is_none());
     }
-    #[test] fn redis_parts_build_a_url_with_default_port() {
+    #[test]
+    fn redis_parts_build_a_url_with_default_port() {
         let c = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "cache.internal")]), DEFAULT).unwrap();
         assert_eq!(c.redis.unwrap().url(), "redis://cache.internal:6379");
     }
-    #[test] fn redis_parts_percent_encode_username_and_password() {
-        let c = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_PORT", "25061"),
-            ("LITEGEN_REDIS_USERNAME", "default"), ("LITEGEN_REDIS_PASSWORD", "p@ss:w/rd%"), ("LITEGEN_REDIS_SSL", "true")]), DEFAULT).unwrap();
+    #[test]
+    fn redis_parts_percent_encode_username_and_password() {
+        let c = resolve_connections(
+            &env(&[
+                ("LITEGEN_REDIS_HOST", "h"),
+                ("LITEGEN_REDIS_PORT", "25061"),
+                ("LITEGEN_REDIS_USERNAME", "default"),
+                ("LITEGEN_REDIS_PASSWORD", "p@ss:w/rd%"),
+                ("LITEGEN_REDIS_SSL", "true"),
+            ]),
+            DEFAULT,
+        )
+        .unwrap();
         assert_eq!(c.redis.unwrap().url(), "rediss://default:p%40ss%3Aw%2Frd%25@h:25061");
     }
-    #[test] fn redis_url_wins_over_parts_and_warns() {
+    #[test]
+    fn redis_url_wins_over_parts_and_warns() {
         let c = resolve_connections(&env(&[("LITEGEN_REDIS_URL", "redis://a:6379"), ("LITEGEN_REDIS_HOST", "b")]), DEFAULT).unwrap();
         assert_eq!(c.redis.unwrap().url(), "redis://a:6379");
         assert!(c.warnings.iter().any(|w| w.contains("LITEGEN_REDIS_HOST") && w.contains("LITEGEN_REDIS_URL")));
     }
-    #[test] fn redis_cert_reqs_none_turns_verification_off() {
+    #[test]
+    fn redis_cert_reqs_none_turns_verification_off() {
         let c = resolve_connections(&env(&[("LITEGEN_REDIS_URL", "rediss://a:1"), ("LITEGEN_REDIS_SSL_CERT_REQS", "none")]), DEFAULT).unwrap();
         assert!(!c.redis.unwrap().verify_certificates);
         assert!(resolve_connections(&env(&[("LITEGEN_REDIS_URL", "rediss://a:1"), ("LITEGEN_REDIS_SSL_CERT_REQS", "maybe")]), DEFAULT)
-            .unwrap_err().contains("LITEGEN_REDIS_SSL_CERT_REQS"));
+            .unwrap_err()
+            .contains("LITEGEN_REDIS_SSL_CERT_REQS"));
     }
-    #[test] fn outage_settings_parse_with_defaults() {
+    #[test]
+    fn outage_settings_parse_with_defaults() {
         let r = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h")]), DEFAULT).unwrap().redis.unwrap();
         assert_eq!((r.breaker_failure_threshold, r.breaker_recovery, r.fail_closed), (5, Duration::from_secs(60), false));
-        let r = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT", "true"),
-            ("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "3"), ("LITEGEN_REDIS_CIRCUIT_BREAKER_RECOVERY_TIMEOUT", "10")]), DEFAULT).unwrap().redis.unwrap();
+        let r = resolve_connections(
+            &env(&[
+                ("LITEGEN_REDIS_HOST", "h"),
+                ("LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT", "true"),
+                ("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "3"),
+                ("LITEGEN_REDIS_CIRCUIT_BREAKER_RECOVERY_TIMEOUT", "10"),
+            ]),
+            DEFAULT,
+        )
+        .unwrap()
+        .redis
+        .unwrap();
         assert_eq!((r.breaker_failure_threshold, r.breaker_recovery, r.fail_closed), (3, Duration::from_secs(10), true));
     }
-    #[test] fn the_slow_call_setting_is_in_milliseconds_and_zero_turns_it_off() {
+    #[test]
+    fn the_slow_call_setting_is_in_milliseconds_and_zero_turns_it_off() {
         let slow = |pairs: &[(&str, &str)]| resolve_connections(&env(pairs), DEFAULT).map(|c| c.redis.unwrap().slow_call);
         assert_eq!(slow(&[("LITEGEN_REDIS_HOST", "h")]), Ok(Duration::from_millis(250)), "the default");
         assert_eq!(slow(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_SLOW_CALL_MS", " 100 ")]), Ok(Duration::from_millis(100)));
@@ -586,51 +624,73 @@ mod tests {
             assert!(e.contains("LITEGEN_REDIS_SLOW_CALL_MS") && e.contains("whole number"), "{bad}: {e}");
         }
     }
-    #[test] fn database_url_new_names_win() {
+    #[test]
+    fn database_url_new_names_win() {
         for name in ["LITEGEN_DATABASE_URL", "LITEGEN_DB_URL"] {
             let c = resolve_connections(&env(&[(name, "postgres://x/y"), ("LITEGEN__DATABASE_URL", "postgres://old/db")]), "postgres://old/db").unwrap();
             assert_eq!(c.database_url, "postgres://x/y");
             assert!(c.warnings.iter().any(|w| w.contains("LITEGEN__DATABASE_URL")));
         }
     }
-    #[test] fn database_and_db_spellings_that_differ_refuse_to_start() {
+    #[test]
+    fn database_and_db_spellings_that_differ_refuse_to_start() {
         let e = resolve_connections(&env(&[("LITEGEN_DATABASE_HOST", "a"), ("LITEGEN_DB_HOST", "b")]), DEFAULT).unwrap_err();
         assert!(e.contains("LITEGEN_DATABASE_HOST") && e.contains("LITEGEN_DB_HOST"));
     }
-    #[test] fn database_and_db_spellings_that_match_are_fine() {
+    #[test]
+    fn database_and_db_spellings_that_match_are_fine() {
         let c = resolve_connections(&env(&[("LITEGEN_DATABASE_URL", "postgres://x/y"), ("LITEGEN_DB_URL", "postgres://x/y")]), DEFAULT).unwrap();
         assert_eq!(c.database_url, "postgres://x/y");
     }
-    #[test] fn legacy_double_underscore_url_beats_parts_and_warns() {
-        let c = resolve_connections(&env(&[("LITEGEN__DATABASE_URL", "postgres://old/db"), ("LITEGEN_DB_HOST", "h"),
-            ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")]), "postgres://old/db").unwrap();
+    #[test]
+    fn legacy_double_underscore_url_beats_parts_and_warns() {
+        let c = resolve_connections(
+            &env(&[("LITEGEN__DATABASE_URL", "postgres://old/db"), ("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")]),
+            "postgres://old/db",
+        )
+        .unwrap();
         assert_eq!(c.database_url, "postgres://old/db");
         assert!(c.warnings.iter().any(|w| w.contains("LITEGEN_DB_HOST")));
     }
-    #[test] fn database_parts_build_a_postgres_url() {
-        let c = resolve_connections(&env(&[("LITEGEN_DB_HOST", "db.internal"), ("LITEGEN_DB_USERNAME", "lite gen"),
-            ("LITEGEN_DATABASE_PASSWORD", "p@ss"), ("LITEGEN_DB_NAME", "litegen"), ("LITEGEN_DB_SSLMODE", "verify-full"),
-            ("LITEGEN_DB_SSLROOTCERT", "/etc/ca.crt")]), DEFAULT).unwrap();
+    #[test]
+    fn database_parts_build_a_postgres_url() {
+        let c = resolve_connections(
+            &env(&[
+                ("LITEGEN_DB_HOST", "db.internal"),
+                ("LITEGEN_DB_USERNAME", "lite gen"),
+                ("LITEGEN_DATABASE_PASSWORD", "p@ss"),
+                ("LITEGEN_DB_NAME", "litegen"),
+                ("LITEGEN_DB_SSLMODE", "verify-full"),
+                ("LITEGEN_DB_SSLROOTCERT", "/etc/ca.crt"),
+            ]),
+            DEFAULT,
+        )
+        .unwrap();
         assert_eq!(c.database_url, "postgres://lite%20gen:p%40ss@db.internal:5432/litegen?sslmode=verify-full&sslrootcert=%2Fetc%2Fca.crt");
     }
-    #[test] fn database_parts_missing_user_or_name_refuse_to_start() {
+    #[test]
+    fn database_parts_missing_user_or_name_refuse_to_start() {
         assert!(resolve_connections(&env(&[("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_NAME", "n")]), DEFAULT).unwrap_err().contains("LITEGEN_DATABASE_USER"));
         assert!(resolve_connections(&env(&[("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u")]), DEFAULT).unwrap_err().contains("LITEGEN_DATABASE_NAME"));
     }
-    #[test] fn the_configured_url_is_kept_when_nothing_is_set() {
+    #[test]
+    fn the_configured_url_is_kept_when_nothing_is_set() {
         assert_eq!(resolve_connections(&env(&[]), "sqlite://from-yaml.db").unwrap().database_url, "sqlite://from-yaml.db");
     }
-    #[test] fn database_parts_beat_the_yaml_url_and_a_new_url_beats_parts() {
+    #[test]
+    fn database_parts_beat_the_yaml_url_and_a_new_url_beats_parts() {
         let parts = [("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")];
         assert_eq!(resolve_connections(&env(&parts), "sqlite://from-yaml.db").unwrap().database_url, "postgres://u@h:5432/n", "no password: no colon");
-        let mut with_url = parts.to_vec(); with_url.push(("LITEGEN_DATABASE_URL", "postgres://x/y"));
+        let mut with_url = parts.to_vec();
+        with_url.push(("LITEGEN_DATABASE_URL", "postgres://x/y"));
         let c = resolve_connections(&env(&with_url), DEFAULT).unwrap();
         assert_eq!(c.database_url, "postgres://x/y");
         assert!(c.warnings.iter().any(|w| w.contains("LITEGEN_DB_HOST") && w.contains("LITEGEN_DATABASE_URL")));
     }
     /// Two deployments on one Redis share limits, breakers and cached
     /// answers unless each has a prefix of its own.
-    #[test] fn each_deployment_may_have_its_own_redis_key_prefix() {
+    #[test]
+    fn each_deployment_may_have_its_own_redis_key_prefix() {
         let prefix = |vars: &[(&str, &str)]| {
             let vars: Vec<_> = vars.iter().copied().chain([("LITEGEN_REDIS_HOST", "h")]).collect();
             resolve_connections(&env(&vars), DEFAULT).map(|c| c.redis.unwrap().key_prefix)
@@ -644,39 +704,52 @@ mod tests {
         }
     }
 
-    #[test] fn other_tables_are_allowed_only_when_asked_for() {
+    #[test]
+    fn other_tables_are_allowed_only_when_asked_for() {
         let allowed = |vars: &[(&str, &str)]| resolve_connections(&env(vars), DEFAULT).map(|c| c.database_allows_other_tables);
         assert_eq!(allowed(&[]), Ok(false));
         assert_eq!(allowed(&[("LITEGEN_DATABASE_ALLOW_OTHER_TABLES", "true"), ("LITEGEN_DATABASE_URL", "postgres://x/y")]), Ok(true));
         assert_eq!(allowed(&[("LITEGEN_DB_ALLOW_OTHER_TABLES", "no")]), Ok(false));
         assert!(allowed(&[("LITEGEN_DATABASE_ALLOW_OTHER_TABLES", "sure")]).unwrap_err().contains("LITEGEN_DATABASE_ALLOW_OTHER_TABLES"));
     }
-    #[test] fn an_operator_says_how_many_connections_the_database_gets() {
+    #[test]
+    fn an_operator_says_how_many_connections_the_database_gets() {
         let most = |vars: &[(&str, &str)]| resolve_connections(&env(vars), DEFAULT).map(|c| c.database_max_connections);
         assert_eq!(most(&[]), Ok(None));
         assert_eq!(most(&[("LITEGEN_DATABASE_MAX_CONNECTIONS", " 25 ")]), Ok(Some(("LITEGEN_DATABASE_MAX_CONNECTIONS", 25))));
         assert_eq!(most(&[("LITEGEN_DB_MAX_CONNECTIONS", "3")]), Ok(Some(("LITEGEN_DB_MAX_CONNECTIONS", 3))));
         for wrong in ["0", "1001", "-1", "many", "2.5"] {
-            assert_eq!(most(&[("LITEGEN_DB_MAX_CONNECTIONS", wrong)]).unwrap_err(), "LITEGEN_DB_MAX_CONNECTIONS must be a number of connections, 1 to 1000", "{wrong}");
+            assert_eq!(
+                most(&[("LITEGEN_DB_MAX_CONNECTIONS", wrong)]).unwrap_err(),
+                "LITEGEN_DB_MAX_CONNECTIONS must be a number of connections, 1 to 1000",
+                "{wrong}"
+            );
         }
         let both = most(&[("LITEGEN_DATABASE_MAX_CONNECTIONS", "5"), ("LITEGEN_DB_MAX_CONNECTIONS", "6")]).unwrap_err();
         assert!(both.contains("LITEGEN_DATABASE_MAX_CONNECTIONS") && both.contains("LITEGEN_DB_MAX_CONNECTIONS"), "{both}");
     }
-    #[test] fn redis_ca_certs_path_is_kept() {
-        let r = resolve_connections(&env(&[("LITEGEN_REDIS_URL", "rediss://a:1"), ("LITEGEN_REDIS_SSL_CA_CERTS", "/etc/redis-ca.pem")]), DEFAULT).unwrap().redis.unwrap();
+    #[test]
+    fn redis_ca_certs_path_is_kept() {
+        let r = resolve_connections(&env(&[("LITEGEN_REDIS_URL", "rediss://a:1"), ("LITEGEN_REDIS_SSL_CA_CERTS", "/etc/redis-ca.pem")]), DEFAULT)
+            .unwrap()
+            .redis
+            .unwrap();
         assert_eq!(r.ca_certs.as_deref(), Some(std::path::Path::new("/etc/redis-ca.pem")));
         assert!(r.verify_certificates, "checks stay on by default");
     }
-    #[test] fn debug_output_never_shows_a_password() {
+    #[test]
+    fn debug_output_never_shows_a_password() {
         let r = RedisSettings::from_url("redis://u:hunter2@h:6379");
         assert!(!format!("{r:?}").contains("hunter2"));
-        let e = resolve_connections(&env(&[("LITEGEN_DATABASE_PASSWORD", "hunter2"), ("LITEGEN_DB_PASSWORD", "other"), ("LITEGEN_DB_HOST", "h")]), DEFAULT).unwrap_err();
+        let e = resolve_connections(&env(&[("LITEGEN_DATABASE_PASSWORD", "hunter2"), ("LITEGEN_DB_PASSWORD", "other"), ("LITEGEN_DB_HOST", "h")]), DEFAULT)
+            .unwrap_err();
         assert!(!e.contains("hunter2") && !e.contains("other"));
     }
 
     // ── Beyond the brief's list: the behavior the resolver adds around it ──
 
-    #[test] fn target_leaves_out_credentials_and_defaults_the_port() {
+    #[test]
+    fn target_leaves_out_credentials_and_defaults_the_port() {
         assert_eq!(RedisSettings::from_url("rediss://default:p%40ss@cache.internal:25061/0").target(), "cache.internal:25061");
         assert_eq!(RedisSettings::from_url("redis://:hunter2@cache.internal").target(), "cache.internal:6379");
         assert_eq!(RedisSettings::from_url("redis://cache.internal:6379?x=y").target(), "cache.internal:6379");
@@ -691,42 +764,67 @@ mod tests {
             assert_eq!(RedisSettings::from_url(&format!("redis://:{pw}@host:6379?x=y")).target(), "host:6379", "{pw}");
         }
     }
-    #[test] fn connections_debug_leaves_out_the_database_url() {
+    #[test]
+    fn connections_debug_leaves_out_the_database_url() {
         let c = resolve_connections(&env(&[("LITEGEN_DATABASE_URL", "postgres://u:hunter2@h/db")]), DEFAULT).unwrap();
         assert!(!format!("{c:?}").contains("hunter2"));
     }
-    #[test] fn blank_values_count_as_unset() {
-        let c = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", ""), ("LITEGEN_REDIS_URL", "  "), ("LITEGEN_DB_HOST", ""), ("LITEGEN_DATABASE_HOST", "")]), "sqlite://x.db").unwrap();
+    #[test]
+    fn blank_values_count_as_unset() {
+        let c = resolve_connections(
+            &env(&[("LITEGEN_REDIS_HOST", ""), ("LITEGEN_REDIS_URL", "  "), ("LITEGEN_DB_HOST", ""), ("LITEGEN_DATABASE_HOST", "")]),
+            "sqlite://x.db",
+        )
+        .unwrap();
         assert!(c.redis.is_none());
         assert_eq!(c.database_url, "sqlite://x.db");
         assert!(c.warnings.is_empty());
     }
-    #[test] fn bad_ports_urls_and_numbers_name_the_variable() {
+    #[test]
+    fn bad_ports_urls_and_numbers_name_the_variable() {
         let bad = |pairs: &[(&str, &str)]| resolve_connections(&env(pairs), DEFAULT).unwrap_err();
         assert!(bad(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_PORT", "http")]).contains("LITEGEN_REDIS_PORT"));
         assert!(bad(&[("LITEGEN_REDIS_URL", "http://h:1")]).contains("LITEGEN_REDIS_URL"));
         assert!(bad(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_SSL", "maybe")]).contains("LITEGEN_REDIS_SSL"));
-        assert!(bad(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "many")]).contains("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD"));
-        assert!(bad(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT", "sometimes")]).contains("LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT"));
+        assert!(bad(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "many")])
+            .contains("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD"));
+        assert!(bad(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT", "sometimes")])
+            .contains("LITEGEN_FAIL_CLOSED_RATE_LIMIT_ENFORCEMENT"));
         assert!(bad(&[("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n"), ("LITEGEN_DB_PORT", "99999")]).contains("LITEGEN_DB_PORT"));
     }
-    #[test] fn redis_url_with_only_a_username_or_only_a_password() {
+    #[test]
+    fn redis_url_with_only_a_username_or_only_a_password() {
         let url = |pairs: &[(&str, &str)]| resolve_connections(&env(pairs), DEFAULT).unwrap().redis.unwrap().url().to_string();
         assert_eq!(url(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_USERNAME", "u")]), "redis://u@h:6379");
         assert_eq!(url(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_PASSWORD", "pw")]), "redis://:pw@h:6379");
     }
-    #[test] fn a_yaml_url_that_loses_to_the_database_variables_is_named() {
+    #[test]
+    fn a_yaml_url_that_loses_to_the_database_variables_is_named() {
         let parts = [("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")];
         let c = resolve_connections(&env(&parts), "sqlite://from-yaml.db").unwrap();
         assert!(c.warnings.iter().any(|w| w.contains("litegen.yaml") && w.contains("LITEGEN_DB_HOST")), "{:?}", c.warnings);
         let c = resolve_connections(&env(&parts), DEFAULT).unwrap();
         assert!(c.warnings.is_empty(), "the default isn't a setting: {:?}", c.warnings);
     }
-    #[test] fn target_shows_only_a_host_and_a_port_or_a_placeholder() {
+    #[test]
+    fn target_shows_only_a_host_and_a_port_or_a_placeholder() {
         const PLACEHOLDER: &str = "<unparsable Redis URL>";
         // Userinfo with no `@host` must not come out as a host.
-        for url in ["redis://:secret", "redis://user:secret", "redis://user:secret@", "redis://:secret@", "redis://", "redis://h:abc",
-            "redis://h:", "redis://[secret]:6379", "redis://[::1", "redis://[::1]x", "redis://[::1]:p", "secret", "secret:123"] {
+        for url in [
+            "redis://:secret",
+            "redis://user:secret",
+            "redis://user:secret@",
+            "redis://:secret@",
+            "redis://",
+            "redis://h:abc",
+            "redis://h:",
+            "redis://[secret]:6379",
+            "redis://[::1",
+            "redis://[::1]x",
+            "redis://[::1]:p",
+            "secret",
+            "secret:123",
+        ] {
             let t = RedisSettings::from_url(url).target();
             assert_eq!(t, PLACEHOLDER, "{url}");
             assert!(!format!("{:?}", RedisSettings::from_url(url)).contains("secret"), "{url}");
@@ -735,7 +833,8 @@ mod tests {
         assert_eq!(RedisSettings::from_url("rediss://u:p@[2001:db8::7]/0").target(), "[2001:db8::7]:6379");
         assert_eq!(RedisSettings::from_url("redis://cache.internal").target(), "cache.internal:6379");
     }
-    #[test] fn a_redis_url_without_a_host_is_refused_and_never_echoed() {
+    #[test]
+    fn a_redis_url_without_a_host_is_refused_and_never_echoed() {
         for url in ["redis://:secret", "redis://user:secret", "redis://u:secret@", "redis://", "redis://h:abc", "redis://[secret]:6379"] {
             let e = resolve_connections(&env(&[("LITEGEN_REDIS_URL", url)]), DEFAULT).unwrap_err();
             assert_eq!(e, "LITEGEN_REDIS_URL is not a valid Redis URL: it needs redis://[user:password@]host[:port]", "{url}");
@@ -743,15 +842,33 @@ mod tests {
         assert!(resolve_connections(&env(&[("LITEGEN_REDIS_URL", "rediss://u:p%40ss@h:25061/0")]), DEFAULT).is_ok());
         assert!(resolve_connections(&env(&[("LITEGEN_REDIS_URL", "redis://[::1]:6379")]), DEFAULT).is_ok());
     }
-    #[test] fn ipv6_hosts_are_bracketed_and_hosts_with_more_in_them_are_refused() {
+    #[test]
+    fn ipv6_hosts_are_bracketed_and_hosts_with_more_in_them_are_refused() {
         let redis = |host: &str| resolve_connections(&env(&[("LITEGEN_REDIS_HOST", host)]), DEFAULT).map(|c| c.redis.unwrap().url().to_string());
         assert_eq!(redis("::1").unwrap(), "redis://[::1]:6379");
         assert_eq!(redis("[::1]").unwrap(), "redis://[::1]:6379", "already bracketed");
         assert_eq!(redis("2001:db8::7").unwrap(), "redis://[2001:db8::7]:6379");
-        let db = |host: &str| resolve_connections(&env(&[("LITEGEN_DB_HOST", host), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")]), DEFAULT).map(|c| c.database_url);
+        let db = |host: &str| {
+            resolve_connections(&env(&[("LITEGEN_DB_HOST", host), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")]), DEFAULT).map(|c| c.database_url)
+        };
         assert_eq!(db("::1").unwrap(), "postgres://u@[::1]:5432/n");
         assert_eq!(db("[::1]").unwrap(), "postgres://u@[::1]:5432/n");
-        for host in ["cache.internal:6379", "cache.internal/0", "user@cache", "cache?x=y", "cache#x", "my host", "cache\tinternal", "[not:ipv6]", "redis://cache", "[host]", "[cache]", "[::1", "::1]", "[]"] {
+        for host in [
+            "cache.internal:6379",
+            "cache.internal/0",
+            "user@cache",
+            "cache?x=y",
+            "cache#x",
+            "my host",
+            "cache\tinternal",
+            "[not:ipv6]",
+            "redis://cache",
+            "[host]",
+            "[cache]",
+            "[::1",
+            "::1]",
+            "[]",
+        ] {
             let e = redis(host).unwrap_err();
             assert!(e.contains("LITEGEN_REDIS_HOST") && e.contains("LITEGEN_REDIS_PORT"), "{e}");
             assert!(!e.contains("cache") && !e.contains("my host"), "the value must not be echoed: {e}");
@@ -762,38 +879,76 @@ mod tests {
         // A host that a URL makes pointless is not looked at.
         assert!(resolve_connections(&env(&[("LITEGEN_REDIS_URL", "redis://a:1"), ("LITEGEN_REDIS_HOST", "a:b")]), DEFAULT).is_ok());
     }
-    #[test] fn only_non_secret_values_are_trimmed() {
-        let c = resolve_connections(&env(&[("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", " u\n"), ("LITEGEN_DB_NAME", "n\n"),
-            ("LITEGEN_DB_PASSWORD", " p w "), ("LITEGEN_DB_SSLMODE", " require\n"), ("LITEGEN_DB_SSLROOTCERT", "/etc/ca.crt\n")]), DEFAULT).unwrap();
+    #[test]
+    fn only_non_secret_values_are_trimmed() {
+        let c = resolve_connections(
+            &env(&[
+                ("LITEGEN_DB_HOST", "h"),
+                ("LITEGEN_DB_USER", " u\n"),
+                ("LITEGEN_DB_NAME", "n\n"),
+                ("LITEGEN_DB_PASSWORD", " p w "),
+                ("LITEGEN_DB_SSLMODE", " require\n"),
+                ("LITEGEN_DB_SSLROOTCERT", "/etc/ca.crt\n"),
+            ]),
+            DEFAULT,
+        )
+        .unwrap();
         assert_eq!(c.database_url, "postgres://u:%20p%20w%20@h:5432/n?sslmode=require&sslrootcert=%2Fetc%2Fca.crt");
-        let r = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_USERNAME", " u\n"), ("LITEGEN_REDIS_PASSWORD", " p w ")]), DEFAULT).unwrap().redis.unwrap();
+        let r = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_USERNAME", " u\n"), ("LITEGEN_REDIS_PASSWORD", " p w ")]), DEFAULT)
+            .unwrap()
+            .redis
+            .unwrap();
         assert_eq!(r.url(), "redis://u:%20p%20w%20@h:6379");
     }
-    #[test] fn a_breaker_threshold_of_zero_is_refused_but_a_zero_recovery_is_not() {
+    #[test]
+    fn a_breaker_threshold_of_zero_is_refused_but_a_zero_recovery_is_not() {
         let e = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD", "0")]), DEFAULT).unwrap_err();
         assert!(e.contains("LITEGEN_REDIS_CIRCUIT_BREAKER_FAILURE_THRESHOLD") && e.contains("at least 1"), "{e}");
-        let r = resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_CIRCUIT_BREAKER_RECOVERY_TIMEOUT", "0")]), DEFAULT).unwrap().redis.unwrap();
+        let r =
+            resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_CIRCUIT_BREAKER_RECOVERY_TIMEOUT", "0")]), DEFAULT).unwrap().redis.unwrap();
         assert_eq!(r.breaker_recovery, Duration::ZERO);
     }
-    #[test] fn database_user_spellings_that_differ_refuse_to_start() {
-        for pair in [["LITEGEN_DATABASE_USER", "LITEGEN_DB_USERNAME"], ["LITEGEN_DATABASE_USER", "LITEGEN_DATABASE_USERNAME"], ["LITEGEN_DB_USER", "LITEGEN_DB_USERNAME"]] {
+    #[test]
+    fn database_user_spellings_that_differ_refuse_to_start() {
+        for pair in [
+            ["LITEGEN_DATABASE_USER", "LITEGEN_DB_USERNAME"],
+            ["LITEGEN_DATABASE_USER", "LITEGEN_DATABASE_USERNAME"],
+            ["LITEGEN_DB_USER", "LITEGEN_DB_USERNAME"],
+        ] {
             let e = resolve_connections(&env(&[(pair[0], "a"), (pair[1], "b"), ("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_NAME", "n")]), DEFAULT).unwrap_err();
             assert!(e.contains(pair[0]) && e.contains(pair[1]), "{e}");
         }
-        let c = resolve_connections(&env(&[("LITEGEN_DATABASE_USER", "a"), ("LITEGEN_DB_USERNAME", "a"), ("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_NAME", "n")]), DEFAULT).unwrap();
+        let c = resolve_connections(
+            &env(&[("LITEGEN_DATABASE_USER", "a"), ("LITEGEN_DB_USERNAME", "a"), ("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_NAME", "n")]),
+            DEFAULT,
+        )
+        .unwrap();
         assert_eq!(c.database_url, "postgres://a@h:5432/n");
     }
-    #[test] fn a_database_password_with_hash_colon_and_slash_is_encoded() {
-        let c = resolve_connections(&env(&[("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n"), ("LITEGEN_DB_PASSWORD", "p#a:s/s?")]), DEFAULT).unwrap();
+    #[test]
+    fn a_database_password_with_hash_colon_and_slash_is_encoded() {
+        let c = resolve_connections(
+            &env(&[("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n"), ("LITEGEN_DB_PASSWORD", "p#a:s/s?")]),
+            DEFAULT,
+        )
+        .unwrap();
         assert_eq!(c.database_url, "postgres://u:p%23a%3As%2Fs%3F@h:5432/n");
     }
-    #[test] fn kubernetes_service_link_ports_are_ignored_with_a_warning() {
+    #[test]
+    fn kubernetes_service_link_ports_are_ignored_with_a_warning() {
         // A Service named litegen-db, litegen-database or litegen-redis makes Kubernetes set these in every pod.
         let link = "tcp://10.0.0.5:5432";
         let only_the_link_warning = |c: &Connections, name: &str| {
             assert_eq!(c.warnings.len(), 1, "{:?}", c.warnings);
             let w = &c.warnings[0];
-            assert!(w.contains(name) && w.contains("Kubernetes service link") && w.contains("ignored") && w.contains("enableServiceLinks: false") && w.contains("Service"), "{w}");
+            assert!(
+                w.contains(name)
+                    && w.contains("Kubernetes service link")
+                    && w.contains("ignored")
+                    && w.contains("enableServiceLinks: false")
+                    && w.contains("Service"),
+                "{w}"
+            );
             assert!(!w.contains("10.0.0.5"), "the value must not be echoed: {w}");
         };
         for name in ["LITEGEN_DB_PORT", "LITEGEN_DATABASE_PORT"] {
@@ -811,7 +966,11 @@ mod tests {
             only_the_link_warning(&c, name);
         }
         // Dropped before the clash check, too.
-        let c = resolve_connections(&env(&[("LITEGEN_DATABASE_PORT", link), ("LITEGEN_DB_PORT", "5433"), ("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")]), DEFAULT).unwrap();
+        let c = resolve_connections(
+            &env(&[("LITEGEN_DATABASE_PORT", link), ("LITEGEN_DB_PORT", "5433"), ("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")]),
+            DEFAULT,
+        )
+        .unwrap();
         assert_eq!(c.database_url, "postgres://u@h:5433/n");
         only_the_link_warning(&c, "LITEGEN_DATABASE_PORT");
 
@@ -831,9 +990,11 @@ mod tests {
         assert_eq!(c.warnings.len(), 2, "{:?}", c.warnings);
         assert!(resolve_connections(&env(&[("LITEGEN_REDIS_HOST", "h"), ("LITEGEN_REDIS_PORT", "tcp:/10.0.0.6:6379")]), DEFAULT).is_err());
     }
-    #[test] fn db_parts_without_a_host_refuse_to_start() {
+    #[test]
+    fn db_parts_without_a_host_refuse_to_start() {
         // A user and a name with no host would otherwise fall back to SQLite without a word.
-        let e = resolve_connections(&env(&[("LITEGEN_DB_USER", "u"), ("LITEGEN_DATABASE_NAME", "n"), ("LITEGEN_DB_PASSWORD", "hunter2")]), DEFAULT).unwrap_err();
+        let e =
+            resolve_connections(&env(&[("LITEGEN_DB_USER", "u"), ("LITEGEN_DATABASE_NAME", "n"), ("LITEGEN_DB_PASSWORD", "hunter2")]), DEFAULT).unwrap_err();
         assert!(e.contains("LITEGEN_DATABASE_HOST"), "{e}");
         assert!(e.contains("LITEGEN_DB_USER") && e.contains("LITEGEN_DATABASE_NAME") && e.contains("LITEGEN_DB_PASSWORD"), "{e}");
         assert!(!e.contains("hunter2"), "{e}");
@@ -848,19 +1009,39 @@ mod tests {
             assert_eq!(c.database_url, "postgres://x/y");
         }
     }
-    #[test] fn a_lone_db_part_beside_a_url_is_named_as_ignored() {
+    #[test]
+    fn a_lone_db_part_beside_a_url_is_named_as_ignored() {
         for (url, configured) in [("LITEGEN_DATABASE_URL", DEFAULT), ("LITEGEN_DB_URL", DEFAULT), ("LITEGEN__DATABASE_URL", "postgres://x/y")] {
             let c = resolve_connections(&env(&[(url, "postgres://x/y"), ("LITEGEN_DB_USER", "u")]), configured).unwrap();
             assert_eq!(c.database_url, "postgres://x/y");
             assert!(c.warnings.iter().any(|w| w.contains("LITEGEN_DB_USER") && w.contains(url)), "{url}: {:?}", c.warnings);
         }
     }
-    #[test] fn redis_parts_without_a_host_warn_and_leave_redis_off() {
-        let c = resolve_connections(&env(&[("LITEGEN_REDIS_PORT", "6380"), ("LITEGEN_REDIS_PASSWORD", "hunter2"), ("LITEGEN_REDIS_SSL", "true"),
-            ("LITEGEN_REDIS_USERNAME", "u"), ("LITEGEN_REDIS_SSL_CA_CERTS", "/etc/ca.pem"), ("LITEGEN_REDIS_SSL_CERT_REQS", "none")]), DEFAULT).unwrap();
+    #[test]
+    fn redis_parts_without_a_host_warn_and_leave_redis_off() {
+        let c = resolve_connections(
+            &env(&[
+                ("LITEGEN_REDIS_PORT", "6380"),
+                ("LITEGEN_REDIS_PASSWORD", "hunter2"),
+                ("LITEGEN_REDIS_SSL", "true"),
+                ("LITEGEN_REDIS_USERNAME", "u"),
+                ("LITEGEN_REDIS_SSL_CA_CERTS", "/etc/ca.pem"),
+                ("LITEGEN_REDIS_SSL_CERT_REQS", "none"),
+            ]),
+            DEFAULT,
+        )
+        .unwrap();
         assert!(c.redis.is_none());
         let w = c.warnings.iter().find(|w| w.contains("LITEGEN_REDIS_PORT")).unwrap_or_else(|| panic!("{:?}", c.warnings));
-        for name in ["LITEGEN_REDIS_PASSWORD", "LITEGEN_REDIS_USERNAME", "LITEGEN_REDIS_SSL", "LITEGEN_REDIS_SSL_CA_CERTS", "LITEGEN_REDIS_SSL_CERT_REQS", "LITEGEN_REDIS_URL", "LITEGEN_REDIS_HOST"] {
+        for name in [
+            "LITEGEN_REDIS_PASSWORD",
+            "LITEGEN_REDIS_USERNAME",
+            "LITEGEN_REDIS_SSL",
+            "LITEGEN_REDIS_SSL_CA_CERTS",
+            "LITEGEN_REDIS_SSL_CERT_REQS",
+            "LITEGEN_REDIS_URL",
+            "LITEGEN_REDIS_HOST",
+        ] {
             assert!(w.contains(name), "{name} missing from {w}");
         }
         assert!(w.contains("off"), "{w}");
@@ -871,7 +1052,8 @@ mod tests {
     }
     // ── The default database (S2) ──
 
-    #[test] fn the_default_counts_as_unset_only_when_nothing_names_a_database() {
+    #[test]
+    fn the_default_counts_as_unset_only_when_nothing_names_a_database() {
         assert!(resolve_connections(&env(&[]), DEFAULT).unwrap().database_is_default, "nothing names a database");
         let named = |pairs: &[(&str, &str)], configured: &str| resolve_connections(&env(pairs), configured).unwrap().database_is_default;
         assert!(!named(&[("LITEGEN_DATABASE_URL", "sqlite://x.db")], DEFAULT), "LITEGEN_DATABASE_URL");
@@ -880,7 +1062,8 @@ mod tests {
         assert!(!named(&[("LITEGEN_DB_HOST", "h"), ("LITEGEN_DB_USER", "u"), ("LITEGEN_DB_NAME", "n")], DEFAULT), "the parts");
         assert!(!named(&[], "sqlite://from-yaml.db"), "a URL from the config file");
     }
-    #[test] fn a_litegen_db_from_the_old_default_is_used_until_data_litegen_db_exists() {
+    #[test]
+    fn a_litegen_db_from_the_old_default_is_used_until_data_litegen_db_exists() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(default_database_in(dir.path()), (DEFAULT.to_string(), None), "an empty working directory");
         // Both files named: the old one and data/litegen.db.
@@ -899,10 +1082,20 @@ mod tests {
         assert_eq!(url, DEFAULT, "data/litegen.db exists, so it is the database");
         assert!(names_both(&warning) && warning.contains("not used"), "{warning}");
     }
-    #[test] fn warnings_never_hold_a_value() {
-        let c = resolve_connections(&env(&[("LITEGEN_REDIS_URL", "redis://a:6379"), ("LITEGEN_REDIS_HOST", "secret-host"),
-            ("LITEGEN_REDIS_PASSWORD", "hunter2"), ("LITEGEN_DATABASE_URL", "postgres://x/y"), ("LITEGEN_DB_HOST", "other-host"),
-            ("LITEGEN_DB_PASSWORD", "hunter3")]), DEFAULT).unwrap();
+    #[test]
+    fn warnings_never_hold_a_value() {
+        let c = resolve_connections(
+            &env(&[
+                ("LITEGEN_REDIS_URL", "redis://a:6379"),
+                ("LITEGEN_REDIS_HOST", "secret-host"),
+                ("LITEGEN_REDIS_PASSWORD", "hunter2"),
+                ("LITEGEN_DATABASE_URL", "postgres://x/y"),
+                ("LITEGEN_DB_HOST", "other-host"),
+                ("LITEGEN_DB_PASSWORD", "hunter3"),
+            ]),
+            DEFAULT,
+        )
+        .unwrap();
         assert!(!c.warnings.is_empty());
         for w in &c.warnings {
             assert!(!["secret-host", "hunter2", "other-host", "hunter3"].iter().any(|v| w.contains(v)), "{w}");

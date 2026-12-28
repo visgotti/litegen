@@ -182,8 +182,7 @@ mod tests {
     fn json_chunk_describes_one_indexed_mesh() {
         let glb = generate_cube_glb("cube");
         let json_len = u32_at(&glb, 12) as usize;
-        let json: serde_json::Value =
-            serde_json::from_slice(&glb[20..20 + json_len]).expect("JSON chunk parses");
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).expect("JSON chunk parses");
 
         assert_eq!(json["asset"]["version"], "2.0");
         assert_eq!(json["scenes"].as_array().unwrap().len(), 1);
@@ -202,10 +201,7 @@ mod tests {
         assert_eq!(pos["min"].as_array().unwrap().len(), 3, "POSITION min must be VEC3");
         assert_eq!(pos["max"].as_array().unwrap().len(), 3, "POSITION max must be VEC3");
         for axis in 0..3 {
-            assert!(
-                pos["min"][axis].as_f64().unwrap() < pos["max"][axis].as_f64().unwrap(),
-                "POSITION bounds must be ordered on axis {axis}"
-            );
+            assert!(pos["min"][axis].as_f64().unwrap() < pos["max"][axis].as_f64().unwrap(), "POSITION bounds must be ordered on axis {axis}");
         }
     }
 
@@ -255,9 +251,7 @@ mod tests {
             })
             .collect();
         let idx_off = doc["bufferViews"][1]["byteOffset"].as_u64().unwrap() as usize;
-        let indices: Vec<usize> = (0..INDEX_COUNT)
-            .map(|i| u16::from_le_bytes([bin[idx_off + i * 2], bin[idx_off + i * 2 + 1]]) as usize)
-            .collect();
+        let indices: Vec<usize> = (0..INDEX_COUNT).map(|i| u16::from_le_bytes([bin[idx_off + i * 2], bin[idx_off + i * 2 + 1]]) as usize).collect();
 
         // The cube is centred on the origin, but compute the centroid anyway so
         // the assertion survives a re-centred mesh.
@@ -272,21 +266,10 @@ mod tests {
             let (a, b, c) = (positions[tri[0]], positions[tri[1]], positions[tri[2]]);
             let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-            let n = [
-                ab[1] * ac[2] - ab[2] * ac[1],
-                ab[2] * ac[0] - ab[0] * ac[2],
-                ab[0] * ac[1] - ab[1] * ac[0],
-            ];
-            let outward = [
-                (a[0] + b[0] + c[0]) / 3.0 - centre[0],
-                (a[1] + b[1] + c[1]) / 3.0 - centre[1],
-                (a[2] + b[2] + c[2]) / 3.0 - centre[2],
-            ];
+            let n = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
+            let outward = [(a[0] + b[0] + c[0]) / 3.0 - centre[0], (a[1] + b[1] + c[1]) / 3.0 - centre[1], (a[2] + b[2] + c[2]) / 3.0 - centre[2]];
             let dot = n[0] * outward[0] + n[1] * outward[1] + n[2] * outward[2];
-            assert!(
-                dot > 0.0,
-                "triangle {t} {tri:?} is wound back-facing: normal {n:?} points into the cube",
-            );
+            assert!(dot > 0.0, "triangle {t} {tri:?} is wound back-facing: normal {n:?} points into the cube",);
         }
     }
 

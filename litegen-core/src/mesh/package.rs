@@ -239,7 +239,10 @@ pub fn model_among<'n>(names: impl IntoIterator<Item = &'n str>, from: MeshForma
     let nearest = nearest_to_the_top(named);
     match nearest[..] {
         [(one, _)] => Ok(one),
-        [] => Err(MeshError::NotThisFormat { expected: from, detail: format!("there is no .{from} file among the {} of the package ({})", files.len(), listed(&files)) }),
+        [] => Err(MeshError::NotThisFormat {
+            expected: from,
+            detail: format!("there is no .{from} file among the {} of the package ({})", files.len(), listed(&files)),
+        }),
         _ => Err(MeshError::Unsupported(format!(
             "the package has {} {from} files side by side ({}), and nothing says which is the model: leave one of them in it",
             nearest.len(),
@@ -316,9 +319,7 @@ impl FileNames {
         }
         let (lower, lower_from_the_top) = (path.to_lowercase(), from_the_top.to_lowercase());
         let one = |found: Option<&Option<usize>>| found.copied().flatten();
-        one(self.in_any_case.get(&lower))
-            .or_else(|| one(self.in_any_case.get(&lower_from_the_top)))
-            .or_else(|| one(self.by_name.get(file_name(&lower))))
+        one(self.in_any_case.get(&lower)).or_else(|| one(self.in_any_case.get(&lower_from_the_top))).or_else(|| one(self.by_name.get(file_name(&lower))))
     }
 }
 
@@ -327,11 +328,7 @@ impl FileNames {
 /// keeps for a device, whatever its case and extension ("Naming Files, Paths,
 /// and Namespaces"), ends in a `_`.
 pub fn safe_file_stem(name: &str, fallback: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .take(64)
-        .collect();
+    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(64).collect();
     let s = s.trim_matches('_');
     let device = match s.to_ascii_uppercase().as_bytes() {
         b"CON" | b"PRN" | b"AUX" | b"NUL" => true,
@@ -410,14 +407,31 @@ mod tests {
 
     #[test]
     fn a_file_is_found_by_the_path_the_model_has_for_it() {
-        let names = ["pack/in/chair.obj", "pack/in/chair.mtl", "pack/in/wood.png", "pack/wood.png", "maps/Cloth.png", "maps/old/wood.png", "maps/Sand.PNG", "maps/sand.png"];
+        let names = [
+            "pack/in/chair.obj",
+            "pack/in/chair.mtl",
+            "pack/in/wood.png",
+            "pack/wood.png",
+            "maps/Cloth.png",
+            "maps/old/wood.png",
+            "maps/Sand.PNG",
+            "maps/sand.png",
+        ];
         assert_eq!(
             found(&names, &["chair.mtl", "wood.png", "../wood.png", "../../maps/Cloth.png"]),
             [Some("pack/in/chair.mtl"), Some("pack/in/wood.png"), Some("pack/wood.png"), Some("maps/Cloth.png")],
             "as it is written"
         );
-        assert_eq!(found(&names, &["maps/old/wood.png", "MAPS/cloth.PNG", "../../maps/cloth.png"]), [Some("maps/old/wood.png"), Some("maps/Cloth.png"), Some("maps/Cloth.png")], "from the top, and in the other case");
-        assert_eq!(found(&names, &["C:\\work\\cloth.png", "/home/me/cloth.png", "textures/cloth.png", "file:///C:/work/cloth.png"]), [Some("maps/Cloth.png"); 4], "by its name");
+        assert_eq!(
+            found(&names, &["maps/old/wood.png", "MAPS/cloth.PNG", "../../maps/cloth.png"]),
+            [Some("maps/old/wood.png"), Some("maps/Cloth.png"), Some("maps/Cloth.png")],
+            "from the top, and in the other case"
+        );
+        assert_eq!(
+            found(&names, &["C:\\work\\cloth.png", "/home/me/cloth.png", "textures/cloth.png", "file:///C:/work/cloth.png"]),
+            [Some("maps/Cloth.png"); 4],
+            "by its name"
+        );
         assert_eq!(found(&names, &["C:\\work\\wood.png"]), [Some("pack/in/wood.png")], "of one name, that beside the model");
         assert_eq!(found(&names, &["textures/wood.png", "SAND.png", "chair.obj", "nothing.png"]), [None; 4], "several of a name, the model itself, or none");
     }

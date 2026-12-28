@@ -5,8 +5,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use litegen::db::prelude::*;
 use litegen::api::middleware::DEFAULT_APP_ID;
+use litegen::db::prelude::*;
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -21,7 +21,13 @@ async fn app(tweak: impl FnOnce(&mut litegen::config::AppConfig)) -> (Router, st
     (app, dir)
 }
 
-async fn call(app: &Router, method: &str, uri: &str, headers: &[(&str, &str)], body: Option<serde_json::Value>) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+async fn call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<serde_json::Value>,
+) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
     let mut req = Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {MASTER}"));
     for (k, v) in headers {
         req = req.header(*k, *v);
@@ -285,10 +291,7 @@ async fn app_with_rig_vendors(vendor: &wiremock::MockServer) -> (Router, std::pa
     let base = vendor.uri();
     app(move |c| {
         for name in ["tripo", "meshy"] {
-            c.providers.insert(
-                name.into(),
-                serde_json::from_value(serde_json::json!({ "enabled": true, "api_key": "vendor-key", "api_base": base })).unwrap(),
-            );
+            c.providers.insert(name.into(), serde_json::from_value(serde_json::json!({ "enabled": true, "api_key": "vendor-key", "api_base": base })).unwrap());
         }
     })
     .await
@@ -407,7 +410,9 @@ async fn a_3d_job_the_poller_finishes_keeping_nothing_hands_out_the_vendors_file
 /// A finished video of the default app whose file litegen did not keep: the
 /// vendor's link is `vendor_url`.
 async fn kept_nothing_video(db: &litegen::db::sqlite::SqliteDatabase, id: &str, vendor_url: &str) {
-    db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
+    db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
+        .await
+        .unwrap();
     let meta = serde_json::json!({
         "keep_outputs": false,
         "assets": [{ "index": 0, "kind": "video", "format": "mp4", "url": vendor_url, "kept": false }],
@@ -441,11 +446,7 @@ async fn vendor() -> wiremock::MockServer {
         .respond_with(wiremock::ResponseTemplate::new(200).insert_header("content-type", "video/mp4").set_body_bytes(b"vendor-video-bytes".to_vec()))
         .mount(&server)
         .await;
-    wiremock::Mock::given(method("GET"))
-        .and(path("/out/gone.mp4"))
-        .respond_with(wiremock::ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
+    wiremock::Mock::given(method("GET")).and(path("/out/gone.mp4")).respond_with(wiremock::ResponseTemplate::new(404)).mount(&server).await;
     server
 }
 
@@ -526,7 +527,9 @@ async fn a_vendor_link_to_a_private_address_is_not_fetched() {
 /// A finished 3D generation of the default app whose mesh litegen did not
 /// keep: the vendor's link is `vendor_url`.
 async fn kept_nothing_mesh(db: &litegen::db::sqlite::SqliteDatabase, id: &str, vendor_url: &str) {
-    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
+    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
+        .await
+        .unwrap();
     let meta = serde_json::json!({
         "keep_outputs": false,
         "requested_formats": ["glb"],
@@ -660,7 +663,9 @@ async fn a_cached_image_answer_in_a_private_app_uses_the_file_route() {
 async fn a_video_model_with_no_link_to_hand_out_refuses_keeping_nothing_up_front() {
     let vendor = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::any())
-        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({ "invocationArn": "arn:aws:bedrock:us-west-2:123456789012:async-invoke/a" })))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({ "invocationArn": "arn:aws:bedrock:us-west-2:123456789012:async-invoke/a" })),
+        )
         .mount(&vendor)
         .await;
     let uri = vendor.uri();

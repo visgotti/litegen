@@ -3,10 +3,10 @@
 //! their effect on the file.
 
 use litegen_3d_converter::{
-    convert, Conversion, DaeMorphs, ErrorCode, FbxColorSpace, FbxEncoding, FileRole, Format, Input, LightUnits, LossKind, Model,
-    OptionName, Packaging, ReadOptions, Unit, UpAxis, UsdClips, UsdzRoot, WriteOptions,
+    Conversion, DaeMorphs, ErrorCode, FbxColorSpace, FbxEncoding, FileRole, Format, Input, LightUnits, LossKind, Model, OptionName, Packaging, ReadOptions,
+    Unit, UpAxis, UsdClips, UsdzRoot, WriteOptions, convert,
 };
-use litegen_mesh::{fixtures, normalize, package::Package, scene::ImageFormat, write_scene, zip, MeshFormat, Scene};
+use litegen_mesh::{MeshFormat, Scene, fixtures, normalize, package::Package, scene::ImageFormat, write_scene, zip};
 
 fn mesh(f: Format) -> MeshFormat {
     MeshFormat::parse(f.as_str()).unwrap()
@@ -50,7 +50,8 @@ fn hosted_lit(
     (fbx_light_units, usd_light_units): (litegen_mesh::LightUnits, litegen_mesh::LightUnits),
     choices: litegen_mesh::WriteOptions,
 ) -> litegen_mesh::SceneWrite {
-    let read_options = litegen_mesh::ReadOptions { fbx_color_space: fbx_colors, fbx_light_units, usd_light_units, draco: litegen_mesh::DracoOptions::default(), memory: None };
+    let read_options =
+        litegen_mesh::ReadOptions { fbx_color_space: fbx_colors, fbx_light_units, usd_light_units, draco: litegen_mesh::DracoOptions::default(), memory: None };
     let read = litegen_mesh::read_scene_with(bytes, from, &litegen_mesh::NoSidecars, read_options).unwrap();
     let mut scene = read.scene;
     if let Some((unit_m, z_up)) = read_as {
@@ -220,34 +221,90 @@ fn package_modes() {
 fn write_option_rules() {
     let model = Model::read(Input::Bytes(&glb_of(&fixtures::skinned())), &ReadOptions::default()).unwrap();
     let cases = [
-        (WriteOptions { units: Some(Unit::Mm), ..WriteOptions::new(Format::Glb) }, ErrorCode::ParamUnsupported, OptionName::Units,
-            "`units` applies when `to` is stl, obj or ply, which carry no units or up axis; glb declares its own"),
-        (WriteOptions { up: Some(UpAxis::Z), ..WriteOptions::new(Format::Fbx) }, ErrorCode::ParamUnsupported, OptionName::Up,
-            "`up` applies when `to` is stl, obj or ply, which carry no units or up axis; fbx declares its own"),
-        (WriteOptions { fps: Some(24), ..WriteOptions::new(Format::Glb) }, ErrorCode::ParamUnsupported, OptionName::Fps,
-            "`fps` applies when `to` is fbx, dae, usdz, usda or usdc, which key animation at a fixed rate"),
-        (WriteOptions { fps: Some(0), ..WriteOptions::new(Format::Fbx) }, ErrorCode::ParamInvalid, OptionName::Fps,
-            "`fps` is 0; it takes a whole number of frames per second, 1 or more"),
-        (WriteOptions { fbx_color_space: Some(FbxColorSpace::Linear), ..WriteOptions::new(Format::Obj) }, ErrorCode::ParamUnsupported, OptionName::FbxColorSpace,
-            "`fbx_color_space` applies when `to` is fbx"),
-        (WriteOptions { fbx_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Usda) }, ErrorCode::ParamUnsupported, OptionName::FbxLightUnits,
-            "`fbx_light_units` applies when `to` is fbx"),
-        (WriteOptions { usd_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Fbx) }, ErrorCode::ParamUnsupported, OptionName::UsdLightUnits,
-            "`usd_light_units` applies when `to` is usdz, usda or usdc"),
-        (WriteOptions { fbx_encoding: Some(FbxEncoding::Ascii), ..WriteOptions::new(Format::Dae) }, ErrorCode::ParamUnsupported, OptionName::FbxEncoding,
-            "`fbx_encoding` applies when `to` is fbx"),
-        (WriteOptions { dae_morphs: Some(DaeMorphs::Keep), ..WriteOptions::new(Format::Glb) }, ErrorCode::ParamUnsupported, OptionName::DaeMorphs,
-            "`dae_morphs` applies when `to` is dae"),
-        (WriteOptions { dae_morphs: Some(DaeMorphs::Bake), ..WriteOptions::new(Format::Fbx) }, ErrorCode::ParamUnsupported, OptionName::DaeMorphs,
-            "`dae_morphs` applies when `to` is dae"),
-        (WriteOptions { usdz_root: Some(UsdzRoot::Usdc), ..WriteOptions::new(Format::Usda) }, ErrorCode::ParamUnsupported, OptionName::UsdzRoot,
-            "`usdz_root` applies when `to` is usdz"),
-        (WriteOptions { usdz_root: Some(UsdzRoot::Usda), ..WriteOptions::new(Format::Glb) }, ErrorCode::ParamUnsupported, OptionName::UsdzRoot,
-            "`usdz_root` applies when `to` is usdz"),
-        (WriteOptions { usd_clips: Some(UsdClips::All), ..WriteOptions::new(Format::Glb) }, ErrorCode::ParamUnsupported, OptionName::UsdClips,
-            "`usd_clips` applies when `to` is usda, usdc or usdz"),
-        (WriteOptions { usd_clips: Some(UsdClips::First), ..WriteOptions::new(Format::Fbx) }, ErrorCode::ParamUnsupported, OptionName::UsdClips,
-            "`usd_clips` applies when `to` is usda, usdc or usdz"),
+        (
+            WriteOptions { units: Some(Unit::Mm), ..WriteOptions::new(Format::Glb) },
+            ErrorCode::ParamUnsupported,
+            OptionName::Units,
+            "`units` applies when `to` is stl, obj or ply, which carry no units or up axis; glb declares its own",
+        ),
+        (
+            WriteOptions { up: Some(UpAxis::Z), ..WriteOptions::new(Format::Fbx) },
+            ErrorCode::ParamUnsupported,
+            OptionName::Up,
+            "`up` applies when `to` is stl, obj or ply, which carry no units or up axis; fbx declares its own",
+        ),
+        (
+            WriteOptions { fps: Some(24), ..WriteOptions::new(Format::Glb) },
+            ErrorCode::ParamUnsupported,
+            OptionName::Fps,
+            "`fps` applies when `to` is fbx, dae, usdz, usda or usdc, which key animation at a fixed rate",
+        ),
+        (
+            WriteOptions { fps: Some(0), ..WriteOptions::new(Format::Fbx) },
+            ErrorCode::ParamInvalid,
+            OptionName::Fps,
+            "`fps` is 0; it takes a whole number of frames per second, 1 or more",
+        ),
+        (
+            WriteOptions { fbx_color_space: Some(FbxColorSpace::Linear), ..WriteOptions::new(Format::Obj) },
+            ErrorCode::ParamUnsupported,
+            OptionName::FbxColorSpace,
+            "`fbx_color_space` applies when `to` is fbx",
+        ),
+        (
+            WriteOptions { fbx_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Usda) },
+            ErrorCode::ParamUnsupported,
+            OptionName::FbxLightUnits,
+            "`fbx_light_units` applies when `to` is fbx",
+        ),
+        (
+            WriteOptions { usd_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Fbx) },
+            ErrorCode::ParamUnsupported,
+            OptionName::UsdLightUnits,
+            "`usd_light_units` applies when `to` is usdz, usda or usdc",
+        ),
+        (
+            WriteOptions { fbx_encoding: Some(FbxEncoding::Ascii), ..WriteOptions::new(Format::Dae) },
+            ErrorCode::ParamUnsupported,
+            OptionName::FbxEncoding,
+            "`fbx_encoding` applies when `to` is fbx",
+        ),
+        (
+            WriteOptions { dae_morphs: Some(DaeMorphs::Keep), ..WriteOptions::new(Format::Glb) },
+            ErrorCode::ParamUnsupported,
+            OptionName::DaeMorphs,
+            "`dae_morphs` applies when `to` is dae",
+        ),
+        (
+            WriteOptions { dae_morphs: Some(DaeMorphs::Bake), ..WriteOptions::new(Format::Fbx) },
+            ErrorCode::ParamUnsupported,
+            OptionName::DaeMorphs,
+            "`dae_morphs` applies when `to` is dae",
+        ),
+        (
+            WriteOptions { usdz_root: Some(UsdzRoot::Usdc), ..WriteOptions::new(Format::Usda) },
+            ErrorCode::ParamUnsupported,
+            OptionName::UsdzRoot,
+            "`usdz_root` applies when `to` is usdz",
+        ),
+        (
+            WriteOptions { usdz_root: Some(UsdzRoot::Usda), ..WriteOptions::new(Format::Glb) },
+            ErrorCode::ParamUnsupported,
+            OptionName::UsdzRoot,
+            "`usdz_root` applies when `to` is usdz",
+        ),
+        (
+            WriteOptions { usd_clips: Some(UsdClips::All), ..WriteOptions::new(Format::Glb) },
+            ErrorCode::ParamUnsupported,
+            OptionName::UsdClips,
+            "`usd_clips` applies when `to` is usda, usdc or usdz",
+        ),
+        (
+            WriteOptions { usd_clips: Some(UsdClips::First), ..WriteOptions::new(Format::Fbx) },
+            ErrorCode::ParamUnsupported,
+            OptionName::UsdClips,
+            "`usd_clips` applies when `to` is usda, usdc or usdz",
+        ),
     ];
     for (opts, code, param, message) in cases {
         let e = model.write(&opts).unwrap_err();
@@ -312,10 +369,7 @@ fn posed(scene: &Scene, times: &[f32]) -> Vec<Vec<(Vec<[f32; 3]>, Option<Vec<[f3
     use litegen_mesh::pose;
     let mut poses = vec![pose::default_pose(scene)];
     poses.extend(times.iter().map(|t| pose::sample_pose(scene, 0, *t)));
-    poses
-        .iter()
-        .map(|p| pose::world_primitives(scene, p).unwrap().into_iter().map(|w| (w.positions, w.normals)).collect())
-        .collect()
+    poses.iter().map(|p| pose::world_primitives(scene, p).unwrap().into_iter().map(|w| (w.positions, w.normals)).collect()).collect()
 }
 
 /// Whether two drawings agree to within `eps`, primitive for primitive.
@@ -376,18 +430,30 @@ fn convert_takes_one_fbx_colour_space_for_both_ends() {
     let got = convert(Input::Bytes(&fbx), &ReadOptions::default(), &linear(Format::Glb)).unwrap();
     assert_same(&got, &hosted(&fbx, MeshFormat::Fbx, MeshFormat::Glb, None, None, litegen_mesh::FbxColorSpace::Linear, false), "fbx read as linear");
     let got = convert(Input::Bytes(&fbx), &ReadOptions::default(), &linear(Format::Fbx)).unwrap();
-    assert_same(&got, &hosted(&fbx, MeshFormat::Fbx, MeshFormat::Fbx, None, None, litegen_mesh::FbxColorSpace::Linear, false), "fbx to fbx, linear at both ends");
+    assert_same(
+        &got,
+        &hosted(&fbx, MeshFormat::Fbx, MeshFormat::Fbx, None, None, litegen_mesh::FbxColorSpace::Linear, false),
+        "fbx to fbx, linear at both ends",
+    );
     let glb = glb_of(&fixtures::textured());
     let e = convert(Input::Bytes(&glb), &ReadOptions::default(), &linear(Format::Obj)).unwrap_err();
     assert_eq!((e.code, e.param), (ErrorCode::ParamUnsupported, Some(OptionName::FbxColorSpace)));
     assert_eq!(e.message(), "`fbx_color_space` applies when `from` or `to` is fbx");
-    let into_fbx = convert(Input::Bytes(&glb), &ReadOptions { fbx_color_space: Some(FbxColorSpace::Linear), ..Default::default() }, &WriteOptions::new(Format::Fbx)).unwrap();
+    let into_fbx =
+        convert(Input::Bytes(&glb), &ReadOptions { fbx_color_space: Some(FbxColorSpace::Linear), ..Default::default() }, &WriteOptions::new(Format::Fbx))
+            .unwrap();
     assert_same(&into_fbx, &hosted(&glb, MeshFormat::Glb, MeshFormat::Fbx, None, None, litegen_mesh::FbxColorSpace::Linear, false), "glb to fbx, linear");
 }
 
 /// mesh's read of `bytes` with these light units, as one file.
 fn mesh_read(bytes: &[u8], from: MeshFormat, fbx: litegen_mesh::LightUnits, usd: litegen_mesh::LightUnits) -> Scene {
-    let options = litegen_mesh::ReadOptions { fbx_color_space: litegen_mesh::FbxColorSpace::Srgb, fbx_light_units: fbx, usd_light_units: usd, draco: litegen_mesh::DracoOptions::default(), memory: None };
+    let options = litegen_mesh::ReadOptions {
+        fbx_color_space: litegen_mesh::FbxColorSpace::Srgb,
+        fbx_light_units: fbx,
+        usd_light_units: usd,
+        draco: litegen_mesh::DracoOptions::default(),
+        memory: None,
+    };
     litegen_mesh::read_scene_with(bytes, from, &litegen_mesh::NoSidecars, options).unwrap().scene
 }
 
@@ -432,9 +498,8 @@ fn light_units_reach_mesh_at_either_end() {
     // Reading litegen's own files back, its `customData` wins under either
     // unit, so the read checks above are of the plumbing only.
 
-    let as_glb = |bytes: &[u8], opts: ReadOptions| {
-        Model::read(Input::Bytes(bytes), &opts).unwrap().write(&WriteOptions::new(Format::Glb)).unwrap().files.remove(0).data
-    };
+    let as_glb =
+        |bytes: &[u8], opts: ReadOptions| Model::read(Input::Bytes(bytes), &opts).unwrap().write(&WriteOptions::new(Format::Glb)).unwrap().files.remove(0).data;
     let fbx = mesh_write(&staged, MeshFormat::Fbx, Photometric, Photometric);
     let got = as_glb(&fbx, ReadOptions { fbx_light_units: Some(LightUnits::Blender), ..Default::default() });
     let want = mesh_write(&mesh_read(&fbx, MeshFormat::Fbx, Blender, Photometric), MeshFormat::Glb, Photometric, Photometric);
@@ -484,11 +549,8 @@ fn light_units_equal_the_hosted_pipeline() {
 fn dae_morphs_equal_the_hosted_pipeline() {
     use litegen_mesh::LightUnits::Photometric;
     let srgb = litegen_mesh::FbxColorSpace::Srgb;
-    let choices = [
-        (None, litegen_mesh::DaeMorphs::Bake),
-        (Some(DaeMorphs::Bake), litegen_mesh::DaeMorphs::Bake),
-        (Some(DaeMorphs::Keep), litegen_mesh::DaeMorphs::Keep),
-    ];
+    let choices =
+        [(None, litegen_mesh::DaeMorphs::Bake), (Some(DaeMorphs::Bake), litegen_mesh::DaeMorphs::Bake), (Some(DaeMorphs::Keep), litegen_mesh::DaeMorphs::Keep)];
     for (name, scene) in [("morph", fixtures::morph()), ("cube", fixtures::cube())] {
         let glb = glb_of(&scene);
         for (ours, theirs) in choices {
@@ -512,17 +574,26 @@ fn fbx_encodings_equal_the_hosted_pipeline() {
     use litegen_mesh::LightUnits::Photometric;
     let glb = glb_of(&fixtures::clips());
     let as_fbx = |fbx_encoding| convert(Input::Bytes(&glb), &ReadOptions::default(), &WriteOptions { fbx_encoding, ..WriteOptions::new(Format::Fbx) }).unwrap();
-    for (ours, theirs) in [(None, litegen_mesh::FbxEncoding::Binary), (Some(FbxEncoding::Binary), litegen_mesh::FbxEncoding::Binary), (Some(FbxEncoding::Ascii), litegen_mesh::FbxEncoding::Ascii)] {
+    for (ours, theirs) in [
+        (None, litegen_mesh::FbxEncoding::Binary),
+        (Some(FbxEncoding::Binary), litegen_mesh::FbxEncoding::Binary),
+        (Some(FbxEncoding::Ascii), litegen_mesh::FbxEncoding::Ascii),
+    ] {
         let choices = litegen_mesh::WriteOptions { fbx_encoding: theirs, ..Default::default() };
-        let want = hosted_lit(&glb, MeshFormat::Glb, MeshFormat::Fbx, None, None, litegen_mesh::FbxColorSpace::Srgb, false, (Photometric, Photometric), choices);
+        let want =
+            hosted_lit(&glb, MeshFormat::Glb, MeshFormat::Fbx, None, None, litegen_mesh::FbxColorSpace::Srgb, false, (Photometric, Photometric), choices);
         assert_same(&as_fbx(ours), &want, &format!("fbx_encoding {ours:?}"));
     }
     let text = as_fbx(Some(FbxEncoding::Ascii)).files.remove(0).data;
     assert!(text.starts_with(b"; FBX 7.4.0 project file"));
-    let to_glb = |bytes: &[u8], fbx_encoding| convert(Input::Bytes(bytes), &ReadOptions::default(), &WriteOptions { fbx_encoding, ..WriteOptions::new(Format::Glb) });
+    let to_glb =
+        |bytes: &[u8], fbx_encoding| convert(Input::Bytes(bytes), &ReadOptions::default(), &WriteOptions { fbx_encoding, ..WriteOptions::new(Format::Glb) });
     assert_eq!(to_glb(&text, None).unwrap().files, to_glb(&as_fbx(None).files[0].data, None).unwrap().files, "one scene, spelled two ways");
     let e = to_glb(&text, Some(FbxEncoding::Ascii)).unwrap_err();
-    assert_eq!((e.code, e.param, e.message()), (ErrorCode::ParamUnsupported, Some(OptionName::FbxEncoding), "`fbx_encoding` applies when `to` is fbx".to_string()));
+    assert_eq!(
+        (e.code, e.param, e.message()),
+        (ErrorCode::ParamUnsupported, Some(OptionName::FbxEncoding), "`fbx_encoding` applies when `to` is fbx".to_string())
+    );
 }
 
 /// The hosted converter's `usdz_root` and `usd_clips`: the package's one-call
@@ -532,16 +603,9 @@ fn fbx_encodings_equal_the_hosted_pipeline() {
 fn usd_choices_equal_the_hosted_pipeline() {
     use litegen_mesh::LightUnits::Photometric;
     let srgb = litegen_mesh::FbxColorSpace::Srgb;
-    let roots = [
-        (None, litegen_mesh::UsdzRoot::Usda),
-        (Some(UsdzRoot::Usda), litegen_mesh::UsdzRoot::Usda),
-        (Some(UsdzRoot::Usdc), litegen_mesh::UsdzRoot::Usdc),
-    ];
-    let clips = [
-        (None, None),
-        (Some(UsdClips::All), Some(litegen_mesh::UsdClips::All)),
-        (Some(UsdClips::First), Some(litegen_mesh::UsdClips::First)),
-    ];
+    let roots =
+        [(None, litegen_mesh::UsdzRoot::Usda), (Some(UsdzRoot::Usda), litegen_mesh::UsdzRoot::Usda), (Some(UsdzRoot::Usdc), litegen_mesh::UsdzRoot::Usdc)];
+    let clips = [(None, None), (Some(UsdClips::All), Some(litegen_mesh::UsdClips::All)), (Some(UsdClips::First), Some(litegen_mesh::UsdClips::First))];
     for (name, scene) in [("skinned", fixtures::skinned()), ("textured", fixtures::textured()), ("clips", fixtures::clips())] {
         let glb = glb_of(&scene);
         for (package, zipped) in [(Packaging::File, false), (Packaging::Zip, true)] {
@@ -625,10 +689,12 @@ fn usd_choices_apply_to_the_written_file_only() {
     let glb = glb_of(&fixtures::skinned());
     let usdz = convert(Input::Bytes(&glb), &ReadOptions::default(), &WriteOptions::new(Format::Usdz)).unwrap().files.remove(0).data;
     let cases = [
-        (WriteOptions { usdz_root: Some(UsdzRoot::Usdc), ..WriteOptions::new(Format::Usda) }, OptionName::UsdzRoot,
-            "`usdz_root` applies when `to` is usdz"),
-        (WriteOptions { usd_clips: Some(UsdClips::All), ..WriteOptions::new(Format::Glb) }, OptionName::UsdClips,
-            "`usd_clips` applies when `to` is usda, usdc or usdz"),
+        (WriteOptions { usdz_root: Some(UsdzRoot::Usdc), ..WriteOptions::new(Format::Usda) }, OptionName::UsdzRoot, "`usdz_root` applies when `to` is usdz"),
+        (
+            WriteOptions { usd_clips: Some(UsdClips::All), ..WriteOptions::new(Format::Glb) },
+            OptionName::UsdClips,
+            "`usd_clips` applies when `to` is usda, usdc or usdz",
+        ),
     ];
     for (write, param, message) in cases {
         let e = convert(Input::Bytes(&usdz), &ReadOptions::default(), &write).unwrap_err();
@@ -658,10 +724,16 @@ fn convert_takes_one_light_units_choice_for_both_ends() {
     let usd_blender = ReadOptions { usd_light_units: Some(LightUnits::Blender), ..Default::default() };
     convert(Input::Bytes(&usda), &usd_blender, &WriteOptions { fbx_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Fbx) }).unwrap();
     for (opts, param, message) in [
-        (WriteOptions { usd_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Obj) }, OptionName::UsdLightUnits,
-            "`usd_light_units` applies when `from` or `to` is usdz, usda or usdc"),
-        (WriteOptions { fbx_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Obj) }, OptionName::FbxLightUnits,
-            "`fbx_light_units` applies when `from` or `to` is fbx"),
+        (
+            WriteOptions { usd_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Obj) },
+            OptionName::UsdLightUnits,
+            "`usd_light_units` applies when `from` or `to` is usdz, usda or usdc",
+        ),
+        (
+            WriteOptions { fbx_light_units: Some(LightUnits::Blender), ..WriteOptions::new(Format::Obj) },
+            OptionName::FbxLightUnits,
+            "`fbx_light_units` applies when `from` or `to` is fbx",
+        ),
     ] {
         let e = convert(Input::Bytes(&glb), &ReadOptions::default(), &opts).unwrap_err();
         assert_eq!((e.code, e.param), (ErrorCode::ParamUnsupported, Some(param)));
@@ -695,7 +767,8 @@ fn units_and_up_reach_the_file() {
 #[test]
 fn fbx_colour_space_and_fps_reach_the_writer() {
     let textured = Model::read(Input::Bytes(&glb_of(&fixtures::textured())), &ReadOptions::default()).unwrap();
-    let as_fbx = |c: Option<FbxColorSpace>| textured.write(&WriteOptions { fbx_color_space: c, ..WriteOptions::new(Format::Fbx) }).unwrap().files.remove(0).data;
+    let as_fbx =
+        |c: Option<FbxColorSpace>| textured.write(&WriteOptions { fbx_color_space: c, ..WriteOptions::new(Format::Fbx) }).unwrap().files.remove(0).data;
     assert_ne!(as_fbx(Some(FbxColorSpace::Srgb)), as_fbx(Some(FbxColorSpace::Linear)));
     assert_eq!(as_fbx(None), as_fbx(Some(FbxColorSpace::Srgb)));
     let skinned = Model::read(Input::Bytes(&glb_of(&fixtures::skinned())), &ReadOptions::default()).unwrap();

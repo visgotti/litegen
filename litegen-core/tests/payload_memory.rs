@@ -12,8 +12,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::StreamExt;
-use litegen::db::prelude::*;
 use litegen::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
+use litegen::db::prelude::*;
 use litegen::mesh::{self, MeshError, MeshFormat, WriteOptions};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -155,7 +155,9 @@ async fn a_mesh_takes_no_more_memory_than_is_counted_for_it() {
 #[tokio::test]
 async fn a_clip_that_is_keyed_as_it_is_read_takes_no_more_memory_than_is_counted() {
     let _one = ONE_AT_A_TIME.lock().await;
-    for (what, from, file) in [("an FBX", MeshFormat::Fbx, turning_fbx(500)), ("a USDA", MeshFormat::Usda, turning_usda(40, 300)), ("a DAE", MeshFormat::Dae, moving_dae(10, 600))] {
+    for (what, from, file) in
+        [("an FBX", MeshFormat::Fbx, turning_fbx(500)), ("a USDA", MeshFormat::Usda, turning_usda(40, 300)), ("a DAE", MeshFormat::Dae, moving_dae(10, 600))]
+    {
         let mut memory = MIB;
         loop {
             let base = reset_peak();
@@ -237,7 +239,9 @@ C: "OP",14,11,"d|Z"
 /// A USD layer of `parts` parts that each turn once by their angles, in so many
 /// `seconds`.
 fn turning_usda(parts: usize, seconds: usize) -> String {
-    let part = |n: usize| format!("def Xform \"N{n}\" {{\nfloat3 xformOp:rotateXYZ.timeSamples = {{ 0: (0, 0, 0), {}: (0, 90, {n}) }}\nuniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n}}\n", seconds * 24);
+    let part = |n: usize| {
+        format!("def Xform \"N{n}\" {{\nfloat3 xformOp:rotateXYZ.timeSamples = {{ 0: (0, 0, 0), {}: (0, 90, {n}) }}\nuniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n}}\n", seconds * 24)
+    };
     let mesh = "def Mesh \"M\" {\nint[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0, 1, 2]\npoint3f[] points = [(1, 0, 0), (2, 0, 0), (1, 1, 0)]\n}\n";
     format!("#usda 1.0\n(\ndefaultPrim = \"R\"\ntimeCodesPerSecond = 24\n)\ndef Xform \"R\" {{\n{}{mesh}}}\n", (0..parts).map(part).collect::<String>())
 }
@@ -247,7 +251,10 @@ fn turning_usda(parts: usize, seconds: usize) -> String {
 fn moving_dae(parts: usize, seconds: usize) -> String {
     let axes = |names: &str| names.split(',').map(|name| format!(r#"<param name="{name}" type="float"/>"#)).collect::<String>();
     let source = |id: &str, array: &str, count: usize, values: &str, stride: usize, params: &str| {
-        format!(r##"<source id="{id}"><{array} id="{id}a" count="{count}">{values}</{array}><technique_common><accessor source="#{id}a" count="{}" stride="{stride}">{params}</accessor></technique_common></source>"##, count / stride)
+        format!(
+            r##"<source id="{id}"><{array} id="{id}a" count="{count}">{values}</{array}><technique_common><accessor source="#{id}a" count="{}" stride="{stride}">{params}</accessor></technique_common></source>"##,
+            count / stride
+        )
     };
     let (mut nodes, mut moves) = (String::new(), String::new());
     for p in 0..parts {
@@ -257,7 +264,9 @@ fn moving_dae(parts: usize, seconds: usize) -> String {
             let input = source(&format!("{id}i"), "float_array", 2, &format!("0 {seconds}"), 1, &axes("TIME"));
             let output = source(&format!("{id}o"), "float_array", 2 * stride, values, stride, &axes(params));
             let how = source(&format!("{id}p"), "Name_array", 2, "LINEAR LINEAR", 1, r#"<param name="INTERPOLATION" type="name"/>"#);
-            moves += &format!(r##"<animation>{input}{output}{how}<sampler id="{id}s"><input semantic="INPUT" source="#{id}i"/><input semantic="OUTPUT" source="#{id}o"/><input semantic="INTERPOLATION" source="#{id}p"/></sampler><channel source="#{id}s" target="n{p}/{aim}"/></animation>"##);
+            moves += &format!(
+                r##"<animation>{input}{output}{how}<sampler id="{id}s"><input semantic="INPUT" source="#{id}i"/><input semantic="OUTPUT" source="#{id}o"/><input semantic="INTERPOLATION" source="#{id}p"/></sampler><channel source="#{id}s" target="n{p}/{aim}"/></animation>"##
+            );
         }
     }
     let points = source("gp", "float_array", 9, "0 0 0 1 0 0 0 1 0", 3, &axes("X,Y,Z"));
@@ -294,13 +303,9 @@ async fn serving_a_stored_file_holds_only_a_slice_of_it_in_memory() {
     let (app, db) = harness::app_with(dir.path(), |_| {}).await;
     let id = "litegen-3d-memcheck";
     let url = format!("http://127.0.0.1:4000/v1/models3d/assets/litegen/3d/{id}/model.glb");
-    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
-        .await
-        .unwrap();
+    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
     let metadata = serde_json::json!({ "assets": [{ "kind": "mesh", "format": "glb", "url": url }] });
-    db.update_generation_if_active(id, "completed", 100, Some(&url), None, Some(chrono::Utc::now()), Some(&metadata))
-        .await
-        .unwrap();
+    db.update_generation_if_active(id, "completed", 100, Some(&url), None, Some(chrono::Utc::now()), Some(&metadata)).await.unwrap();
     let kept = dir.path().join(format!("litegen/3d/{id}/model.glb"));
     write_big_file(&kept, FILE);
     // The same file as a reference published for a vendor, whose link anybody
@@ -321,11 +326,7 @@ async fn serving_a_stored_file_holds_only_a_slice_of_it_in_memory() {
         let grew = grew_since(base);
         eprintln!("{route}: the heap rose {} KiB while 64 MiB went through", grew / 1024);
         assert_eq!(total, FILE, "{route} served the whole file");
-        assert!(
-            grew < BOUND,
-            "serving a 64 MiB file through {route} raised the heap by {} MiB; it must stream",
-            grew / MIB
-        );
+        assert!(grew < BOUND, "serving a 64 MiB file through {route} raised the heap by {} MiB; it must stream", grew / MIB);
     }
 }
 
@@ -362,7 +363,16 @@ async fn keeping_a_video_handed_over_as_bytes_makes_no_copy_of_it() {
     let store: std::sync::Arc<dyn ImageStorage> = std::sync::Arc::new(LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()));
     let data = vec![0u8; FILE];
     let base = reset_peak();
-    let kept = litegen::proxy::router::rehost_video(&store, &names_under(litegen::store::VIDEO_PATH_PREFIX), Some(litegen::providers::VideoData::Bytes(data)), None, Some("video/mp4"), true, true).await;
+    let kept = litegen::proxy::router::rehost_video(
+        &store,
+        &names_under(litegen::store::VIDEO_PATH_PREFIX),
+        Some(litegen::providers::VideoData::Bytes(data)),
+        None,
+        Some("video/mp4"),
+        true,
+        true,
+    )
+    .await;
     let grew = grew_since(base);
     eprintln!("keeping 64 MiB handed over as bytes: the heap rose {} KiB", grew / 1024);
     let kept = kept.unwrap_or_else(|e| panic!("the video was not kept: {e}"));
@@ -416,7 +426,8 @@ async fn keeping_a_video_from_its_link_holds_only_a_slice_of_it_in_memory() {
     let store: std::sync::Arc<dyn ImageStorage> = std::sync::Arc::new(LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()));
 
     let base = reset_peak();
-    let kept = litegen::proxy::router::rehost_video(&store, &names_under(litegen::store::VIDEO_PATH_PREFIX), None, Some(&url), Some("video/mp4"), true, false).await;
+    let kept =
+        litegen::proxy::router::rehost_video(&store, &names_under(litegen::store::VIDEO_PATH_PREFIX), None, Some(&url), Some("video/mp4"), true, false).await;
     let grew = grew_since(base);
     eprintln!("keeping 64 MiB from its link: the heap rose {} KiB", grew / 1024);
     let kept = kept.unwrap_or_else(|e| panic!("the video was not kept: {e}"));
@@ -626,7 +637,9 @@ async fn work_on_a_picture_takes_no_more_than_it_waits_for() {
     let passes = base64::engine::general_purpose::STANDARD.decode(passes).unwrap();
 
     let target = EditTarget { convention: MaskConvention::TransparentEdits, native_grow: false, region: None };
-    let edit = |init: &[u8], mask: &[u8]| prepare(&EditRequest { init, mask: Some(mask), region: None, grow_px: 100, marks: MaskConvention::WhiteEdits }, &target).unwrap();
+    let edit = |init: &[u8], mask: &[u8]| {
+        prepare(&EditRequest { init, mask: Some(mask), region: None, grow_px: 100, marks: MaskConvention::WhiteEdits }, &target).unwrap()
+    };
     let area: Vec<bool> = (0..pixels).map(|at| at % w > 900 && at / w > 900).collect();
     let keep = |init: &[u8], feather_px| Preserve { init: init.to_vec().into(), width: w, height: h, area: area.clone(), feather_px, webp: false };
     let (plain, feathered, deep) = (keep(&eight, 0), keep(&eight, 256), keep(&sixteen, 256));
@@ -663,7 +676,8 @@ async fn slow_gemini(after: std::time::Duration) -> String {
     image::DynamicImage::new_rgb8(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
     let json = serde_json::json!({ "candidates": [{ "content": { "parts": [{ "inlineData": { "mimeType": "image/png", "data": data } }] }, "finishReason": "STOP" }] }).to_string();
-    let answer = std::sync::Arc::new(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{json}", json.len()));
+    let answer =
+        std::sync::Arc::new(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{json}", json.len()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -789,7 +803,8 @@ async fn a_sweep_reads_which_files_there_are_and_not_what_was_asked_for() {
         let url = state.router.model3d_store.put(&key, &bytes::Bytes::from_static(b"png"), "image/png").await.unwrap();
         db.insert_generation(&id, None, "mock/image-gen", "mock", "image", None, 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
         db.update_generation_status(&id, "completed", 100, Some(&url), None, Some(chrono::Utc::now())).await.unwrap();
-        let metadata = serde_json::json!({ "request": { "prompt": "x".repeat(MIB / 2) }, "assets": [{ "index": 0, "kind": "image", "format": "png", "url": url }] });
+        let metadata =
+            serde_json::json!({ "request": { "prompt": "x".repeat(MIB / 2) }, "assets": [{ "index": 0, "kind": "image", "format": "png", "url": url }] });
         db.update_generation_metadata(&id, &metadata).await.unwrap();
     }
     let presenting = litegen::access::present::Presenting::of(&state);
@@ -808,8 +823,14 @@ async fn thinking_vendors() -> wiremock::MockServer {
     use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
     let vendor = MockServer::start().await;
     let running = json!({ "id": "job-1", "state": "dreaming", "status": "IN_PROGRESS", "progress": 40 });
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "job-1", "state": "queued", "result": "job-1" }))).mount(&vendor).await;
-    Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(running).set_delay(std::time::Duration::from_secs(2))).mount(&vendor).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "job-1", "state": "queued", "result": "job-1" })))
+        .mount(&vendor)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(running).set_delay(std::time::Duration::from_secs(2)))
+        .mount(&vendor)
+        .await;
     Mock::given(method("DELETE")).respond_with(ResponseTemplate::new(204)).mount(&vendor).await;
     vendor
 }

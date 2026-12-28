@@ -65,7 +65,10 @@ pub async fn suspend_org(
     ApiPath(id): ApiPath<String>,
     body: Option<ApiJson<SuspendOrgRequest>>,
 ) -> Response {
-    let ctx = match ctx_of(ctx) { Ok(ctx) => ctx, Err(resp) => return resp };
+    let ctx = match ctx_of(ctx) {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
     if let Err(resp) = require_gateway_admin(&state, &ctx) {
         return resp;
     }
@@ -97,7 +100,10 @@ pub async fn suspend_org(
     tag = "Gateway"
 )]
 pub async fn resume_org(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
-    let ctx = match ctx_of(ctx) { Ok(ctx) => ctx, Err(resp) => return resp };
+    let ctx = match ctx_of(ctx) {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
     if let Err(resp) = require_gateway_admin(&state, &ctx) {
         return resp;
     }

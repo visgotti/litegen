@@ -191,7 +191,17 @@ macro_rules! faults {
         })+
     };
 }
-faults!(String, &String, &str, serde_json::Error, &serde_json::Error, tokio::task::JoinError, &tokio::task::JoinError, axum::Error, crate::auth::password::PasswordError);
+faults!(
+    String,
+    &String,
+    &str,
+    serde_json::Error,
+    &serde_json::Error,
+    tokio::task::JoinError,
+    &tokio::task::JoinError,
+    axum::Error,
+    crate::auth::password::PasswordError
+);
 
 impl From<crate::db::KeyRefusal> for Cause {
     fn from(why: crate::db::KeyRefusal) -> Self {

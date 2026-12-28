@@ -4,10 +4,10 @@
 
 use std::sync::OnceLock;
 
-use litegen_mesh::{normalize, zip, Scene};
+use litegen_mesh::{Scene, normalize, zip};
 
 use crate::detect::detect_format;
-use crate::input::{choose_primary, gather, role_for, roles, unrecognized, Resolver};
+use crate::input::{Resolver, choose_primary, gather, role_for, roles, unrecognized};
 use crate::{
     DaeMorphs, Error, ErrorCode, FbxColorSpace, FbxEncoding, FileRole, Format, Input, InputFileInfo, LightUnits, Loss, ModelInfo, OptionName, Packaging,
     ReadOptions, Unit, UpAxis, UsdzRoot, WriteOptions,
@@ -150,7 +150,6 @@ impl Model {
         write_scene_as(&self.scene, &report, options, &self.warnings)
     }
 
-
     /// The scene to write from, transcoded on the first write and cached, and
     /// what transcoding left out.
     fn transcoded(&self) -> (&Scene, &normalize::TranscodeReport) {
@@ -167,12 +166,7 @@ impl Model {
 /// Write `scene` as `options` says: `write_scene`, what transcoding left out
 /// as losses, named as the hosted converter names them, and a zip for
 /// [`Packaging::Zip`].
-fn write_scene_as(
-    scene: &Scene,
-    left_out: &normalize::TranscodeReport,
-    options: &WriteOptions,
-    warnings: &[String],
-) -> Result<Conversion, Error> {
+fn write_scene_as(scene: &Scene, left_out: &normalize::TranscodeReport, options: &WriteOptions, warnings: &[String]) -> Result<Conversion, Error> {
     let mesh_options = litegen_mesh::WriteOptions {
         self_contained: options.package == Packaging::File,
         fps: options.fps,
@@ -313,9 +307,7 @@ struct End {
 fn end_of(name: OptionName) -> Option<End> {
     match name {
         OptionName::FbxColorSpace | OptionName::FbxLightUnits => Some(End { is_it: |f| f == Format::Fbx, formats: "fbx" }),
-        OptionName::UsdLightUnits => {
-            Some(End { is_it: |f| matches!(f, Format::Usdz | Format::Usda | Format::Usdc), formats: "usdz, usda or usdc" })
-        }
+        OptionName::UsdLightUnits => Some(End { is_it: |f| matches!(f, Format::Usdz | Format::Usda | Format::Usdc), formats: "usdz, usda or usdc" }),
         _ => None,
     }
 }

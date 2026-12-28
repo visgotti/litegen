@@ -93,11 +93,17 @@ pub(super) enum Encoding {
 enum PropSrc<'a> {
     None,
     /// `count` properties packed back to back in `data`.
-    Binary { data: &'a [u8], count: usize },
+    Binary {
+        data: &'a [u8],
+        count: usize,
+    },
     /// The raw text between the record's `:` and its `{` or line end.
     Text(&'a str),
     /// An ASCII `*N { a: … }` array, folded into one array property.
-    TextArray { count: usize, text: &'a str },
+    TextArray {
+        count: usize,
+        text: &'a str,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -161,7 +167,6 @@ impl<'a> Prop<'a> {
             _ => None,
         }
     }
-
 }
 
 /// An array property, not yet decoded.
@@ -208,12 +213,7 @@ fn line_of(b: &[u8], pos: usize) -> usize {
 
 impl<'a> Dom<'a> {
     fn new(encoding: Encoding, version: u32, budget: &'a Budget) -> Dom<'a> {
-        Dom {
-            encoding,
-            version,
-            recs: vec![Rec { name: "", props: PropSrc::None, first_child: NONE, last_child: NONE, next_sibling: NONE }],
-            budget,
-        }
+        Dom { encoding, version, recs: vec![Rec { name: "", props: PropSrc::None, first_child: NONE, last_child: NONE, next_sibling: NONE }], budget }
     }
 
     fn push(&mut self, parent: u32, name: &'a str, props: PropSrc<'a>) -> Result<u32, MeshError> {
@@ -300,14 +300,7 @@ impl<'a> Dom<'a> {
     }
 
     /// A binary array's element bytes, inflated if compressed.
-    fn binary_payload(
-        &self,
-        kind: u8,
-        count: usize,
-        encoding: u32,
-        payload: &'a [u8],
-        what: &str,
-    ) -> Result<Cow<'a, [u8]>, MeshError> {
+    fn binary_payload(&self, kind: u8, count: usize, encoding: u32, payload: &'a [u8], what: &str) -> Result<Cow<'a, [u8]>, MeshError> {
         let size = elem_size(kind).ok_or_else(|| malformed(format!("{what} has array type {:?}", kind as char)))?;
         let bytes = count
             .checked_mul(size)
@@ -316,10 +309,7 @@ impl<'a> Dom<'a> {
         match encoding {
             0 => {
                 if payload.len() != bytes {
-                    return Err(malformed(format!(
-                        "{what} declares {count} elements ({bytes} bytes) but stores {} bytes",
-                        payload.len()
-                    )));
+                    return Err(malformed(format!("{what} declares {count} elements ({bytes} bytes) but stores {} bytes", payload.len())));
                 }
                 Ok(Cow::Borrowed(payload))
             }
@@ -381,11 +371,7 @@ impl<'a> Dom<'a> {
             ArrayRef::Text { count, text } if self.version >= 7200 => {
                 self.charge(count.saturating_mul(4), what)?;
                 parse_text_numbers(text, count, what, |tok| match tok.parse::<i64>() {
-                    Ok(i) => i32::try_from(i)
-                        .map(|i| i as u32)
-                        .or_else(|_| u32::try_from(i))
-                        .ok()
-                        .map(f32::from_bits),
+                    Ok(i) => i32::try_from(i).map(|i| i as u32).or_else(|_| u32::try_from(i)).ok().map(f32::from_bits),
                     Err(_) => tok.parse::<f64>().ok().filter(|f| f.is_finite()).map(|f| f as f32),
                 })
             }
@@ -418,10 +404,7 @@ impl<'a> Dom<'a> {
 
     /// Decode an integer array whose values must fit 32 bits.
     pub(super) fn i32s(&self, a: &ArrayRef<'a>, what: &str) -> Result<Vec<i32>, MeshError> {
-        self.i64s(a, what)?
-            .into_iter()
-            .map(|v| i32::try_from(v).map_err(|_| malformed(format!("{what} holds {v}, outside 32 bits"))))
-            .collect()
+        self.i64s(a, what)?.into_iter().map(|v| i32::try_from(v).map_err(|_| malformed(format!("{what} holds {v}, outside 32 bits")))).collect()
     }
 }
 
@@ -533,17 +516,9 @@ pub(super) fn parse_binary<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<Do
             )));
         }
         let (end_off, nprops, plen) = if wide {
-            (
-                le_u64(bytes, pos).unwrap_or(0),
-                le_u64(bytes, pos + 8).unwrap_or(0),
-                le_u64(bytes, pos + 16).unwrap_or(0),
-            )
+            (le_u64(bytes, pos).unwrap_or(0), le_u64(bytes, pos + 8).unwrap_or(0), le_u64(bytes, pos + 16).unwrap_or(0))
         } else {
-            (
-                le_u32(bytes, pos).unwrap_or(0) as u64,
-                le_u32(bytes, pos + 4).unwrap_or(0) as u64,
-                le_u32(bytes, pos + 8).unwrap_or(0) as u64,
-            )
+            (le_u32(bytes, pos).unwrap_or(0) as u64, le_u32(bytes, pos + 4).unwrap_or(0) as u64, le_u32(bytes, pos + 8).unwrap_or(0) as u64)
         };
         let name_len = bytes[pos + hdr - 1] as usize;
         if end_off == 0 {
@@ -574,8 +549,7 @@ pub(super) fn parse_binary<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<Do
                  or before its own properties"
             )));
         }
-        let name = std::str::from_utf8(&bytes[name_start..name_end])
-            .map_err(|_| malformed(format!("record name at offset {name_start} is not text")))?;
+        let name = std::str::from_utf8(&bytes[name_start..name_end]).map_err(|_| malformed(format!("record name at offset {name_start} is not text")))?;
         let count = usize::try_from(nprops).map_err(|_| malformed(format!("record {name:?} has an absurd property count")))?;
         // A property is at least two bytes; a count beyond that is a lie the
         // decoder would discover later, but cheaper to reject now.
@@ -655,9 +629,7 @@ fn skip_space(b: &[u8], pos: &mut usize, newlines: bool) {
 /// spelled `Name: *N { a: v, v, … }`, which are folded into one array property
 /// so the semantic reader sees what the binary encoding would have given it.
 pub(super) fn parse_ascii<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<Dom<'a>, MeshError> {
-    let text = std::str::from_utf8(bytes).map_err(|e| {
-        malformed(format!("ASCII document is not UTF-8 (line {})", line_of(bytes, e.valid_up_to())))
-    })?;
+    let text = std::str::from_utf8(bytes).map_err(|e| malformed(format!("ASCII document is not UTF-8 (line {})", line_of(bytes, e.valid_up_to()))))?;
     let b = text.as_bytes();
     let mut dom = Dom::new(Encoding::Ascii, 0, budget);
     let mut stack: Vec<u32> = vec![0];
@@ -707,10 +679,8 @@ pub(super) fn parse_ascii<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<Dom
                     skip_space(b, &mut pos, true);
                 }
                 Some(b'"') => {
-                    let close = b[pos + 1..]
-                        .iter()
-                        .position(|c| *c == b'"')
-                        .ok_or_else(|| malformed(format!("unterminated string at line {}", line_of(b, pos))))?;
+                    let close =
+                        b[pos + 1..].iter().position(|c| *c == b'"').ok_or_else(|| malformed(format!("unterminated string at line {}", line_of(b, pos))))?;
                     pos += close + 2;
                 }
                 Some(_) => {
@@ -760,10 +730,7 @@ fn fold_text_array(dom: &mut Dom<'_>, rec: u32) -> Result<(), MeshError> {
     if !only || dom.recs[child as usize].name != "a" || dom.recs[child as usize].first_child != NONE {
         return Err(malformed(format!("array record {:?} does not hold exactly one `a:` list", r.name)));
     }
-    let count: usize = n
-        .trim()
-        .parse()
-        .map_err(|_| malformed(format!("array record {:?} has count {:?}", r.name, n)))?;
+    let count: usize = n.trim().parse().map_err(|_| malformed(format!("array record {:?} has count {:?}", r.name, n)))?;
     let text = match dom.recs[child as usize].props {
         PropSrc::Text(s) => s,
         PropSrc::None => "",
@@ -792,10 +759,7 @@ fn parse_text_props<'a>(t: &'a str, rec: &str) -> Result<Vec<Prop<'a>>, MeshErro
         }
         let Some(&c) = b.get(pos) else { break };
         if c == b'"' {
-            let close = b[pos + 1..]
-                .iter()
-                .position(|c| *c == b'"')
-                .ok_or_else(|| malformed(format!("record {rec:?}: unterminated string")))?;
+            let close = b[pos + 1..].iter().position(|c| *c == b'"').ok_or_else(|| malformed(format!("record {rec:?}: unterminated string")))?;
             let s = &t[pos + 1..pos + 1 + close];
             // The SDK's three spellings of what would end a string or its line.
             let v = if s.contains('&') {
@@ -879,10 +843,7 @@ fn parse_text_numbers<T>(text: &str, count: usize, what: &str, parse: impl Fn(&s
 pub(super) fn split_object_name(raw: &[u8], encoding: Encoding) -> (String, String) {
     match encoding {
         Encoding::Binary => match raw.windows(2).position(|w| w == [0, 1]) {
-            Some(i) => (
-                String::from_utf8_lossy(&raw[..i]).into_owned(),
-                String::from_utf8_lossy(&raw[i + 2..]).into_owned(),
-            ),
+            Some(i) => (String::from_utf8_lossy(&raw[..i]).into_owned(), String::from_utf8_lossy(&raw[i + 2..]).into_owned()),
             None => (String::from_utf8_lossy(raw).into_owned(), String::new()),
         },
         Encoding::Ascii => {
@@ -1195,7 +1156,11 @@ mod tests {
         write_records_ascii(&top, &mut text);
         let text = String::from_utf8(text).unwrap();
         assert!(text.lines().all(|l| l.len() < ASCII_LINE + 40), "a line of an array ends");
-        assert!(text.contains("Model: 1099511627776, \"Model::a &quot;b&quot;&cr;&lf;c::d\", \"Mesh\" {\n\tShading: T\n\tP: \"x\",1e-300,-0.3333333333333333,-7\n"), "{}", &text[..300]);
+        assert!(
+            text.contains("Model: 1099511627776, \"Model::a &quot;b&quot;&cr;&lf;c::d\", \"Mesh\" {\n\tShading: T\n\tP: \"x\",1e-300,-0.3333333333333333,-7\n"),
+            "{}",
+            &text[..300]
+        );
         assert!(text.contains("\tContent: ,\n\t\t\"AAH6/wk=\"\n") && text.contains("References:  {\n}\n"), "{}", &text[text.len() - 400..]);
         assert!(text.contains(&format!("KeyAttrDataFloat: *6 {{\n\t\ta: {},{},", 0.1f32.to_bits(), (-0.0f32).to_bits() as i32)), "bits, not numbers");
         let dom = parse_ascii(text.as_bytes(), Budget::leaked()).unwrap();
@@ -1217,8 +1182,7 @@ mod tests {
         out.extend_from_slice(&[0x1A, 0x00]);
         out.extend_from_slice(&7400u32.to_le_bytes());
         let top = vec![
-            WRec::with("A", vec![WProp::I32(7), WProp::Str(b"hi".to_vec())])
-                .child(WRec::with("B", vec![WProp::ArrF64((0..300).map(|i| i as f64).collect())])),
+            WRec::with("A", vec![WProp::I32(7), WProp::Str(b"hi".to_vec())]).child(WRec::with("B", vec![WProp::ArrF64((0..300).map(|i| i as f64).collect())])),
             WRec { force_null: true, ..WRec::new("Empty") },
         ];
         write_records(&top, &mut out).unwrap();

@@ -46,7 +46,8 @@ struct Takes {
 
 impl Takes {
     fn of(to: MeshFormat, opts: &WriteOptions) -> Takes {
-        let (crate_root, keeps_morphs, as_text) = (opts.usdz_root == UsdzRoot::Usdc, opts.dae_morphs == DaeMorphs::Keep, opts.fbx_encoding == FbxEncoding::Ascii);
+        let (crate_root, keeps_morphs, as_text) =
+            (opts.usdz_root == UsdzRoot::Usdc, opts.dae_morphs == DaeMorphs::Keep, opts.fbx_encoding == FbxEncoding::Ascii);
         #[rustfmt::skip]
         let [geometry, images, keys, node, mesh, primitive, material, texture, channel, joint, target] = match to {
             MeshFormat::Glb                                    => [ 5, 5,  5, 2_300,  1_500, 10_500,  4_200,  3_400,  4_900,   900, 3_900],

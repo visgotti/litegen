@@ -3,11 +3,11 @@
 //! keyframe's image at its time. litegen checks the times before anything is
 //! billed and converts them into each vendor's own form.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use image::{ImageBuffer, Rgba, RgbaImage};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -65,17 +65,17 @@ async fn frames(app: &axum::Router, id: &str) -> Vec<RgbaImage> {
 #[tokio::test]
 async fn the_frame_at_each_keyframes_time_is_that_keyframes_image() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let pinned = [
-        (0.0, checker([200, 30, 30], [30, 30, 200])),
-        (1.5, checker([20, 160, 40], [250, 250, 250])),
-        (3.0, checker([0, 0, 0], [240, 220, 0])),
-    ];
+    let pinned = [(0.0, checker([200, 30, 30], [30, 30, 200])), (1.5, checker([20, 160, 40], [250, 250, 250])), (3.0, checker([0, 0, 0], [240, 220, 0]))];
     // Sent out of order: the times place them.
     let refs: Vec<Value> = [2, 0, 1].iter().map(|&i| keyframe(&pinned[i].1, pinned[i].0)).collect();
-    let (status, resp) = post(&app, json!({
-        "model": "mock/keyframe-video", "prompt": "a knight's swing", "duration_seconds": 3.0, "fps": 10,
-        "reference_images": refs,
-    })).await;
+    let (status, resp) = post(
+        &app,
+        json!({
+            "model": "mock/keyframe-video", "prompt": "a knight's swing", "duration_seconds": 3.0, "fps": 10,
+            "reference_images": refs,
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     let frames = frames(&app, resp["id"].as_str().unwrap()).await;
     assert_eq!(frames.len(), 31, "3 s at 10 fps, both ends included");
@@ -101,9 +101,13 @@ async fn keyframe_times_are_checked_before_anything_is_billed() {
         (vec![k(1.0), k(1.0)], "keyframe_time_out_of_range"),
         (vec![timed_init], "param_unsupported"),
     ] {
-        let (status, resp) = post(&app, json!({
-            "model": "mock/keyframe-video", "prompt": "x", "duration_seconds": 3.0, "reference_images": refs,
-        })).await;
+        let (status, resp) = post(
+            &app,
+            json!({
+                "model": "mock/keyframe-video", "prompt": "x", "duration_seconds": 3.0, "reference_images": refs,
+            }),
+        )
+        .await;
         assert_eq!((status, resp["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some(code)), "{resp}");
     }
     assert_eq!(db.get_request_logs(1, 10).await.unwrap().0.len(), 0, "nothing billed");

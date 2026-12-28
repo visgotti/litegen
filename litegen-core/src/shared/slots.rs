@@ -95,13 +95,7 @@ fn millis(lease: Duration) -> u64 {
 
 /// Take a slot for `member` in the set `set_key`, leased for `lease`. Returns
 /// whether there was one: `false` means `max` slots are leased already.
-pub async fn acquire(
-    shared: &SharedRedis,
-    set_key: &str,
-    member: &str,
-    max: u32,
-    lease: Duration,
-) -> Result<bool, SharedError> {
+pub async fn acquire(shared: &SharedRedis, set_key: &str, member: &str, max: u32, lease: Duration) -> Result<bool, SharedError> {
     let (set_key, member, lease_ms) = (set_key.to_string(), member.to_string(), millis(lease));
     let granted: i64 = shared
         .run(|mut connection| async move {
@@ -123,12 +117,7 @@ pub async fn refresh(shared: &SharedRedis, set_key: &str, member: &str, lease: D
 /// [`refresh`], saying whether `member` was still in the set: `false` means it
 /// is gone (released, swept after its lease ended, or lost with Redis's data),
 /// and nothing was written. The holder's refresher stops on it.
-pub(crate) async fn refresh_member(
-    shared: &SharedRedis,
-    set_key: &str,
-    member: &str,
-    lease: Duration,
-) -> Result<bool, SharedError> {
+pub(crate) async fn refresh_member(shared: &SharedRedis, set_key: &str, member: &str, lease: Duration) -> Result<bool, SharedError> {
     let (set_key, member, lease_ms) = (set_key.to_string(), member.to_string(), millis(lease));
     let renewed: i64 = shared
         .run(|mut connection| async move {
@@ -145,9 +134,7 @@ pub(crate) async fn refresh_member(
 pub async fn release(shared: &SharedRedis, set_key: &str, member: &str) -> Result<(), SharedError> {
     let (set_key, member) = (set_key.to_string(), member.to_string());
     shared
-        .run(|mut connection| async move {
-            redis::cmd("ZREM").arg(set_key.as_str()).arg(member.as_str()).query_async::<i64>(&mut connection).await
-        })
+        .run(|mut connection| async move { redis::cmd("ZREM").arg(set_key.as_str()).arg(member.as_str()).query_async::<i64>(&mut connection).await })
         .await
         .map(|_| ())
 }
@@ -160,11 +147,7 @@ mod tests {
     /// The set's members and their scores, lowest first.
     async fn members(s: &SharedRedis, set: &str) -> Vec<(String, f64)> {
         let set = set.to_string();
-        s.run(|mut c| async move {
-            redis::cmd("ZRANGE").arg(&set).arg(0).arg(-1).arg("WITHSCORES").query_async(&mut c).await
-        })
-        .await
-        .unwrap()
+        s.run(|mut c| async move { redis::cmd("ZRANGE").arg(&set).arg(0).arg(-1).arg("WITHSCORES").query_async(&mut c).await }).await.unwrap()
     }
 
     async fn pttl(s: &SharedRedis, set: &str) -> i64 {

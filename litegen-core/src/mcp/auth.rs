@@ -25,10 +25,10 @@ use super::{McpShared, Surface};
 use crate::api::cors::as_sent;
 use crate::api::errors::error;
 use crate::api::extract::unknown_name;
-use crate::api::paced;
 use crate::api::middleware::body::{survey, BodyCharged, BodyError, UnreadableBody};
 use crate::api::middleware::{dev_bypass_context, missing_credentials_response, resolve_api_key, AppState, KeyContext, OneCall};
 use crate::api::openapi::QueryNames;
+use crate::api::paced;
 use crate::util::blocking::cpu_heavy;
 
 /// How the caller authenticated.
@@ -144,11 +144,8 @@ pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, req: Request, next: 
 
     // The API accepts the token with or without the `Bearer ` prefix.
     let authorization = req.headers().get(header::AUTHORIZATION).cloned();
-    let token = authorization
-        .as_ref()
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim().to_string())
-        .filter(|t| !t.is_empty());
+    let token =
+        authorization.as_ref().and_then(|v| v.to_str().ok()).map(|v| v.strip_prefix("Bearer ").unwrap_or(v).trim().to_string()).filter(|t| !t.is_empty());
 
     let (ctx, kind) = match token {
         Some(token) if token.starts_with(ACCESS_PREFIX) => match crate::db::in_time(resolve_access_token(&shared.state, &token, surface)).await {
@@ -212,7 +209,16 @@ pub async fn mcp_auth(State(shared): State<Arc<McpShared>>, req: Request, next: 
     }
     metrics::counter!("litegen_mcp_requests_total", "surface" => surface.as_str(), "method" => method).increment(1);
     let span = tracing::info_span!("mcp.request", %method, surface = %surface.as_str(), caller = ?kind);
-    parts.extensions.insert(Caller { ctx, kind, authorization, surface, toolsets, rooms: Rooms { files: body.room(), own: body.own_room() }, call: OneCall::default(), request: crate::api::requests::Name::at_hand() });
+    parts.extensions.insert(Caller {
+        ctx,
+        kind,
+        authorization,
+        surface,
+        toolsets,
+        rooms: Rooms { files: body.room(), own: body.own_room() },
+        call: OneCall::default(),
+        request: crate::api::requests::Name::at_hand(),
+    });
     let held = body.charged();
     let answer = next.run(body.into_request(parts)).instrument(span).await;
     until_it_is_read(answer, held)

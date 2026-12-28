@@ -133,7 +133,11 @@ impl Way {
     /// To a page of the `total` rows that a list finds. On a log of 200,000 requests, a page of a tag that every one of
     /// them carries takes a second from the tag and no time from the newest, and one of a rare tag the other way round.
     pub(crate) fn to_a_page_of(total: i64) -> Self {
-        if total < Self::MANY { Self::FromTheFew } else { Self::BackInTime }
+        if total < Self::MANY {
+            Self::FromTheFew
+        } else {
+            Self::BackInTime
+        }
     }
 }
 
@@ -150,7 +154,11 @@ pub(crate) trait Dialect {
 
     /// What stands before each further filter of a query. `led`: one of them is to be begun with.
     fn and(led: bool) -> &'static str {
-        if led { Self::ASIDE } else { " AND " }
+        if led {
+            Self::ASIDE
+        } else {
+            " AND "
+        }
     }
 }
 

@@ -9,10 +9,11 @@ macro_rules! stats_store {
             async fn backlog(&self) -> Result<Backlog, sqlx::Error> {
                 let now = self.clock_now().await?;
                 let since = |then: DateTime<Utc>| (now - then).as_seconds_f64().max(0.0);
-                let jobs: Vec<(String, i64, DateTime<Utc>)> =
-                    sqlx::query_as("SELECT media_type, COUNT(*), MIN(created_at) FROM generations WHERE status IN ('pending', 'processing') GROUP BY media_type")
-                        .fetch_all(self.pool())
-                        .await?;
+                let jobs: Vec<(String, i64, DateTime<Utc>)> = sqlx::query_as(
+                    "SELECT media_type, COUNT(*), MIN(created_at) FROM generations WHERE status IN ('pending', 'processing') GROUP BY media_type",
+                )
+                .fetch_all(self.pool())
+                .await?;
                 let (webhooks, due): (i64, Option<DateTime<Utc>>) =
                     sqlx::query_as("SELECT COUNT(*), MIN(next_attempt_at) FROM webhook_outbox WHERE status = 'pending'").fetch_one(self.pool()).await?;
                 Ok(Backlog {

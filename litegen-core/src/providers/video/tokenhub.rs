@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::AuthSpec;
 use crate::providers::image::tokenhub::{vendor_reason, TOKENHUB_API_BASE};
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
 };
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 use super::kling::{kling_refusal, kling_task_result};
@@ -99,8 +99,12 @@ fn route(model_id: &str) -> Option<Route> {
         "tokenhub/minimax-video-v2.3-fast" => ("/wand/minimax-video/generation", "/wand/minimax-video/tasks", "minimax-video-v2.3-fast", Shape::MiniMaxFlat),
         "tokenhub/minimax-video-h3" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3", Shape::MiniMaxContent),
         "tokenhub/minimax-video-h3-max" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-max", Shape::MiniMaxContent),
-        "tokenhub/minimax-video-h3-highspeed" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-highspeed", Shape::MiniMaxContent),
-        "tokenhub/minimax-video-h3-lite" => ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-lite", Shape::MiniMaxContent),
+        "tokenhub/minimax-video-h3-highspeed" => {
+            ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-highspeed", Shape::MiniMaxContent)
+        }
+        "tokenhub/minimax-video-h3-lite" => {
+            ("/wand/minimax-video-v2/generation", "/wand/minimax-video-v2/tasks", "minimax-video-h3-lite", Shape::MiniMaxContent)
+        }
         // PixVerse resold: "POST https://tokenhub.tencentmaas.com/v1/wand/pixverse/text-to-video"
         // (and image-to-video, start-end-to-video, reference-to-video), "model … 取值范围：
         // pixverse-video-v7（推荐）、pixverse-video-v5.6、pixverse-video-v6.0、pixverse-video-v6.0-max、
@@ -144,10 +148,33 @@ fn wand_role(role: &str) -> Option<&'static str> {
 /// and `n` and `image_url`, which never go out: one video is billed, and the
 /// frame goes as `image`.
 const OWNED: &[&str] = &[
-    "model", "prompt", "negative_prompt", "image", "image_url", "n", "duration", "resolution", "aspect_ratio", "content", "ratio", "options",
-    "first_frame_image", "last_frame_image", "extra", "prompt_expansion_mode",
-    "quality", "img_id", "img_ids", "first_frame_img", "last_frame_img", "image_references", "seed", "generate_audio_switch",
-    "parts", "aspectRatio", "generateAudio",
+    "model",
+    "prompt",
+    "negative_prompt",
+    "image",
+    "image_url",
+    "n",
+    "duration",
+    "resolution",
+    "aspect_ratio",
+    "content",
+    "ratio",
+    "options",
+    "first_frame_image",
+    "last_frame_image",
+    "extra",
+    "prompt_expansion_mode",
+    "quality",
+    "img_id",
+    "img_ids",
+    "first_frame_img",
+    "last_frame_img",
+    "image_references",
+    "seed",
+    "generate_audio_switch",
+    "parts",
+    "aspectRatio",
+    "generateAudio",
 ];
 
 /// Hy 生视频's body: prompt, negative_prompt, image (data URI), duration,
@@ -233,7 +260,13 @@ fn minimax_flat_body(native: &str, base: &BaseGenerationRequest, extras: &VideoE
 /// adaptive"), the row's 16:9 when none is asked, never beside a frame, which
 /// sets the shape; with references one that is asked, and on H3 Lite the
 /// row's else ("minimax-video-h3-lite 不支持 adaptive，须显式指定上述具体比例之一").
-fn minimax_content_body(model: &ModelSchema, native: &str, base: &BaseGenerationRequest, extras: &VideoExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
+fn minimax_content_body(
+    model: &ModelSchema,
+    native: &str,
+    base: &BaseGenerationRequest,
+    extras: &VideoExtras,
+    materialized: &MaterializedRequest,
+) -> Result<Value, ProviderError> {
     let has = |role: &str| materialized.refs.iter().any(|r| r.role == role);
     let mut content = vec![json!({ "type": "text", "text": base.prompt })];
     for (role, wire) in [("first_frame", "first_frame"), ("last_frame", "last_frame"), ("reference", "reference_image")] {
@@ -627,10 +660,7 @@ impl VideoProvider for TokenHubVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let route = route(&model.id).ok_or_else(|| ProviderError::ModelNotSupported {
-            model: model.id.clone(),
-            provider: "tokenhub".into(),
-        })?;
+        let route = route(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "tokenhub".into() })?;
         // The quote asked the same before anything was reserved.
         let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
@@ -672,10 +702,7 @@ impl VideoProvider for TokenHubVideoProvider {
     }
 
     async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
-        let route = route(&handle.model).ok_or_else(|| ProviderError::ModelNotSupported {
-            model: handle.model.clone(),
-            provider: "tokenhub".into(),
-        })?;
+        let route = route(&handle.model).ok_or_else(|| ProviderError::ModelNotSupported { model: handle.model.clone(), provider: "tokenhub".into() })?;
         let request = self.api.get(&format!("{}/{}", route.tasks, handle.provider_job_id))?;
         let answer = send(request, "TokenHub", Call::Free).await?;
         // A resold vendor answers in its own envelope; TokenHub's unified
@@ -766,8 +793,8 @@ impl VideoProvider for TokenHubVideoProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::proxy::materializer::MaterializedRef;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -790,15 +817,32 @@ mod tests {
 
     fn base(prompt: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: ID.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: ID.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn extras() -> VideoExtras {
         VideoExtras {
-            duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None,
-            audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None,
+            duration_seconds: 5.0,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -814,11 +858,13 @@ mod tests {
 
     async fn accepting() -> MockServer {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path(SUBMIT))
+        Mock::given(method("POST"))
+            .and(path(SUBMIT))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "task_id": "251435731-WandVideo-05c4", "created": 1787108411, "request_id": "835a"
             })))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         server
     }
 
@@ -883,7 +929,9 @@ mod tests {
     async fn extra_adds_fields_but_cannot_replace_what_litegen_sets() {
         let server = accepting().await;
         let mut e = extras();
-        e.extra = Some(json!({ "model": "kling-video-v3", "prompt": "other", "n": 4, "duration": 10, "image_url": "https://x/y.png", "revise": false, "footnote": "litegen" }));
+        e.extra = Some(
+            json!({ "model": "kling-video-v3", "prompt": "other", "n": 4, "duration": 10, "image_url": "https://x/y.png", "revise": false, "footnote": "litegen" }),
+        );
         pooled(&server.uri()).generate(&ref_schema(ID), &base("waves"), &e, &no_refs()).await.expect("submitted");
         let (body, _) = sent(&server).await;
         assert_eq!((body["model"].as_str(), body["prompt"].as_str(), body["duration"].as_i64()), (Some("hy-video-v1.5"), Some("waves"), Some(5)));
@@ -899,7 +947,12 @@ mod tests {
         let server = MockServer::start().await;
         let p = pooled(&server.uri());
         let envelope = json!({ "task_id": "", "status": "failed", "error": { "code": "1300", "message": "Trigger the platform strategy" } });
-        for (status, body, retryable) in [(200, envelope.clone(), false), (400, envelope.clone(), false), (503, json!({ "error": { "code": "5001", "message": "Server is temporarily unavailable" } }), true), (200, json!({ "request_id": "r" }), false)] {
+        for (status, body, retryable) in [
+            (200, envelope.clone(), false),
+            (400, envelope.clone(), false),
+            (503, json!({ "error": { "code": "5001", "message": "Server is temporarily unavailable" } }), true),
+            (200, json!({ "request_id": "r" }), false),
+        ] {
             server.reset().await;
             Mock::given(method("POST")).and(path(SUBMIT)).respond_with(ResponseTemplate::new(status).set_body_json(body.clone())).mount(&server).await;
             let err = p.generate(&ref_schema(ID), &base("x"), &extras(), &no_refs()).await.expect_err("refused");
@@ -912,9 +965,11 @@ mod tests {
 
     async fn poll(server: &MockServer, answer: Value) -> Result<VideoGenerationPollResult, ProviderError> {
         server.reset().await;
-        Mock::given(method("GET")).and(path("/wand/hunyuan-video/tasks/251435731-WandVideo-05c4"))
+        Mock::given(method("GET"))
+            .and(path("/wand/hunyuan-video/tasks/251435731-WandVideo-05c4"))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer))
-            .mount(server).await;
+            .mount(server)
+            .await;
         // Rebuilt by hand, as the poller does from the row: the id alone.
         let h = VideoGenerationHandle { provider_job_id: "251435731-WandVideo-05c4".into(), provider: "tokenhub".into(), model: ID.into() };
         pooled(&server.uri()).poll_status(&h).await
@@ -930,11 +985,18 @@ mod tests {
         assert_eq!(r.status, GenerationStatus::Pending);
         let r = poll(&server, json!({ "task_id": "t", "status": "running", "error": null })).await.unwrap();
         assert_eq!((r.status, r.progress), (GenerationStatus::Processing, 50));
-        let r = poll(&server, json!({ "task_id": "t", "status": "succeeded", "videos": [{ "url": url, "audio_url": "" }], "tokenhub_usage": { "total_tokens": 150000 } })).await.unwrap();
+        let r = poll(
+            &server,
+            json!({ "task_id": "t", "status": "succeeded", "videos": [{ "url": url, "audio_url": "" }], "tokenhub_usage": { "total_tokens": 150000 } }),
+        )
+        .await
+        .unwrap();
         assert_eq!((r.status, r.progress, r.video_url.as_deref(), r.content_type.as_deref()), (GenerationStatus::Completed, 100, Some(url), Some("video/mp4")));
         let r = poll(&server, json!({ "task_id": "t", "status": "succeeded", "videos": [] })).await.unwrap();
         assert_eq!(r.status, GenerationStatus::Failed, "a success with nothing to deliver");
-        let r = poll(&server, json!({ "task_id": "t", "status": "failed", "error": { "code": "InternalServiceError", "message": "generate video failed" } })).await.unwrap();
+        let r = poll(&server, json!({ "task_id": "t", "status": "failed", "error": { "code": "InternalServiceError", "message": "generate video failed" } }))
+            .await
+            .unwrap();
         assert_eq!(r.status, GenerationStatus::Failed);
         assert!(r.error.as_deref().is_some_and(|e| e.contains("generate video failed")), "{:?}", r.error);
         let r = poll(&server, json!({ "task_id": "t", "status": "paused" })).await.unwrap();
@@ -950,16 +1012,20 @@ mod tests {
         let h = VideoGenerationHandle { provider_job_id: "t1".into(), provider: "tokenhub".into(), model: ID.into() };
         for (status, retryable) in [(401, false), (404, false), (500, true), (504, true)] {
             server.reset().await;
-            Mock::given(method("GET")).and(path("/wand/hunyuan-video/tasks/t1"))
+            Mock::given(method("GET"))
+                .and(path("/wand/hunyuan-video/tasks/t1"))
                 .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "error": { "code": "1002", "message": "Authorization is invalid" } })))
-                .mount(&server).await;
+                .mount(&server)
+                .await;
             let err = pooled(&server.uri()).poll_status(&h).await.expect_err("an error");
             assert_eq!(err.is_retryable(), retryable, "HTTP {status}");
         }
         server.reset().await;
-        Mock::given(method("GET")).and(path("/wand/hunyuan-video/tasks/t1"))
+        Mock::given(method("GET"))
+            .and(path("/wand/hunyuan-video/tasks/t1"))
             .respond_with(ResponseTemplate::new(200).set_body_string("<html>gateway</html>"))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         assert!(pooled(&server.uri()).poll_status(&h).await.is_err());
     }
 
@@ -969,9 +1035,13 @@ mod tests {
     async fn wand_accepting() -> MockServer {
         let server = MockServer::start().await;
         // "提交成功以 HTTP 状态码 201 + 返回 id 为准"
-        Mock::given(method("POST")).and(path(WAND_TASKS))
-            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "1300000000-video-68b7", "model": "wand-vega-video-1.0-lite", "status": "queued" })))
-            .mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path(WAND_TASKS))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(json!({ "id": "1300000000-video-68b7", "model": "wand-vega-video-1.0-lite", "status": "queued" })),
+            )
+            .mount(&server)
+            .await;
         server
     }
 
@@ -1020,10 +1090,18 @@ mod tests {
         p.generate(&ref_schema(WAND), &base("a door opens"), &e, &frames).await.expect("submitted");
         let body = wand_body(&server).await;
         assert_eq!(body["resolution"], "1080P");
-        assert_eq!(body["content"][1], json!({ "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==" }, "role": "first_frame" }), "the first frame comes first");
+        assert_eq!(
+            body["content"][1],
+            json!({ "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==" }, "role": "first_frame" }),
+            "the first frame comes first"
+        );
         assert_eq!(body["content"][2]["role"], "last_frame");
         server.reset().await;
-        Mock::given(method("POST")).and(path(WAND_TASKS)).respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "v2", "status": "queued" }))).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path(WAND_TASKS))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "v2", "status": "queued" })))
+            .mount(&server)
+            .await;
         let refs = MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgoAAAANSUhEUg=="), image("reference", "iVBORw0KGgoAAAANSUhEUg==")] };
         p.generate(&ref_schema(WAND), &base("these two characters meet"), &extras(), &refs).await.expect("submitted");
         let content = wand_body(&server).await["content"].clone();
@@ -1057,11 +1135,19 @@ mod tests {
             (json!({ "id": "v1", "status": "running" }), GenerationStatus::Processing, None),
             (json!({ "id": "v1", "status": "succeeded", "content": { "video_url": url } }), GenerationStatus::Completed, None),
             (json!({ "id": "v1", "status": "succeeded", "content": {} }), GenerationStatus::Failed, Some("without a video URL")),
-            (json!({ "id": "v1", "status": "failed", "error": { "code": "TaskTimeout", "message": "queued too long" } }), GenerationStatus::Failed, Some("queued too long")),
+            (
+                json!({ "id": "v1", "status": "failed", "error": { "code": "TaskTimeout", "message": "queued too long" } }),
+                GenerationStatus::Failed,
+                Some("queued too long"),
+            ),
             (json!({ "id": "v1", "status": "expired" }), GenerationStatus::Failed, Some("expired")),
         ] {
             server.reset().await;
-            Mock::given(method("GET")).and(path("/wand/vega-videos/tasks/v1")).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/wand/vega-videos/tasks/v1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer.clone()))
+                .mount(&server)
+                .await;
             let r = pooled(&server.uri()).poll_status(&h).await.expect("polled");
             assert_eq!(r.status, want, "{answer}");
             if want == GenerationStatus::Completed {
@@ -1076,9 +1162,14 @@ mod tests {
     async fn kling_accepting() -> MockServer {
         let server = MockServer::start().await;
         for kind in ["text-to-video", "image-to-video"] {
-            Mock::given(method("POST")).and(path(format!("/wand/kling/{kind}")))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "message": "SUCCEED", "request_id": "r", "data": { "id": "k1", "status": "submitted" } })))
-                .mount(&server).await;
+            Mock::given(method("POST"))
+                .and(path(format!("/wand/kling/{kind}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "code": 0, "message": "SUCCEED", "request_id": "r", "data": { "id": "k1", "status": "submitted" } })),
+                )
+                .mount(&server)
+                .await;
         }
         server
     }
@@ -1205,12 +1296,19 @@ mod tests {
         let url = "https://kling-output.example/k1.mp4";
         for (answer, want) in [
             (json!({ "code": 0, "data": [{ "id": "k1", "status": "processing" }] }), Some(GenerationStatus::Processing)),
-            (json!({ "code": 0, "data": [{ "id": "k1", "status": "succeeded", "outputs": [{ "type": "video", "url": url }] }] }), Some(GenerationStatus::Completed)),
+            (
+                json!({ "code": 0, "data": [{ "id": "k1", "status": "succeeded", "outputs": [{ "type": "video", "url": url }] }] }),
+                Some(GenerationStatus::Completed),
+            ),
             (json!({ "code": 0, "data": [{ "id": "k1", "status": "failed", "message": "content risk" }] }), Some(GenerationStatus::Failed)),
             (json!({ "code": 1203, "message": "The requested resource does not exist" }), None),
         ] {
             server.reset().await;
-            Mock::given(method("GET")).and(path("/wand/kling/tasks/k1")).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/wand/kling/tasks/k1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer.clone()))
+                .mount(&server)
+                .await;
             match (pooled(&server.uri()).poll_status(&h).await, want) {
                 (Ok(r), Some(w)) => {
                     assert_eq!(r.status, w, "{answer}");
@@ -1229,12 +1327,16 @@ mod tests {
 
     async fn minimax_accepting() -> MockServer {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/wand/minimax-video/generation"))
+        Mock::given(method("POST"))
+            .and(path("/wand/minimax-video/generation"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "m1", "base_resp": { "status_code": 0, "status_msg": "success" } })))
-            .mount(&server).await;
-        Mock::given(method("POST")).and(path("/wand/minimax-video-v2/generation"))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/wand/minimax-video-v2/generation"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "m2", "request_id": "r" })))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         server
     }
 
@@ -1276,9 +1378,13 @@ mod tests {
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
         assert!(quiet.received_requests().await.unwrap().is_empty());
         server.reset().await;
-        Mock::given(method("POST")).and(path("/wand/minimax-video/generation"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "", "base_resp": { "status_code": 1026, "status_msg": "input new_sensitive" } })))
-            .mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/wand/minimax-video/generation"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "task_id": "", "base_resp": { "status_code": 1026, "status_msg": "input new_sensitive" } })),
+            )
+            .mount(&server)
+            .await;
         let err = p.generate(&ref_schema(id), &base("x"), &extras(), &no_refs()).await.expect_err("refused");
         assert!(!err.is_retryable() && err.to_string().contains("input new_sensitive"), "{err}");
     }
@@ -1300,13 +1406,21 @@ mod tests {
             json!({ "model": "minimax-video-h3", "content": [{ "type": "text", "text": "city at night" }], "resolution": "768P", "duration": 5, "ratio": "16:9" })
         );
         server.reset().await;
-        Mock::given(method("POST")).and(path("/wand/minimax-video-v2/generation")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "m3" }))).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/wand/minimax-video-v2/generation"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "m3" })))
+            .mount(&server)
+            .await;
         let refs = MaterializedRequest { refs: vec![image("reference", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")] };
         p.generate(&ref_schema("tokenhub/minimax-video-h3"), &base("these two meet"), &extras(), &refs).await.expect("submitted");
         let (_, body) = posted(&server).await;
         assert!(body["content"].as_array().unwrap()[1..].iter().all(|c| c["type"] == "image_url" && c["role"] == "reference_image"), "{body}");
         server.reset().await;
-        Mock::given(method("POST")).and(path("/wand/minimax-video-v2/generation")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "m4" }))).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/wand/minimax-video-v2/generation"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "m4" })))
+            .mount(&server)
+            .await;
         let mut e = extras();
         e.extra = Some(json!({ "prompt_expansion_mode": "quality", "aigc_watermark": true }));
         e.aspect_ratio = Some("9:16".into());
@@ -1319,7 +1433,10 @@ mod tests {
         assert_eq!(body["content"][1]["role"], "first_frame");
         let quiet = MockServer::start().await;
         let mixed = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")] };
-        assert!(matches!(pooled(&quiet.uri()).generate(&ref_schema("tokenhub/minimax-video-h3"), &base("x"), &extras(), &mixed).await, Err(ProviderError::InvalidRequest(_))));
+        assert!(matches!(
+            pooled(&quiet.uri()).generate(&ref_schema("tokenhub/minimax-video-h3"), &base("x"), &extras(), &mixed).await,
+            Err(ProviderError::InvalidRequest(_))
+        ));
         assert!(quiet.received_requests().await.unwrap().is_empty());
     }
 
@@ -1332,13 +1449,25 @@ mod tests {
     #[tokio::test]
     async fn minimax_flat_polls_map() {
         let url = MINIMAX_VIDEO;
-        polled("tokenhub/minimax-video-v2.3", "/wand/minimax-video/tasks/j", vec![
-            (json!({ "task_id": "j", "status": "Preparing", "base_resp": { "status_code": 0 } }), GenerationStatus::Pending, None),
-            (json!({ "task_id": "j", "status": "Queueing", "base_resp": { "status_code": 0 } }), GenerationStatus::Pending, None),
-            (json!({ "task_id": "j", "status": "Processing", "base_resp": { "status_code": 0 } }), GenerationStatus::Processing, None),
-            (json!({ "task_id": "j", "status": "Success", "content": { "url": url }, "base_resp": { "status_code": 0 } }), GenerationStatus::Completed, None),
-            (json!({ "task_id": "j", "status": "Fail", "base_resp": { "status_code": 0, "status_msg": "moderation" } }), GenerationStatus::Failed, Some("moderation")),
-        ])
+        polled(
+            "tokenhub/minimax-video-v2.3",
+            "/wand/minimax-video/tasks/j",
+            vec![
+                (json!({ "task_id": "j", "status": "Preparing", "base_resp": { "status_code": 0 } }), GenerationStatus::Pending, None),
+                (json!({ "task_id": "j", "status": "Queueing", "base_resp": { "status_code": 0 } }), GenerationStatus::Pending, None),
+                (json!({ "task_id": "j", "status": "Processing", "base_resp": { "status_code": 0 } }), GenerationStatus::Processing, None),
+                (
+                    json!({ "task_id": "j", "status": "Success", "content": { "url": url }, "base_resp": { "status_code": 0 } }),
+                    GenerationStatus::Completed,
+                    None,
+                ),
+                (
+                    json!({ "task_id": "j", "status": "Fail", "base_resp": { "status_code": 0, "status_msg": "moderation" } }),
+                    GenerationStatus::Failed,
+                    Some("moderation"),
+                ),
+            ],
+        )
         .await;
     }
 
@@ -1379,9 +1508,11 @@ mod tests {
     async fn pixverse_accepting() -> MockServer {
         let server = MockServer::start().await;
         for kind in ["text-to-video", "image-to-video", "start-end-to-video", "reference-to-video"] {
-            Mock::given(method("POST")).and(path(format!("/wand/pixverse/{kind}")))
+            Mock::given(method("POST"))
+                .and(path(format!("/wand/pixverse/{kind}")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 0, "ErrMsg": "success", "Resp": { "video_id": 4242 } })))
-                .mount(&server).await;
+                .mount(&server)
+                .await;
         }
         server
     }
@@ -1406,14 +1537,21 @@ mod tests {
         assert_eq!(h.provider_job_id, "4242");
         let (at, body) = posted(&server).await;
         assert_eq!(at, "/wand/pixverse/text-to-video");
-        assert_eq!(body, json!({ "model": "pixverse-video-v6.0", "prompt": "a tiger walks", "duration": 5, "quality": "540p", "aspect_ratio": "21:9", "seed": 7, "generate_audio_switch": true }));
+        assert_eq!(
+            body,
+            json!({ "model": "pixverse-video-v6.0", "prompt": "a tiger walks", "duration": 5, "quality": "540p", "aspect_ratio": "21:9", "seed": 7, "generate_audio_switch": true })
+        );
         for (refs, at, check) in [
             (vec![image("first_frame", "iVBORw0KGgo=")], "/wand/pixverse/image-to-video", "img_id"),
             (vec![image("last_frame", "iVBORw0KGgo="), image("first_frame", "iVBORw0KGgo=")], "/wand/pixverse/start-end-to-video", "first_frame_img"),
             (vec![image("reference", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")], "/wand/pixverse/reference-to-video", "image_references"),
         ] {
             server.reset().await;
-            Mock::given(method("POST")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 0, "Resp": { "video_id": 7 } }))).mount(&server).await;
+            Mock::given(method("POST"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 0, "Resp": { "video_id": 7 } })))
+                .mount(&server)
+                .await;
             p.generate(&ref_schema(id), &base("go"), &e, &MaterializedRequest { refs }).await.expect("submitted");
             let (sent_at, body) = posted(&server).await;
             assert_eq!(sent_at, at);
@@ -1442,7 +1580,11 @@ mod tests {
         }
         assert!(quiet.received_requests().await.unwrap().is_empty());
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/wand/pixverse/text-to-video")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 500054, "ErrMsg": "prompt sensitive" }))).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/wand/pixverse/text-to-video"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 500054, "ErrMsg": "prompt sensitive" })))
+            .mount(&server)
+            .await;
         let err = pooled(&server.uri()).generate(&ref_schema("tokenhub/pixverse-video-c1"), &base("x"), &extras(), &no_refs()).await.expect_err("refused");
         assert!(!err.is_retryable() && err.to_string().contains("prompt sensitive"), "{err}");
     }
@@ -1471,11 +1613,23 @@ mod tests {
         let server = MockServer::start().await;
         let h = VideoGenerationHandle { provider_job_id: "4242".into(), provider: "tokenhub".into(), model: "tokenhub/pixverse-video-v6.0".into() };
         let url = "https://pixverse-out.example/v.mp4";
-        for (status, want, why) in [(5, GenerationStatus::Processing, None), (1, GenerationStatus::Completed, None), (7, GenerationStatus::Failed, Some("moderation")), (8, GenerationStatus::Failed, Some("failed")), (6, GenerationStatus::Failed, Some("deleted")), (9, GenerationStatus::Failed, Some("9"))] {
+        for (status, want, why) in [
+            (5, GenerationStatus::Processing, None),
+            (1, GenerationStatus::Completed, None),
+            (7, GenerationStatus::Failed, Some("moderation")),
+            (8, GenerationStatus::Failed, Some("failed")),
+            (6, GenerationStatus::Failed, Some("deleted")),
+            (9, GenerationStatus::Failed, Some("9")),
+        ] {
             server.reset().await;
-            Mock::given(method("GET")).and(path("/wand/pixverse/tasks/4242"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 0, "Resp": { "id": 4242, "status": status, "url": if status == 1 { url } else { "" } } })))
-                .mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/wand/pixverse/tasks/4242"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "ErrCode": 0, "Resp": { "id": 4242, "status": status, "url": if status == 1 { url } else { "" } } })),
+                )
+                .mount(&server)
+                .await;
             let r = pooled(&server.uri()).poll_status(&h).await.expect("polled");
             assert_eq!(r.status, want, "status {status}");
             if want == GenerationStatus::Completed {
@@ -1490,9 +1644,11 @@ mod tests {
     async fn vidu_accepting() -> MockServer {
         let server = MockServer::start().await;
         for kind in ["text-to-video", "image-to-video", "start-end-to-video", "reference-to-video"] {
-            Mock::given(method("POST")).and(path(format!("/wand/vidu/{kind}")))
+            Mock::given(method("POST"))
+                .and(path(format!("/wand/vidu/{kind}")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "vd1", "state": "created" })))
-                .mount(&server).await;
+                .mount(&server)
+                .await;
         }
         server
     }
@@ -1517,21 +1673,30 @@ mod tests {
         assert_eq!(h.provider_job_id, "vd1");
         let (at, body) = posted(&server).await;
         assert_eq!(at, "/wand/vidu/text-to-video");
-        assert_eq!(body, json!({ "model": "vidu-video-q3-turbo", "prompt": "a paper boat on a stream", "duration": 5, "resolution": "720p", "aspect_ratio": "9:16", "seed": 11, "audio": false }));
+        assert_eq!(
+            body,
+            json!({ "model": "vidu-video-q3-turbo", "prompt": "a paper boat on a stream", "duration": 5, "resolution": "720p", "aspect_ratio": "9:16", "seed": 11, "audio": false })
+        );
         for (refs, at) in [
             (vec![image("first_frame", "iVBORw0KGgo=")], "/wand/vidu/image-to-video"),
             (vec![image("last_frame", "/9j/4AAQ"), image("first_frame", "iVBORw0KGgo=")], "/wand/vidu/start-end-to-video"),
             (vec![image("reference", "iVBORw0KGgo="), image("reference", "/9j/4AAQ")], "/wand/vidu/reference-to-video"),
         ] {
             server.reset().await;
-            Mock::given(method("POST")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "vd2", "state": "created" }))).mount(&server).await;
+            Mock::given(method("POST"))
+                .and(path(at))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "vd2", "state": "created" })))
+                .mount(&server)
+                .await;
             let mut e = extras();
             e.aspect_ratio = Some("1:1".into());
             p.generate(&ref_schema(id), &base("go"), &e, &MaterializedRequest { refs }).await.expect("submitted");
             let (sent_at, body) = posted(&server).await;
             assert_eq!(sent_at, at);
             match at {
-                "/wand/vidu/start-end-to-video" => assert_eq!(body["images"], json!(["data:image/png;base64,iVBORw0KGgo=", "data:image/jpeg;base64,/9j/4AAQ"]), "the start frame first"),
+                "/wand/vidu/start-end-to-video" => {
+                    assert_eq!(body["images"], json!(["data:image/png;base64,iVBORw0KGgo=", "data:image/jpeg;base64,/9j/4AAQ"]), "the start frame first")
+                }
                 "/wand/vidu/reference-to-video" => assert_eq!(body["aspect_ratio"], "1:1"),
                 _ => assert!(body.get("aspect_ratio").is_none(), "{at}: {body}"),
             }
@@ -1552,7 +1717,12 @@ mod tests {
             ("tokenhub/vidu-video-q4-preview", base("x"), extras(), no_refs()),
             ("tokenhub/vidu-video-q4-preview", base("x"), sound, refs()),
             ("tokenhub/vidu-video-q3-turbo", base(&"y".repeat(2001)), extras(), refs()),
-            ("tokenhub/vidu-video-q3-turbo", base("x"), extras(), MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")] }),
+            (
+                "tokenhub/vidu-video-q3-turbo",
+                base("x"),
+                extras(),
+                MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo="), image("reference", "iVBORw0KGgo=")] },
+            ),
             ("tokenhub/vidu-video-q3-pro", base("x"), extras(), MaterializedRequest { refs: vec![image("last_frame", "iVBORw0KGgo=")] }),
         ];
         for (id, b, e, m) in cases {
@@ -1598,7 +1768,11 @@ mod tests {
             (json!({ "task_id": "vd1", "state": "paused" }), GenerationStatus::Failed),
         ] {
             server.reset().await;
-            Mock::given(method("GET")).and(path("/wand/vidu/tasks/vd1")).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/wand/vidu/tasks/vd1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer.clone()))
+                .mount(&server)
+                .await;
             let r = pooled(&server.uri()).poll_status(&h).await.expect("polled");
             assert_eq!(r.status, want, "{answer}");
             if want == GenerationStatus::Completed {
@@ -1617,9 +1791,11 @@ mod tests {
     #[tokio::test]
     async fn kling_omni_sends_contents_to_its_own_endpoint() {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/wand/kling/omni-video"))
+        Mock::given(method("POST"))
+            .and(path("/wand/kling/omni-video"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "id": "ko1", "status": "submitted" } })))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         let p = pooled(&server.uri());
         let mut e = extras();
         e.aspect_ratio = Some("9:16".into());
@@ -1641,7 +1817,10 @@ mod tests {
         let mut seven = extras();
         seven.duration_seconds = 7.0;
         let first = MaterializedRequest { refs: vec![image("first_frame", "iVBORw0KGgo=")] };
-        assert!(matches!(pooled(&quiet.uri()).generate(&ref_schema("tokenhub/kling-video-o1"), &base("x"), &seven, &first).await, Err(ProviderError::InvalidRequest(_))));
+        assert!(matches!(
+            pooled(&quiet.uri()).generate(&ref_schema("tokenhub/kling-video-o1"), &base("x"), &seven, &first).await,
+            Err(ProviderError::InvalidRequest(_))
+        ));
         assert!(quiet.received_requests().await.unwrap().is_empty());
     }
 
@@ -1657,7 +1836,8 @@ mod tests {
     /// it carried.
     async fn submitted(id: &str, b: &BaseGenerationRequest, e: &VideoExtras, refs: MaterializedRequest) -> (String, Value) {
         let server = MockServer::start().await;
-        let answer = json!({ "code": 0, "data": { "id": "t1", "status": "submitted" }, "task_id": "t1", "id": "t1", "ErrCode": 0, "Resp": { "video_id": "t1" } });
+        let answer =
+            json!({ "code": 0, "data": { "id": "t1", "status": "submitted" }, "task_id": "t1", "id": "t1", "ErrCode": 0, "Resp": { "video_id": "t1" } });
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
         let h = pooled(&server.uri()).generate(&ref_schema(id), b, e, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
         assert_eq!((h.provider_job_id.as_str(), h.model.as_str()), ("t1", id));
@@ -1846,11 +2026,19 @@ mod tests {
             (json!({ "id": "987", "status": "processing", "output": null, "error": null }), GenerationStatus::Processing, None),
             (json!({ "id": "987", "status": "succeeded", "output": { "videoUrl": url }, "error": null }), GenerationStatus::Completed, None),
             (json!({ "id": "987", "status": "succeeded", "output": null, "error": null }), GenerationStatus::Failed, Some("without a video URL")),
-            (json!({ "id": "987", "status": "failed", "output": null, "error": { "code": "content_policy_violation", "message": "Input or output did not pass moderation." } }), GenerationStatus::Failed, Some("did not pass moderation")),
+            (
+                json!({ "id": "987", "status": "failed", "output": null, "error": { "code": "content_policy_violation", "message": "Input or output did not pass moderation." } }),
+                GenerationStatus::Failed,
+                Some("did not pass moderation"),
+            ),
             (json!({ "id": "987", "status": "canceled", "output": null, "error": null }), GenerationStatus::Failed, Some("canceled")),
         ] {
             server.reset().await;
-            Mock::given(method("GET")).and(path("/wand/magi-video/tasks/987")).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/wand/magi-video/tasks/987"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer.clone()))
+                .mount(&server)
+                .await;
             let r = pooled(&server.uri()).poll_status(&h).await.expect("polled");
             assert_eq!(r.status, want, "{answer}");
             assert_eq!(r.video_url.as_deref(), (want == GenerationStatus::Completed).then_some(url));

@@ -25,8 +25,7 @@ use crate::capabilities::ModelSchema;
 use crate::providers::model3d::tripo::TripoModel3dProvider;
 use crate::providers::vendor_call::{job_id, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider,
-    KeyCheck, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
@@ -40,18 +39,17 @@ fn needs_init(model: &ModelSchema) -> ProviderError {
 }
 
 /// Tripo's result field for each view it makes.
-const VIEW_FIELDS: [(&str, &str); 4] = [
-    ("front", "front_view_url"),
-    ("left", "left_view_url"),
-    ("back", "back_view_url"),
-    ("right", "right_view_url"),
-];
+const VIEW_FIELDS: [(&str, &str); 4] = [("front", "front_view_url"), ("left", "left_view_url"), ("back", "back_view_url"), ("right", "right_view_url")];
 
 /// The views to deliver, each with its result field, in the order `asked`
 /// names them; all of them when it names none.
 fn asked_views(asked: &[String]) -> Vec<(&'static str, &'static str)> {
     let named: Vec<_> = asked.iter().filter_map(|view| VIEW_FIELDS.iter().find(|(v, _)| v == view).copied()).collect();
-    if named.is_empty() { VIEW_FIELDS.to_vec() } else { named }
+    if named.is_empty() {
+        VIEW_FIELDS.to_vec()
+    } else {
+        named
+    }
 }
 
 /// The extension Tripo's upload names for an image: "Formats: `PNG`, `JPEG`,
@@ -176,10 +174,7 @@ impl ImageProvider for TripoImageProvider {
             let bytes = init.form.bytes().ok_or_else(|| ProviderError::InvalidRequest("the init image is not base64".into()))?;
             self.inner.upload_bytes(&bytes, upload_ext(&bytes)?).await?
         };
-        let created = self
-            .inner
-            .call(with_json(self.inner.api.post("generation/image-to-multiview")?, json!({ "input": input })), Call::Billed)
-            .await?;
+        let created = self.inner.call(with_json(self.inner.api.post("generation/image-to-multiview")?, json!({ "input": input })), Call::Billed).await?;
         let task = job_id(&created, "/task_id", "Tripo")?;
         // Accepted, so billable: from here on a failure must not re-send the
         // task. A later look delivers the views this call asked for.
@@ -206,8 +201,8 @@ impl ImageProvider for TripoImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::proxy::materializer::MaterializedRef;
+    use crate::proxy::materializer::MaterializedRefForm;
     use std::time::{Duration, Instant};
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -230,46 +225,81 @@ mod tests {
 
     fn extras(views: &[&str]) -> ImageExtras {
         ImageExtras {
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None, guidance_scale: None, strength: None,
-            response_format: "b64_json".into(), extra: None, edit: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "b64_json".into(),
+            extra: None,
+            edit: None,
             views: views.iter().map(|v| v.to_string()).collect(),
             vendor_job: Default::default(),
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
     fn init() -> MaterializedRequest {
         use base64::Engine;
         MaterializedRequest {
-            refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(crate::providers::image::visual_mock::generate_visual_image_png("a knight"))), time_s: None }],
+            refs: vec![MaterializedRef {
+                role: "init".into(),
+                form: MaterializedRefForm::Base64(
+                    base64::engine::general_purpose::STANDARD.encode(crate::providers::image::visual_mock::generate_visual_image_png("a knight")),
+                ),
+                time_s: None,
+            }],
         }
     }
 
     fn base() -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: "a knight".into(), model: "tripo/multiview".into(), n: 1, negative_prompt: None, seed: None,
-            reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: "a knight".into(),
+            model: "tripo/multiview".into(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     async fn mount(server: &MockServer, status: Value) {
-        Mock::given(method("POST")).and(path("/v3/files"))
+        Mock::given(method("POST"))
+            .and(path("/v3/files"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "file_token": "file_1" } })))
-            .mount(server).await;
-        Mock::given(method("POST")).and(path("/v3/generation/image-to-multiview")).and(body_json(json!({ "input": "file_1" })))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v3/generation/image-to-multiview"))
+            .and(body_json(json!({ "input": "file_1" })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "task_id": "mv-1" } })))
-            .mount(server).await;
-        Mock::given(method("GET")).and(path("/v3/tasks/mv-1"))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v3/tasks/mv-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": status })))
-            .mount(server).await;
+            .mount(server)
+            .await;
         for v in ["front", "left", "back", "right"] {
-            Mock::given(method("GET")).and(path(format!("/cdn/{v}.png")))
+            Mock::given(method("GET"))
+                .and(path(format!("/cdn/{v}.png")))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(format!("{v}-bytes").into_bytes()).insert_header("content-type", "image/png"))
-                .mount(server).await;
+                .mount(server)
+                .await;
         }
     }
 
@@ -285,14 +315,18 @@ mod tests {
         let server = MockServer::start().await;
         mount(&server, success(&server)).await;
         let out = provider(&server).generate(&ref_schema("tripo/multiview"), &base(), &extras(&["back", "front", "left"]), &init()).await.unwrap();
-        let all: Vec<(String, f64, Vec<u8>)> = std::iter::once(&out).chain(out.more.iter())
+        let all: Vec<(String, f64, Vec<u8>)> = std::iter::once(&out)
+            .chain(out.more.iter())
             .map(|o| (o.metadata["view"].as_str().unwrap().to_string(), o.metadata["yaw_deg"].as_f64().unwrap(), o.data.clone()))
             .collect();
-        assert_eq!(all, [
-            ("back".to_string(), 180.0, b"back-bytes".to_vec()),
-            ("front".to_string(), 0.0, b"front-bytes".to_vec()),
-            ("left".to_string(), 90.0, b"left-bytes".to_vec()),
-        ]);
+        assert_eq!(
+            all,
+            [
+                ("back".to_string(), 180.0, b"back-bytes".to_vec()),
+                ("front".to_string(), 0.0, b"front-bytes".to_vec()),
+                ("left".to_string(), 90.0, b"left-bytes".to_vec()),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -351,7 +385,11 @@ mod tests {
         let server = MockServer::start().await;
         use base64::Engine;
         let gif = MaterializedRequest {
-            refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(b"GIF89a....")), time_s: None }],
+            refs: vec![MaterializedRef {
+                role: "init".into(),
+                form: MaterializedRefForm::Base64(base64::engine::general_purpose::STANDARD.encode(b"GIF89a....")),
+                time_s: None,
+            }],
         };
         let err = provider(&server).generate(&ref_schema("tripo/multiview"), &base(), &extras(&["front"]), &gif).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err}");

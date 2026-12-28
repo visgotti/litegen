@@ -34,10 +34,7 @@ pub fn generate_cube_obj(prompt: &str) -> Vec<u8> {
     s.push_str("# litegen mock cube\n");
     s.push_str("o litegen_mock_cube\n");
     for c in CUBE_CORNERS {
-        s.push_str(&format!(
-            "v {:.6} {:.6} {:.6}\n",
-            c[0] * scale, c[1] * scale, c[2] * scale
-        ));
+        s.push_str(&format!("v {:.6} {:.6} {:.6}\n", c[0] * scale, c[1] * scale, c[2] * scale));
     }
     for tri in CUBE_INDICES.as_chunks::<3>().0 {
         s.push_str(&format!("f {} {} {}\n", tri[0] + 1, tri[1] + 1, tri[2] + 1));
@@ -74,11 +71,7 @@ pub fn generate_cube_stl(prompt: &str) -> Vec<u8> {
         let (a, b, c) = (v(tri[0]), v(tri[1]), v(tri[2]));
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let n = [
-            u[1] * w[2] - u[2] * w[1],
-            u[2] * w[0] - u[0] * w[2],
-            u[0] * w[1] - u[1] * w[0],
-        ];
+        let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
         let n = if len > 0.0 { [n[0] / len, n[1] / len, n[2] / len] } else { [0.0; 3] };
 
@@ -134,9 +127,7 @@ mod tests {
         let stl = generate_cube_stl("a fox");
         for t in 0..12usize {
             let off = 84 + t * 50;
-            let f = |i: usize| {
-                f32::from_le_bytes(stl[off + i * 4..off + i * 4 + 4].try_into().unwrap())
-            };
+            let f = |i: usize| f32::from_le_bytes(stl[off + i * 4..off + i * 4 + 4].try_into().unwrap());
             let len = (f(0) * f(0) + f(1) * f(1) + f(2) * f(2)).sqrt();
             assert!((len - 1.0).abs() < 1e-5, "triangle {t} normal length {len}");
         }
@@ -147,13 +138,7 @@ mod tests {
         // Same prompt must mean the same cube in every container, or a caller
         // who asked for two formats silently receives two different models.
         let obj = String::from_utf8(generate_cube_obj("a fox")).unwrap();
-        let first_v: Vec<f32> = obj
-            .lines()
-            .find(|l| l.starts_with("v "))
-            .unwrap()[2..]
-            .split_whitespace()
-            .map(|n| n.parse().unwrap())
-            .collect();
+        let first_v: Vec<f32> = obj.lines().find(|l| l.starts_with("v ")).unwrap()[2..].split_whitespace().map(|n| n.parse().unwrap()).collect();
         let stl = generate_cube_stl("a fox");
         let scale = cube_scale("a fox");
         assert!((first_v[0] - (-scale)).abs() < 1e-5);

@@ -79,11 +79,7 @@ pub(crate) fn scope_of(ctx: Option<&KeyContext>) -> String {
         (None, Some(u)) => format!("user:{}", u.user_id),
         (None, None) => "master".to_string(),
     };
-    format!(
-        "org:{}|app:{}|{principal}",
-        ctx.org_id.as_deref().unwrap_or("-"),
-        ctx.app_id.as_deref().unwrap_or("-"),
-    )
+    format!("org:{}|app:{}|{principal}", ctx.org_id.as_deref().unwrap_or("-"), ctx.app_id.as_deref().unwrap_or("-"),)
 }
 
 /// The request's identity: method, path and body. A form's boundary is chosen
@@ -150,13 +146,7 @@ pub async fn idempotency_middleware(State(state): State<Arc<AppState>>, req: Req
     };
     let key = match raw.to_str() {
         Ok(k) if !k.is_empty() && k.len() <= MAX_KEY_LEN && k.bytes().all(|b| b.is_ascii_graphic()) => k.to_string(),
-        _ => {
-            return refusal(
-                StatusCode::BAD_REQUEST,
-                "idempotency_key_invalid",
-                "Idempotency-Key must be 1 to 255 visible ASCII characters",
-            )
-        }
+        _ => return refusal(StatusCode::BAD_REQUEST, "idempotency_key_invalid", "Idempotency-Key must be 1 to 255 visible ASCII characters"),
     };
     let scope = scope_of(req.extensions().get::<KeyContext>());
     // Read through the same body budget and deadline as the routes behind
@@ -208,18 +198,10 @@ pub async fn idempotency_middleware(State(state): State<Arc<AppState>>, req: Req
             return resp;
         }
         Ok(IdempotencyBegin::Conflict) => {
-            return refusal(
-                StatusCode::CONFLICT,
-                "idempotency_key_reused",
-                "this Idempotency-Key was used for a different request; send a new key",
-            )
+            return refusal(StatusCode::CONFLICT, "idempotency_key_reused", "this Idempotency-Key was used for a different request; send a new key")
         }
         Ok(IdempotencyBegin::InProgress) => {
-            return refusal(
-                StatusCode::CONFLICT,
-                "idempotency_request_in_progress",
-                "a request with this Idempotency-Key is still running; retry shortly",
-            )
+            return refusal(StatusCode::CONFLICT, "idempotency_request_in_progress", "a request with this Idempotency-Key is still running; retry shortly")
         }
         Ok(IdempotencyBegin::Started) => {}
     }
@@ -391,11 +373,15 @@ mod tests {
     #[test]
     fn a_requests_hash_is_the_one_earlier_versions_recorded() {
         let of = |lines: &[u8]| hex::encode(Sha256::digest(lines));
-        let json = br#"{ "prompt": "caf\u00e9", "n": 1, "model": "m", "strength": 0.350, "seed": 12345678901234567890, "extra": { "b": [1e-7, null], "a": true } }"#;
+        let json =
+            br#"{ "prompt": "caf\u00e9", "n": 1, "model": "m", "strength": 0.350, "seed": 12345678901234567890, "extra": { "b": [1e-7, null], "a": true } }"#;
         let canonical = "POST /v1/images/generations\n{\"extra\":{\"a\":true,\"b\":[1e-7,null]},\"model\":\"m\",\"n\":1,\"prompt\":\"caf\u{e9}\",\"seed\":12345678901234567890,\"strength\":0.35}";
         assert_eq!(hash("/v1/images/generations", "application/json", json), of(canonical.as_bytes()));
         let line = [b"POST /v1/images/generations\n".as_slice(), &form("litegen-boundary")].concat();
-        assert_eq!(hash("/v1/images/generations", "multipart/form-data; boundary=----WebKitFormBoundaryAaB03x", &form("----WebKitFormBoundaryAaB03x")), of(&line));
+        assert_eq!(
+            hash("/v1/images/generations", "multipart/form-data; boundary=----WebKitFormBoundaryAaB03x", &form("----WebKitFormBoundaryAaB03x")),
+            of(&line)
+        );
     }
 
     /// What no route reads has no hash, and nothing is built of it
@@ -476,9 +462,7 @@ mod tests {
     async fn a_response_too_large_to_record_answers_the_json_internal_error() {
         static MIB: [u8; 1 << 20] = [0; 1 << 20];
         let chunks = MAX_STORED_RESPONSE / MIB.len() + 1;
-        let body = Body::from_stream(futures::stream::iter(
-            (0..chunks).map(|_| Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(&MIB))),
-        ));
+        let body = Body::from_stream(futures::stream::iter((0..chunks).map(|_| Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(&MIB)))));
         let mut resp = Response::new(body);
         resp.extensions_mut().insert(VendorAttempted);
         let db: Arc<dyn crate::db::DatabaseStore> = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());

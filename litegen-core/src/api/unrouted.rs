@@ -107,7 +107,9 @@ mod tests {
 
     #[test]
     fn letters_apart_counts_each_slip_once() {
-        for (one, other, apart) in [("", "", 0), ("models", "models", 0), ("models", "model", 1), ("image", "images", 1), ("cost", "coat", 1), ("abc", "", 3), ("ünï", "uni", 2)] {
+        for (one, other, apart) in
+            [("", "", 0), ("models", "models", 0), ("models", "model", 1), ("image", "images", 1), ("cost", "coat", 1), ("abc", "", 3), ("ünï", "uni", 2)]
+        {
             assert_eq!((letters_apart(one, other), letters_apart(other, one)), (apart, apart), "{one} {other}");
         }
     }

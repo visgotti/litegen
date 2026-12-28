@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 
 use crate::api::audit::{self, Actor};
 use crate::api::errors::{error, internal, missing_permission};
+use crate::api::extract::{ApiPath, ApiQuery};
 use crate::api::handlers::auth_password::create_org_for_user;
 use crate::api::middleware::address_limit::Visitor;
 use crate::api::middleware::{cookie_value, cookies_are_secure, create_session_cookies, person_required, AppState, KeyContext};
@@ -31,7 +32,6 @@ use crate::auth::tokens::{constant_time_eq, generate_session_token};
 use crate::config::Mode;
 use crate::db::{Accepted, Disconnected, SignInWays};
 use crate::types::{Role, User};
-use crate::api::extract::{ApiPath, ApiQuery};
 
 // ─── The providers ────────────────────────────────────────────────────────────
 
@@ -107,9 +107,7 @@ impl Provider {
     /// Its page that asks the person, which sends them back with `nonce`.
     fn authorize_url(self, oauth: &OAuthConfig, config: &ProviderConfig, nonce: &str) -> String {
         let (page, asks) = match self {
-            Self::GitHub => {
-                (format!("{}/login/oauth/authorize", oauth.github_authorize_base.as_deref().unwrap_or("https://github.com")), "scope=user:email")
-            }
+            Self::GitHub => (format!("{}/login/oauth/authorize", oauth.github_authorize_base.as_deref().unwrap_or("https://github.com")), "scope=user:email"),
             Self::Google => (
                 format!("{}/o/oauth2/v2/auth", oauth.google_authorize_base.as_deref().unwrap_or("https://accounts.google.com")),
                 "response_type=code&scope=openid%20email%20profile",
@@ -592,12 +590,7 @@ pub struct CallbackParams {
     ),
     tag = "Auth"
 )]
-pub async fn oauth_redirect(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    visitor: Visitor,
-    ApiQuery(params): ApiQuery<CallbackParams>,
-) -> Response {
+pub async fn oauth_redirect(State(state): State<Arc<AppState>>, headers: HeaderMap, visitor: Visitor, ApiQuery(params): ApiQuery<CallbackParams>) -> Response {
     let next = cookie_value(&headers, NEXT)
         .and_then(|next| urlencoding::decode(&next).ok().map(|next| next.into_owned()))
         .and_then(|next| safe_next(&next, &api_mounts(&state)));

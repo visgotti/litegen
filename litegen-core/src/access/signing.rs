@@ -212,11 +212,7 @@ const BOOT_RETRY_WAITS: &[std::time::Duration] = &[
 
 /// [`link_signer_for`], trying the database again after each of `waits` when
 /// it answers with an error. A stored value that is not a key is not retried.
-async fn link_signer_retrying(
-    secrets_key: Option<&str>,
-    db: &dyn DatabaseStore,
-    waits: &[std::time::Duration],
-) -> LinkSigner {
+async fn link_signer_retrying(secrets_key: Option<&str>, db: &dyn DatabaseStore, waits: &[std::time::Duration]) -> LinkSigner {
     // A blank value is an unset one (an empty environment variable).
     if let Some(raw) = secrets_key.filter(|s| !s.trim().is_empty()) {
         if decode_key(raw).is_some() {
@@ -240,7 +236,7 @@ async fn link_signer_retrying(
                          (server_secrets, name link_signing_key)"
                     );
                     LinkSigner::from_secrets_key(None)
-                })
+                });
             }
             Err(e) => match waits.next() {
                 Some(wait) => {
@@ -394,7 +390,8 @@ mod tests {
         let signer = link_signer_for(Some(&key), &db).await;
         assert_eq!(signer.sign("k", 1), LinkSigner::from_secrets_key(Some(&key)).sign("k", 1));
         assert!(signer.persistent());
-        let stored: Option<String> = sqlx::query_scalar("SELECT value FROM server_secrets WHERE name = 'link_signing_key'").fetch_optional(db.pool()).await.unwrap();
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT value FROM server_secrets WHERE name = 'link_signing_key'").fetch_optional(db.pool()).await.unwrap();
         assert_eq!(stored, None, "a secrets key makes no stored one");
     }
 
@@ -463,9 +460,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = open(&dir).await;
         let stored = link_signer_for(None, &db).await; // the key every replica uses
-        // Exactly the next insert into server_secrets fails; the ones after it
-        // go through. The insert runs even when the key is there (`ON CONFLICT
-        // DO NOTHING`), and RAISE(FAIL) keeps the trigger's own update.
+                                                       // Exactly the next insert into server_secrets fails; the ones after it
+                                                       // go through. The insert runs even when the key is there (`ON CONFLICT
+                                                       // DO NOTHING`), and RAISE(FAIL) keeps the trigger's own update.
         for statement in [
             "CREATE TABLE blip (n INTEGER NOT NULL)",
             "INSERT INTO blip VALUES (0)",

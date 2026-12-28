@@ -102,7 +102,8 @@ fn codes_sent() -> BTreeMap<String, String> {
     let implements = Regex::new(r"(?m)^impl(?:<[^>]*>)? (?:[\w:]+(?:<[^>]*>)? for )?(\w+)").unwrap();
     // Where a function takes its code: `(file it can be called in, if only that one; what it is called as) -> place`.
     let mut takes: HashMap<(Option<&str>, String), usize> = HashMap::new();
-    let place = |parameters: &[&str]| parameters.iter().filter(|p| !p.trim().ends_with("self")).position(|p| p.trim().starts_with("code:") || p.trim() == "code");
+    let place =
+        |parameters: &[&str]| parameters.iter().filter(|p| !p.trim().ends_with("self")).position(|p| p.trim().starts_with("code:") || p.trim() == "code");
     for (file, text) in &files {
         for f in function.captures_iter(text) {
             let Some(at) = place(&arguments(text, f.get(0).unwrap().end() - 1)) else { continue };
@@ -223,8 +224,24 @@ fn every_code_is_sent_with_a_status_the_page_gives_it() {
     let said = String::new;
     let vendor = |status| VendorError { status: Some(status), code: None, message: said() };
     let skipped = |why| ProxyError::CoolingDown { model: said(), retry_after_secs: 1, skipped: said(), why };
-    let rejected = |status| ProxyError::VendorRejected { model: said(), provider: said(), vendor: vendor(status), vendor_job_id: None, made: Made::Nothing, account: None };
-    let failed = |status| ProxyError::VendorFailed { model: said(), provider: said(), vendor: vendor(status), vendor_job_id: None, retryable: true, made: Made::Nothing, account: None, retry_after_secs: None };
+    let rejected = |status| ProxyError::VendorRejected {
+        model: said(),
+        provider: said(),
+        vendor: vendor(status),
+        vendor_job_id: None,
+        made: Made::Nothing,
+        account: None,
+    };
+    let failed = |status| ProxyError::VendorFailed {
+        model: said(),
+        provider: said(),
+        vendor: vendor(status),
+        vendor_job_id: None,
+        retryable: true,
+        made: Made::Nothing,
+        account: None,
+        retry_after_secs: None,
+    };
     let provider = |retryable| ProxyError::ProviderError { provider: said(), error: said(), retryable, made: Made::Nothing };
     let proxy = [
         ProxyError::ModelNotFound { model: said() },
@@ -273,7 +290,8 @@ fn every_code_is_sent_with_a_status_the_page_gives_it() {
     sent.extend(edits.iter().map(|e| (e.code().to_string(), e.status(), "EditError".to_string())));
     let bodies = [BodyError::TooLarge { limit: 1 }, BodyError::TimedOut(std::time::Duration::from_secs(1)), BodyError::Busy, BodyError::Unreadable(said())];
     sent.extend(bodies.iter().map(|e| (e.code().to_string(), e.status().as_u16(), "BodyError".to_string())));
-    let unreadable = [UnreadableBody::NotJson(said()), UnreadableBody::NotMultipart(said()), UnreadableBody::TooManyValues, UnreadableBody::Nul { field: said() }];
+    let unreadable =
+        [UnreadableBody::NotJson(said()), UnreadableBody::NotMultipart(said()), UnreadableBody::TooManyValues, UnreadableBody::Nul { field: said() }];
     sent.extend(unreadable.iter().map(|e| (e.code().to_string(), e.status().as_u16(), "UnreadableBody".to_string())));
 
     let (listed, oauth) = (statuses_listed(), PAGE.split_once(OAUTH_OWN).unwrap().1);

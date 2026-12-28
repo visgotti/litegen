@@ -15,7 +15,8 @@ use super::*;
 /// no-op — it just cannot know about any additional container that was asked
 /// for.
 pub(crate) fn row_requested_formats(gen: &crate::types::Generation) -> Vec<String> {
-    gen.metadata.as_ref()
+    gen.metadata
+        .as_ref()
         .and_then(|m| m.get("requested_formats"))
         .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
         .filter(|v| !v.is_empty())
@@ -34,11 +35,7 @@ pub(crate) const USD_PER_TOKEN: f64 = 0.001;
 /// that response exactly. `Estimated` because that is what the router quoted:
 /// nothing in the async path ever replaces it with a provider-reported cost.
 pub(crate) fn usage_from_row_cost(cost_usd: f64) -> UsageInfo {
-    UsageInfo {
-        cost_usd,
-        tokens: crate::providers::usd_to_tokens(cost_usd, USD_PER_TOKEN),
-        cost_source: CostSource::Estimated,
-    }
+    UsageInfo { cost_usd, tokens: crate::providers::usd_to_tokens(cost_usd, USD_PER_TOKEN), cost_source: CostSource::Estimated }
 }
 
 /// Rebuild a `Model3dGenerationResponse` from a persisted row — the answer once
@@ -46,10 +43,8 @@ pub(crate) fn usage_from_row_cost(cost_usd: f64) -> UsageInfo {
 /// the third observer of completion, so it applies the same mesh and
 /// requested-formats guards the other two do.
 pub(crate) fn model3d_response_from_row(gen: &crate::types::Generation) -> Model3dGenerationResponse {
-    let assets = gen.metadata.as_ref()
-        .and_then(|m| m.get("assets"))
-        .and_then(|a| serde_json::from_value::<Vec<Model3dAsset>>(a.clone()).ok())
-        .unwrap_or_default();
+    let assets =
+        gen.metadata.as_ref().and_then(|m| m.get("assets")).and_then(|a| serde_json::from_value::<Vec<Model3dAsset>>(a.clone()).ok()).unwrap_or_default();
     // A `completed` row with no mesh is not a usable generation — it is the
     // failure `get_3d_status` and the poller both refuse to report as success,
     // and a row can only reach this state if a terminal write was lost. Report
@@ -58,13 +53,7 @@ pub(crate) fn model3d_response_from_row(gen: &crate::types::Generation) -> Model
     // generation the caller cannot use as `completed` (Ruling R21).
     let has_mesh = assets.iter().any(|a| a.kind == Model3dAssetKind::Mesh);
     let (status, error, assets) = if gen.status == GenerationStatus::Completed && !has_mesh {
-        (
-            GenerationStatus::Failed,
-            Some(gen.error_message.clone().unwrap_or_else(
-                || "provider reported success without a mesh asset".to_string(),
-            )),
-            Vec::new(),
-        )
+        (GenerationStatus::Failed, Some(gen.error_message.clone().unwrap_or_else(|| "provider reported success without a mesh asset".to_string())), Vec::new())
     } else {
         (gen.status, gen.error_message.clone(), assets)
     };
@@ -123,27 +112,29 @@ pub(crate) fn generation_assets(gen: &crate::types::Generation) -> Vec<crate::ty
     if gen.status != GenerationStatus::Completed {
         return Vec::new();
     }
-    let recorded: Vec<GenerationAsset> = gen.metadata.as_ref()
-        .and_then(|m| m.get("assets"))
-        .and_then(|a| serde_json::from_value(a.clone()).ok())
-        .unwrap_or_default();
+    let recorded: Vec<GenerationAsset> =
+        gen.metadata.as_ref().and_then(|m| m.get("assets")).and_then(|a| serde_json::from_value(a.clone()).ok()).unwrap_or_default();
     if recorded.is_empty() {
         // A row written before litegen kept results: its one result URL.
-        return gen.result_url.iter().map(|url| GenerationAsset {
-            expires_at: None,
-            index: 0,
-            kind: gen.media_type.clone(),
-            format: url.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default(),
-            url: url.clone(),
-            size_bytes: None,
-            sha256: None,
-            width: None,
-            height: None,
-            duration_s: None,
-            fps: None,
-            has_audio: None,
-            kept: true,
-        }).collect();
+        return gen
+            .result_url
+            .iter()
+            .map(|url| GenerationAsset {
+                expires_at: None,
+                index: 0,
+                kind: gen.media_type.clone(),
+                format: url.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default(),
+                url: url.clone(),
+                size_bytes: None,
+                sha256: None,
+                width: None,
+                height: None,
+                duration_s: None,
+                fps: None,
+                has_audio: None,
+                kept: true,
+            })
+            .collect();
     }
     recorded.into_iter().enumerate().map(|(i, a)| GenerationAsset { index: i as u32, ..a }).collect()
 }
@@ -178,9 +169,6 @@ fn enforce_requested_formats(resp: &mut Model3dGenerationResponse, requested: &[
         return;
     }
     resp.status = GenerationStatus::Failed;
-    resp.error = Some(format!(
-        "provider did not return the requested format(s): {}",
-        missing.join(", ")
-    ));
+    resp.error = Some(format!("provider did not return the requested format(s): {}", missing.join(", ")));
     resp.assets.clear();
 }

@@ -3,15 +3,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRequest, MaterializedRefForm};
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Answer, Call, Refusal, Refused};
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 
 /// Google's free question about a key: one model of its list. It turns a bad
 /// key down with a 400, as it does a bad request, so the error's `reason` is
@@ -52,9 +49,7 @@ pub struct GoogleProvider {
 
 impl GoogleProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("google", "https://generativelanguage.googleapis.com/v1beta", AuthSpec::raw_header("x-goog-api-key"), super::LONGEST_CALL),
-        }
+        Self { api: VendorApi::new("google", "https://generativelanguage.googleapis.com/v1beta", AuthSpec::raw_header("x-goog-api-key"), super::LONGEST_CALL) }
     }
 
     /// Map internal litegen model IDs to actual Gemini API model names.
@@ -62,11 +57,7 @@ impl GoogleProvider {
     /// model (L13).
     fn resolve_model(model_id: &str) -> Option<&'static str> {
         // Strip provider prefix first
-        let native = if let Some(rest) = model_id.strip_prefix("google/") {
-            rest
-        } else {
-            model_id
-        };
+        let native = if let Some(rest) = model_id.strip_prefix("google/") { rest } else { model_id };
 
         Some(match native {
             "gemini-2.5-flash-image" | "gemini-2.5-flash" => "gemini-2.5-flash-image",
@@ -178,7 +169,8 @@ impl ImageProvider for GoogleProvider {
         // The quote asked the same before anything was reserved.
         let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
-        let gemini_model = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "google".into() })?;
+        let gemini_model =
+            Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "google".into() })?;
         let wire = self.api.wire_model(&model.id, gemini_model);
 
         // Build the parts array for the content. An upscale takes no text:
@@ -266,7 +258,8 @@ impl ImageProvider for GoogleProvider {
 
         let body = json!({ "contents": [{ "parts": parts }], "generationConfig": gen_config });
 
-        let answer = send(with_json(self.api.post(&format!("models/{wire}:generateContent"))?, body), "Google", Call::Billed).await?.json_unless(google_refusal)?;
+        let answer =
+            send(with_json(self.api.post(&format!("models/{wire}:generateContent"))?, body), "Google", Call::Billed).await?.json_unless(google_refusal)?;
 
         // A refused image may come with no content at all; the search below
         // then answers with Google's reason.
@@ -308,10 +301,10 @@ mod tests {
     use super::*;
     use crate::providers::Made;
     use crate::types::*;
-    use reqwest::Client;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    use wiremock::{MockServer, Mock, ResponseTemplate};
+    use reqwest::Client;
     use wiremock::matchers::{method, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// L13: every catalog row has its own arm, and an id with none is refused
     /// rather than billed as another model.
@@ -332,9 +325,7 @@ mod tests {
 
     #[cfg(test)]
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn make_provider(api_base: &str) -> GoogleProvider {
@@ -369,20 +360,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: None,
-            resolution: None, aspect_ratio: Some("1:1".to_string()),
+            resolution: None,
+            aspect_ratio: Some("1:1".to_string()),
             quality: None,
             style: None,
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -426,10 +423,7 @@ mod tests {
         });
         let schema = ref_schema("google/gemini-2.5-flash-image");
         let base = make_base("a lighthouse", "google/gemini-2.5-flash-image");
-        let err = provider
-            .generate(&schema, &base, &make_extras(), &empty_materialized())
-            .await
-            .expect_err("nothing listens there");
+        let err = provider.generate(&schema, &base, &make_extras(), &empty_materialized()).await.expect_err("nothing listens there");
         assert!(!format!("{err} {err:?}").contains("AIza-SECRET-TEST-KEY"), "{err:?}");
 
         let check = provider.check_key().await;
@@ -499,10 +493,7 @@ mod tests {
     #[test]
     fn catalog_ships_no_imagen_models() {
         let r = registry();
-        assert!(
-            r.get("google/imagen-3").is_none(),
-            "imagen-3.0-generate-002 was shut down on 2025-11-10"
-        );
+        assert!(r.get("google/imagen-3").is_none(), "imagen-3.0-generate-002 was shut down on 2025-11-10");
     }
 
     #[test]
@@ -533,17 +524,11 @@ mod tests {
         let provider = make_provider(&server.uri());
         let schema = ref_schema("google/gemini-3.1-flash-image");
         let base = make_base("a fern", "google/gemini-3.1-flash-image");
-        provider
-            .generate(&schema, &base, &make_extras(), &empty_materialized())
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &make_extras(), &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
-        assert_eq!(
-            body["generationConfig"]["responseModalities"],
-            json!(["IMAGE"])
-        );
+        assert_eq!(body["generationConfig"]["responseModalities"], json!(["IMAGE"]));
     }
 
     /// `imageSize` is a member of `generationConfig.imageConfig`, not of
@@ -569,10 +554,7 @@ mod tests {
         let mut extras = make_extras();
         extras.resolution = Some("2K".into());
 
-        provider
-            .generate(&schema, &base, &extras, &empty_materialized())
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &extras, &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
@@ -655,7 +637,10 @@ mod tests {
                 .expect_err(says);
             assert!(err.to_string().contains(says) && !err.is_retryable(), "{answer}: {err:?}");
             assert_eq!(err.made(true), made, "{answer}: {err:?}");
-            assert!(matches!(&err, ProviderError::Verdict { provider_error: Some(said), .. } | ProviderError::Lost { provider_error: Some(said), .. } if *said == answer), "{err:?}");
+            assert!(
+                matches!(&err, ProviderError::Verdict { provider_error: Some(said), .. } | ProviderError::Lost { provider_error: Some(said), .. } if *said == answer),
+                "{err:?}"
+            );
         }
     }
 
@@ -685,11 +670,7 @@ mod tests {
             .await;
         let jpeg = B64.encode([0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1]);
         let materialized = crate::proxy::materializer::MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef {
-                role: "init".into(),
-                form: MaterializedRefForm::Base64(jpeg),
-                time_s: None,
-            }],
+            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None }],
         };
         make_provider(&server.uri())
             .generate(&ref_schema("google/gemini-3.1-flash-image"), &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &materialized)
@@ -703,10 +684,7 @@ mod tests {
     #[tokio::test]
     async fn a_timed_out_call_is_never_sent_again() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(gemini_answer(json!([])).set_delay(std::time::Duration::from_secs(5)))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(gemini_answer(json!([])).set_delay(std::time::Duration::from_secs(5))).mount(&server).await;
         let mut p = make_provider(&server.uri());
         p.api.client = Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p
@@ -732,7 +710,9 @@ mod tests {
                 .await
                 .unwrap_err();
             match wait_ms {
-                Some(ms) => assert!(matches!(&err, ProviderError::RateLimited { retry_after_ms, provider_error: Some(_), .. } if *retry_after_ms == ms), "{err:?}"),
+                Some(ms) => {
+                    assert!(matches!(&err, ProviderError::RateLimited { retry_after_ms, provider_error: Some(_), .. } if *retry_after_ms == ms), "{err:?}")
+                }
                 None => assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(429), .. }), "{err:?}"),
             }
         }
@@ -745,9 +725,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_string("<html>Service Unavailable</html>")).mount(&server).await;
         let err = make_provider(&server.uri())
-                .generate(&ref_schema("google/gemini-3.1-flash-image"), &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &empty_materialized())
-                .await
-                .unwrap_err();
+            .generate(&ref_schema("google/gemini-3.1-flash-image"), &make_base("x", "google/gemini-3.1-flash-image"), &make_extras(), &empty_materialized())
+            .await
+            .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(503), .. }), "{err:?}");
     }
 
@@ -800,10 +780,8 @@ mod tests {
             let mut extras = make_extras();
             extras.resolution = Some("2K".into());
             extras.background = asked.map(str::to_string);
-            let out = make_provider(&server.uri())
-                .generate(&ref_schema(NB3), &make_base("a brass compass", NB3), &extras, &empty_materialized())
-                .await
-                .unwrap();
+            let out =
+                make_provider(&server.uri()).generate(&ref_schema(NB3), &make_base("a brass compass", NB3), &extras, &empty_materialized()).await.unwrap();
             let cfg = sent_body(&server).await["generationConfig"].clone();
             assert_eq!(cfg["imageConfig"], sent, "{asked:?}: {cfg}");
             assert!(cfg.get("background").is_none(), "{cfg}");
@@ -844,10 +822,7 @@ mod tests {
                 .mount(&server)
                 .await;
             let materialized = crate::proxy::materializer::MaterializedRequest { refs };
-            make_provider(&server.uri())
-                .generate(&ref_schema(NB3), &make_base("a terracotta mug", NB3), &make_extras(), &materialized)
-                .await
-                .unwrap();
+            make_provider(&server.uri()).generate(&ref_schema(NB3), &make_base("a terracotta mug", NB3), &make_extras(), &materialized).await.unwrap();
             assert_eq!(named(&sent_body(&server).await), want);
         }
     }
@@ -868,9 +843,7 @@ mod tests {
             .await;
         let mut extras = make_extras();
         extras.aspect_ratio = None;
-        let materialized = crate::proxy::materializer::MaterializedRequest {
-            refs: vec![image_ref("init", b"SMALL")],
-        };
+        let materialized = crate::proxy::materializer::MaterializedRequest { refs: vec![image_ref("init", b"SMALL")] };
         let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &extras, &materialized).await.unwrap();
         assert_eq!(out.data, b"BIG");
         let body = sent_body(&server).await;

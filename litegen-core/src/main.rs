@@ -9,8 +9,8 @@ use litegen::api;
 use litegen::api::middleware::AppState;
 use litegen::config::{self, Mode};
 use litegen::observability::init_tracing;
-use litegen::proxy::{GenerationCache, ProxyRouter, ProviderRegistry};
 use litegen::proxy::materializer::Materializer;
+use litegen::proxy::{GenerationCache, ProviderRegistry, ProxyRouter};
 
 /// End a start that can't go on, saying why and what to do.
 fn refuse(why: impl std::fmt::Display) -> ! {
@@ -153,15 +153,11 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
 
     // Install W3C TraceContext propagator so outbound HTTP calls carry
     // `traceparent` / `tracestate` headers for distributed tracing.
-    opentelemetry::global::set_text_map_propagator(
-        opentelemetry_sdk::propagation::TraceContextPropagator::new(),
-    );
+    opentelemetry::global::set_text_map_propagator(opentelemetry_sdk::propagation::TraceContextPropagator::new());
 
     // Initialize tracing (and optionally OTel OTLP export if
     // OTEL_EXPORTER_OTLP_ENDPOINT is set).
-    let traces = init_tracing(&config.observability.log_level, config.observability.json_logs).unwrap_or_else(|e| {
-        refuse(format!("refusing to start. {e}."))
-    });
+    let traces = init_tracing(&config.observability.log_level, config.observability.json_logs).unwrap_or_else(|e| refuse(format!("refusing to start. {e}.")));
 
     info!(host = %config.server.host, port = config.server.port, "LiteGen {} is starting", litegen::version::both());
 
@@ -201,14 +197,12 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
             "SECURITY: starting with NO authentication: no LITEGEN__MASTER_KEY is set, so every request has full admin \
              rights, and the public could reach this server: {reach}. Allowed by LITEGEN__ALLOW_NO_AUTH=true."
         ),
-        config::StartupSecurityCheck::UnauthenticatedExposure { reach } => {
-            refuse(format!(
-                "refusing to start. Single-tenant mode has no LITEGEN__MASTER_KEY set, so every request would \
+        config::StartupSecurityCheck::UnauthenticatedExposure { reach } => refuse(format!(
+            "refusing to start. Single-tenant mode has no LITEGEN__MASTER_KEY set, so every request would \
                  have full admin rights without a key, and the public could reach this server: {reach}. \
                  Set LITEGEN__MASTER_KEY to a strong secret. To run with no authentication on purpose, behind a proxy \
                  that does its own, set LITEGEN__ALLOW_NO_AUTH=true."
-            ))
-        }
+        )),
     }
 
     // Review A7: the dev token flags are for local tests only (the reset one
@@ -314,15 +308,10 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
             "litegen could not load its link-signing key from the database (the error is above). \
              Without it this replica would sign links that no other replica, and no restart, accepts. \
              Fix the database, or set LITEGEN__SECRETS_KEY. If the stored value is damaged, delete the \
-             link_signing_key row of server_secrets (links already handed out then stop verifying)."
+             link_signing_key row of server_secrets (links already handed out then stop verifying).",
         )
     }
-    let router = ProxyRouter::new(
-        registry.clone(),
-        cache.clone(),
-        config.clone(),
-    )
-    .with_link_signer(Arc::new(link_signer));
+    let router = ProxyRouter::new(registry.clone(), cache.clone(), config.clone()).with_link_signer(Arc::new(link_signer));
     let router = Arc::new(match &shared {
         Some(shared) => router.with_shared(shared.clone()),
         None => router,
@@ -378,15 +367,13 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
     use litegen::supervise::{from_database, BOOT_RETRY_WAITS};
     match from_database(&BOOT_RETRY_WAITS, async || litegen::management::runtime::apply_at_boot(&state).await).await {
         Ok(report) => tracing::info!(?report, "management runtime config applied"),
-        Err(e) => {
-            refuse(format!(
-                "refusing to start. litegen could not load the settings saved through its admin API: {e}. \
+        Err(e) => refuse(format!(
+            "refusing to start. litegen could not load the settings saved through its admin API: {e}. \
                  Without them it would run on the config file's, which may let anyone open stored files. \
                  Fix the database, or run the version that wrote what this one can't read. To give up what was saved and \
                  go back to the config file's, delete the row from gateway_settings (key 'gateway' for the settings, \
                  'model_routes' for the routes)."
-            ))
-        }
+        )),
     }
     // A route that can't do what it says is worth seeing now, not on the day it
     // is needed. One the API saved was checked then, but the catalog may have
@@ -418,9 +405,7 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
         // to come; once accounts exist it changes nothing, so only named.
         if let Some(problem) = litegen::auth::email::owner_email_problem(config.owner_email.as_deref()) {
             match db.count_users().await {
-                Ok(0) if config.auth.allow_password => {
-                    refuse(format!("refusing to start. {problem}. Set it to the first Owner's address, or unset it."))
-                }
+                Ok(0) if config.auth.allow_password => refuse(format!("refusing to start. {problem}. Set it to the first Owner's address, or unset it.")),
                 Ok(_) => tracing::warn!("{problem}; it applies only to the first signup, which can't come now (accounts exist, or password signup is off)"),
                 Err(e) => tracing::warn!(error = %e, "{problem}; could not tell whether the first signup is still to come"),
             }
@@ -459,7 +444,9 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
     match litegen::api::audit::move_operator_entries_out_of_the_default_org(&*db, config.mode).await {
         Ok(0) => {}
         Ok(moved) => info!(moved, "audit log: moved the master key's gateway and account entries out of the default org's log"),
-        Err(e) => tracing::warn!(error = %e, "could not move the master key's gateway and account entries out of the default org's audit log; the next start tries again"),
+        Err(e) => {
+            tracing::warn!(error = %e, "could not move the master key's gateway and account entries out of the default org's audit log; the next start tries again")
+        }
     }
     // Stored keys whose webhook goes inside the deployment get no deliveries
     // since SEC-STWEBHOOK: named in the log, on a task of its own, so an
@@ -610,10 +597,9 @@ async fn serve(mut config: config::AppConfig, dot_env: Option<std::path::PathBuf
     let limits = litegen::serve::ServeLimits { header_read_timeout: config.server.header_read_timeout() };
     match litegen::serve::serve(listener, app, server_shutdown, limits).await? {
         litegen::serve::Stopped::Drained => info!("every connection finished; waiting for the poller's current rows"),
-        litegen::serve::Stopped::GraceExpired { cut } => tracing::warn!(
-            cut,
-            "the shutdown grace ran out: cut {cut} connections with their requests (server.shutdown_grace_secs)"
-        ),
+        litegen::serve::Stopped::GraceExpired { cut } => {
+            tracing::warn!(cut, "the shutdown grace ran out: cut {cut} connections with their requests (server.shutdown_grace_secs)")
+        }
     }
 
     let deadline = shutdown_rx.borrow().unwrap_or_else(tokio::time::Instant::now) + shutdown_grace();
@@ -642,9 +628,7 @@ mod tests {
         let stop = StopSignals::listen();
         let sent = std::process::Command::new("kill").args(["-TERM", &std::process::id().to_string()]).status().expect("run kill");
         assert!(sent.success(), "kill -TERM sent");
-        let which = tokio::time::timeout(std::time::Duration::from_secs(5), stop.wait())
-            .await
-            .expect("a SIGTERM stops litegen gracefully, like ctrl-c");
+        let which = tokio::time::timeout(std::time::Duration::from_secs(5), stop.wait()).await.expect("a SIGTERM stops litegen gracefully, like ctrl-c");
         assert_eq!(which, "SIGTERM");
     }
 }

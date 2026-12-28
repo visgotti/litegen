@@ -12,8 +12,8 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use litegen::db::prelude::*;
 use litegen::api::middleware::DEFAULT_APP_ID;
+use litegen::db::prelude::*;
 use tower::ServiceExt;
 
 use crate::harness;
@@ -37,9 +37,7 @@ impl TestBucket {
         let name = format!("litegen-access-{}", uuid::Uuid::new_v4().simple());
         let region = s3::Region::Custom { region: "us-east-1".into(), endpoint: endpoint.clone() };
         let creds = s3::creds::Credentials::new(Some(&key), Some(&secret), None, None, None).unwrap();
-        let created = s3::Bucket::create_with_path_style(&name, region, creds, s3::BucketConfiguration::default())
-            .await
-            .expect("create the test bucket");
+        let created = s3::Bucket::create_with_path_style(&name, region, creds, s3::BucketConfiguration::default()).await.expect("create the test bucket");
         assert!(created.success(), "create bucket: {}", created.response_text);
         Some(TestBucket { bucket: created.bucket, endpoint, key, secret })
     }
@@ -136,10 +134,7 @@ async fn a_private_bucket_opens_only_through_litegens_links() {
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
     assert_eq!(&bytes[..4], b"glTF");
-    let row = harness::json_body(
-        app.clone().oneshot(Request::get(format!("/v1/generations/{id}")).body(Body::empty()).unwrap()).await.unwrap(),
-    )
-    .await;
+    let row = harness::json_body(app.clone().oneshot(Request::get(format!("/v1/generations/{id}")).body(Body::empty()).unwrap()).await.unwrap()).await;
     assert_eq!(row["result_url"], format!("http://127.0.0.1:4000/v1/generations/{id}/assets/0"), "{row}");
 
     bucket.remove().await;
@@ -256,7 +251,11 @@ async fn a_published_reference_is_served_out_of_the_bucket() {
     image::RgbImage::from_pixel(32, 24, image::Rgb([200, 30, 30])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     let reference = serde_json::json!({ "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(&png), "role": "init" });
     let body = serde_json::json!({ "model": "mock/url-only-image", "prompt": "at dusk", "reference_images": [reference] });
-    let made = app.clone().oneshot(Request::post("/v1/images/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
+    let made = app
+        .clone()
+        .oneshot(Request::post("/v1/images/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
     assert_eq!(made.status(), StatusCode::OK);
     let kept = objects_under(&bucket.bucket, "litegen/refs/").await.unwrap();
     let [object] = kept.as_slice() else { panic!("{kept:?}") };

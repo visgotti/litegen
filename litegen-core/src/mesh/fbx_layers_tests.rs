@@ -88,8 +88,8 @@ fn layered_files_read_as_ufbx_blends_them() {
 #[test]
 fn a_layer_that_fades_in_and_out_is_followed_frame_by_frame() {
     const LOWERED: [f64; 25] = [
-        0.0, 0.305556, 0.555556, 0.75, 0.888889, 0.972222, 1.0, 0.972222, 0.888889, 0.75, 0.555556, 0.305556, 0.0, 0.333333, 0.666667, 1.0, 1.333333, 1.666667, 2.0,
-        2.333333, 2.666667, 3.0, 3.333333, 3.666667, 4.0,
+        0.0, 0.305556, 0.555556, 0.75, 0.888889, 0.972222, 1.0, 0.972222, 0.888889, 0.75, 0.555556, 0.305556, 0.0, 0.333333, 0.666667, 1.0, 1.333333, 1.666667,
+        2.0, 2.333333, 2.666667, 3.0, 3.333333, 3.666667, 4.0,
     ];
     let scene = read(FILES[5].1).scene;
     for (frame, lowered) in LOWERED.into_iter().enumerate() {
@@ -177,7 +177,11 @@ fn stack(model: &str, layers: &[Layer]) -> String {
         }
         for (j, h) in l.has.iter().enumerate() {
             let node = 10_000 * (i as i64 + 1) + j as i64;
-            let values: String = h.values.iter().flat_map(|v| ["X", "Y", "Z"].iter().zip(v).map(|(axis, v)| format!("\t\t\tP: \"d|{axis}\", \"Number\", \"\", \"A\",{v}\n"))).collect();
+            let values: String = h
+                .values
+                .iter()
+                .flat_map(|v| ["X", "Y", "Z"].iter().zip(v).map(|(axis, v)| format!("\t\t\tP: \"d|{axis}\", \"Number\", \"\", \"A\",{v}\n")))
+                .collect();
             objects.push_str(&format!("\tAnimationCurveNode: {node}, \"AnimCurveNode::N\", \"\" {{\n\t\tProperties70:  {{\n{values}\t\t}}\n\t}}\n"));
             links.push_str(&format!("\tC: \"OO\",{node},{id}\n\tC: \"OP\",{node},10, \"{}\"\n", h.property));
             for (keys, axis) in h.curves.iter().zip(["d|X", "d|Y", "d|Z"]) {
@@ -203,10 +207,13 @@ fn close(got: [f64; 3], want: [f64; 3], ctx: &str) {
 #[test]
 fn a_layer_adds_what_its_weight_is_of_it() {
     let lift = |props| {
-        stack("P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",7,7,7", &[
-            layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)])]),
-            layer(props, vec![one_axis("Lcl Translation", 1, &[(0.0, 0.0), (0.5, 4.0), (1.0, 2.0)])]),
-        ])
+        stack(
+            "P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",7,7,7",
+            &[
+                layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)])]),
+                layer(props, vec![one_axis("Lcl Translation", 1, &[(0.0, 0.0), (0.5, 4.0), (1.0, 2.0)])]),
+            ],
+        )
     };
     for (props, share) in [(ADD, 1.0), (HALF, 0.5), ("P: \"Weight\", \"Number\", \"\", \"A\",-20", 0.0), ("P: \"Weight\", \"Number\", \"\", \"A\",300", 1.0)] {
         for (t, x, y) in [(0.0, 0.0, 0.0), (0.25, 0.25, 2.0), (0.5, 0.5, 4.0), (1.0, 1.0, 2.0)] {
@@ -223,10 +230,13 @@ fn a_layer_adds_what_its_weight_is_of_it() {
 #[test]
 fn a_layer_overrides_or_mixes_with_those_before_it() {
     let over = |props, values| {
-        stack("", &[
-            layer("", vec![has("Lcl Translation", ZERO, [Some(&[(0.0, 0.0), (1.0, 8.0)]), Some(&[(0.0, 4.0), (1.0, 4.0)]), None])]),
-            layer(props, vec![has("Lcl Translation", values, [Some(&[(0.0, 100.0), (1.0, 100.0)]), None, None])]),
-        ])
+        stack(
+            "",
+            &[
+                layer("", vec![has("Lcl Translation", ZERO, [Some(&[(0.0, 0.0), (1.0, 8.0)]), Some(&[(0.0, 4.0), (1.0, 4.0)]), None])]),
+                layer(props, vec![has("Lcl Translation", values, [Some(&[(0.0, 100.0), (1.0, 100.0)]), None, None])]),
+            ],
+        )
     };
     let quarter = Box::leak(format!("{MIX};{QUARTER}").into_boxed_str());
     let weak = Box::leak(format!("{REPLACE};{QUARTER}").into_boxed_str());
@@ -251,10 +261,13 @@ fn a_layer_overrides_or_mixes_with_those_before_it() {
 fn rotations_are_turned_or_their_angles_added() {
     let turned = |props, order: i64| {
         let model = format!("P: \"RotationActive\", \"bool\", \"\", \"\",1;P: \"RotationOrder\", \"enum\", \"\", \"\",{order}");
-        stack(&model, &[
-            layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (1.0, 80.0)])]),
-            layer(props, vec![has("Lcl Rotation", ZERO, [None, Some(&[(0.0, 0.0), (1.0, 60.0)]), Some(&[(0.0, 0.0), (1.0, 100.0)])])]),
-        ])
+        stack(
+            &model,
+            &[
+                layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (1.0, 80.0)])]),
+                layer(props, vec![has("Lcl Rotation", ZERO, [None, Some(&[(0.0, 0.0), (1.0, 60.0)]), Some(&[(0.0, 0.0), (1.0, 100.0)])])]),
+            ],
+        )
     };
     let mix_half = &*Box::leak(format!("{MIX};{HALF}").into_boxed_str());
     let half_angles = &*Box::leak(format!("{ADD_ANGLES};{HALF}").into_boxed_str());
@@ -280,10 +293,13 @@ fn rotations_are_turned_or_their_angles_added() {
 /// say nothing of it.
 #[test]
 fn a_whole_turn_between_two_keys_is_no_standstill() {
-    let src = stack("", &[
-        layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (0.1, 720.0)])]),
-        layer(ADD, vec![one_axis("Lcl Rotation", 1, &[(0.0, 30.0), (0.1, 30.0)])]),
-    ]);
+    let src = stack(
+        "",
+        &[
+            layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (0.1, 720.0)])]),
+            layer(ADD, vec![one_axis("Lcl Rotation", 1, &[(0.0, 30.0), (0.1, 30.0)])]),
+        ],
+    );
     for t in [0.02, 0.0375, 0.06, 0.09] {
         let want = math::quat_mul(turn([7200.0 * t, 0.0, 0.0], EulerOrder::Xyz), turn([0.0, 30.0, 0.0], EulerOrder::Xyz));
         assert!(apart(moved(&src, t).1, want) < 0.2, "at {t}");
@@ -301,11 +317,17 @@ fn angles_are_added_to_a_locked_rotation_as_ufbx_adds_them() {
         let middle = [1, 2, 2, 0, 0, 1][order as usize];
         let mut turned = [30.0; 3];
         turned[middle] = 90.0;
-        stack(&model, &[
-            layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (1.0, 0.0)])]),
-            layer(ADD, vec![has("Lcl Rotation", ZERO, turned.map(keys))]),
-            layer(ADD_ANGLES, vec![has("Lcl Rotation", ZERO, [Some(&[(0.0, 10.0), (1.0, 40.0)]), Some(&[(0.0, 20.0), (1.0, -5.0)]), Some(&[(0.0, 0.0), (1.0, 25.0)])])]),
-        ])
+        stack(
+            &model,
+            &[
+                layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (1.0, 0.0)])]),
+                layer(ADD, vec![has("Lcl Rotation", ZERO, turned.map(keys))]),
+                layer(
+                    ADD_ANGLES,
+                    vec![has("Lcl Rotation", ZERO, [Some(&[(0.0, 10.0), (1.0, 40.0)]), Some(&[(0.0, 20.0), (1.0, -5.0)]), Some(&[(0.0, 0.0), (1.0, 25.0)])])],
+                ),
+            ],
+        )
     };
     for (order, want) in LOCKED.into_iter().enumerate() {
         let got = moved(&locked(order as i64), 0.37).1;
@@ -318,10 +340,13 @@ fn angles_are_added_to_a_locked_rotation_as_ufbx_adds_them() {
 #[test]
 fn scales_multiply_or_add() {
     let scaled = |props| {
-        stack("", &[
-            layer("", vec![has("Lcl Scaling", ONE, [Some(&[(0.0, 1.0), (1.0, 4.0)]), Some(&[(0.0, 2.0), (1.0, 2.0)]), None])]),
-            layer(props, vec![has("Lcl Scaling", ONE, [Some(&[(0.0, 1.0), (1.0, 9.0)]), Some(&[(0.0, -3.0), (1.0, -3.0)]), None])]),
-        ])
+        stack(
+            "",
+            &[
+                layer("", vec![has("Lcl Scaling", ONE, [Some(&[(0.0, 1.0), (1.0, 4.0)]), Some(&[(0.0, 2.0), (1.0, 2.0)]), None])]),
+                layer(props, vec![has("Lcl Scaling", ONE, [Some(&[(0.0, 1.0), (1.0, 9.0)]), Some(&[(0.0, -3.0), (1.0, -3.0)]), None])]),
+            ],
+        )
     };
     let and = |a: &str, b: &str| -> &'static str { Box::leak(format!("{a};{b}").into_boxed_str()) };
     for t in [0.2f64, 0.5, 1.0] {
@@ -356,10 +381,13 @@ fn a_weight_with_a_curve_is_the_weight_at_every_time() {
 /// saved in.
 #[test]
 fn a_value_a_layer_holds_is_part_of_the_clip() {
-    let src = stack("P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",7,7,7;P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",5,5,5", &[
-        layer("", vec![has("Lcl Translation", Some([1.0, 0.0, 0.0]), [None; 3]), has("Lcl Scaling", ONE, [None; 3])]),
-        layer(ADD, vec![has("Lcl Translation", Some([0.0, 3.0, 0.0]), [None, None, Some(&[(0.0, 0.0), (1.0, 6.0)])])]),
-    ]);
+    let src = stack(
+        "P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",7,7,7;P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",5,5,5",
+        &[
+            layer("", vec![has("Lcl Translation", Some([1.0, 0.0, 0.0]), [None; 3]), has("Lcl Scaling", ONE, [None; 3])]),
+            layer(ADD, vec![has("Lcl Translation", Some([0.0, 3.0, 0.0]), [None, None, Some(&[(0.0, 0.0), (1.0, 6.0)])])]),
+        ],
+    );
     let r = read(src.as_bytes());
     let (t, _, s) = at(&r.scene, "m", 0.5);
     close(t, [1.0, 3.0, 3.0], "a node with a curve in one layer");
@@ -368,7 +396,10 @@ fn a_value_a_layer_holds_is_part_of_the_clip() {
     assert_eq!((scale.len(), scale[0].times.len()), (1, 1), "held by one key");
     // A stack of one layer is read as it always was: what isn't keyed stays as
     // the model has it.
-    let one = stack("P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",5,5,5", &[layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)]), has("Lcl Scaling", ONE, [None; 3])])]);
+    let one = stack(
+        "P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",5,5,5",
+        &[layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)]), has("Lcl Scaling", ONE, [None; 3])])],
+    );
     let r = read(one.as_bytes());
     close(at(&r.scene, "m", 0.5).2, [5.0; 3], "one layer");
     assert_eq!(r.scene.animations[0].channels.len(), 1);
@@ -394,16 +425,22 @@ fn an_empty_layer_changes_nothing() {
 fn what_is_not_read_of_a_layer_is_named() {
     let odd = "P: \"Mute\", \"bool\", \"\", \"\",1;P: \"Solo\", \"bool\", \"\", \"\",1;P: \"BlendModeBypass\", \"ULongLong\", \"\", \"\",4;P: \"Weight\", \"Number\", \"\", \"A\",40";
     let two = |first, second| {
-        stack("", &[
-            layer(first, vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)])]),
-            layer(second, vec![one_axis("Lcl Translation", 1, &[(0.0, 0.0), (1.0, 1.0)])]),
-        ])
+        stack(
+            "",
+            &[
+                layer(first, vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)])]),
+                layer(second, vec![one_axis("Lcl Translation", 1, &[(0.0, 0.0), (1.0, 1.0)])]),
+            ],
+        )
     };
     let r = read(two(odd, ADD).as_bytes());
     close(at(&r.scene, "m", 1.0).0, [1.0, 1.0, 0.0], "both play whole");
     let says = |what: &str| r.warnings.iter().filter(|w| w.starts_with("animation layer \"layer 0\": ") && w.contains(what)).count();
     assert_eq!([says("Weight"), says("Mute"), says("Solo"), says("BlendModeBypass"), r.warnings.len()], [1, 1, 1, 1, 4], "{:?}", r.warnings);
-    let mut faded = [layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)])]), layer(ADD, vec![one_axis("Lcl Translation", 1, &[(0.0, 0.0), (1.0, 1.0)])])];
+    let mut faded = [
+        layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 1.0)])]),
+        layer(ADD, vec![one_axis("Lcl Translation", 1, &[(0.0, 0.0), (1.0, 1.0)])]),
+    ];
     faded[0].fades = Some(&[(0.0, 0.0), (1.0, 100.0)]);
     let r = read(stack("", &faded).as_bytes());
     assert!(r.warnings.len() == 1 && r.warnings[0].contains("its Weight is not applied"), "{:?}", r.warnings);
@@ -415,10 +452,13 @@ fn what_is_not_read_of_a_layer_is_named() {
 fn layers_blend_before_the_transform_stack() {
     let model = "P: \"RotationActive\", \"bool\", \"\", \"\",1;P: \"PreRotation\", \"Vector3D\", \"Vector\", \"\",90,0,0;P: \"RotationPivot\", \"Vector3D\", \"Vector\", \"\",0,1,0";
     let spin = |props| {
-        stack(model, &[
-            layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (1.0, 90.0)])]),
-            layer(props, vec![one_axis("Lcl Rotation", 2, &[(0.0, 0.0), (1.0, 90.0)])]),
-        ])
+        stack(
+            model,
+            &[
+                layer("", vec![one_axis("Lcl Rotation", 0, &[(0.0, 0.0), (1.0, 90.0)])]),
+                layer(props, vec![one_axis("Lcl Rotation", 2, &[(0.0, 0.0), (1.0, 90.0)])]),
+            ],
+        )
     };
     let pre = math::quat_to_mat(turn([90.0, 0.0, 0.0], EulerOrder::Xyz));
     for t in [0.0, 0.3, 0.5, 0.95] {
@@ -440,7 +480,9 @@ fn layers_blend_before_the_transform_stack() {
 /// A mesh with one blend-shape channel, a shape at 50% and one at 100%, whose
 /// weight these layers move; `keys` are of the channel's percentage.
 fn shaped(layers: &[Layer]) -> String {
-    let shape = |id: i64, z: f64| format!("\tGeometry: {id}, \"Geometry::s{id}\", \"Shape\" {{\n\t\tIndexes: *1 {{\n\t\t\ta: 2\n\t\t}}\n\t\tVertices: *3 {{\n\t\t\ta: 0,0,{z}\n\t\t}}\n\t}}\n");
+    let shape = |id: i64, z: f64| {
+        format!("\tGeometry: {id}, \"Geometry::s{id}\", \"Shape\" {{\n\t\tIndexes: *1 {{\n\t\t\ta: 2\n\t\t}}\n\t\tVertices: *3 {{\n\t\t\ta: 0,0,{z}\n\t\t}}\n\t}}\n")
+    };
     let objects = format!(
         "\tDeformer: 20, \"Deformer::bs\", \"BlendShape\" {{\n\t}}\n\tDeformer: 21, \"SubDeformer::c\", \"BlendShapeChannel\" {{\n\t\tDeformPercent: 10\n\t\tFullWeights: *2 {{\n\t\t\ta: 50,100\n\t\t}}\n\t}}\n{}{}",
         shape(30, 1.0),
@@ -483,10 +525,10 @@ fn blend_shape_weights_blend_and_drive_the_shapes_in_between() {
 #[test]
 fn a_sparse_layer_leaves_a_dense_one_its_keys() {
     let dense: Keys = Box::leak((0..=240).map(|k| (f64::from(k) / 120.0, f64::from((k * 37) % 11))).collect());
-    let src = stack("", &[
-        layer("", vec![one_axis("Lcl Translation", 0, dense)]),
-        layer(ADD, vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.003, 1.0), (2.0, 0.0)])]),
-    ]);
+    let src = stack(
+        "",
+        &[layer("", vec![one_axis("Lcl Translation", 0, dense)]), layer(ADD, vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.003, 1.0), (2.0, 0.0)])])],
+    );
     let scene = read(src.as_bytes()).scene;
     let c = &scene.animations[0].channels[0];
     assert_eq!(c.times.len(), 242, "the keys of both, and none more");
@@ -502,10 +544,13 @@ fn a_sparse_layer_leaves_a_dense_one_its_keys() {
 #[test]
 fn held_curves_blend_into_a_held_one() {
     let two = |under: &str, over: &str| {
-        let src = stack("", &[
-            layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 4.0), (2.0, 4.0)])]),
-            layer(ADD, vec![one_axis("Lcl Translation", 0, &[(0.0, 1.0), (0.5, 2.0), (2.0, 2.0)])]),
-        ]);
+        let src = stack(
+            "",
+            &[
+                layer("", vec![one_axis("Lcl Translation", 0, &[(0.0, 0.0), (1.0, 4.0), (2.0, 4.0)])]),
+                layer(ADD, vec![one_axis("Lcl Translation", 0, &[(0.0, 1.0), (0.5, 2.0), (2.0, 2.0)])]),
+            ],
+        );
         // The two curves, in the order they were written.
         let flags = "KeyAttrFlags: *1 {\n\t\t\ta: 4\n";
         src.replacen(flags, &format!("KeyAttrFlags: *1 {{\n\t\t\ta: {under}\n"), 1).replacen(flags, &format!("KeyAttrFlags: *1 {{\n\t\t\ta: {over}\n"), 1)

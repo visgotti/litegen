@@ -4,16 +4,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::video::kling::{kling_api, kling_image, kling_refusal, task_failure};
-use crate::providers::auth::AuthSpec;
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider,
-    KeyCheck, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// Kling's free question about a key: the account's resource packages of the
 /// last day. Kling answers 429 for an account that can't pay as well as for
@@ -330,9 +327,9 @@ impl ImageProvider for KlingImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
     use crate::providers::auth::ProviderCredentials;
     use crate::proxy::materializer::MaterializedRefForm;
+    use crate::types::*;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -365,40 +362,53 @@ mod tests {
         let cdn = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/expired.png"))
-            .respond_with(
-                ResponseTemplate::new(403)
-                    .set_body_string("<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"),
-            )
+            .respond_with(ResponseTemplate::new(403).set_body_string("<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"))
             .mount(&cdn)
             .await;
 
         let p = make_provider("http://unused.invalid");
         let result = super::super::fetch_result(&p.asset_client, &format!("{}/expired.png", cdn.uri()), p.public_assets_only, "Kling").await;
-        assert!(
-            result.is_err(),
-            "an HTTP 403 is no image, got {:?} bytes",
-            result.map(|b| b.len())
-        );
+        assert!(result.is_err(), "an HTTP 403 is no image, got {:?} bytes", result.map(|b| b.len()));
     }
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: Some("16:9".to_string()), quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(),
-            output_format: None, background: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: Some("16:9".to_string()),
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -455,7 +465,11 @@ mod tests {
 
     fn subject_ref() -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef { role: "subject".into(), form: MaterializedRefForm::Url("https://x/face.png".into()), time_s: None }],
+            refs: vec![crate::proxy::materializer::MaterializedRef {
+                role: "subject".into(),
+                form: MaterializedRefForm::Url("https://x/face.png".into()),
+                time_s: None,
+            }],
         }
     }
 
@@ -464,10 +478,7 @@ mod tests {
     #[tokio::test]
     async fn one_image_is_asked_for_and_a_subject_is_sent_as_one() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 1, "message": "stop here" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 1, "message": "stop here" }))).mount(&server).await;
         let mut base = make_base("a knight", "kling/kling-v2-1");
         base.n = 4;
         let _ = make_provider(&server.uri()).generate(&ref_schema("kling/kling-v2-1"), &base, &make_extras(), &subject_ref()).await;
@@ -481,10 +492,7 @@ mod tests {
     #[tokio::test]
     async fn a_face_reference_the_caller_names_is_sent_as_one() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 1, "message": "stop here" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 1, "message": "stop here" }))).mount(&server).await;
         let mut extras = make_extras();
         extras.extra = Some(json!({ "image_reference": "face" }));
         let base = make_base("a knight", "kling/kling-v2-1");
@@ -517,7 +525,12 @@ mod tests {
                 .mount(&server)
                 .await;
             let err = make_provider(&server.uri())
-                .generate(&ref_schema("kling/kling-v2-1"), &make_base("x", "kling/kling-v2-1"), &make_extras(), &crate::proxy::materializer::MaterializedRequest::default())
+                .generate(
+                    &ref_schema("kling/kling-v2-1"),
+                    &make_base("x", "kling/kling-v2-1"),
+                    &make_extras(),
+                    &crate::proxy::materializer::MaterializedRequest::default(),
+                )
                 .await
                 .unwrap_err();
             assert_eq!((err.is_retryable(), matches!(err, ProviderError::Lost { .. })), (retryable, matches!(code, 5000 | 5002)), "{code}: {err:?}");
@@ -574,7 +587,11 @@ mod tests {
     fn init_refs(n: usize) -> MaterializedRequest {
         MaterializedRequest {
             refs: (0..n)
-                .map(|i| crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(format!("https://x/{i}.png")), time_s: None })
+                .map(|i| crate::proxy::materializer::MaterializedRef {
+                    role: "init".into(),
+                    form: MaterializedRefForm::Url(format!("https://x/{i}.png")),
+                    time_s: None,
+                })
                 .collect(),
         }
     }
@@ -594,7 +611,9 @@ mod tests {
         Mock::given(method("GET")).and(path("/k.jpg")).respond_with(ResponseTemplate::new(200).set_body_bytes(jpeg.clone())).mount(&cdn).await;
         Mock::given(method("POST"))
             .and(path("/image-generation/kling-4.0"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "message": "SUCCEED", "data": { "id": "img-1", "status": "submitted" } })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "message": "SUCCEED", "data": { "id": "img-1", "status": "submitted" } })),
+            )
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -643,7 +662,16 @@ mod tests {
             .map(|m| path_model(&m.id).map_or_else(|| format!("model_name {}", KlingImageProvider::resolve_model(&m.id)), |p| format!("/image-generation/{p}")))
             .collect();
         sent.sort();
-        assert_eq!(sent, ["/image-generation/kling-3.0-omni", "/image-generation/kling-4.0", "/image-generation/kling-image-o1", "model_name kling-v2-1", "model_name kling-v3"]);
+        assert_eq!(
+            sent,
+            [
+                "/image-generation/kling-3.0-omni",
+                "/image-generation/kling-4.0",
+                "/image-generation/kling-image-o1",
+                "model_name kling-v2-1",
+                "model_name kling-v3"
+            ]
+        );
     }
 
     /// `GET /tasks` answers "Task status, Enum values: submitted, processing,
@@ -661,7 +689,11 @@ mod tests {
             (json!([{ "id": "t1", "status": "processing" }]), None),
         ] {
             let server = MockServer::start().await;
-            Mock::given(method("GET")).and(path("/tasks")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": tasks }))).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/tasks"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": tasks })))
+                .mount(&server)
+                .await;
             let got = make_provider(&server.uri()).poll_job("kling/kling-image-o1", "t1", None).await.unwrap();
             match (want, got) {
                 (Some(why), ImageJobPoll::Failed(e)) => assert!(e.contains(why), "{tasks}: {e}"),
@@ -712,10 +744,7 @@ mod tests {
     #[tokio::test]
     async fn the_tier_goes_as_klings_resolution_and_extra_cannot_replace_it() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": 1201, "message": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": 1201, "message": "stop" }))).mount(&server).await;
         let mut extras = make_extras();
         extras.resolution = Some("2K".into());
         extras.extra = Some(json!({ "resolution": "1k" }));

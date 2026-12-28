@@ -51,21 +51,25 @@ fn says(answer: &Value, verdict: &str, said: &str) {
 #[tokio::test]
 async fn an_organization_learns_whether_its_own_key_works() {
     let vendor = bfl().await;
-    on_each_database(Mode::Hosted, |c| bfl_at(c, &vendor.uri()), async |g| {
-        let ann = g.sign_up("ann@example.com").await;
-        assert_eq!(g.person(&ann, "POST", &check_of(&ann.org), None).await.said(), (404, "credential_not_found"));
-        for (credentials, verdict, said) in [
-            (json!({ "api_key": GOOD }), "accepted", "BFL accepted the key"),
-            (json!({ "api_key": BAD }), "refused", "Not authenticated"),
-            (json!({ "api_keys": [{ "key": GOOD, "weight": 3 }, { "key": BAD }] }), "refused", "1 of 2 keys, the first of them …abcd"),
-            (json!({ "api_keys": [{ "key": GOOD, "weight": 3 }] }), "accepted", "BFL accepted the key"),
-        ] {
-            store(g, &ann, credentials).await;
-            says(&g.person(&ann, "POST", &check_of(&ann.org), None).await.ok(), verdict, said);
-        }
-        // The operator helps with the same question.
-        says(&g.operator("POST", &check_of(&ann.org), None).await.ok(), "accepted", "BFL accepted the key");
-    })
+    on_each_database(
+        Mode::Hosted,
+        |c| bfl_at(c, &vendor.uri()),
+        async |g| {
+            let ann = g.sign_up("ann@example.com").await;
+            assert_eq!(g.person(&ann, "POST", &check_of(&ann.org), None).await.said(), (404, "credential_not_found"));
+            for (credentials, verdict, said) in [
+                (json!({ "api_key": GOOD }), "accepted", "BFL accepted the key"),
+                (json!({ "api_key": BAD }), "refused", "Not authenticated"),
+                (json!({ "api_keys": [{ "key": GOOD, "weight": 3 }, { "key": BAD }] }), "refused", "1 of 2 keys, the first of them …abcd"),
+                (json!({ "api_keys": [{ "key": GOOD, "weight": 3 }] }), "accepted", "BFL accepted the key"),
+            ] {
+                store(g, &ann, credentials).await;
+                says(&g.person(&ann, "POST", &check_of(&ann.org), None).await.ok(), verdict, said);
+            }
+            // The operator helps with the same question.
+            says(&g.operator("POST", &check_of(&ann.org), None).await.ok(), "accepted", "BFL accepted the key");
+        },
+    )
     .await;
 }
 
@@ -75,21 +79,25 @@ async fn an_account_that_cannot_pay_is_said_to_have_no_credit() {
     let vendor = bfl().await;
     let broke = ResponseTemplate::new(200).set_body_json(json!({ "credits": 0.0 }));
     Mock::given(method("GET")).and(path("/v1/credits")).and(header("x-key", EMPTY)).respond_with(broke).mount(&vendor).await;
-    on_each_database(Mode::Hosted, |c| bfl_at(c, &vendor.uri()), async |g| {
-        let ann = g.sign_up("ann@example.com").await;
-        for (credentials, no_credit, said) in [
-            (json!({ "api_key": EMPTY }), true, "BFL accepted the key, but the account has no credit"),
-            (json!({ "api_key": GOOD }), false, "BFL accepted the key"),
-            // Of several it is the worst that counts, wherever it stands.
-            (json!({ "api_keys": [{ "key": GOOD }, { "key": EMPTY }] }), true, "1 of 2 keys, the first of them …cafe"),
-            (json!({ "api_keys": [{ "key": EMPTY }, { "key": BAD }] }), false, "1 of 2 keys, the first of them …abcd"),
-        ] {
-            store(g, &ann, credentials.clone()).await;
-            let answer = g.person(&ann, "POST", &check_of(&ann.org), None).await.ok();
-            assert_eq!(answer["vendor"]["no_credit"], no_credit, "{answer}");
-            says(&answer, if credentials.to_string().contains(BAD) { "refused" } else { "accepted" }, said);
-        }
-    })
+    on_each_database(
+        Mode::Hosted,
+        |c| bfl_at(c, &vendor.uri()),
+        async |g| {
+            let ann = g.sign_up("ann@example.com").await;
+            for (credentials, no_credit, said) in [
+                (json!({ "api_key": EMPTY }), true, "BFL accepted the key, but the account has no credit"),
+                (json!({ "api_key": GOOD }), false, "BFL accepted the key"),
+                // Of several it is the worst that counts, wherever it stands.
+                (json!({ "api_keys": [{ "key": GOOD }, { "key": EMPTY }] }), true, "1 of 2 keys, the first of them …cafe"),
+                (json!({ "api_keys": [{ "key": EMPTY }, { "key": BAD }] }), false, "1 of 2 keys, the first of them …abcd"),
+            ] {
+                store(g, &ann, credentials.clone()).await;
+                let answer = g.person(&ann, "POST", &check_of(&ann.org), None).await.ok();
+                assert_eq!(answer["vendor"]["no_credit"], no_credit, "{answer}");
+                says(&answer, if credentials.to_string().contains(BAD) { "refused" } else { "accepted" }, said);
+            }
+        },
+    )
     .await;
 }
 
@@ -97,24 +105,28 @@ async fn an_account_that_cannot_pay_is_said_to_have_no_credit() {
 #[tokio::test]
 async fn only_those_who_may_store_a_key_ask_about_it() {
     let vendor = bfl().await;
-    on_each_database(Mode::Hosted, |c| bfl_at(c, &vendor.uri()), async |g| {
-        let (ann, eve) = (g.sign_up("ann@example.com").await, g.sign_up("eve@example.com").await);
-        store(g, &ann, json!({ "api_key": GOOD })).await;
-        let (_, key) = g.key_of(&ann).await;
-        let check = check_of(&ann.org);
-        for role in ["member", "viewer"] {
-            let theirs = g.invited(&ann, &format!("{role}@example.com"), role).await;
-            assert_eq!(g.person(&theirs, "POST", &check, None).await.said(), (403, "forbidden_permission"), "{role}");
-        }
-        let admin = g.invited(&ann, "admin@example.com", "admin").await;
-        says(&g.person(&admin, "POST", &check, None).await.ok(), "accepted", "BFL");
-        assert_eq!(g.person(&eve, "POST", &check, None).await.status, 403, "another organization's");
-        assert_eq!(g.bearer(&key, "POST", &check, None).await.said(), (403, "session_required"));
-        for who in [&ann, &eve] {
-            assert_eq!(g.person(who, "POST", "/v1/admin/providers/bfl/check", None).await.status, 403, "the gateway's is the operator's");
-        }
-        assert_eq!(vendor.received_requests().await.unwrap().iter().filter(|r| r.url.path() != "/v1/credits").count(), 0);
-    })
+    on_each_database(
+        Mode::Hosted,
+        |c| bfl_at(c, &vendor.uri()),
+        async |g| {
+            let (ann, eve) = (g.sign_up("ann@example.com").await, g.sign_up("eve@example.com").await);
+            store(g, &ann, json!({ "api_key": GOOD })).await;
+            let (_, key) = g.key_of(&ann).await;
+            let check = check_of(&ann.org);
+            for role in ["member", "viewer"] {
+                let theirs = g.invited(&ann, &format!("{role}@example.com"), role).await;
+                assert_eq!(g.person(&theirs, "POST", &check, None).await.said(), (403, "forbidden_permission"), "{role}");
+            }
+            let admin = g.invited(&ann, "admin@example.com", "admin").await;
+            says(&g.person(&admin, "POST", &check, None).await.ok(), "accepted", "BFL");
+            assert_eq!(g.person(&eve, "POST", &check, None).await.status, 403, "another organization's");
+            assert_eq!(g.bearer(&key, "POST", &check, None).await.said(), (403, "session_required"));
+            for who in [&ann, &eve] {
+                assert_eq!(g.person(who, "POST", "/v1/admin/providers/bfl/check", None).await.status, 403, "the gateway's is the operator's");
+            }
+            assert_eq!(vendor.received_requests().await.unwrap().iter().filter(|r| r.url.path() != "/v1/credits").count(), 0);
+        },
+    )
     .await;
 }
 
@@ -122,51 +134,59 @@ async fn only_those_who_may_store_a_key_ask_about_it() {
 #[tokio::test]
 async fn an_organization_asks_so_often_a_minute() {
     let vendor = bfl().await;
-    on_each_database(Mode::Hosted, |c| bfl_at(c, &vendor.uri()), async |g| {
-        let (ann, bob) = (g.sign_up("ann@example.com").await, g.sign_up("bob@example.com").await);
-        for who in [&ann, &bob] {
-            store(g, who, json!({ "api_key": GOOD })).await;
-        }
-        let mut answered = 0;
-        let refused = loop {
-            let answer = g.person(&ann, "POST", &check_of(&ann.org), None).await;
-            if answer.status != 200 {
-                break answer;
+    on_each_database(
+        Mode::Hosted,
+        |c| bfl_at(c, &vendor.uri()),
+        async |g| {
+            let (ann, bob) = (g.sign_up("ann@example.com").await, g.sign_up("bob@example.com").await);
+            for who in [&ann, &bob] {
+                store(g, who, json!({ "api_key": GOOD })).await;
             }
-            answered += 1;
-            assert!(answered < 60, "nothing holds it");
-        };
-        assert_eq!(refused.said(), (429, "rate_limit_exceeded"));
-        assert!(refused.headers["retry-after"].to_str().unwrap().parse::<u64>().unwrap() > 0);
-        assert!(answered >= 5, "a few at once are fine: {answered}");
-        says(&g.person(&bob, "POST", &check_of(&bob.org), None).await.ok(), "accepted", "BFL");
-    })
+            let mut answered = 0;
+            let refused = loop {
+                let answer = g.person(&ann, "POST", &check_of(&ann.org), None).await;
+                if answer.status != 200 {
+                    break answer;
+                }
+                answered += 1;
+                assert!(answered < 60, "nothing holds it");
+            };
+            assert_eq!(refused.said(), (429, "rate_limit_exceeded"));
+            assert!(refused.headers["retry-after"].to_str().unwrap().parse::<u64>().unwrap() > 0);
+            assert!(answered >= 5, "a few at once are fine: {answered}");
+            says(&g.person(&bob, "POST", &check_of(&bob.org), None).await.ok(), "accepted", "BFL");
+        },
+    )
     .await;
 }
 
 #[tokio::test]
 async fn the_operator_learns_whether_the_gateways_key_works() {
     let vendor = bfl().await;
-    on_each_database(Mode::SingleTenant, |_| {}, async |g| {
-        let check = "/v1/admin/providers/bfl/check";
-        assert_eq!(g.operator("POST", check, None).await.said(), (404, "credential_not_found"), "there is none yet");
-        assert_eq!(g.operator("POST", "/v1/admin/providers/nobody/check", None).await.said(), (404, "provider_not_found"));
-        for (config, verdict, said) in [
-            (json!({ "api_key": BAD }), "refused", "Not authenticated"),
-            (json!({ "api_key": GOOD }), "accepted", "BFL accepted the key"),
-            (json!({ "api_keys": format!("{GOOD}:3,{BAD}:1") }), "refused", "1 of 2 keys, the first of them …abcd"),
-            // Before it is switched on is the time to ask.
-            (json!({ "api_key": GOOD, "enabled": false }), "accepted", "BFL accepted the key"),
-        ] {
-            let mut config = config;
-            config["api_base"] = json!(vendor.uri());
-            g.operator("PUT", "/v1/admin/providers/bfl", Some(config)).await.ok();
-            says(&g.operator("POST", check, None).await.ok(), verdict, said);
-        }
-        // Nobody could be asked: that says nothing about the key.
-        g.operator("PUT", "/v1/admin/providers/bfl", Some(json!({ "api_key": GOOD, "api_base": "http://127.0.0.1:1" }))).await.ok();
-        says(&g.operator("POST", check, None).await.ok(), "unknown", "BFL");
-    })
+    on_each_database(
+        Mode::SingleTenant,
+        |_| {},
+        async |g| {
+            let check = "/v1/admin/providers/bfl/check";
+            assert_eq!(g.operator("POST", check, None).await.said(), (404, "credential_not_found"), "there is none yet");
+            assert_eq!(g.operator("POST", "/v1/admin/providers/nobody/check", None).await.said(), (404, "provider_not_found"));
+            for (config, verdict, said) in [
+                (json!({ "api_key": BAD }), "refused", "Not authenticated"),
+                (json!({ "api_key": GOOD }), "accepted", "BFL accepted the key"),
+                (json!({ "api_keys": format!("{GOOD}:3,{BAD}:1") }), "refused", "1 of 2 keys, the first of them …abcd"),
+                // Before it is switched on is the time to ask.
+                (json!({ "api_key": GOOD, "enabled": false }), "accepted", "BFL accepted the key"),
+            ] {
+                let mut config = config;
+                config["api_base"] = json!(vendor.uri());
+                g.operator("PUT", "/v1/admin/providers/bfl", Some(config)).await.ok();
+                says(&g.operator("POST", check, None).await.ok(), verdict, said);
+            }
+            // Nobody could be asked: that says nothing about the key.
+            g.operator("PUT", "/v1/admin/providers/bfl", Some(json!({ "api_key": GOOD, "api_base": "http://127.0.0.1:1" }))).await.ok();
+            says(&g.operator("POST", check, None).await.ok(), "unknown", "BFL");
+        },
+    )
     .await;
 }
 

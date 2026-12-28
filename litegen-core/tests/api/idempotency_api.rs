@@ -3,10 +3,10 @@
 //! nothing; the same key with another body is a 409. And a vendor call that
 //! timed out is never sent again.
 
-use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
+use litegen::db::prelude::*;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -253,11 +253,7 @@ async fn a_client_that_hangs_up_without_a_key_leaves_nothing_reserved() {
     let created = app.clone().oneshot(send("POST", "/v1/keys", MASTER, json!({ "name": "e12", "token_quota": 10.0 }))).await.unwrap();
     let created: Value = serde_json::from_slice(&axum::body::to_bytes(created.into_body(), 1 << 20).await.unwrap()).unwrap();
     let (key_id, secret) = (created["id"].as_str().unwrap().to_string(), created["key"].as_str().unwrap().to_string());
-    let limits = app
-        .clone()
-        .oneshot(send("PUT", &format!("/v1/keys/{key_id}/limits"), MASTER, json!({ "max_budget_usd": 5.0 })))
-        .await
-        .unwrap();
+    let limits = app.clone().oneshot(send("PUT", &format!("/v1/keys/{key_id}/limits"), MASTER, json!({ "max_budget_usd": 5.0 }))).await.unwrap();
     assert_eq!(limits.status(), StatusCode::OK);
     let key_uuid: uuid::Uuid = key_id.parse().unwrap();
     let held = || {
@@ -293,11 +289,7 @@ async fn a_client_that_hangs_up_without_a_key_leaves_nothing_reserved() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         (tokens, spend, failed) = held().await;
     }
-    assert_eq!(
-        (tokens, spend),
-        (0.0, 0.0),
-        "the client hung up and the vendor refused: {tokens} USD still reserved on the key, {spend} on its limits"
-    );
+    assert_eq!((tokens, spend), (0.0, 0.0), "the client hung up and the vendor refused: {tokens} USD still reserved on the key, {spend} on its limits");
     assert_eq!(failed, 1, "the request ran to its end and logged its failure");
 }
 
@@ -435,7 +427,9 @@ async fn a_form_sent_again_with_another_boundary_is_replayed() {
     let request = json!({ "model": "mock/image-gen", "prompt": "a lighthouse" });
     let mut first = Value::Null;
     for (n, (given, boundary)) in [("===1766000000===", "===1766000000==="), ("----form2", "----form2"), ("\"a form 3\"", "a form 3")].into_iter().enumerate() {
-        let form = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{request}\r\n--{boundary}--\r\n");
+        let form = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{request}\r\n--{boundary}--\r\n"
+        );
         let (s, h, body) = post_as_sent(&app, "pg-form", &format!("multipart/form-data; boundary={given}"), form).await;
         assert_eq!((s, replayed(&h)), (StatusCode::OK, n > 0), "{given}: {body}");
         if n == 0 {

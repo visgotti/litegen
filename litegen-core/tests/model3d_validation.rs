@@ -4,8 +4,8 @@
 //! supports which knob.
 
 use litegen::api::middleware::validator::{validate_model3d, ValidationError};
-use litegen::proxy::model3d_convert::is_derivable;
 use litegen::capabilities::*;
+use litegen::proxy::model3d_convert::is_derivable;
 use litegen::types::*;
 // Both globs export a `MediaType` and a `ModelPricing` (capabilities::schema
 // and types each define their own). `ModelSchema` needs the capabilities pair;
@@ -35,7 +35,10 @@ fn schema_with(params: BTreeMap<String, ParamSpec>) -> ModelSchema {
         extra_params: Default::default(),
         litegen_params: Default::default(),
         tags: vec![],
-        deprecated_at: None, retires_at: None, replaced_by: None, status: Default::default(),
+        deprecated_at: None,
+        retires_at: None,
+        replaced_by: None,
+        status: Default::default(),
     }
 }
 
@@ -52,14 +55,34 @@ fn req(strict: bool) -> Model3dGenerationRequest {
             extra: None,
             metadata: None,
         },
-        output_formats: None, output_format: None,
-        texture: None, pbr: None, target_polycount: None,
-        symmetry: None, topology: None, rig: None,
-        skeleton: None, joint_naming: None, height_m: None,
+        output_formats: None,
+        output_format: None,
+        texture: None,
+        pbr: None,
+        target_polycount: None,
+        symmetry: None,
+        topology: None,
+        rig: None,
+        skeleton: None,
+        joint_naming: None,
+        height_m: None,
         source_model: None,
-        animations: None, fps: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-        texture_resolution: None, keep_uvs: None,
-        ground: None, center: None,
+        animations: None,
+        fps: None,
+        fbx_color_space: None,
+        fbx_light_units: None,
+        fbx_encoding: None,
+        usd_light_units: None,
+        dae_morphs: None,
+        usdz_root: None,
+        usd_clips: None,
+        format_source: None,
+        output_packages: None,
+        ktx2_textures: None,
+        texture_resolution: None,
+        keep_uvs: None,
+        ground: None,
+        center: None,
     }
 }
 
@@ -108,10 +131,7 @@ fn more_than_one_mesh_per_request_is_refused() {
         let mut r = req(strict);
         r.base.n = 3;
         let out = validate_model3d(&schema, r);
-        assert!(
-            matches!(&out, Err(e) if e.code == "param_out_of_range" && e.param.as_deref() == Some("n")),
-            "n: 3, strict={strict}: {out:?}"
-        );
+        assert!(matches!(&out, Err(e) if e.code == "param_out_of_range" && e.param.as_deref() == Some("n")), "n: 3, strict={strict}: {out:?}");
     }
     for n in [0, 1] {
         let mut r = req(true);
@@ -123,9 +143,7 @@ fn more_than_one_mesh_per_request_is_refused() {
 
 #[test]
 fn a_format_the_model_cannot_emit_is_rejected_in_both_modes() {
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2)))]));
     for strict in [true, false] {
         let mut r = req(strict);
         // Neither emitted nor derivable: Sloyd's .blend, say.
@@ -145,9 +163,7 @@ fn max_items_bounds_what_the_provider_must_produce_not_what_may_be_asked_for() {
     // container per job. That no longer caps the CALLER, because obj/stl/ply are
     // derived locally from the one glb — which is the whole point of local
     // conversion. Four deliverables, one vendor job.
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb"], Some(1))),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb"], Some(1)))]));
     let mut r = req(true);
     r.output_formats = Some(vec!["glb".into(), "obj".into(), "stl".into(), "ply".into()]);
     let out = validate_model3d(&schema, r).expect("derivable formats cost one vendor job");
@@ -155,9 +171,7 @@ fn max_items_bounds_what_the_provider_must_produce_not_what_may_be_asked_for() {
 
     // But a container we CANNOT derive has to come from the vendor itself, so
     // glb + blend genuinely is two jobs and a scalar-field vendor cannot do it.
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb", "blend"], Some(1))),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb", "blend"], Some(1)))]));
     let mut r = req(true);
     r.output_formats = Some(vec!["glb".into(), "blend".into()]);
     let err = validate_model3d(&schema, r).unwrap_err();
@@ -169,9 +183,7 @@ fn max_items_bounds_what_the_provider_must_produce_not_what_may_be_asked_for() {
 fn a_derivable_format_is_accepted_even_when_the_model_does_not_emit_it() {
     // The GLB-only vendor case — fal, Replicate. Without this,
     // `output_formats` on exactly those models could only ever mean ["glb"].
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb"], None)),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb"], None))]));
     let mut r = req(true);
     r.output_formats = Some(vec!["stl".into()]);
     let out = validate_model3d(&schema, r).expect("stl is derivable from glb");
@@ -188,9 +200,7 @@ fn a_derivable_format_is_accepted_even_when_the_model_does_not_emit_it() {
 
 #[test]
 fn an_explicitly_empty_list_is_rejected_rather_than_read_as_unset() {
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb"], Some(1))),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb"], Some(1)))]));
     let mut r = req(true);
     r.output_formats = Some(vec![]);
     let err = validate_model3d(&schema, r).unwrap_err();
@@ -200,9 +210,7 @@ fn an_explicitly_empty_list_is_rejected_rather_than_read_as_unset() {
 
 #[test]
 fn the_superseded_scalar_spelling_folds_into_the_plural() {
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2)))]));
     let mut r = req(true);
     r.output_format = Some("obj".into());
     let out = validate_model3d(&schema, r).unwrap();
@@ -213,9 +221,7 @@ fn the_superseded_scalar_spelling_folds_into_the_plural() {
 
 #[test]
 fn sending_both_spellings_keeps_the_plural_and_reports_the_scalar_dropped() {
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2)))]));
     let mut r = req(true);
     r.output_formats = Some(vec!["glb".into()]);
     r.output_format = Some("obj".into());
@@ -228,27 +234,20 @@ fn sending_both_spellings_keeps_the_plural_and_reports_the_scalar_dropped() {
 
 #[test]
 fn formats_are_case_folded_and_deduplicated() {
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2)))]));
     let mut r = req(true);
     // `max_items` is 2 and this names three entries — it must still pass,
     // because it is one container asked for twice plus one more.
     r.output_formats = Some(vec!["GLB".into(), "glb".into(), " obj ".into()]);
     let out = validate_model3d(&schema, r).unwrap();
-    assert_eq!(
-        out.request.output_formats.as_deref(),
-        Some(&["glb".to_string(), "obj".to_string()][..]),
-    );
+    assert_eq!(out.request.output_formats.as_deref(), Some(&["glb".to_string(), "obj".to_string()][..]),);
 }
 
 #[test]
 fn an_oversized_format_list_is_refused_before_it_is_walked() {
     // The de-duplication is quadratic; a body-sized list of distinct strings
     // used to pin a runtime worker for hours. It must now fail fast.
-    let schema = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb", "obj"], None)),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb", "obj"], None))]));
     let mut r = req(true);
     r.output_formats = Some((0..100_000).map(|i| format!("f{i:06}")).collect());
     let started = std::time::Instant::now();
@@ -267,9 +266,7 @@ fn an_oversized_format_list_is_refused_before_it_is_walked() {
 fn a_legacy_scalar_spec_still_validates_the_plural_request() {
     // A catalog that has not migrated yet: the model declares the old scalar
     // `output_format`, and a client sends the new plural field.
-    let schema = schema_with(BTreeMap::from([
-        ("output_format".to_string(), str_param(&["glb", "obj"])),
-    ]));
+    let schema = schema_with(BTreeMap::from([("output_format".to_string(), str_param(&["glb", "obj"]))]));
     let mut r = req(true);
     r.output_formats = Some(vec!["obj".into()]);
     let out = validate_model3d(&schema, r).unwrap();
@@ -303,14 +300,9 @@ fn a_model_with_no_format_spec_drops_in_lax_and_errors_in_strict() {
 fn resolution_never_yields_an_empty_promise() {
     // Whatever the model declares and the caller omits, something must be
     // promised — an empty set would make the completion guard a no-op.
-    let declared = schema_with(BTreeMap::from([
-        ("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2))),
-    ]));
+    let declared = schema_with(BTreeMap::from([("output_formats".to_string(), formats_param(&["glb", "obj"], Some(2)))]));
     assert_eq!(declared.resolve_output_formats(None), vec!["glb".to_string()]);
-    assert_eq!(
-        declared.resolve_output_formats(Some(&["OBJ".to_string()])),
-        vec!["obj".to_string()],
-    );
+    assert_eq!(declared.resolve_output_formats(Some(&["OBJ".to_string()])), vec!["obj".to_string()],);
 
     let undeclared = schema_with(BTreeMap::new());
     assert_eq!(undeclared.resolve_output_formats(None), vec!["glb".to_string()]);
@@ -377,9 +369,7 @@ fn supported_params_pass_through_untouched() {
 fn out_of_range_polycount_is_rejected_even_in_lax_mode() {
     // A declared param with a bad VALUE is a client error in both modes — only
     // UNSUPPORTED params get the lax drop.
-    let schema = schema_with(BTreeMap::from([
-        ("target_polycount".to_string(), int_param(100, 300_000)),
-    ]));
+    let schema = schema_with(BTreeMap::from([("target_polycount".to_string(), int_param(100, 300_000))]));
     let mut r = req(false);
     r.target_polycount = Some(9_000_000);
     let err = validate_model3d(&schema, r).unwrap_err();
@@ -389,9 +379,7 @@ fn out_of_range_polycount_is_rejected_even_in_lax_mode() {
 
 #[test]
 fn enum_mismatch_on_topology_is_rejected() {
-    let schema = schema_with(BTreeMap::from([
-        ("topology".to_string(), str_param(&["triangle", "quad"])),
-    ]));
+    let schema = schema_with(BTreeMap::from([("topology".to_string(), str_param(&["triangle", "quad"]))]));
     let mut r = req(true);
     r.topology = Some("voxel".into());
     let err = validate_model3d(&schema, r).unwrap_err();
@@ -409,9 +397,51 @@ fn multiview_roles_are_accepted_when_the_model_declares_them() {
         data_uri: true,
         view_order: Vec::new(),
         roles: BTreeMap::from([
-            ("init".to_string(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
-            ("view-front".to_string(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
-            ("view-back".to_string(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
+            (
+                "init".to_string(),
+                RefRoleSpec {
+                    required: false,
+                    min_count: 0,
+                    max_count: 1,
+                    convention: None,
+                    native_grow: false,
+                    timing: None,
+                    time_step_s: None,
+                    max_time_s: None,
+                    needs_first_frame: false,
+                    not_with: Vec::new(),
+                },
+            ),
+            (
+                "view-front".to_string(),
+                RefRoleSpec {
+                    required: false,
+                    min_count: 0,
+                    max_count: 1,
+                    convention: None,
+                    native_grow: false,
+                    timing: None,
+                    time_step_s: None,
+                    max_time_s: None,
+                    needs_first_frame: false,
+                    not_with: Vec::new(),
+                },
+            ),
+            (
+                "view-back".to_string(),
+                RefRoleSpec {
+                    required: false,
+                    min_count: 0,
+                    max_count: 1,
+                    convention: None,
+                    native_grow: false,
+                    timing: None,
+                    time_step_s: None,
+                    max_time_s: None,
+                    needs_first_frame: false,
+                    not_with: Vec::new(),
+                },
+            ),
         ]),
     });
     let mut r = req(true);
@@ -427,7 +457,18 @@ fn multiview_roles_are_accepted_when_the_model_declares_them() {
 /// A model taking an init image or any of four views; `view_order` non-empty
 /// means its vendor takes the views as one ordered list.
 fn multiview_schema(view_order: &[&str]) -> ModelSchema {
-    let role = || RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() };
+    let role = || RefRoleSpec {
+        required: false,
+        min_count: 0,
+        max_count: 1,
+        convention: None,
+        native_grow: false,
+        timing: None,
+        time_step_s: None,
+        max_time_s: None,
+        needs_first_frame: false,
+        not_with: Vec::new(),
+    };
     let mut schema = schema_with(BTreeMap::new());
     schema.ref_inputs = Some(RefInputSpec {
         max_total: 5,
@@ -441,10 +482,7 @@ fn multiview_schema(view_order: &[&str]) -> ModelSchema {
 }
 
 fn refs(roles: &[&str]) -> Vec<ReferenceImage> {
-    roles
-        .iter()
-        .map(|r| ReferenceImage { kind: RefImageKind::Url, value: format!("https://x/{r}.png"), role: Some(r.to_string()), time_s: None })
-        .collect()
+    roles.iter().map(|r| ReferenceImage { kind: RefImageKind::Url, value: format!("https://x/{r}.png"), role: Some(r.to_string()), time_s: None }).collect()
 }
 
 #[test]
@@ -663,11 +701,8 @@ fn animate_err(clips: Vec<AnimationRequest>) -> ValidationError {
 
 #[test]
 fn a_clip_names_a_canonical_preset_or_one_of_the_models_own() {
-    let out = validate_model3d(
-        &real("mock/animate-3d"),
-        animate_request(vec![clip("walk", Some("walk"), None), clip("wave", Some("mock:wave"), None)]),
-    )
-    .unwrap();
+    let out =
+        validate_model3d(&real("mock/animate-3d"), animate_request(vec![clip("walk", Some("walk"), None), clip("wave", Some("mock:wave"), None)])).unwrap();
     assert_eq!(out.request.animations.as_ref().unwrap().len(), 2);
     let err = animate_err(vec![clip("moon", Some("moonwalk"), None)]);
     assert_eq!((err.code.as_str(), err.param.as_deref()), ("param_enum_mismatch", Some("animations")), "{}", err.message);

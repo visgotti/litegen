@@ -1,8 +1,8 @@
 //! Detection: magic bytes first, then the file name, then weak content
 //! heuristics, on our own writer's files and on files other tools wrote.
 
-use litegen_3d_converter::{detect_format, Format};
-use litegen_mesh::{fixtures, package::Package, write_scene, zip, MeshFormat, WriteOptions};
+use litegen_3d_converter::{Format, detect_format};
+use litegen_mesh::{MeshFormat, WriteOptions, fixtures, package::Package, write_scene, zip};
 
 macro_rules! testdata {
     ($path:literal) => {

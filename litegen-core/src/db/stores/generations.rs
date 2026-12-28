@@ -20,14 +20,16 @@ macro_rules! generation_store {
                 org_id: Option<&str>,
                 app_id: Option<&str>,
             ) -> Result<(), sqlx::Error> {
-                sqlx::query(
-                    concat!(r#"
+                sqlx::query(concat!(
+                    r#"
                     INSERT INTO generations
                         (id, key_id, model, provider, media_type, status, progress,
                          provider_job_id, cost_usd, org_id, app_id, created_at)
-                    VALUES ($1, $2, $3, $4, $5, 'pending', 0, $6, $7, COALESCE($8, $9), COALESCE($10, $11), "#, $now, r#")
-                    "#),
-                )
+                    VALUES ($1, $2, $3, $4, $5, 'pending', 0, $6, $7, COALESCE($8, $9), COALESCE($10, $11), "#,
+                    $now,
+                    r#")
+                    "#
+                ))
                 .bind(id)
                 .bind(key_id.map(|u| u.to_string()))
                 .bind(model)
@@ -72,11 +74,7 @@ macro_rules! generation_store {
                 Ok(())
             }
 
-            async fn update_generation_metadata(
-                &self,
-                id: &str,
-                metadata: &serde_json::Value,
-            ) -> Result<(), sqlx::Error> {
+            async fn update_generation_metadata(&self, id: &str, metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
                 sqlx::query("UPDATE generations SET metadata = $1 WHERE id = $2")
                     .bind(serde_json::to_string(metadata).unwrap_or_else(|_| "null".into()))
                     .bind(id)
@@ -108,10 +106,7 @@ macro_rules! generation_store {
 
             async fn get_generation(&self, id: &str) -> Result<Option<Generation>, sqlx::Error> {
                 let sql = format!("SELECT {} FROM generations WHERE id = $1", GENERATION_COLS);
-                let row = sqlx::query_as::<_, GenerationRow>(&sql)
-                    .bind(id)
-                    .fetch_optional(self.pool())
-                    .await?;
+                let row = sqlx::query_as::<_, GenerationRow>(&sql).bind(id).fetch_optional(self.pool()).await?;
                 Ok(row.map(generation_from_row))
             }
 
@@ -138,10 +133,7 @@ macro_rules! generation_store {
                      ORDER BY created_at ASC LIMIT $1",
                     GENERATION_COLS
                 );
-                let rows = sqlx::query_as::<_, GenerationRow>(&sql)
-                    .bind(limit as i64)
-                    .fetch_all(self.pool())
-                    .await?;
+                let rows = sqlx::query_as::<_, GenerationRow>(&sql).bind(limit as i64).fetch_all(self.pool()).await?;
                 Ok(rows.into_iter().map(generation_from_row).collect())
             }
 
@@ -164,9 +156,9 @@ macro_rules! generation_store {
                     "UPDATE generations SET poll_claimed_by = NULL, poll_claimed_until = NULL \
                      WHERE poll_claimed_by = $1 AND status IN ('pending', 'processing')",
                 )
-                    .bind(claimant)
-                    .execute(self.pool())
-                    .await?;
+                .bind(claimant)
+                .execute(self.pool())
+                .await?;
                 Ok(freed.rows_affected())
             }
 
@@ -182,10 +174,10 @@ macro_rules! generation_store {
                      WHERE id = $1 AND status IN ('pending', 'processing') \
                        AND (poll_skip_warned_mark IS NULL OR poll_skip_warned_mark < $2)",
                 )
-                    .bind(id)
-                    .bind(mark)
-                    .execute(self.pool())
-                    .await?;
+                .bind(id)
+                .bind(mark)
+                .execute(self.pool())
+                .await?;
                 Ok(noted.rows_affected() > 0)
             }
 

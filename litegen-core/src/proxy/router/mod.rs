@@ -1,5 +1,5 @@
-use std::collections::{HashMap, VecDeque};
 use crate::proxy::cache::{AnswerToCache, CacheOutcome, CachePolicy};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 use tracing::{debug, info, warn};
@@ -7,9 +7,12 @@ use tracing::{debug, info, warn};
 use crate::api::middleware::rate_limit::RateLimiter;
 use crate::capabilities::{CapabilityRegistry, ModelSchema};
 use crate::config::AppConfig;
-use crate::proxy::circuit_breaker::CircuitBreaker;
-use crate::providers::{apply_markup, GenerationOutput, ImageExtras, JobKey, Model3dExtras, Model3dGenerationHandle, ProviderCredentials, ProviderError, VideoExtras, VideoGenerationHandle};
+use crate::providers::{
+    apply_markup, GenerationOutput, ImageExtras, JobKey, Model3dExtras, Model3dGenerationHandle, ProviderCredentials, ProviderError, VideoExtras,
+    VideoGenerationHandle,
+};
 use crate::proxy::cache::GenerationCache;
+use crate::proxy::circuit_breaker::CircuitBreaker;
 use crate::proxy::materializer::MaterializedRequest;
 use crate::proxy::registry::ProviderRegistry;
 use crate::types::*;
@@ -408,15 +411,8 @@ pub struct RuntimeOverrides {
 }
 
 impl ProxyRouter {
-    pub fn new(
-        registry: Arc<ProviderRegistry>,
-        cache: Arc<GenerationCache>,
-        config: Arc<AppConfig>,
-    ) -> Self {
-        let cb = Arc::new(CircuitBreaker::new(
-            config.circuit_breaker.threshold,
-            std::time::Duration::from_secs(config.circuit_breaker.open_for_seconds),
-        ));
+    pub fn new(registry: Arc<ProviderRegistry>, cache: Arc<GenerationCache>, config: Arc<AppConfig>) -> Self {
+        let cb = Arc::new(CircuitBreaker::new(config.circuit_breaker.threshold, std::time::Duration::from_secs(config.circuit_breaker.open_for_seconds)));
         let operator = operator::Listener::default();
         let store = crate::proxy::storage::build_model3d_store(&config.image_storage, &config.server.public_base_url());
         let model3d_store = Arc::new(operator::Watched::new(store, operator.clone()));
@@ -614,12 +610,7 @@ impl ProxyRouter {
 
     /// The model routes in effect: the runtime override, else the config's.
     pub fn model_routes(&self) -> Vec<crate::config::ModelRouteConfig> {
-        self.overrides
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .model_routes
-            .clone()
-            .unwrap_or_else(|| self.config.model_routes.clone())
+        self.overrides.read().unwrap_or_else(|p| p.into_inner()).model_routes.clone().unwrap_or_else(|| self.config.model_routes.clone())
     }
 
     /// What `usd` of a vendor's work is charged, the markup included.
@@ -633,11 +624,7 @@ impl ProxyRouter {
     /// Return the `provider_job_id` for an in-flight video job, if present.
     /// Used by the HTTP handler to persist the job id into the generations table.
     pub async fn get_provider_job_id(&self, local_id: &str) -> Option<String> {
-        self.video_jobs
-            .read()
-            .await
-            .get(local_id)
-            .map(|j| j.handle.provider_job_id.clone())
+        self.video_jobs.read().await.get(local_id).map(|j| j.handle.provider_job_id.clone())
     }
 
     /// Which of its provider's keys took an in-flight video or 3D job, as its
@@ -756,7 +743,10 @@ impl ProxyRouter {
     /// Whose key a call to `provider` that runs `row` goes out on, when one can.
     async fn key_at(&self, provider: &str, row: &ModelSchema, org: &OrgCredentials) -> Option<Keys> {
         let creds = org.own.get(provider);
-        if org.closed_to(provider) || self.registry.is_off(provider).await || self.key_lacks(provider, row.media_type, &row.id, row.needs_setting.as_deref(), creds).await.is_some() {
+        if org.closed_to(provider)
+            || self.registry.is_off(provider).await
+            || self.key_lacks(provider, row.media_type, &row.id, row.needs_setting.as_deref(), creds).await.is_some()
+        {
             return None;
         }
         match creds {
@@ -768,7 +758,14 @@ impl ProxyRouter {
     /// Why the key a call to `provider` would go out on can't run the row `row`,
     /// in words: it lacks what the row `needs` ([`Self::missing_setting`]), or
     /// what stands beside it can't work, as the adapter for `medium` says.
-    async fn key_lacks(&self, provider: &str, medium: crate::capabilities::MediaType, row: &str, needs: Option<&str>, creds: Option<&ProviderCredentials>) -> Option<String> {
+    async fn key_lacks(
+        &self,
+        provider: &str,
+        medium: crate::capabilities::MediaType,
+        row: &str,
+        needs: Option<&str>,
+        creds: Option<&ProviderCredentials>,
+    ) -> Option<String> {
         match self.missing_setting(provider, row, needs, creds).await {
             None => self.registry.settings_fault(provider, medium, creds).await,
             missing => missing,

@@ -233,7 +233,8 @@ mod tests {
         };
         assert_eq!(with("268435456\n"), (256 << 20, ControlGroup));
         assert_eq!(with("9223372036854771712\n"), (MACHINE, Machine));
-        let unknown = [("/proc/self/cgroup", groups), ("/proc/self/mountinfo", mounts), ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "9223372036854771712\n")];
+        let unknown =
+            [("/proc/self/cgroup", groups), ("/proc/self/mountinfo", mounts), ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "9223372036854771712\n")];
         assert_eq!(memory_with(&unknown), None, "nor is it one where the machine's is unknown");
     }
 
@@ -259,14 +260,23 @@ mod tests {
     fn a_group_outside_what_is_mounted_is_the_mounted_one() {
         for (group, top) in [("/../neighbour", "/"), ("/docker/4f1c", "/kubepods/pod7/1a2b"), ("/", "/docker/4f1c")] {
             let mounts = format!("99 98 0:26 {top} /sys/fs/cgroup ro,relatime - cgroup2 cgroup rw\n");
-            let files = [("/proc/self/cgroup", &*format!("0::{group}\n")), ("/proc/self/mountinfo", &*mounts), ("/sys/fs/cgroup/memory.max", "314572800\n"), ("/sys/fs/neighbour/memory.max", "4096\n")];
+            let files = [
+                ("/proc/self/cgroup", &*format!("0::{group}\n")),
+                ("/proc/self/mountinfo", &*mounts),
+                ("/sys/fs/cgroup/memory.max", "314572800\n"),
+                ("/sys/fs/neighbour/memory.max", "4096\n"),
+            ];
             assert_eq!(bytes_and_by(&files), (300 << 20, ControlGroup), "{group} under {top}");
         }
     }
 
     #[test]
     fn a_mount_point_with_a_space_is_read_as_it_is() {
-        let files = [("/proc/self/cgroup", "0::/a\n"), ("/proc/self/mountinfo", "9 8 0:26 / /mnt/two\\040words ro - cgroup2 cgroup rw\n"), ("/mnt/two words/a/memory.max", "314572800\n")];
+        let files = [
+            ("/proc/self/cgroup", "0::/a\n"),
+            ("/proc/self/mountinfo", "9 8 0:26 / /mnt/two\\040words ro - cgroup2 cgroup rw\n"),
+            ("/mnt/two words/a/memory.max", "314572800\n"),
+        ];
         assert_eq!(bytes_and_by(&files), (300 << 20, ControlGroup));
         assert_eq!(path_in_mountinfo("/a\\134x2d\\b"), Path::new("/a\\x2d\\b"));
     }

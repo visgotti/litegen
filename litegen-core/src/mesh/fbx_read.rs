@@ -212,22 +212,21 @@
 //! with their costs in the "Rulings" section of
 //! `docs/superpowers/plans/2026-11-04-mesh-lights-cameras.md`.
 
-use super::fbx::{decode_color, malformed, srgb_decode, unsupported, TICKS_PER_SECOND, TICKS_PER_SECOND_2019};
-use super::{FbxColorSpace, LightUnits};
 use super::budget::{Budget, Cost};
 use super::corners::Corners;
+use super::fbx::{decode_color, malformed, srgb_decode, unsupported, TICKS_PER_SECOND, TICKS_PER_SECOND_2019};
+use super::fbx::{reframe, Turn};
 use super::fbx_dom::{split_object_name, ArrayRef, Dom, Prop, RecId, ROOT};
 use super::math::{self, EulerOrder, Mat4};
 use super::names::clip;
 use super::package::{self, Sidecars};
+use super::scene::{from_blender_energy, Camera, Light, LightKind, Projection};
 use super::scene::{
-    AlphaMode, AnimPath, Animation, Channel, Image, ImageFormat, Interpolation, Material, MorphTarget, Node,
-    Primitive, Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef, Transform, UvTransform, Wrap,
-    MAX_JOINTS, MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_VERTICES,
+    AlphaMode, AnimPath, Animation, Channel, Image, ImageFormat, Interpolation, Material, MorphTarget, Node, Primitive, Sampler, Scene, SceneMesh, Skin,
+    SkinWeights, Texture, TextureRef, Transform, UvTransform, Wrap, MAX_JOINTS, MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_VERTICES,
 };
 use super::scene::{Clearcoat, Iridescence, MaterialLayer, Sheen, Specular, Transmission};
-use super::scene::{from_blender_energy, Camera, Light, LightKind, Projection};
-use super::fbx::{reframe, Turn};
+use super::{FbxColorSpace, LightUnits};
 use super::{MeshError, SceneRead};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
@@ -466,9 +465,7 @@ fn without_translation(m: &Mat4) -> Mat4 {
 fn is_scaled_identity(m: &Mat4) -> bool {
     let d = m[0];
     let tol = 1e-9 * d.abs().max(1.0);
-    (m[5] - d).abs() < tol
-        && (m[10] - d).abs() < tol
-        && [1, 2, 4, 6, 8, 9].iter().all(|i| m[*i].abs() < tol)
+    (m[5] - d).abs() < tol && (m[10] - d).abs() < tol && [1, 2, 4, 6, 8, 9].iter().all(|i| m[*i].abs() < tol)
 }
 
 /// A model's world matrix under FBX's inherit types, as the SDK's
@@ -546,17 +543,13 @@ impl Layer {
         };
         let direct = match &self.index {
             Some(ix) => {
-                let i = *ix
-                    .get(element)
-                    .ok_or_else(|| malformed(format!("{what} index array has no entry {element}")))?;
+                let i = *ix.get(element).ok_or_else(|| malformed(format!("{what} index array has no entry {element}")))?;
                 usize::try_from(i).map_err(|_| malformed(format!("{what} index {i} is negative")))?
             }
             None => element,
         };
         let start = direct.checked_mul(self.stride).ok_or_else(|| malformed(format!("{what} index overflows")))?;
-        self.values
-            .get(start..start + self.stride)
-            .ok_or_else(|| malformed(format!("{what} has no element {direct} ({} values)", self.values.len())))
+        self.values.get(start..start + self.stride).ok_or_else(|| malformed(format!("{what} has no element {direct} ({} values)", self.values.len())))
     }
 }
 
@@ -595,11 +588,7 @@ fn check_layer(l: &Layer, corners: usize, polys: usize, cps: usize, what: &str) 
     };
     match &l.index {
         Some(ix) if ix.len() < need => Err(malformed(format!("{what} index has {} entries for {need} elements", ix.len()))),
-        None if l.values.len() / l.stride.max(1) < need => Err(malformed(format!(
-            "{what} has {} values for {need} elements of {}",
-            l.values.len(),
-            l.stride
-        ))),
+        None if l.values.len() / l.stride.max(1) < need => Err(malformed(format!("{what} has {} values for {need} elements of {}", l.values.len(), l.stride))),
         _ => Ok(()),
     }
 }
@@ -625,13 +614,20 @@ fn read_p70<'a>(dom: &Dom<'a>, rec: RecId) -> Result<PMap<'a>, MeshError> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Seg {
     /// Hold the key's value (`next`: hold the NEXT key's value instead).
-    Constant { next: bool },
+    Constant {
+        next: bool,
+    },
     Linear,
     /// A cubic Bézier in (time, value): it leaves the key with slope `right`
     /// (value units per second) along a handle `wr` of the interval long, and
     /// reaches the next key with slope `next_left` along a handle `wl` long.
     /// At the default weights (a third each) this is plain Hermite.
-    Cubic { right: f64, next_left: f64, wr: f64, wl: f64 },
+    Cubic {
+        right: f64,
+        next_left: f64,
+        wr: f64,
+        wl: f64,
+    },
 }
 
 /// A tangent handle's default length, as a fraction of its interval.
@@ -911,7 +907,11 @@ impl Blending {
     /// The share of a weight in percent: past 99.999 the whole.
     fn share(percent: f64) -> f64 {
         let w = percent / 100.0;
-        if w > 0.99999 { 1.0 } else { w.max(0.0) }
+        if w > 0.99999 {
+            1.0
+        } else {
+            w.max(0.0)
+        }
     }
 
     fn weight_at(&self, t: f64, step: bool) -> f64 {
@@ -923,7 +923,15 @@ impl Blending {
     fn onto(&self, below: [f64; 3], own: [Option<f64>; 3], w: f64, what: What) -> [f64; 3] {
         let or_else = |other: [f64; 3]| [0, 1, 2].map(|k| own[k].unwrap_or(other[k]));
         // A power that keeps the sign, and gives all or nothing at the ends.
-        let power = |v: f64, e: f64| if e <= 0.0 { 1.0 } else if e >= 1.0 { v } else { v.abs().powf(e).copysign(v) };
+        let power = |v: f64, e: f64| {
+            if e <= 0.0 {
+                1.0
+            } else if e >= 1.0 {
+                v
+            } else {
+                v.abs().powf(e).copysign(v)
+            }
+        };
         let each = |f: &dyn Fn(f64, f64) -> f64, v: [f64; 3]| [f(below[0], v[0]), f(below[1], v[1]), f(below[2], v[2])];
         match (&self.over, what) {
             (Over::Nothing | Over::Replace, _) => or_else(below),
@@ -931,9 +939,7 @@ impl Blending {
                 let more = math::slerp(math::QUAT_IDENTITY, turn_of(or_else([0.0; 3]), order), w);
                 angles_of(math::quat_mul(turn_of(below, order), more), order)
             }
-            (Over::Mix, What::Rotation(order)) if self.turns => {
-                angles_of(math::slerp(turn_of(below, order), turn_of(or_else(below), order), w), order)
-            }
+            (Over::Mix, What::Rotation(order)) if self.turns => angles_of(math::slerp(turn_of(below, order), turn_of(or_else(below), order), w), order),
             (Over::Add, What::Scale) if self.factors => each(&|b, v| b * power(v, w), or_else([1.0; 3])),
             (Over::Mix, What::Scale) if self.factors => each(&|b, v| power(b, 1.0 - w) * power(v, w), or_else(below)),
             (Over::Add, _) => each(&|b, v| b + v * w, or_else([0.0; 3])),
@@ -1176,14 +1182,7 @@ struct MapUse {
 
 impl MapUse {
     /// Every connected map used, every colour a multiplier.
-    const ALL: MapUse = MapUse {
-        base: None,
-        emissive: None,
-        base_used: true,
-        emissive_used: true,
-        normal_used: true,
-        ao_used: true,
-    };
+    const ALL: MapUse = MapUse { base: None, emissive: None, base_used: true, emissive_used: true, normal_used: true, ao_used: true };
 }
 
 impl Flavour {
@@ -1263,7 +1262,11 @@ enum TransmissionRoughness {
     Extra(&'static str),
     /// Its own roughness when its lock (on by default) is off, and a switch
     /// that makes it a glossiness.
-    Unlocked { roughness: &'static str, lock: &'static str, invert: &'static str },
+    Unlocked {
+        roughness: &'static str,
+        lock: &'static str,
+        invert: &'static str,
+    },
     None,
 }
 
@@ -1273,7 +1276,11 @@ enum Film {
     /// default.
     Thickness(&'static str, (&'static str, f64)),
     /// Weight, thickness in micrometres and ior, each with its default.
-    Weighted { weight: &'static str, thickness: (&'static str, f64), ior: (&'static str, f64) },
+    Weighted {
+        weight: &'static str,
+        thickness: (&'static str, f64),
+        ior: (&'static str, f64),
+    },
     None,
 }
 
@@ -1653,9 +1660,7 @@ fn read_layers(names: &LayerNames, props: Props<'_, '_>, what: &str, space: FbxC
                 0 => String::new(),
                 n => format!(", and {} {} not carried", lost.join(" and "), if n == 1 { "is" } else { "are" }),
             };
-            r.notes.push(format!(
-                "{what} reads thin-walled, with no refraction: glTF's volume needs a thickness, which {fam} materials do not store{lost}"
-            ));
+            r.notes.push(format!("{what} reads thin-walled, with no refraction: glTF's volume needs a thickness, which {fam} materials do not store{lost}"));
         }
         // glTF's transmission takes the base roughness (Ruling A24h).
         match names.transmission_roughness {
@@ -1682,11 +1687,7 @@ fn read_layers(names: &LayerNames, props: Props<'_, '_>, what: &str, space: FbxC
         // glTF tints transmitted light with the base colour
         // (KHR_materials_transmission, "Tinting"); the base colour stays as
         // read (Ruling A24d).
-        let tint = if depth.is_some() && !(thin && names.thin_tint) {
-            [1.0; 3]
-        } else {
-            r.color(names.transmission_color).map(decode).unwrap_or([1.0; 3])
-        };
+        let tint = if depth.is_some() && !(thin && names.thin_tint) { [1.0; 3] } else { r.color(names.transmission_color).map(decode).unwrap_or([1.0; 3]) };
         let base = [m.base_color[0], m.base_color[1], m.base_color[2]];
         if base_textured || tint.iter().zip(base).any(|(t, b)| (t - b).abs() > 1e-6) {
             r.notes.push(format!(
@@ -1707,11 +1708,7 @@ fn read_layers(names: &LayerNames, props: Props<'_, '_>, what: &str, space: FbxC
             if super::scene::ior_in_schema(ior) {
                 m.ior = Some(ior);
             } else {
-                r.notes.push(format!(
-                    "{what} has {} {}, which KHR_materials_ior cannot hold (0, or 1 and above); it is not carried",
-                    names.ior.0,
-                    shown(v)
-                ));
+                r.notes.push(format!("{what} has {} {}, which KHR_materials_ior cannot hold (0, or 1 and above); it is not carried", names.ior.0, shown(v)));
             }
         }
     }
@@ -1806,11 +1803,7 @@ fn axis_unit_matrix(props: &Props<'_, '_>) -> Result<Mat4, MeshError> {
     for a in [up, front, coord] {
         match usize::try_from(a).ok().filter(|a| *a < 3) {
             Some(a) if !seen[a] => seen[a] = true,
-            _ => {
-                return Err(malformed(format!(
-                    "GlobalSettings axes (up {up}, front {front}, coord {coord}) are not a permutation of X, Y, Z"
-                )))
-            }
+            _ => return Err(malformed(format!("GlobalSettings axes (up {up}, front {front}, coord {coord}) are not a permutation of X, Y, Z"))),
         }
     }
     for s in [us, fs, cs] {
@@ -2430,17 +2423,17 @@ impl<'d, 'a> Reader<'d, 'a> {
     /// record's children is ([`Dom::children`]).
     fn links<'s>(&self, links: Option<&'s Vec<Edge>>) -> &'s [Edge] {
         let links = links.map_or(&[][..], |v| v.as_slice());
-        if self.dom.budget.spend(Cost::Visits, links.len(), "fbx: the links looked through") { links } else { &[] }
+        if self.dom.budget.spend(Cost::Visits, links.len(), "fbx: the links looked through") {
+            links
+        } else {
+            &[]
+        }
     }
 
     /// Objects of `kind` (and, if given, `sub`) connected object-to-object
     /// to `id`, in connection order.
     fn kids_of(&self, id: i64, kind: &str, sub: Option<&str>) -> Vec<i64> {
-        self.kids(id)
-            .iter()
-            .filter(|(c, p)| p.is_none() && self.kind(*c) == kind && sub.is_none_or(|s| self.sub(*c) == s))
-            .map(|(c, _)| *c)
-            .collect()
+        self.kids(id).iter().filter(|(c, p)| p.is_none() && self.kind(*c) == kind && sub.is_none_or(|s| self.sub(*c) == s)).map(|(c, _)| *c).collect()
     }
 
     fn p70(&self, id: i64) -> Result<PMap<'a>, MeshError> {
@@ -2515,11 +2508,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             if id == 0 {
                 return Err(malformed(format!("a {kind} object uses id 0, which is the scene root's")));
             }
-            let name = props
-                .get(1)
-                .and_then(|p| p.as_bytes())
-                .map(|b| split_object_name(b, dom.encoding).0)
-                .unwrap_or_default();
+            let name = props.get(1).and_then(|p| p.as_bytes()).map(|b| split_object_name(b, dom.encoding).0).unwrap_or_default();
             let sub = props.get(2).and_then(|p| p.as_str()).map(|s| s.into_owned()).unwrap_or_default();
             if self.objects.insert(id, Obj { rec, kind: kind.to_string(), name, sub }).is_some() {
                 return Err(malformed(format!("two objects share id {id}")));
@@ -2531,8 +2520,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             for c in dom.children_named(conns, "C") {
                 let props = dom.props(c)?;
                 let kind = props.first().and_then(|p| p.as_str()).map(|s| s.into_owned()).unwrap_or_default();
-                let (Some(child), Some(parent)) = (props.get(1).and_then(|p| p.as_i64()), props.get(2).and_then(|p| p.as_i64()))
-                else {
+                let (Some(child), Some(parent)) = (props.get(1).and_then(|p| p.as_i64()), props.get(2).and_then(|p| p.as_i64())) else {
                     return Err(malformed("a connection does not name two objects"));
                 };
                 let prop = match kind.as_str() {
@@ -2598,7 +2586,10 @@ impl<'d, 'a> Reader<'d, 'a> {
         if let Some(c) = ambient {
             self.warn(
                 "ambient",
-                format!("the file's ambient light, AmbientColor {} in its GlobalSettings, is not carried: the scene holds directional, point and spot lights only", shown3(c)),
+                format!(
+                    "the file's ambient light, AmbientColor {} in its GlobalSettings, is not carried: the scene holds directional, point and spot lights only",
+                    shown3(c)
+                ),
             );
         }
         Ok(())
@@ -2609,23 +2600,15 @@ impl<'d, 'a> Reader<'d, 'a> {
     fn models(&mut self) -> Result<(), MeshError> {
         let models: Vec<i64> = self.order.iter().copied().filter(|id| self.kind(*id) == "Model").collect();
         for &m in &models {
-            let parent = self
-                .ups(m)
-                .iter()
-                .find(|(p, prop)| prop.is_none() && *p != 0 && self.kind(*p) == "Model")
-                .map(|(p, _)| *p);
+            let parent = self.ups(m).iter().find(|(p, prop)| prop.is_none() && *p != 0 && self.kind(*p) == "Model").map(|(p, _)| *p);
             if let Some(p) = parent {
                 self.model_parent.insert(m, p);
             }
         }
         // Roots in the order they were connected to the scene root, then any
         // left unconnected, in file order.
-        let mut roots: Vec<i64> = self
-            .kids(0)
-            .iter()
-            .filter(|(c, p)| p.is_none() && self.kind(*c) == "Model" && !self.model_parent.contains_key(c))
-            .map(|(c, _)| *c)
-            .collect();
+        let mut roots: Vec<i64> =
+            self.kids(0).iter().filter(|(c, p)| p.is_none() && self.kind(*c) == "Model" && !self.model_parent.contains_key(c)).map(|(c, _)| *c).collect();
         let mut seen_root: HashSet<i64> = roots.iter().copied().collect();
         for &m in &models {
             if !self.model_parent.contains_key(&m) && seen_root.insert(m) {
@@ -2646,19 +2629,11 @@ impl<'d, 'a> Reader<'d, 'a> {
             }
             self.dom.budget.keep(super::budget::NODE, "fbx: the models of the scene")?;
             order.push(m);
-            let kids: Vec<i64> = self
-                .kids(m)
-                .iter()
-                .filter(|(c, p)| p.is_none() && self.model_parent.get(c) == Some(&m))
-                .map(|(c, _)| *c)
-                .collect();
+            let kids: Vec<i64> = self.kids(m).iter().filter(|(c, p)| p.is_none() && self.model_parent.get(c) == Some(&m)).map(|(c, _)| *c).collect();
             stack.extend(kids.into_iter().rev());
         }
         if order.len() != models.len() {
-            return Err(malformed(format!(
-                "{} model(s) are not reachable from the scene root: the model hierarchy has a cycle",
-                models.len() - order.len()
-            )));
+            return Err(malformed(format!("{} model(s) are not reachable from the scene root: the model hierarchy has a cycle", models.len() - order.len())));
         }
         // Camera switchers and stereo rigs; plain cameras and lights are
         // `lights_and_cameras`'.
@@ -2757,10 +2732,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             self.warn("inherit", format!("{what} has InheritType {inherit_raw}, read as 1 (ordinary composition)"));
             1
         };
-        let geo = math::mat_mul(
-            &math::translation(gt),
-            &math::mat_mul(&math::quat_to_mat(math::euler_to_quat(rad(gr), EulerOrder::Xyz)), &math::scaling(gs)),
-        );
+        let geo = math::mat_mul(&math::translation(gt), &math::mat_mul(&math::quat_to_mat(math::euler_to_quat(rad(gr), EulerOrder::Xyz)), &math::scaling(gs)));
         let stated = euler_order(raw_order).unwrap_or(EulerOrder::Xyz);
         Ok(Xf { t, r, s, roff, rp, soff, sp, pre, post, order, stated, inherit, geo })
     }
@@ -2890,11 +2862,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         if let Some(m) = self.mesh_map.get(&key) {
             return Ok(*m);
         }
-        let built = if self.sub(g) == "Line" {
-            self.build_lines(g, materials, geo)?.map(|mesh| (mesh, None))
-        } else {
-            self.build_mesh(g, materials, geo)?
-        };
+        let built = if self.sub(g) == "Line" { self.build_lines(g, materials, geo)?.map(|mesh| (mesh, None)) } else { self.build_mesh(g, materials, geo)? };
         let out = built.map(|(mesh, blend)| {
             self.scene.meshes.push(mesh);
             let i = self.scene.meshes.len() - 1;
@@ -3208,17 +3176,11 @@ impl<'d, 'a> Reader<'d, 'a> {
         if fanned_concave > 0 {
             self.warn(
                 &format!("fanned-{g}"),
-                format!(
-                    "{what} has {fanned_concave} concave polygon(s) of more than {} corners; they were fan-triangulated",
-                    super::polygon::MAX_EAR_CLIP
-                ),
+                format!("{what} has {fanned_concave} concave polygon(s) of more than {} corners; they were fan-triangulated", super::polygon::MAX_EAR_CLIP),
             );
         }
         if bad_slots > 0 {
-            self.warn(
-                &format!("slots-{g}"),
-                format!("{what} has {bad_slots} polygon(s) whose material index names no material; they use the default"),
-            );
+            self.warn(&format!("slots-{g}"), format!("{what} has {bad_slots} polygon(s) whose material index names no material; they use the default"));
         }
         let record = std::mem::size_of::<Primitive>() + ntargets * std::mem::size_of::<MorphTarget>();
         dom.budget.hold(builds.len(), record, format_args!("fbx: {what}"))?;
@@ -3443,9 +3405,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                         None => bind.get(&link).copied().unwrap_or_else(|| self.world.get(&link).copied().unwrap_or(math::IDENTITY)),
                     };
                     let mesh_model = self.ups(g).iter().find(|(p, prop)| prop.is_none() && self.kind(*p) == "Model").map(|(p, _)| *p);
-                    let mesh_bind = mesh_model
-                        .and_then(|m| bind.get(&m).copied().or_else(|| self.world.get(&m).copied()))
-                        .unwrap_or(math::IDENTITY);
+                    let mesh_bind = mesh_model.and_then(|m| bind.get(&m).copied().or_else(|| self.world.get(&m).copied())).unwrap_or(math::IDENTITY);
                     let inv = math::invert(&link_m).ok_or_else(|| malformed(format!("{what} TransformLink is singular")))?;
                     math::mat_mul(&inv, &mesh_bind)
                 }
@@ -3472,9 +3432,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 return Err(unsupported("the skin has more influences than this converter will hold"));
             }
             for (i, w) in idx.iter().zip(&wts) {
-                let cp = usize::try_from(*i).ok().filter(|cp| *cp < cps).ok_or_else(|| {
-                    malformed(format!("{what} names control point {i} of {cps}"))
-                })?;
+                let cp = usize::try_from(*i).ok().filter(|cp| *cp < cps).ok_or_else(|| malformed(format!("{what} names control point {i} of {cps}")))?;
                 if !w.is_finite() {
                     return Err(malformed(format!("{what} has a non-finite weight")));
                 }
@@ -3509,10 +3467,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         if unweighted > 0 {
             self.warn(
                 &format!("unweighted-{g}"),
-                format!(
-                    "{unweighted} control point(s) of geometry {} have no skin weight; they follow the skin's first joint",
-                    self.quoted_name(g)
-                ),
+                format!("{unweighted} control point(s) of geometry {} have no skin weight; they follow the skin's first joint", self.quoted_name(g)),
             );
         }
         let width = widest.div_ceil(4).max(1) * 4;
@@ -3589,11 +3544,8 @@ impl<'d, 'a> Reader<'d, 'a> {
                 // reads it the same way); everyone else, one full weight per
                 // shape, in percent, defaulting to 100.
                 let blender = self.creator.contains("Blender");
-                let mut keyed: Vec<(f64, i64)> = shapes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| (if blender { 100.0 } else { full.get(i).copied().unwrap_or(100.0) }, *s))
-                    .collect();
+                let mut keyed: Vec<(f64, i64)> =
+                    shapes.iter().enumerate().map(|(i, s)| (if blender { 100.0 } else { full.get(i).copied().unwrap_or(100.0) }, *s)).collect();
                 if keyed.iter().any(|(w, _)| !w.is_finite()) {
                     return Err(malformed(format!("{what} has a non-finite FullWeight")));
                 }
@@ -3617,12 +3569,8 @@ impl<'d, 'a> Reader<'d, 'a> {
                 if !pct.is_finite() {
                     return Err(malformed(format!("{what} DeformPercent is not finite")));
                 }
-                let channel = BlendChannel {
-                    id: ch,
-                    full: keyed.iter().map(|(pct, _)| pct / 100.0).collect(),
-                    first: blend.targets.len(),
-                    default: pct / 100.0,
-                };
+                let channel =
+                    BlendChannel { id: ch, full: keyed.iter().map(|(pct, _)| pct / 100.0).collect(), first: blend.targets.len(), default: pct / 100.0 };
                 let shares = inbetween_weights(&channel.full, channel.default);
                 let cname = self.name_of(ch);
                 for (k, (pct, shape)) in keyed.iter().enumerate() {
@@ -3656,13 +3604,7 @@ impl<'d, 'a> Reader<'d, 'a> {
     /// One shape's offsets (and normal offsets), dense over control points.
     /// `vertex_weights`: Blender's per-vertex FullWeights (percent), applied
     /// when there is one per offset.
-    fn shape_offsets(
-        &mut self,
-        shape: i64,
-        cps: usize,
-        what: &str,
-        vertex_weights: Option<&[f64]>,
-    ) -> Result<Offsets, MeshError> {
+    fn shape_offsets(&mut self, shape: i64, cps: usize, what: &str, vertex_weights: Option<&[f64]>) -> Result<Offsets, MeshError> {
         let dom = self.dom;
         let idx = match self.array(shape, "Indexes")? {
             Some(a) => dom.i32s(&a, &format!("{what} Indexes"))?,
@@ -3692,10 +3634,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         let mut positions = vec![[0.0f32; 3]; cps];
         let mut normals = dn.as_ref().map(|_| vec![[0.0f32; 3]; cps]);
         for (k, i) in idx.iter().enumerate() {
-            let cp = usize::try_from(*i)
-                .ok()
-                .filter(|cp| *cp < cps)
-                .ok_or_else(|| malformed(format!("{what} names control point {i} of {cps}")))?;
+            let cp = usize::try_from(*i).ok().filter(|cp| *cp < cps).ok_or_else(|| malformed(format!("{what} names control point {i} of {cps}")))?;
             let f = scale.map_or(1.0, |w| w[k] / 100.0);
             let d = [dv[k * 3] * f, dv[k * 3 + 1] * f, dv[k * 3 + 2] * f];
             if !finite3(d) {
@@ -3809,9 +3748,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             Flavour::Phong => {
                 // The legacy `Diffuse` is the computed DiffuseColor ×
                 // DiffuseFactor; three.js prefers it too.
-                let diffuse = color("Diffuse").map(decode).or_else(|| {
-                    color("DiffuseColor").map(|c| scale(decode(c), f("DiffuseFactor", 1.0)))
-                });
+                let diffuse = color("Diffuse").map(decode).or_else(|| color("DiffuseColor").map(|c| scale(decode(c), f("DiffuseFactor", 1.0))));
                 // Blender's encoding: shininess = (10·(1 − roughness))².
                 // Decoded for every Phong file: it maps the SDK's default
                 // exponent (20) to a plausible 0.55, and Blender's own files
@@ -3824,9 +3761,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 let metallic = if self.creator.contains("Blender") { f("ReflectionFactor", 0.0) } else { 0.0 };
                 // The legacy `Emissive`, like `Diffuse`, is the computed colour
                 // × factor: the factor applies once.
-                let emissive = color("Emissive").map(decode).or_else(|| {
-                    color("EmissiveColor").map(|c| scale(decode(c), f("EmissiveFactor", 1.0)))
-                });
+                let emissive = color("Emissive").map(decode).or_else(|| color("EmissiveColor").map(|c| scale(decode(c), f("EmissiveFactor", 1.0))));
                 (diffuse, metallic, 1.0 - shininess.max(0.0).sqrt() / 10.0, emissive.unwrap_or([0.0; 3]))
             }
         };
@@ -3894,11 +3829,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 normal_used: on("Maya|use_normal_map", true),
                 ao_used: on("Maya|use_ao_map", true),
             },
-            Flavour::Arnold => MapUse {
-                base: Some(f("Maya|base", 1.0) as f32),
-                emissive: Some(f("Maya|emission", 0.0) as f32),
-                ..MapUse::ALL
-            },
+            Flavour::Arnold => MapUse { base: Some(f("Maya|base", 1.0) as f32), emissive: Some(f("Maya|emission", 0.0) as f32), ..MapUse::ALL },
             Flavour::MaxPhysical => MapUse {
                 base: Some(f("3dsMax|Parameters|base_weight", 1.0) as f32),
                 emissive: Some(f("3dsMax|Parameters|emission", 0.0) as f32),
@@ -3915,11 +3846,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                 ..MapUse::ALL
             },
             Flavour::MaxPbr(_) => MapUse { base: Some(1.0), emissive: Some(1.0), ..MapUse::ALL },
-            Flavour::Phong => MapUse {
-                base: Some(f("DiffuseFactor", 1.0) as f32),
-                emissive: Some(f("EmissiveFactor", 1.0) as f32),
-                ..MapUse::ALL
-            },
+            Flavour::Phong => MapUse { base: Some(f("DiffuseFactor", 1.0) as f32), emissive: Some(f("EmissiveFactor", 1.0) as f32), ..MapUse::ALL },
         };
         for d in deferred {
             self.warn("maxgloss", d);
@@ -3932,11 +3859,21 @@ impl<'d, 'a> Reader<'d, 'a> {
         for (tex, prop) in edges {
             let Some(slot) = prop else { continue };
             let target = match &*slot {
-                "DiffuseColor" | "Diffuse" | "Maya|TEX_color_map" | "Maya|baseColor" | "3dsMax|Parameters|base_color_map"
-                | "3dsMax|main|base_color_map" | "3dsMax|main|baseColorMap" => 0,
+                "DiffuseColor"
+                | "Diffuse"
+                | "Maya|TEX_color_map"
+                | "Maya|baseColor"
+                | "3dsMax|Parameters|base_color_map"
+                | "3dsMax|main|base_color_map"
+                | "3dsMax|main|baseColorMap" => 0,
                 "NormalMap" | "Maya|TEX_normal_map" | "Maya|normalCamera" | "3dsMax|main|norm_map" | "3dsMax|main|normalMap" => 1,
-                "EmissiveColor" | "Emissive" | "Maya|TEX_emissive_map" | "Maya|emissionColor" | "3dsMax|Parameters|emit_color_map"
-                | "3dsMax|main|emit_color_map" | "3dsMax|main|emissionMap" => 2,
+                "EmissiveColor"
+                | "Emissive"
+                | "Maya|TEX_emissive_map"
+                | "Maya|emissionColor"
+                | "3dsMax|Parameters|emit_color_map"
+                | "3dsMax|main|emit_color_map"
+                | "3dsMax|main|emissionMap" => 2,
                 "Maya|TEX_ao_map" | "3dsMax|main|ao_map" | "3dsMax|main|ambientOcclusionMap" => 3,
                 other => {
                     if matches!(self.kind(tex), "Texture" | "LayeredTexture") {
@@ -4031,11 +3968,7 @@ impl<'d, 'a> Reader<'d, 'a> {
         if rot.iter().any(|v| *v != 0.0) {
             self.warn("texrot", "a texture's UV rotation was not carried (three.js ignores it too)".into());
         }
-        let tr = UvTransform {
-            offset: [t[0] as f32, (1.0 - s[1] - t[1]) as f32],
-            rotation: 0.0,
-            scale: [s[0] as f32, s[1] as f32],
-        };
+        let tr = UvTransform { offset: [t[0] as f32, (1.0 - s[1] - t[1]) as f32], rotation: 0.0, scale: [s[0] as f32, s[1] as f32] };
         Ok(Some(TextureRef { texture, uv_set, transform: (!tr.is_identity()).then_some(tr) }))
     }
 
@@ -4274,10 +4207,7 @@ impl<'d, 'a> Reader<'d, 'a> {
                                 let s = auto_tangent(ts, vs, weight_left, wr, right, f);
                                 (s, s)
                             } else {
-                                (
-                                    auto_tangent(ts, vs, weight_left, wr, -slope_left, f),
-                                    auto_tangent(ts, vs, weight_left, wr, right, f),
-                                )
+                                (auto_tangent(ts, vs, weight_left, wr, -slope_left, f), auto_tangent(ts, vs, weight_left, wr, right, f))
                             }
                         }
                         (Some((tp, vp)), None) => {
@@ -4339,7 +4269,8 @@ impl<'d, 'a> Reader<'d, 'a> {
         let mut played: Vec<(i64, Vec<StackLayer>)> = Vec::new();
         for stack in stacks {
             let layers = self.kids_of(stack, "AnimationLayer", None).into_iter().enumerate();
-            let layers: Vec<StackLayer> = layers.map(|(place, id)| StackLayer { id, place, nodes: self.curve_nodes_of(id) }).filter(|l| !l.nodes.is_empty()).collect();
+            let layers: Vec<StackLayer> =
+                layers.map(|(place, id)| StackLayer { id, place, nodes: self.curve_nodes_of(id) }).filter(|l| !l.nodes.is_empty()).collect();
             if !layers.is_empty() {
                 played.push((stack, layers));
             }
@@ -4620,10 +4551,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             // A take with pre-roll keys before 0; the scene's clock starts
             // there (glTF 2.0 §3.11), as the USD reader's does.
             if let Some(lo) = super::pose::start_at_zero(&mut channels) {
-                self.warn(
-                    &format!("preroll-{stack}"),
-                    format!("animation stack {} starts at {lo}s; it was shifted to start at 0", self.quoted_name(stack)),
-                );
+                self.warn(&format!("preroll-{stack}"), format!("animation stack {} starts at {lo}s; it was shifted to start at 0", self.quoted_name(stack)));
             }
             self.scene.animations.push(Animation { name, channels });
         }
@@ -4810,7 +4738,8 @@ impl<'d, 'a> Reader<'d, 'a> {
             let (from, to) = (w[0], w[1]);
             // A value that is held up to a jump: nothing is between.
             let held = to - from <= 2.0 * HOLD_EPSILON;
-            let steps = if held { 1.0 } else { ((to - from) * RESAMPLE_HZ).max(turned(from, to) / MULTI_AXIS_STEP_DEG).ceil().clamp(1.0, MAX_SUBDIVISIONS as f64) };
+            let steps =
+                if held { 1.0 } else { ((to - from) * RESAMPLE_HZ).max(turned(from, to) / MULTI_AXIS_STEP_DEG).ceil().clamp(1.0, MAX_SUBDIVISIONS as f64) };
             for k in 1..=steps as usize {
                 let t = if k == steps as usize { to } else { from + (to - from) * k as f64 / steps };
                 left.push((t, look(t)?, if held { 0 } else { REFINE_DEPTH }));
@@ -4866,7 +4795,9 @@ impl<'d, 'a> Reader<'d, 'a> {
                 let why = if l.place == 0 { "the first of its stack" } else { "one that overrides those before it" };
                 aside.push(format!("its Weight is not applied, as it is {why}"));
             }
-            for (name, meant) in [("Mute", "it plays all the same"), ("Solo", "the others play too"), ("BlendModeBypass", "its blend mode holds for every property")] {
+            for (name, meant) in
+                [("Mute", "it plays all the same"), ("Solo", "the others play too"), ("BlendModeBypass", "its blend mode holds for every property")]
+            {
                 if mode(name) != 0 {
                     aside.push(format!("{name} is not carried: {meant}"));
                 }
@@ -5061,7 +4992,10 @@ impl<'d, 'a> Reader<'d, 'a> {
                 let model = clip(&self.name_of(m), MAX_QUOTED_NAME).into_owned();
                 let n = attributes.len();
                 // Keyed by the model, so each such model is named, once.
-                self.warn(&format!("extra-attributes {m}"), format!("model \"{model}\" has {n} light and camera attributes; only its first light and first camera were read"));
+                self.warn(
+                    &format!("extra-attributes {m}"),
+                    format!("model \"{model}\" has {n} light and camera attributes; only its first light and first camera were read"),
+                );
             }
             // What stays on the model's node: nothing beside its mesh or a
             // joint, and of a light and a camera the one its class names (a
@@ -5224,9 +5158,7 @@ impl<'d, 'a> Reader<'d, 'a> {
             self.scene.name = props.get(1).and_then(|p| p.as_str()).map(|s| s.into_owned()).filter(|s| !s.is_empty());
         }
         if self.scene.drawable_count() == 0 && self.non_mesh_geometry > 0 {
-            return Err(unsupported(
-                "the file's only geometry is NURBS, patches or curves, which this converter does not tessellate",
-            ));
+            return Err(unsupported("the file's only geometry is NURBS, patches or curves, which this converter does not tessellate"));
         }
         self.scene.validate()?;
         Ok(SceneRead { scene: self.scene, warnings: self.warnings })
@@ -5280,22 +5212,16 @@ fn finish_channel(node: usize, path: AnimPath, step: bool, times: &[f64], values
         ot.push(t);
         ov.extend_from_slice(v);
     }
-    Some(Channel {
-        node,
-        path,
-        interpolation: if step { Interpolation::Step } else { Interpolation::Linear },
-        times: ot,
-        values: ov,
-    })
+    Some(Channel { node, path, interpolation: if step { Interpolation::Step } else { Interpolation::Linear }, times: ot, values: ov })
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::budget::Budget;
+    use super::super::fixtures::sweeps::{layer_sweep, span};
     use super::super::package::NoSidecars;
     use super::super::scene::MAX_SCENE_INDICES;
     use super::*;
-    use super::super::fixtures::sweeps::{layer_sweep, span};
 
     const SECOND: i64 = 46_186_158_000;
 
@@ -5425,8 +5351,7 @@ mod tests {
     #[test]
     fn in_between_shares_are_piecewise_linear_in_the_channel_weight() {
         let full = [0.5, 1.0];
-        let cases: [(f64, [f64; 2]); 6] =
-            [(0.0, [0.0, 0.0]), (0.25, [0.5, 0.0]), (0.5, [1.0, 0.0]), (0.75, [0.5, 0.5]), (1.0, [0.0, 1.0]), (1.5, [-1.0, 2.0])];
+        let cases: [(f64, [f64; 2]); 6] = [(0.0, [0.0, 0.0]), (0.25, [0.5, 0.0]), (0.5, [1.0, 0.0]), (0.75, [0.5, 0.5]), (1.0, [0.0, 1.0]), (1.5, [-1.0, 2.0])];
         for (w, want) in cases {
             let got = inbetween_weights(&full, w);
             assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12), "{w}: {got:?}");
@@ -5628,11 +5553,7 @@ mod tests {
         // thinFilmThickness (nm) → the thickness glTF uses without a
         // texture, its maximum (KHR_materials_iridescence); thinFilmIOR 0.56
         // is below glTF's minimum of 1, so it reads as SS's default, 1.5.
-        assert_eq!(
-            m.iridescence,
-            Some(Iridescence { factor: 1.0, ior: 1.5, thickness_max: 0.55, ..Default::default() }),
-            "{ctx}"
-        );
+        assert_eq!(m.iridescence, Some(Iridescence { factor: 1.0, ior: 1.5, thickness_max: 0.55, ..Default::default() }), "{ctx}");
         // Neither an ior KHR_materials_ior can't hold (0.12), nor what glTF
         // has no slot for.
         assert_eq!((m.ior, m.volume.clone(), m.anisotropy.clone(), m.dispersion), (None, None, None, None), "{ctx}");
@@ -5781,10 +5702,8 @@ mod tests {
         // names the absorption and dispersion it loses (Rulings A24c, A24a).
         // Its untinted transmission matches the white base colour, so no tint
         // warning.
-        let cases: [(f64, f64, &[&str]); 2] = [
-            (2.0, 30.0, &["thin-walled", "Maya|transmissionDepth 2", "Maya|transmissionDispersion 30"]),
-            (0.0, 0.0, &["thin-walled"]),
-        ];
+        let cases: [(f64, f64, &[&str]); 2] =
+            [(2.0, 30.0, &["thin-walled", "Maya|transmissionDepth 2", "Maya|transmissionDispersion 30"]), (0.0, 0.0, &["thin-walled"])];
         for (depth, dispersion, fragments) in cases {
             let solid = [
                 maya3("Maya|baseColor", [1.0; 3]),
@@ -5822,13 +5741,9 @@ mod tests {
         // the factor beside it.
         let files = vec![super::super::package::PackageFile { path: "t.png".into(), bytes: super::super::fixtures::quadrant_png() }];
         let side = super::super::package::MemorySidecars { files: &files };
-        let mapped = [
-            maya3("Maya|baseColor", [1.0; 3]),
-            maya("Maya|transmission", 1.0),
-            maya3("Maya|transmissionColor", [1.0; 3]),
-            maya_bool("Maya|thinWalled", true),
-        ]
-        .concat();
+        let mapped =
+            [maya3("Maya|baseColor", [1.0; 3]), maya("Maya|transmission", 1.0), maya3("Maya|transmissionColor", [1.0; 3]), maya_bool("Maya|thinWalled", true)]
+                .concat();
         let r = layered_scene(&mapped, Some("Maya|baseColor"), &side);
         assert!(r.scene.materials[0].base_color_texture.is_some(), "{:?}", r.scene.materials[0]);
         assert_warnings(&r.warnings, &[&["base colour and its map, linear (1, 1, 1)", "Standard Surface tints it linear (1, 1, 1)"]], "a mapped base");
@@ -5836,13 +5751,8 @@ mod tests {
         // The coat's effect on the layers under it isn't glTF's (Ruling
         // A24g): a darker, more saturated base and a rougher one (SS
         // L142-L151, L168-L169, default 0).
-        let affect = [
-            maya3("Maya|baseColor", [1.0; 3]),
-            maya("Maya|coat", 1.0),
-            maya("Maya|coatAffectColor", 0.3),
-            maya("Maya|coatAffectRoughness", 0.2),
-        ]
-        .concat();
+        let affect =
+            [maya3("Maya|baseColor", [1.0; 3]), maya("Maya|coat", 1.0), maya("Maya|coatAffectColor", 0.3), maya("Maya|coatAffectRoughness", 0.2)].concat();
         let (m, w) = layered_material(&affect, None);
         assert!(m.clearcoat.is_some(), "{m:?}");
         assert_warnings(&w, &[&["Maya|coatAffectColor 0.3", "Maya|coatAffectRoughness 0.2"]], "coat affect");
@@ -6502,7 +6412,11 @@ mod tests {
         // A NurbsCurve beside it still warns, now saying nothing of lines,
         // and the Line still reads.
         let curve = "\tGeometry: 98, \"Geometry::curve\", \"NurbsCurve\" {\n\t}\n\tModel: 11, \"Model::c\", \"Mesh\" {\n\t}\n";
-        let both = line_doc(model, &[line_geometry("Line", &points, &index), curve.to_string()].concat(), &format!("{LINE_CONNECTIONS}\tC: \"OO\",11,0\n\tC: \"OO\",98,11\n"));
+        let both = line_doc(
+            model,
+            &[line_geometry("Line", &points, &index), curve.to_string()].concat(),
+            &format!("{LINE_CONNECTIONS}\tC: \"OO\",11,0\n\tC: \"OO\",98,11\n"),
+        );
         let r = read_text_and_binary(&both).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(
             r.warnings,
@@ -6524,7 +6438,13 @@ mod tests {
     #[test]
     fn fbx_line_strips_end_where_the_file_ends_them() {
         let points = [0., 0., 0., 1., 0., 0., 2., 0., 0.];
-        let segs = |index: &[i32]| segments(&read_text_and_binary(&line_doc("", &line_geometry("Line", &points, index), LINE_CONNECTIONS)).unwrap_or_else(|e| panic!("{index:?}: {e}")).scene);
+        let segs = |index: &[i32]| {
+            segments(
+                &read_text_and_binary(&line_doc("", &line_geometry("Line", &points, index), LINE_CONNECTIONS))
+                    .unwrap_or_else(|e| panic!("{index:?}: {e}"))
+                    .scene,
+            )
+        };
         let (a, b) = ([[0., 0., 0.], [1., 0., 0.]], [[1., 0., 0.], [2., 0., 0.]]);
         // No negative entry: two segments, and no closing 2 to 0.
         assert_eq!(segs(&[0, 1, 2]), vec![a, b]);
@@ -6627,7 +6547,8 @@ mod tests {
         let text = line_doc("", &objects, &format!("{LINE_CONNECTIONS}\tC: \"OO\",20,10\n"));
         let read = |bytes: &[u8]| super::super::read_scene(bytes, super::super::MeshFormat::Fbx, &NoSidecars);
         let binary = binary_twin(&text);
-        for (name, file, from) in [("a Line geometry as binary FBX", binary, "Points"), ("a Line geometry as ASCII FBX", text.clone().into_bytes(), "Points:")] {
+        for (name, file, from) in [("a Line geometry as binary FBX", binary, "Points"), ("a Line geometry as ASCII FBX", text.clone().into_bytes(), "Points:")]
+        {
             let whole = read(&file).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(whole.scene.drawable_count(), 5, "{name} reads whole");
             layer_sweep(name, &file, span(name, &file, from, "Connections"), |bytes| {

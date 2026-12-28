@@ -38,12 +38,7 @@ pub fn generate_key_pair() -> KeyPair {
     let public_id = random_token("pk_live_", 12);
     let secret = random_token("sk_live_", 24);
     let prefix = secret.chars().take(16).collect();
-    KeyPair {
-        public_id,
-        prefix,
-        secret_hash: sha256_hex(&secret),
-        secret,
-    }
+    KeyPair { public_id, prefix, secret_hash: sha256_hex(&secret), secret }
 }
 
 /// Encrypt `plaintext` with AES-256-GCM. Returns (base64 ciphertext, base64 nonce).
@@ -66,9 +61,7 @@ pub fn decrypt(key: &[u8; 32], ct_b64: &str, nonce_b64: &str) -> Result<Vec<u8>,
     if nonce_bytes.len() != 12 {
         return Err(format!("invalid nonce length: {}", nonce_bytes.len()));
     }
-    cipher
-        .decrypt(Nonce::from_slice(&nonce_bytes), ct.as_ref())
-        .map_err(|e| e.to_string())
+    cipher.decrypt(Nonce::from_slice(&nonce_bytes), ct.as_ref()).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -91,13 +84,10 @@ mod tests {
     fn aes_roundtrip_and_wrong_key_fails() {
         let key = [7u8; 32];
         let (ct, nonce) = encrypt(&key, b"super-secret-openai-key").unwrap();
-        assert_eq!(
-            decrypt(&key, &ct, &nonce).unwrap(),
-            b"super-secret-openai-key"
-        );
+        assert_eq!(decrypt(&key, &ct, &nonce).unwrap(), b"super-secret-openai-key");
         assert!(decrypt(&[9u8; 32], &ct, &nonce).is_err()); // wrong key
         assert!(decrypt(&key, &ct, "not-base64!!").is_err()); // bad nonce
-        // valid base64 but wrong nonce length must return Err, not panic
+                                                              // valid base64 but wrong nonce length must return Err, not panic
         let short_nonce = STANDARD.encode([0u8; 11]);
         assert!(decrypt(&key, &ct, &short_nonce).is_err());
     }

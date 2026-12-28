@@ -1,5 +1,5 @@
-use image::codecs::gif::{GifEncoder, Repeat};
 use crate::util::content::decode_image;
+use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame, ImageBuffer, Rgba};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -19,9 +19,7 @@ pub struct MockVideoStore {
 
 impl MockVideoStore {
     pub fn new() -> Self {
-        Self {
-            inner: RwLock::new(VecDeque::with_capacity(MAX_ENTRIES)),
-        }
+        Self { inner: RwLock::new(VecDeque::with_capacity(MAX_ENTRIES)) }
     }
 
     pub async fn put(&self, id: String, bytes: Vec<u8>) {
@@ -64,12 +62,7 @@ pub fn generate_visual_video_gif(prompt: &str) -> Vec<u8> {
     let hash = Sha256::digest(prompt.as_bytes());
 
     let bg = Rgba([hash[0], hash[1], hash[2], 255]);
-    let fg = Rgba([
-        255u8.wrapping_sub(hash[0]),
-        255u8.wrapping_sub(hash[1]),
-        255u8.wrapping_sub(hash[2]),
-        255,
-    ]);
+    let fg = Rgba([255u8.wrapping_sub(hash[0]), 255u8.wrapping_sub(hash[1]), 255u8.wrapping_sub(hash[2]), 255]);
 
     // 8 waypoints from hash bytes (indices 3..=18 → 16 bytes for 8 (x,y) pairs)
     let waypoints: Vec<(u32, u32)> = (0..8)
@@ -86,8 +79,7 @@ pub fn generate_visual_video_gif(prompt: &str) -> Vec<u8> {
         encoder.set_repeat(Repeat::Infinite).expect("set repeat");
 
         for &(x, y) in &waypoints {
-            let mut frame_buf: ImageBuffer<Rgba<u8>, Vec<u8>> =
-                ImageBuffer::from_pixel(256, 256, bg);
+            let mut frame_buf: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_pixel(256, 256, bg);
 
             // Draw a 32×32 fg square at (x, y)
             for dy in 0..32u32 {
@@ -98,14 +90,7 @@ pub fn generate_visual_video_gif(prompt: &str) -> Vec<u8> {
                 }
             }
 
-            encoder
-                .encode_frame(Frame::from_parts(
-                    frame_buf,
-                    0,
-                    0,
-                    Delay::from_numer_denom_ms(250, 1),
-                ))
-                .expect("encode frame");
+            encoder.encode_frame(Frame::from_parts(frame_buf, 0, 0, Delay::from_numer_denom_ms(250, 1))).expect("encode frame");
         }
     }
     bytes
@@ -128,10 +113,9 @@ pub fn generate_keyframe_blend_gif(first: &[u8], last: &[u8], prompt: &str) -> V
 
     let canvas = (256u32, 256u32);
     let (first_img, last_img) = match (decode_image(first), decode_image(last)) {
-        (Ok(a), Ok(b)) => (
-            a.resize_exact(canvas.0, canvas.1, FilterType::Triangle).to_rgba8(),
-            b.resize_exact(canvas.0, canvas.1, FilterType::Triangle).to_rgba8(),
-        ),
+        (Ok(a), Ok(b)) => {
+            (a.resize_exact(canvas.0, canvas.1, FilterType::Triangle).to_rgba8(), b.resize_exact(canvas.0, canvas.1, FilterType::Triangle).to_rgba8())
+        }
         _ => return generate_visual_video_gif(prompt),
     };
 
@@ -143,28 +127,14 @@ pub fn generate_keyframe_blend_gif(first: &[u8], last: &[u8], prompt: &str) -> V
         for i in 0..FRAMES {
             // alpha goes 0 → 1 across the loop; first dominates at i=0, last at i=FRAMES-1
             let alpha = i as f32 / (FRAMES - 1) as f32;
-            let mut frame_buf: ImageBuffer<Rgba<u8>, Vec<u8>> =
-                ImageBuffer::new(canvas.0, canvas.1);
+            let mut frame_buf: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::new(canvas.0, canvas.1);
             for (x, y, _) in first_img.view(0, 0, canvas.0, canvas.1).pixels() {
                 let a = first_img.get_pixel(x, y).0;
                 let b = last_img.get_pixel(x, y).0;
-                let blend = |ca: u8, cb: u8| -> u8 {
-                    ((1.0 - alpha) * ca as f32 + alpha * cb as f32).round().clamp(0.0, 255.0) as u8
-                };
-                frame_buf.put_pixel(
-                    x,
-                    y,
-                    Rgba([blend(a[0], b[0]), blend(a[1], b[1]), blend(a[2], b[2]), 255]),
-                );
+                let blend = |ca: u8, cb: u8| -> u8 { ((1.0 - alpha) * ca as f32 + alpha * cb as f32).round().clamp(0.0, 255.0) as u8 };
+                frame_buf.put_pixel(x, y, Rgba([blend(a[0], b[0]), blend(a[1], b[1]), blend(a[2], b[2]), 255]));
             }
-            encoder
-                .encode_frame(Frame::from_parts(
-                    frame_buf,
-                    0,
-                    0,
-                    Delay::from_numer_denom_ms(200, 1),
-                ))
-                .expect("encode frame");
+            encoder.encode_frame(Frame::from_parts(frame_buf, 0, 0, Delay::from_numer_denom_ms(200, 1))).expect("encode frame");
         }
     }
     bytes
@@ -178,9 +148,17 @@ pub fn generate_sprite_gif(duration_s: f64, fps: u32, looped: bool) -> Vec<u8> {
     let frames = ((duration_s * f64::from(fps)).round() as usize).max(1);
     let frame = |i: usize| {
         let x0 = (i * 48 / frames.max(1)) as u32;
-        ImageBuffer::from_fn(64, 64, |x, y| {
-            if (x0..x0 + 16).contains(&x) && (24..40).contains(&y) { Rgba([240, 200, 40, 255]) } else { Rgba([20, 30, 60, 255]) }
-        })
+        ImageBuffer::from_fn(
+            64,
+            64,
+            |x, y| {
+                if (x0..x0 + 16).contains(&x) && (24..40).contains(&y) {
+                    Rgba([240, 200, 40, 255])
+                } else {
+                    Rgba([20, 30, 60, 255])
+                }
+            },
+        )
     };
     let mut bytes: Vec<u8> = Vec::new();
     {
@@ -188,9 +166,7 @@ pub fn generate_sprite_gif(duration_s: f64, fps: u32, looped: bool) -> Vec<u8> {
         encoder.set_repeat(Repeat::Infinite).expect("set repeat");
         for i in 0..frames {
             let image = if looped && i + 1 == frames { frame(0) } else { frame(i) };
-            encoder
-                .encode_frame(Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(1000, fps)))
-                .expect("encode frame");
+            encoder.encode_frame(Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(1000, fps))).expect("encode frame");
         }
     }
     bytes
@@ -208,10 +184,8 @@ pub fn generate_timed_keyframes_gif(keyframes: &[(f64, Vec<u8>)], duration_s: f6
     let fps = fps.max(1);
     /// Each keyframe at its frame index.
     type Pinned = Vec<(usize, ImageBuffer<Rgba<u8>, Vec<u8>>)>;
-    let decoded: Option<Pinned> = keyframes
-        .iter()
-        .map(|(t, bytes)| decode_image(bytes).ok().map(|img| ((t * fps as f64).round() as usize, img.to_rgba8())))
-        .collect();
+    let decoded: Option<Pinned> =
+        keyframes.iter().map(|(t, bytes)| decode_image(bytes).ok().map(|img| ((t * fps as f64).round() as usize, img.to_rgba8()))).collect();
     let Some(mut pinned) = decoded.filter(|d| !d.is_empty()) else {
         return generate_visual_video_gif(prompt);
     };
@@ -243,9 +217,7 @@ pub fn generate_timed_keyframes_gif(keyframes: &[(f64, Vec<u8>)], duration_s: f6
                     })
                 }
             };
-            encoder
-                .encode_frame(Frame::from_parts(frame, 0, 0, Delay::from_numer_denom_ms(1000, fps)))
-                .expect("encode frame");
+            encoder.encode_frame(Frame::from_parts(frame, 0, 0, Delay::from_numer_denom_ms(1000, fps))).expect("encode frame");
         }
     }
     bytes
@@ -264,8 +236,8 @@ mod tests {
 
     #[test]
     fn keyframe_blend_produces_valid_gif_with_intermediate_frames() {
-        let first = solid_png(255, 0, 0);   // red
-        let last = solid_png(0, 0, 255);    // blue
+        let first = solid_png(255, 0, 0); // red
+        let last = solid_png(0, 0, 255); // blue
         let bytes = generate_keyframe_blend_gif(&first, &last, "ignored");
         assert_eq!(&bytes[..6], b"GIF89a");
         // 10 frames at 256×256 must be substantially larger than the 8-frame random one.
@@ -295,11 +267,7 @@ mod tests {
         let bytes = generate_visual_video_gif("a cinematic timelapse of clouds");
         // GIF89a magic
         assert_eq!(&bytes[..6], b"GIF89a", "Output must start with GIF89a magic");
-        assert!(
-            bytes.len() > 500,
-            "Expected real GIF > 500 bytes, got {}",
-            bytes.len()
-        );
+        assert!(bytes.len() > 500, "Expected real GIF > 500 bytes, got {}", bytes.len());
     }
 
     #[test]

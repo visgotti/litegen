@@ -2,11 +2,11 @@
 //! `region` box and `mask_grow_px`, checked against the init image and turned
 //! into each model's own form before anything is billed.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use image::{ImageBuffer, Rgba, RgbaImage};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -31,9 +31,7 @@ fn init_img(w: u32, h: u32) -> RgbaImage {
 
 /// An opaque white-edits mask: white inside `(x, y, w, h)`.
 fn mask_img(w: u32, h: u32, r: (u32, u32, u32, u32)) -> RgbaImage {
-    ImageBuffer::from_fn(w, h, |x, y| {
-        if x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3 { Rgba([255, 255, 255, 255]) } else { Rgba([0, 0, 0, 255]) }
-    })
+    ImageBuffer::from_fn(w, h, |x, y| if x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3 { Rgba([255, 255, 255, 255]) } else { Rgba([0, 0, 0, 255]) })
 }
 
 async fn post(app: &axum::Router, body: Value) -> (StatusCode, Value) {
@@ -87,9 +85,9 @@ async fn an_image_of_too_many_pixels_is_refused_from_its_header() {
         let mut png = png(&init_img(1, 1));
         png[16..20].copy_from_slice(&9000u32.to_be_bytes());
         png[20..24].copy_from_slice(&9000u32.to_be_bytes());
-        let crc = !png[12..29].iter().fold(u32::MAX, |crc, byte| {
-            (0..8).fold(crc ^ u32::from(*byte), |c, _| if c & 1 == 1 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 })
-        });
+        let crc = !png[12..29]
+            .iter()
+            .fold(u32::MAX, |crc, byte| (0..8).fold(crc ^ u32::from(*byte), |c, _| if c & 1 == 1 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 }));
         png[29..33].copy_from_slice(&crc.to_be_bytes());
         b64(&png)
     };
@@ -133,11 +131,7 @@ async fn a_bad_edit_is_refused_before_anything_is_billed() {
 }
 
 async fn post_to(app: &axum::Router, at: &str, body: Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -227,7 +221,8 @@ async fn a_region_on_a_mask_model_arrives_drawn_as_its_mask_and_overlaps_a_mask(
     let init = init_img(64, 48);
     let (_, resp) = post(&app, edit("mock/inpainting-image", &init, None, json!({ "region": { "x": 3, "y": 4, "w": 5, "h": 6 } }))).await;
     assert_filled_exactly(&result_image(&resp), &init, |x, y| (3..8).contains(&x) && (4..10).contains(&y));
-    let (_, resp) = post(&app, edit("mock/inpainting-image", &init, Some(&mask_img(64, 48, (0, 0, 6, 48))), json!({ "region": { "x": 3, "y": 4, "w": 5, "h": 6 } }))).await;
+    let (_, resp) =
+        post(&app, edit("mock/inpainting-image", &init, Some(&mask_img(64, 48, (0, 0, 6, 48))), json!({ "region": { "x": 3, "y": 4, "w": 5, "h": 6 } }))).await;
     assert_filled_exactly(&result_image(&resp), &init, |x, y| (3..6).contains(&x) && (4..10).contains(&y));
 }
 
@@ -389,7 +384,16 @@ async fn an_edit_sent_as_openais_form_edits_the_transparent_part_of_its_mask() {
     let init = init_img(64, 48);
     let (picture, mask) = (png(&init), png(&openai_mask(64, 48, (8, 6, 20, 10))));
     let model = Field::Text("mock/inpainting-image");
-    let fields = [("model", model), ("prompt", Field::Text("make it glow")), ("n", Field::Text("1")), ("size", Field::Text("auto")), ("image", Field::File(&picture)), ("mask", Field::File(&mask)), ("response_format", Field::Text("b64_json")), ("metadata[project]", Field::Text("castle"))];
+    let fields = [
+        ("model", model),
+        ("prompt", Field::Text("make it glow")),
+        ("n", Field::Text("1")),
+        ("size", Field::Text("auto")),
+        ("image", Field::File(&picture)),
+        ("mask", Field::File(&mask)),
+        ("response_format", Field::Text("b64_json")),
+        ("metadata[project]", Field::Text("castle")),
+    ];
     let (content_type, body) = openai_form(&fields);
     let keyed = [("idempotency-key", "edit-1"), ("x-litegen-end-user", "ada")];
     let (status, _, made) = send_edit(&app, &content_type, body.clone(), &keyed).await;
@@ -416,7 +420,14 @@ async fn the_first_of_several_pictures_is_the_one_edited() {
     })
     .await;
     let (first, second, third) = (png(&init_img(16, 16)), png(&init_img(17, 16)), png(&init_img(18, 16)));
-    let shared = || [("model", Field::Text("openai/gpt-image-2.5-flare")), ("prompt", Field::Text("the same fox")), ("output_compression", Field::Text("80")), ("user", Field::Text("42"))];
+    let shared = || {
+        [
+            ("model", Field::Text("openai/gpt-image-2.5-flare")),
+            ("prompt", Field::Text("the same fox")),
+            ("output_compression", Field::Text("80")),
+            ("user", Field::Text("42")),
+        ]
+    };
     let mut fields = Vec::from([("image[]", Field::File(&first)), ("image[]", Field::File(&second)), ("image[]", Field::File(&third))]);
     fields.extend(shared());
     let (status, resp) = edit_as_openai(&app, &fields).await;

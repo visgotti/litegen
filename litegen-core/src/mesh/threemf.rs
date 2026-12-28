@@ -110,16 +110,16 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use super::ir::Mesh;
-use super::math::{self, linear_to_srgb, srgb_to_linear, Mat4};
 use super::budget::{Budget, Cost};
 use super::corners::Corners;
+use super::ir::Mesh;
+use super::math::{self, linear_to_srgb, srgb_to_linear, Mat4};
 use super::names::{clip, quoted, FreeNames};
 use super::package::{self, NoSidecars, Package, Sidecars};
 use super::pose;
 use super::scene::{
-    AlphaMode, Filter, Image, ImageFormat, Loss, LossKind, Material, Node, Primitive, Sampler, Scene, SceneMesh, Texture,
-    TextureRef, TextureSlot, Transform, Wrap, MAX_NODES,
+    AlphaMode, Filter, Image, ImageFormat, Loss, LossKind, Material, Node, Primitive, Sampler, Scene, SceneMesh, Texture, TextureRef, TextureSlot, Transform,
+    Wrap, MAX_NODES,
 };
 use super::xml::{self, Element, XmlEvent};
 use super::zip::{self, Archive, Store};
@@ -213,7 +213,9 @@ fn not_3mf(detail: impl Into<String>) -> MeshError {
 /// Strip what XML 1.0 cannot carry (controls, and U+FFFE/U+FFFF, outside its
 /// `Char` production), so a name reads back as it was written.
 fn clean_text(s: &str) -> String {
-    s.char_indices().nth(MAX_TEXT).map_or(s, |(end, _)| &s[..end])
+    s.char_indices()
+        .nth(MAX_TEXT)
+        .map_or(s, |(end, _)| &s[..end])
         .chars()
         .filter(|c| (!c.is_control() || matches!(c, '\t' | '\n' | '\r')) && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
         .collect()
@@ -522,11 +524,7 @@ fn pose_statically(scene: &Scene) -> Result<Scene, MeshError> {
                 let baked = match morphed.get(&key) {
                     Some(&b) => b,
                     None => {
-                        let prims = mesh
-                            .primitives
-                            .iter()
-                            .map(|p| static_primitive(p, pose::morphed(p, &weights).0, p.indices.clone()))
-                            .collect();
+                        let prims = mesh.primitives.iter().map(|p| static_primitive(p, pose::morphed(p, &weights).0, p.indices.clone())).collect();
                         s.meshes.push(SceneMesh { name: mesh.name.clone(), primitives: prims, ..Default::default() });
                         let b = s.meshes.len() - 1;
                         morphed.insert(key, b);
@@ -608,12 +606,7 @@ fn color_material() -> Material {
 }
 
 fn textured_material(texture: usize) -> Material {
-    Material {
-        base_color_texture: Some(TextureRef { texture, uv_set: 0, transform: None }),
-        metallic: 0.0,
-        roughness: 1.0,
-        ..Default::default()
-    }
+    Material { base_color_texture: Some(TextureRef { texture, uv_set: 0, transform: None }), metallic: 0.0, roughness: 1.0, ..Default::default() }
 }
 
 /// `<base name>` is required; a material with none is named by its position.
@@ -634,8 +627,7 @@ fn base_material(m: &Material, index: usize) -> Material {
 }
 
 fn reduce_appearance(s: &mut Scene) {
-    let looks: Vec<Vec<Look>> =
-        s.meshes.iter().map(|m| m.primitives.iter().map(|p| look(s, p)).collect()).collect();
+    let looks: Vec<Vec<Look>> = s.meshes.iter().map(|m| m.primitives.iter().map(|p| look(s, p)).collect()).collect();
     let old = std::mem::take(&mut s.materials);
     let mut materials: Vec<Material> = Vec::new();
     let mut textured: HashMap<usize, usize> = HashMap::new();
@@ -783,8 +775,7 @@ fn texture_parts(images: &[Image]) -> Vec<(String, String)> {
         .iter()
         .enumerate()
         .map(|(i, im)| {
-            let base: String =
-                package::safe_file_stem(im.name.as_deref().unwrap_or(""), &format!("texture_{i}")).chars().take(48).collect();
+            let base: String = package::safe_file_stem(im.name.as_deref().unwrap_or(""), &format!("texture_{i}")).chars().take(48).collect();
             let stem = used.numbered(&base);
             let part = format!("{TEXTURE_FOLDER}/{stem}.{}", im.format.extension());
             (stem, part)
@@ -831,10 +822,7 @@ pub fn losses_after_strip(scene: &Scene, before: &Scene) -> Vec<Loss> {
                 if p.colors.is_some() {
                     tex_colors += 1;
                 }
-                let survives = scene
-                    .textures
-                    .get(t)
-                    .is_none_or(|tx| effective_filters(&tx.sampler) == effective_filters(&representable_sampler(&tx.sampler)));
+                let survives = scene.textures.get(t).is_none_or(|tx| effective_filters(&tx.sampler) == effective_filters(&representable_sampler(&tx.sampler)));
                 if !survives && !filters.contains(&t) {
                     filters.push(t);
                 }
@@ -858,10 +846,7 @@ pub fn losses_after_strip(scene: &Scene, before: &Scene) -> Vec<Loss> {
         // its image format (which `scene::losses` names): no UVs, or a UV set
         // past the first.
         let tex = material.and_then(|m| m.base_color_texture.as_ref());
-        let universal = tex
-            .and_then(|r| scene.textures.get(r.texture))
-            .and_then(|t| scene.images.get(t.image))
-            .is_some_and(|im| im.format.is_universal());
+        let universal = tex.and_then(|r| scene.textures.get(r.texture)).and_then(|t| scene.images.get(t.image)).is_some_and(|im| im.format.is_universal());
         if tex.is_some() && universal && !matches!(l, Look::Texture(_)) {
             unbound += 1;
         }
@@ -918,12 +903,8 @@ pub fn losses_after_strip(scene: &Scene, before: &Scene) -> Vec<Loss> {
         );
     }
     let world = scene.world_matrices();
-    let sheared = scene
-        .nodes
-        .iter()
-        .enumerate()
-        .filter(|(n, node)| node.mesh.is_some() && node.skin.is_none() && math::decompose(&world[*n]).is_none())
-        .count();
+    let sheared =
+        scene.nodes.iter().enumerate().filter(|(n, node)| node.mesh.is_some() && node.skin.is_none() && math::decompose(&world[*n]).is_none()).count();
     if sheared > 0 {
         push(
             LossKind::Geometry,
@@ -1180,9 +1161,7 @@ fn model_part(s: &Scene) -> Result<(String, Vec<(usize, String)>), MeshError> {
     let mut images_used: Vec<(usize, String)> = Vec::new();
     let mut listed = vec![false; s.images.len()];
 
-    let mut x = String::with_capacity(
-        64 * objects.iter().map(|o| o.vertices.len() + o.triangles.len()).sum::<usize>() + 4096,
-    );
+    let mut x = String::with_capacity(64 * objects.iter().map(|o| o.vertices.len() + o.triangles.len()).sum::<usize>() + 4096);
     x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     // xml:lang "und": the titles and names are whatever the source said, in a
     // language nobody recorded, and Core §2.3.5 prescribes "und" for that.
@@ -1388,11 +1367,7 @@ impl<'a> Pkg<'a> {
                 // OPC compares part names as case-insensitive ASCII: two
                 // entries that differ only in case are one part named twice,
                 // and two readers may each pick a different one.
-                return Err(malformed(format!(
-                    "parts {} and {} differ only in case",
-                    quoted(&archive.entries[prev].name),
-                    quoted(&e.name)
-                )));
+                return Err(malformed(format!("parts {} and {} differ only in case", quoted(&archive.entries[prev].name), quoted(&e.name))));
             }
         }
         Ok(Pkg { archive, by_name })
@@ -1434,11 +1409,8 @@ fn start_part(pkg: &Pkg<'_>, budget: &Budget) -> Result<String, MeshError> {
     if !doc.is(NS_RELATIONSHIPS, "Relationships") {
         return Err(malformed("_rels/.rels is not an OPC relationships part"));
     }
-    let starts: Vec<&Element> = doc
-        .children
-        .iter()
-        .filter(|r| r.is(NS_RELATIONSHIPS, "Relationship") && r.attr("Type").map(str::trim) == Some(REL_START_PART))
-        .collect();
+    let starts: Vec<&Element> =
+        doc.children.iter().filter(|r| r.is(NS_RELATIONSHIPS, "Relationship") && r.attr("Type").map(str::trim) == Some(REL_START_PART)).collect();
     let start = match starts.as_slice() {
         // Another OPC document (a .docx) has no model part either; a package
         // that has one and does not name it is a broken 3MF.
@@ -1679,17 +1651,14 @@ impl PartParser<'_> {
     fn opt_index(el: &Element, attr: &str) -> Result<Option<u32>, MeshError> {
         match el.attr(attr) {
             None => Ok(None),
-            Some(v) => parse_index(v)
-                .map(Some)
-                .ok_or_else(|| malformed(format!("<{}> {attr} {} is not an index", el.name, quoted(v)))),
+            Some(v) => parse_index(v).map(Some).ok_or_else(|| malformed(format!("<{}> {attr} {} is not an index", el.name, quoted(v)))),
         }
     }
 
     fn transform_attr(el: &Element) -> Result<Mat4, MeshError> {
         match el.attr("transform") {
             None => Ok(math::IDENTITY),
-            Some(t) => parse_matrix(t)
-                .ok_or_else(|| malformed(format!("<{}> transform {} is not twelve numbers", el.name, quoted(t)))),
+            Some(t) => parse_matrix(t).ok_or_else(|| malformed(format!("<{}> transform {} is not twelve numbers", el.name, quoted(t)))),
         }
     }
 
@@ -1708,15 +1677,11 @@ impl PartParser<'_> {
         let ns_of = |prefix: &str| el.ns_decls.iter().find(|(p, _)| p == prefix).map(|(_, uri)| uri.as_ref());
         if let Some(req) = el.attr("requiredextensions") {
             for prefix in req.split_ascii_whitespace() {
-                let uri = ns_of(prefix).ok_or_else(|| {
-                    malformed(format!("requiredextensions names prefix {}, which the model does not declare", quoted(prefix)))
-                })?;
+                let uri =
+                    ns_of(prefix).ok_or_else(|| malformed(format!("requiredextensions names prefix {}, which the model does not declare", quoted(prefix))))?;
                 if ![NS_CORE, NS_MATERIAL, NS_PRODUCTION, NS_TRIANGLE_SETS].contains(&uri) {
                     let what = UNREAD_EXTENSIONS.iter().find(|(u, _)| *u == uri).map_or("an unknown", |(_, n)| *n);
-                    return Err(unsupported(format!(
-                        "the model requires the {what} extension ({}), which this converter does not implement",
-                        clip(uri, 120)
-                    )));
+                    return Err(unsupported(format!("the model requires the {what} extension ({}), which this converter does not implement", clip(uri, 120))));
                 }
             }
         }
@@ -1724,10 +1689,7 @@ impl PartParser<'_> {
             for prefix in rec.split_ascii_whitespace() {
                 let uri = ns_of(prefix).unwrap_or("");
                 if ![NS_CORE, NS_MATERIAL, NS_PRODUCTION, NS_TRIANGLE_SETS].contains(&uri) {
-                    self.warnings.push(format!(
-                        "the model recommends the extension {}, which is not read",
-                        quoted(if uri.is_empty() { prefix } else { uri })
-                    ));
+                    self.warnings.push(format!("the model recommends the extension {}, which is not read", quoted(if uri.is_empty() { prefix } else { uri })));
                 }
             }
         }
@@ -1820,8 +1782,7 @@ impl PartParser<'_> {
                     let id = self.id_attr(el, "id")?;
                     let path = el.attr("path").ok_or_else(|| malformed(format!("texture2d {id} has no path")))?;
                     let wrap = |a: &str| {
-                        wrap_style(el.attr(a))
-                            .ok_or_else(|| malformed(format!("texture2d {id} {a} {} is not a tile style", quoted(el.attr(a).unwrap_or("")))))
+                        wrap_style(el.attr(a)).ok_or_else(|| malformed(format!("texture2d {id} {a} {} is not a tile style", quoted(el.attr(a).unwrap_or("")))))
                     };
                     let filter = match el.attr("filter").map(str::trim) {
                         None | Some("auto") => TexFilter::Auto,
@@ -1996,11 +1957,7 @@ impl PartParser<'_> {
                         .and_then(|i| i.checked_add(self.vertex_base))
                         .ok_or_else(|| malformed(format!("triangle {a} {} is not an index", quoted(s))))?;
                 }
-                let t = Tri {
-                    v,
-                    pid: Self::opt_index(el, "pid")?,
-                    p: [Self::opt_index(el, "p1")?, Self::opt_index(el, "p2")?, Self::opt_index(el, "p3")?],
-                };
+                let t = Tri { v, pid: Self::opt_index(el, "pid")?, p: [Self::opt_index(el, "p1")?, Self::opt_index(el, "p2")?, Self::opt_index(el, "p3")?] };
                 if let Shape::Mesh { triangles, .. } = &mut self.part.objects[o].shape {
                     triangles.push(t);
                 }
@@ -2200,8 +2157,7 @@ impl<'a> Builder<'a> {
         let part = match path {
             None => from,
             Some(p) => {
-                let name = part_name(p, &self.parts[from].name)
-                    .ok_or_else(|| malformed(format!("p:path {} is not a part of this package", quoted(p))))?;
+                let name = part_name(p, &self.parts[from].name).ok_or_else(|| malformed(format!("p:path {} is not a part of this package", quoted(p))))?;
                 self.load_part(&name)?
             }
         };
@@ -2273,18 +2229,11 @@ impl<'a> Builder<'a> {
                     Some((cp, co, _)) => {
                         *next += 1;
                         match state.get(&(cp, co)) {
-                            Some(1) => {
-                                return Err(malformed(format!(
-                                    "components form a cycle through object {}",
-                                    self.parts[cp].objects[co].id
-                                )))
-                            }
+                            Some(1) => return Err(malformed(format!("components form a cycle through object {}", self.parts[cp].objects[co].id))),
                             Some(_) => {}
                             None => {
                                 if stack.len() >= MAX_COMPONENT_DEPTH {
-                                    return Err(unsupported(format!(
-                                        "components nest more than {MAX_COMPONENT_DEPTH} levels deep"
-                                    )));
+                                    return Err(unsupported(format!("components nest more than {MAX_COMPONENT_DEPTH} levels deep")));
                                 }
                                 state.insert((cp, co), 1);
                                 let grandkids = self.children_of(cp, co)?;
@@ -2311,8 +2260,7 @@ impl<'a> Builder<'a> {
         }
         self.scene.name = self.parts[root].title.clone().filter(|t| !t.trim().is_empty());
         let unit = self.parts[root].unit;
-        let items: Vec<(u32, Option<String>, Mat4)> =
-            self.parts[root].items.iter().map(|i| (i.objectid, i.path.clone(), i.transform)).collect();
+        let items: Vec<(u32, Option<String>, Mat4)> = self.parts[root].items.iter().map(|i| (i.objectid, i.path.clone(), i.transform)).collect();
         let mut roots = Vec::with_capacity(items.len());
         for (objectid, path, transform) in items {
             let (p, o) = self.resolve(root, path.as_deref(), objectid)?;
@@ -2330,16 +2278,13 @@ impl<'a> Builder<'a> {
 
         // Expand instances depth-first with an explicit stack; children are
         // pushed in reverse so they come out (and are attached) in order.
-        let mut stack: Vec<(usize, usize, Mat4, Option<usize>, usize)> =
-            roots.into_iter().rev().map(|(p, o, t)| (p, o, t, None, 1)).collect();
+        let mut stack: Vec<(usize, usize, Mat4, Option<usize>, usize)> = roots.into_iter().rev().map(|(p, o, t)| (p, o, t, None, 1)).collect();
         while let Some((p, o, t, parent, depth)) = stack.pop() {
             if depth > MAX_COMPONENT_DEPTH {
                 return Err(unsupported(format!("components nest more than {MAX_COMPONENT_DEPTH} levels deep")));
             }
             if self.scene.nodes.len() >= MAX_NODES {
-                return Err(unsupported(format!(
-                    "the components expand to more than {MAX_NODES} placed parts"
-                )));
+                return Err(unsupported(format!("the components expand to more than {MAX_NODES} placed parts")));
             }
             self.budget.keep(super::budget::NODE, "the placed parts")?;
             let mesh = match self.parts[p].objects[o].shape {
@@ -2351,12 +2296,7 @@ impl<'a> Builder<'a> {
                     None
                 }
             };
-            let node = Node {
-                name: self.parts[p].objects[o].name.clone(),
-                transform: Transform::from_matrix(t),
-                mesh,
-                ..Default::default()
-            };
+            let node = Node { name: self.parts[p].objects[o].name.clone(), transform: Transform::from_matrix(t), mesh, ..Default::default() };
             self.scene.nodes.push(node);
             let me = self.scene.nodes.len() - 1;
             match parent {
@@ -2377,9 +2317,7 @@ impl<'a> Builder<'a> {
     fn property(&mut self, part: usize, obj: usize, t: &Tri) -> Result<Prop, MeshError> {
         let o = &self.parts[part].objects[obj];
         let Some(pid) = t.pid.or(o.pid) else { return Ok(Prop::Plain) };
-        let p1 = t.p[0].or(o.pindex).ok_or_else(|| {
-            malformed(format!("a triangle of object {} names property group {pid} but no index into it", o.id))
-        })?;
+        let p1 = t.p[0].or(o.pindex).ok_or_else(|| malformed(format!("a triangle of object {} names property group {pid} but no index into it", o.id)))?;
         let idx = match (t.p[1], t.p[2]) {
             (Some(p2), Some(p3)) => [p1, p2, p3],
             _ => [p1; 3],
@@ -2389,21 +2327,11 @@ impl<'a> Builder<'a> {
         self.group_property(part, oid, pid, res, idx, true)
     }
 
-    fn group_property(
-        &mut self,
-        part: usize,
-        oid: u32,
-        pid: u32,
-        res: Option<Res>,
-        idx: [u32; 3],
-        allow_multi: bool,
-    ) -> Result<Prop, MeshError> {
+    fn group_property(&mut self, part: usize, oid: u32, pid: u32, res: Option<Res>, idx: [u32; 3], allow_multi: bool) -> Result<Prop, MeshError> {
         let pt = &self.parts[part];
         let check = |len: usize, what: &str| -> Result<(), MeshError> {
             match idx.iter().find(|i| **i as usize >= len) {
-                Some(bad) => Err(malformed(format!(
-                    "a triangle of object {oid} uses entry {bad} of {what} {pid}, which has {len}"
-                ))),
+                Some(bad) => Err(malformed(format!("a triangle of object {oid} uses entry {bad} of {what} {pid}, which has {len}"))),
                 None => Ok(()),
             }
         };
@@ -2429,11 +2357,7 @@ impl<'a> Builder<'a> {
                 check(pt.multis[g].entries.len(), "multiproperties")?;
                 self.multi_property(part, oid, pid, g, idx)?
             }
-            _ => {
-                return Err(malformed(format!(
-                    "a triangle of object {oid} names {pid} as its property group, which is not one"
-                )))
-            }
+            _ => return Err(malformed(format!("a triangle of object {oid} names {pid} as its property group, which is not one"))),
         })
     }
 
@@ -2447,10 +2371,7 @@ impl<'a> Builder<'a> {
             None => {
                 let pids = &self.parts[part].multis[g].pids;
                 let kinds: Vec<Option<Res>> = pids.iter().map(|p| self.parts[part].ids.get(p).copied()).collect();
-                let layer = kinds
-                    .iter()
-                    .rposition(|k| matches!(k, Some(Res::Colors(_)) | Some(Res::TexCoords(_))))
-                    .unwrap_or(0);
+                let layer = kinds.iter().rposition(|k| matches!(k, Some(Res::Colors(_)) | Some(Res::TexCoords(_)))).unwrap_or(0);
                 let resolved = (layer, kinds[layer], pids[layer]);
                 if pids.len() > 1 {
                     self.warnings.push(format!(
@@ -2485,9 +2406,7 @@ impl<'a> Builder<'a> {
         };
         let mut constituents = Vec::with_capacity(comp.matindices.len());
         for &m in &comp.matindices {
-            let (_, c) = bases.get(m as usize).ok_or_else(|| {
-                malformed(format!("compositematerials names base {m} of a group with {}", bases.len()))
-            })?;
+            let (_, c) = bases.get(m as usize).ok_or_else(|| malformed(format!("compositematerials names base {m} of a group with {}", bases.len())))?;
             constituents.push([decode_srgb8(c[0]), decode_srgb8(c[1]), decode_srgb8(c[2]), c[3] as f32 / 255.0]);
         }
         // The colours weighted by `share`, one for each constituent in order.
@@ -2511,7 +2430,11 @@ impl<'a> Builder<'a> {
                 // (Materials §4.1).
                 let given = &values[..values.len().min(constituents.len())];
                 let sum: f32 = given.iter().map(|w| w.max(0.0)).sum();
-                if sum > 0.0 { mixed(&mut given.iter().map(|w| w.max(0.0) / sum)) } else { even }
+                if sum > 0.0 {
+                    mixed(&mut given.iter().map(|w| w.max(0.0) / sum))
+                } else {
+                    even
+                }
             })
             .collect();
         self.warnings.push("composite materials are carried as the mix of their base display colours".to_string());
@@ -2552,8 +2475,8 @@ impl<'a> Builder<'a> {
         }
         let t = &self.parts[part].textures[tex];
         let (path, sampler) = (t.path.clone(), filter_sampler(t.filter, t.wrap_u, t.wrap_v));
-        let name = part_name(&path, &self.parts[part].name)
-            .ok_or_else(|| malformed(format!("texture path {} is not a part of this package", quoted(&path))))?;
+        let name =
+            part_name(&path, &self.parts[part].name).ok_or_else(|| malformed(format!("texture path {} is not a part of this package", quoted(&path))))?;
         // The path is how a texture is found; the relationship is a packaging
         // duty on top ("MUST also be the target of a 3D Texture relationship",
         // Materials §6). A missing one does not change which image is meant.
@@ -2617,10 +2540,7 @@ impl<'a> Builder<'a> {
                         Some(self.scene.images.len() - 1)
                     }
                     None => {
-                        self.warnings.push(format!(
-                            "texture part {} is not a PNG or JPEG; its triangles are untextured",
-                            quoted(name)
-                        ));
+                        self.warnings.push(format!("texture part {} is not a PNG or JPEG; its triangles are untextured", quoted(name)));
                         None
                     }
                 }
@@ -2653,10 +2573,7 @@ impl<'a> Builder<'a> {
         let mut repeated = 0usize;
         for t in triangles {
             if let Some(bad) = t.v.iter().find(|v| **v as usize >= vertices.len()) {
-                return Err(malformed(format!(
-                    "a triangle of object {oid} uses vertex {bad} of {}",
-                    vertices.len()
-                )));
+                return Err(malformed(format!("a triangle of object {oid} uses vertex {bad} of {}", vertices.len())));
             }
             if t.v[0] == t.v[1] || t.v[1] == t.v[2] || t.v[0] == t.v[2] {
                 repeated += 1;
@@ -2742,9 +2659,7 @@ impl<'a> Builder<'a> {
             self.budget.charge(Cost::Indices, 3, format_args!("object {oid}"))?;
         }
         if repeated > 0 {
-            self.warnings.push(format!(
-                "object {oid} has {repeated} triangle(s) that repeat a vertex; they enclose nothing and were skipped"
-            ));
+            self.warnings.push(format!("object {oid} has {repeated} triangle(s) that repeat a vertex; they enclose nothing and were skipped"));
         }
         let primitives: Vec<Primitive> = prims.into_iter().map(|p| p.prim).filter(|p| !p.indices.is_empty()).collect();
         if primitives.is_empty() {
@@ -2833,11 +2748,8 @@ mod tests {
 
     /// A conforming package around a hand-written model part, plus extra parts.
     fn package_with(model: &str, extra: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut entries: Vec<(&str, &[u8])> = vec![
-            ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
-            ("_rels/.rels", PACKAGE_RELS.as_bytes()),
-            ("3D/3dmodel.model", model.as_bytes()),
-        ];
+        let mut entries: Vec<(&str, &[u8])> =
+            vec![("[Content_Types].xml", CONTENT_TYPES.as_bytes()), ("_rels/.rels", PACKAGE_RELS.as_bytes()), ("3D/3dmodel.model", model.as_bytes())];
         entries.extend_from_slice(extra);
         zip_of(&entries, Store::Deflated)
     }
@@ -2898,11 +2810,7 @@ mod tests {
 
     fn one_triangle_scene(material: Option<Material>) -> Scene {
         let mut s = Scene::default();
-        let mut p = Primitive {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        };
+        let mut p = Primitive { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
         if let Some(m) = material {
             s.materials.push(m);
             p.material = Some(0);
@@ -2935,9 +2843,7 @@ mod tests {
             }
             let mat = wp.material.and_then(|m| s.materials.get(m));
             let base = mat.map_or([1.0; 4], |m| m.base_color);
-            let image = mat
-                .and_then(|m| m.base_color_texture.as_ref())
-                .map(|r| s.images[s.textures[r.texture].image].data.clone());
+            let image = mat.and_then(|m| m.base_color_texture.as_ref()).map(|r| s.images[s.textures[r.texture].image].data.clone());
             for t in wp.indices.chunks_exact(3) {
                 let c = |i: u32| Corner {
                     pos: wp.positions[i as usize],
@@ -2979,9 +2885,7 @@ mod tests {
         let mut g = drawn(got);
         assert_eq!(w.len(), g.len(), "{ctx}: triangle count");
         for (i, tw) in w.iter().enumerate() {
-            let hit = g.iter().position(|tg| {
-                (0..3).any(|r| (0..3).all(|k| same_corner(&tw[k], &tg[(k + r) % 3])))
-            });
+            let hit = g.iter().position(|tg| (0..3).any(|r| (0..3).all(|k| same_corner(&tw[k], &tg[(k + r) % 3]))));
             match hit {
                 Some(j) => {
                     g.swap_remove(j);
@@ -2996,9 +2900,7 @@ mod tests {
         for t in drawn(s) {
             let p = |k: usize| t[k].pos.map(|x| x as f64);
             let (a, b, c) = (p(0), p(1), p(2));
-            v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]))
-                / 6.0;
+            v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
         }
         v
     }
@@ -3084,14 +2986,9 @@ mod tests {
         let bytes = written(&fixtures::textured());
         let a = Archive::parse(&bytes).unwrap();
         let names: Vec<&str> = a.entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels", "3D/Textures/quadrants.png"]
-        );
+        assert_eq!(names, ["[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model", "3D/_rels/3dmodel.model.rels", "3D/Textures/quadrants.png"]);
         let types = xml::parse(part_text(&bytes, CONTENT_TYPES_PART).as_bytes()).unwrap();
-        let ext = |e: &str| {
-            types.children.iter().find(|d| d.attr("Extension") == Some(e)).and_then(|d| d.attr("ContentType")).map(str::to_string)
-        };
+        let ext = |e: &str| types.children.iter().find(|d| d.attr("Extension") == Some(e)).and_then(|d| d.attr("ContentType")).map(str::to_string);
         assert_eq!(ext("rels").as_deref(), Some(CT_RELATIONSHIPS));
         assert_eq!(ext("model").as_deref(), Some(CT_MODEL));
         assert_eq!(ext("png").as_deref(), Some("image/png"));
@@ -3124,8 +3021,7 @@ mod tests {
         assert_eq!(dom.attr_ns("http://www.w3.org/XML/1998/namespace", "lang").or(dom.attr("lang")), Some("und"));
         assert_eq!(dom.attr("requiredextensions"), Some("m"));
         assert!(dom.ns_decls.contains(&("m".to_string(), NS_MATERIAL.into())));
-        let meta: Vec<(Option<&str>, &str)> =
-            dom.children_named("metadata").map(|m| (m.attr("name"), m.text.as_str())).collect();
+        let meta: Vec<(Option<&str>, &str)> = dom.children_named("metadata").map(|m| (m.attr("name"), m.text.as_str())).collect();
         assert_eq!(meta, [(Some("Title"), "textured"), (Some("Application"), APPLICATION)]);
 
         // One build item, turning +Y up into +Z up: (0, 1, 0) lands on (0, 0, 1).
@@ -3147,11 +3043,8 @@ mod tests {
         let mut s = one_triangle_scene(None);
         s.meshes[0].primitives[0].positions = vec![[0.1, -2.5e-7, 1234.5], [1.0 / 3.0, 7e12, 0.0], [-0.0, 1.0, 2.0]];
         let dom = model_dom(&written(&s));
-        let v: Vec<[f32; 3]> = resources(&dom)
-            .descendants_named("vertex")
-            .iter()
-            .map(|e| ["x", "y", "z"].map(|a| e.attr(a).unwrap().parse::<f32>().unwrap()))
-            .collect();
+        let v: Vec<[f32; 3]> =
+            resources(&dom).descendants_named("vertex").iter().map(|e| ["x", "y", "z"].map(|a| e.attr(a).unwrap().parse::<f32>().unwrap())).collect();
         assert_eq!(v[0], [0.1, -2.5e-7, 1234.5]);
         assert_eq!(v[1], [1.0 / 3.0, 7e12, 0.0]);
         let read = read(&written(&s)).unwrap();
@@ -3165,16 +3058,10 @@ mod tests {
         // welded back to 8 corners is twelve loose triangles to a slicer.
         let dom = model_dom(&written(&fixtures::textured()));
         let box_obj = resources(&dom).children_named("object").find(|o| o.attr("name") == Some("box")).unwrap();
-        let verts: Vec<[f64; 3]> = box_obj
-            .descendants_named("vertex")
-            .iter()
-            .map(|e| ["x", "y", "z"].map(|a| e.attr(a).unwrap().parse::<f64>().unwrap()))
-            .collect();
-        let tris: Vec<[usize; 3]> = box_obj
-            .descendants_named("triangle")
-            .iter()
-            .map(|e| ["v1", "v2", "v3"].map(|a| e.attr(a).unwrap().parse::<usize>().unwrap()))
-            .collect();
+        let verts: Vec<[f64; 3]> =
+            box_obj.descendants_named("vertex").iter().map(|e| ["x", "y", "z"].map(|a| e.attr(a).unwrap().parse::<f64>().unwrap())).collect();
+        let tris: Vec<[usize; 3]> =
+            box_obj.descendants_named("triangle").iter().map(|e| ["v1", "v2", "v3"].map(|a| e.attr(a).unwrap().parse::<usize>().unwrap())).collect();
         assert_eq!((verts.len(), tris.len()), (8, 12));
         // Manifold and consistently oriented: every directed edge once, and
         // its reverse once.
@@ -3204,8 +3091,7 @@ mod tests {
     #[test]
     fn a_mirrored_placement_stays_a_transform_and_a_sheared_one_is_baked() {
         let mut s = one_triangle_scene(None);
-        s.nodes[0].transform =
-            Transform::Trs { translation: [1.0, 0.0, 0.0], rotation: math::QUAT_IDENTITY, scale: [-1.0, 1.0, 1.0] };
+        s.nodes[0].transform = Transform::Trs { translation: [1.0, 0.0, 0.0], rotation: math::QUAT_IDENTITY, scale: [-1.0, 1.0, 1.0] };
         let mut sheared = math::IDENTITY;
         sheared[4] = 0.75; // x += 0.75 y
         sheared[12] = 3.0;
@@ -3217,10 +3103,7 @@ mod tests {
         let dom = model_dom(&written(&s));
         let comps = resources(&dom).descendants_named("component");
         assert_eq!(comps.len(), 2);
-        let dets: Vec<f64> = comps
-            .iter()
-            .map(|c| c.attr("transform").map_or(1.0, |t| math::det3(&math::upper3(&parse_matrix(t).unwrap()))))
-            .collect();
+        let dets: Vec<f64> = comps.iter().map(|c| c.attr("transform").map_or(1.0, |t| math::det3(&math::upper3(&parse_matrix(t).unwrap())))).collect();
         assert!(dets.contains(&-1.0), "mirror kept as a transform: {dets:?}");
         assert!(dets.iter().all(|d| (d.abs() - 1.0).abs() < 1e-12), "no shear left in any placement: {dets:?}");
         let back = read_ok(&written(&s)).scene;
@@ -3256,12 +3139,9 @@ mod tests {
     /// a colour read with alpha below FF is translucent (BLEND), not opaque.
     #[test]
     fn the_written_alpha_is_the_drawn_alpha() {
-        for (mode, alpha, cutoff, want) in [
-            (AlphaMode::Opaque, 0.5, 0.5, "FF"),
-            (AlphaMode::Mask, 0.6, 0.5, "FF"),
-            (AlphaMode::Mask, 0.4, 0.5, "00"),
-            (AlphaMode::Blend, 0.5, 0.5, "80"),
-        ] {
+        for (mode, alpha, cutoff, want) in
+            [(AlphaMode::Opaque, 0.5, 0.5, "FF"), (AlphaMode::Mask, 0.6, 0.5, "FF"), (AlphaMode::Mask, 0.4, 0.5, "00"), (AlphaMode::Blend, 0.5, 0.5, "80")]
+        {
             let s = one_triangle_scene(Some(Material { base_color: [0.5, 1.0, 0.0, alpha], alpha_mode: mode, alpha_cutoff: cutoff, ..Default::default() }));
             let dom = model_dom(&written(&s));
             let base = resources(&dom).descendants_named("base")[0];
@@ -3321,8 +3201,7 @@ mod tests {
     #[test]
     fn a_texture_transform_is_baked_into_the_coordinates() {
         let mut s = fixtures::textured();
-        s.materials[0].base_color_texture.as_mut().unwrap().transform =
-            Some(UvTransform { offset: [0.5, 0.25], rotation: 0.0, scale: [2.0, 3.0] });
+        s.materials[0].base_color_texture.as_mut().unwrap().transform = Some(UvTransform { offset: [0.5, 0.25], rotation: 0.0, scale: [2.0, 3.0] });
         let p = prepare(&s).unwrap();
         let mat = &p.materials[p.meshes[0].primitives[0].material.unwrap()];
         assert!(mat.base_color_texture.as_ref().unwrap().transform.is_none());
@@ -3632,11 +3511,7 @@ mod tests {
         // The base-material tetrahedron: one triangle overrides the object's
         // default, so two primitives, Red ×3 and White ×1.
         let bm = &s.meshes[s.nodes.iter().find(|n| n.name.as_deref() == Some("BaseMatTetra")).unwrap().mesh.unwrap()];
-        let split: Vec<(Option<&str>, usize)> = bm
-            .primitives
-            .iter()
-            .map(|p| (s.materials[p.material.unwrap()].name.as_deref(), p.triangle_count()))
-            .collect();
+        let split: Vec<(Option<&str>, usize)> = bm.primitives.iter().map(|p| (s.materials[p.material.unwrap()].name.as_deref(), p.triangle_count())).collect();
         assert_eq!(split, [(Some("Red"), 3), (Some("White"), 1)]);
         assert!(signed_volume(s) > 0.0, "outward shells stay outward through the axis change");
     }
@@ -3662,14 +3537,7 @@ mod tests {
 
     #[test]
     fn every_unit_converts_to_metres() {
-        for (unit, scale) in [
-            ("micron", 1e-6f64),
-            ("millimeter", 1e-3),
-            ("centimeter", 1e-2),
-            ("inch", 0.0254),
-            ("foot", 0.3048),
-            ("meter", 1.0),
-        ] {
+        for (unit, scale) in [("micron", 1e-6f64), ("millimeter", 1e-3), ("centimeter", 1e-2), ("inch", 0.0254), ("foot", 0.3048), ("meter", 1.0)] {
             let doc = format!(
                 r#"<model unit="{unit}" xmlns="{NS_CORE}"><resources><object id="1">{TETRA}</object></resources><build><item objectid="1"/></build></model>"#
             );
@@ -3704,9 +3572,7 @@ mod tests {
 
     #[test]
     fn the_production_extension_reads_objects_from_other_parts() {
-        let sub = format!(
-            r#"<model unit="millimeter" xmlns="{NS_CORE}"><resources><object id="1" name="far">{TETRA}</object></resources><build/></model>"#
-        );
+        let sub = format!(r#"<model unit="millimeter" xmlns="{NS_CORE}"><resources><object id="1" name="far">{TETRA}</object></resources><build/></model>"#);
         let root = format!(
             r#"<model unit="millimeter" xmlns="{NS_CORE}" xmlns:p="{NS_PRODUCTION}" requiredextensions="p"><resources><object id="5" p:UUID="00000001-61cb-4c03-9d28-80fed5dfa1dc"><components><component p:path="/3D/Objects/object_1.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 5 0 0"/></components></object></resources><build p:UUID="2c7c17d8-22b5-4d84-8835-1976022ea369"><item objectid="5" printable="1"/></build></model>"#
         );
@@ -3766,10 +3632,8 @@ mod tests {
 
     #[test]
     fn supports_are_skipped_and_type_other_is_refused() {
-        let doc = model(
-            &format!(r#"<object id="1">{TETRA}</object><object id="2" type="support">{TETRA}</object>"#),
-            r#"<item objectid="1"/><item objectid="2"/>"#,
-        );
+        let doc =
+            model(&format!(r#"<object id="1">{TETRA}</object><object id="2" type="support">{TETRA}</object>"#), r#"<item objectid="1"/><item objectid="2"/>"#);
         let r = read_ok(&package(&doc));
         assert_eq!(r.scene.triangle_count(), 4);
         assert!(r.warnings.iter().any(|w| w.contains("support")), "{:?}", r.warnings);
@@ -3975,10 +3839,7 @@ mod tests {
         }
         let e = read_err(&package_with("", &[]).into_iter().collect::<Vec<u8>>());
         let _ = e;
-        let bytes = zip_of(
-            &[("_rels/.rels", PACKAGE_RELS.as_bytes()), ("3D/3dmodel.model", &utf16)],
-            Store::Deflated,
-        );
+        let bytes = zip_of(&[("_rels/.rels", PACKAGE_RELS.as_bytes()), ("3D/3dmodel.model", &utf16)], Store::Deflated);
         assert!(read_err(&bytes).to_string().contains("UTF-8"));
     }
 
@@ -4029,10 +3890,7 @@ mod tests {
         let evil = zip_of(&[("_rels/.rels", PACKAGE_RELS.as_bytes()), ("../evil.model", b"x")], Store::Deflated);
         assert!(read_scene(&evil, &NoSidecars).is_err());
         // Two entries that are one OPC part.
-        let twice = zip_of(
-            &[("_rels/.rels", PACKAGE_RELS.as_bytes()), ("3D/3dmodel.model", b"a"), ("3D/3DModel.model", b"b")],
-            Store::Deflated,
-        );
+        let twice = zip_of(&[("_rels/.rels", PACKAGE_RELS.as_bytes()), ("3D/3dmodel.model", b"a"), ("3D/3DModel.model", b"b")], Store::Deflated);
         assert!(malformed_text(read_err(&twice)).contains("differ only in case"));
         // References that leave the package.
         let tex = model(
@@ -4131,9 +3989,8 @@ mod tests {
 
     /// `n` disjoint triangles as 3MF mesh markup, the i-th with `attrs(i)`.
     fn triangles(n: usize, attrs: impl Fn(usize) -> String) -> String {
-        let vertices: String = (0..n)
-            .map(|i| format!(r#"<vertex x="{i}" y="0" z="0"/><vertex x="{i}" y="1" z="0"/><vertex x="{}" y="0" z="0"/>"#, i as f32 + 0.5))
-            .collect();
+        let vertices: String =
+            (0..n).map(|i| format!(r#"<vertex x="{i}" y="0" z="0"/><vertex x="{i}" y="1" z="0"/><vertex x="{}" y="0" z="0"/>"#, i as f32 + 0.5)).collect();
         let tris: String = (0..n).map(|i| format!(r#"<triangle v1="{}" v2="{}" v3="{}" {}/>"#, 3 * i, 3 * i + 1, 3 * i + 2, attrs(i))).collect();
         format!("<mesh><vertices>{vertices}</vertices><triangles>{tris}</triangles></mesh>")
     }
@@ -4222,7 +4079,8 @@ mod tests {
             "<a/>".repeat(MAX_RELS_NODES)
         );
         let m = model(&format!(r#"<object id="1" type="model">{TETRA}</object>"#), r#"<item objectid="1"/>"#);
-        let bytes = zip_of(&[("[Content_Types].xml", CONTENT_TYPES.as_bytes()), ("_rels/.rels", rels.as_bytes()), ("3D/3dmodel.model", m.as_bytes())], Store::Deflated);
+        let bytes =
+            zip_of(&[("[Content_Types].xml", CONTENT_TYPES.as_bytes()), ("_rels/.rels", rels.as_bytes()), ("3D/3dmodel.model", m.as_bytes())], Store::Deflated);
         let e = unsupported_text(read_err(&bytes));
         assert!(e.contains("elements and attributes"), "{e}");
     }

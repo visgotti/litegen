@@ -9,14 +9,11 @@ mod tests {
 
     use crate::capabilities::{CapabilityRegistry, ModelSchema};
     use crate::config::{AppConfig, CacheGlobalConfig, DeploymentConfig, ModelRouteConfig};
+    use crate::providers::{GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::materializer::MaterializedRequest;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::{OrgCredentials, ProxyRouter};
-    use crate::providers::{
-        GenerationOutput, ImageExtras, ImageProvider, KeyCheck,
-        ProviderError, ProviderInstanceConfig,
-    };
     use crate::types::*;
 
     /// A database for the calls that take one (a video poll's claim): an
@@ -33,9 +30,7 @@ mod tests {
     }
 
     fn empty_materialized() -> MaterializedRequest {
-        MaterializedRequest {
-            refs: vec![],
-        }
+        MaterializedRequest { refs: vec![] }
     }
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
@@ -56,20 +51,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: None,
-            resolution: None, aspect_ratio: None,
+            resolution: None,
+            aspect_ratio: None,
             quality: None,
             style: None,
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -141,7 +142,9 @@ mod tests {
             self.name
         }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
 
         async fn generate(
             &self,
@@ -151,12 +154,7 @@ mod tests {
             _materialized: &MaterializedRequest,
         ) -> Result<GenerationOutput, ProviderError> {
             self.counter.fetch_add(1, Ordering::SeqCst);
-            Ok(GenerationOutput {
-                data: vec![0u8; 4],
-                content_type: "image/png".to_string(),
-                metadata: HashMap::new(),
-                more: Vec::new(),
-            })
+            Ok(GenerationOutput { data: vec![0u8; 4], content_type: "image/png".to_string(), metadata: HashMap::new(), more: Vec::new() })
         }
 
         async fn check_key(&self) -> KeyCheck {
@@ -181,9 +179,13 @@ mod tests {
 
     #[async_trait]
     impl ImageProvider for FlakyProvider {
-        fn name(&self) -> &str { self.name }
+        fn name(&self) -> &str {
+            self.name
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
 
         async fn generate(
             &self,
@@ -203,12 +205,7 @@ mod tests {
                     retryable: true,
                 })
             } else {
-                Ok(GenerationOutput {
-                    data: vec![0u8; 4],
-                    content_type: "image/png".to_string(),
-                    metadata: HashMap::new(),
-                    more: Vec::new(),
-                })
+                Ok(GenerationOutput { data: vec![0u8; 4], content_type: "image/png".to_string(), metadata: HashMap::new(), more: Vec::new() })
             }
         }
 
@@ -225,22 +222,8 @@ mod tests {
             model_routes: vec![ModelRouteConfig {
                 model: "mock/image-gen".to_string(),
                 deployments: vec![
-                    DeploymentConfig {
-                        provider: "always-failing".to_string(),
-                        model: None,
-                        weight: 1,
-                        max_retries: 0,
-                        timeout_seconds: 30,
-                        rpm_limit: 0,
-                    },
-                    DeploymentConfig {
-                        provider: "mock".to_string(),
-                        model: None,
-                        weight: 1,
-                        max_retries: 2,
-                        timeout_seconds: 30,
-                        rpm_limit: 0,
-                    },
+                    DeploymentConfig { provider: "always-failing".to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 },
+                    DeploymentConfig { provider: "mock".to_string(), model: None, weight: 1, max_retries: 2, timeout_seconds: 30, rpm_limit: 0 },
                 ],
                 strategy: Some("fallback".to_string()),
                 cache: None,
@@ -249,9 +232,7 @@ mod tests {
         });
 
         let registry = Arc::new(ProviderRegistry::new());
-        registry
-            .register_image_provider_named("always-failing", Arc::new(AlwaysFailingProvider))
-            .await;
+        registry.register_image_provider_named("always-failing", Arc::new(AlwaysFailingProvider)).await;
 
         {
             use crate::providers::image::mock::MockProvider;
@@ -268,15 +249,9 @@ mod tests {
         let extras = make_image_extras();
         let materialized = empty_materialized();
 
-        let result = router
-            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None)
-            .await;
+        let result = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
 
-        assert!(
-            result.is_ok(),
-            "Expected generate_image to succeed via fallback, but got: {:?}",
-            result.err()
-        );
+        assert!(result.is_ok(), "Expected generate_image to succeed via fallback, but got: {:?}", result.err());
 
         let response = result.unwrap();
         assert_eq!(response.provider, "mock");
@@ -313,20 +288,15 @@ mod tests {
         let extras = make_image_extras();
         let materialized = empty_materialized();
 
-        let response = router
-            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None)
-            .await
-            .expect("generate_image should succeed");
+        let response =
+            router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await.expect("generate_image should succeed");
 
         let returned = response.data.len();
         assert_eq!(returned, 1, "proxy returns a single image per generation");
 
         let cost = response.usage.as_ref().expect("usage present").cost_usd;
         let expected = 0.10 * returned as f64; // bill for delivered (1), not n (2)
-        assert!(
-            (cost - expected).abs() < 1e-9,
-            "billed cost {cost} must equal per-image 0.10 × {returned} delivered, not × n=2"
-        );
+        assert!((cost - expected).abs() < 1e-9, "billed cost {cost} must equal per-image 0.10 × {returned} delivered, not × n=2");
     }
 
     // ─── Billing: video charges for the single video delivered, not requested n ─
@@ -363,21 +333,20 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         };
         let materialized = empty_materialized();
 
-        let response = router
-            .generate_video(&schema, &base, &extras, &materialized, OrgCredentials::default())
-            .await
-            .expect("generate_video should succeed");
+        let response = router.generate_video(&schema, &base, &extras, &materialized, OrgCredentials::default()).await.expect("generate_video should succeed");
 
         let cost = response.usage.as_ref().expect("usage present").cost_usd;
-        assert!(
-            (cost - 1.00).abs() < 1e-9,
-            "billed cost {cost} must equal per-video 1.00 × 1 delivered, not × n=5"
-        );
+        assert!((cost - 1.00).abs() < 1e-9, "billed cost {cost} must equal per-video 1.00 × 1 delivered, not × n=5");
     }
 
     /// A video job the router took is let go once it is older than any
@@ -404,8 +373,13 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         };
 
         let old = router
@@ -430,22 +404,8 @@ mod tests {
             model_routes: vec![ModelRouteConfig {
                 model: "mock/image-gen".to_string(),
                 deployments: vec![
-                    DeploymentConfig {
-                        provider: "mock_a".to_string(),
-                        model: None,
-                        weight: 1,
-                        max_retries: 0,
-                        timeout_seconds: 30,
-                        rpm_limit: 0,
-                    },
-                    DeploymentConfig {
-                        provider: "mock_b".to_string(),
-                        model: None,
-                        weight: 1,
-                        max_retries: 0,
-                        timeout_seconds: 30,
-                        rpm_limit: 0,
-                    },
+                    DeploymentConfig { provider: "mock_a".to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 },
+                    DeploymentConfig { provider: "mock_b".to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 },
                 ],
                 strategy: Some("lowest_latency".to_string()),
                 cache: None,
@@ -474,17 +434,11 @@ mod tests {
         let extras = make_image_extras();
         let materialized = empty_materialized();
 
-        let result = router
-            .generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None)
-            .await;
+        let result = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
 
         assert!(result.is_ok(), "Expected success, got: {:?}", result.err());
         let response = result.unwrap();
-        assert_eq!(
-            response.provider, "mock_b",
-            "Expected mock_b (lower avg latency 150ms) but got '{}'",
-            response.provider
-        );
+        assert_eq!(response.provider, "mock_b", "Expected mock_b (lower avg latency 150ms) but got '{}'", response.provider);
     }
 
     // ─── G2.1: Retry on retryable provider error ─────────────────────────────
@@ -497,16 +451,14 @@ mod tests {
         let config = Arc::new(AppConfig {
             model_routes: vec![ModelRouteConfig {
                 model: "mock/image-gen".to_string(),
-                deployments: vec![
-                    DeploymentConfig {
-                        provider: "flaky".to_string(),
-                        model: None,
-                        weight: 1,
-                        max_retries: 3,
-                        timeout_seconds: 30,
-                        rpm_limit: 0,
-                    },
-                ],
+                deployments: vec![DeploymentConfig {
+                    provider: "flaky".to_string(),
+                    model: None,
+                    weight: 1,
+                    max_retries: 3,
+                    timeout_seconds: 30,
+                    rpm_limit: 0,
+                }],
                 strategy: Some("fallback".to_string()),
                 cache: None,
             }],
@@ -543,12 +495,7 @@ mod tests {
         registry.register_mock_image(Arc::new(counting_provider)).await;
 
         // Enable cache
-        let cache_config = CacheGlobalConfig {
-            enabled: true,
-            default_ttl_seconds: 3600,
-            max_items: 100,
-            ..CacheGlobalConfig::default()
-        };
+        let cache_config = CacheGlobalConfig { enabled: true, default_ttl_seconds: 3600, max_items: 100, ..CacheGlobalConfig::default() };
         let cache = Arc::new(GenerationCache::new(&cache_config));
 
         // Build a schema that uses "mock" provider directly (no route)
@@ -583,7 +530,9 @@ mod tests {
             "mock"
         }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
 
         async fn generate(
             &self,
@@ -594,12 +543,7 @@ mod tests {
         ) -> Result<GenerationOutput, ProviderError> {
             self.reached.notify_one();
             self.open.notified().await;
-            Ok(GenerationOutput {
-                data: vec![0u8; 4],
-                content_type: "image/png".to_string(),
-                metadata: HashMap::new(),
-                more: Vec::new(),
-            })
+            Ok(GenerationOutput { data: vec![0u8; 4], content_type: "image/png".to_string(), metadata: HashMap::new(), more: Vec::new() })
         }
 
         async fn check_key(&self) -> KeyCheck {
@@ -615,12 +559,8 @@ mod tests {
         let (reached, open) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_mock_image(Arc::new(GatedProvider { reached: reached.clone(), open: open.clone() })).await;
-        let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig {
-            enabled: true,
-            default_ttl_seconds: 3600,
-            max_items: 100,
-            ..CacheGlobalConfig::default()
-        }));
+        let cache =
+            Arc::new(GenerationCache::new(&CacheGlobalConfig { enabled: true, default_ttl_seconds: 3600, max_items: 100, ..CacheGlobalConfig::default() }));
         let router = Arc::new(ProxyRouter::new(registry, cache.clone(), Arc::new(cache_on())));
         let generating = tokio::spawn({
             let router = router.clone();
@@ -674,7 +614,8 @@ mod tests {
         mock.configure(default_instance_config());
         registry.register_mock_image(Arc::new(mock)).await;
         let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()));
-        let (schema, base, extras, materialized) = (shipped_schema("mock/image-gen"), make_base("a crane", "mock/image-gen"), make_image_extras(), empty_materialized());
+        let (schema, base, extras, materialized) =
+            (shipped_schema("mock/image-gen"), make_base("a crane", "mock/image-gen"), make_image_extras(), empty_materialized());
         let answer = router.answer_to(&schema, &base, &extras, &materialized, &OrgCredentials::default(), None).await.unwrap();
         let ([shown], [image]) = (&answer.response.data[..], &answer.images[..]) else { panic!("one image: {:?}", answer.response) };
         assert!(shown.url.is_none() && shown.b64_json.is_none(), "{shown:?}");
@@ -691,9 +632,8 @@ mod tests {
         let config = Arc::new(cache_on());
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_mock_image(Arc::new(counting_provider)).await;
-        let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig {
-            enabled: true, default_ttl_seconds: 3600, max_items: 100, ..CacheGlobalConfig::default()
-        }));
+        let cache =
+            Arc::new(GenerationCache::new(&CacheGlobalConfig { enabled: true, default_ttl_seconds: 3600, max_items: 100, ..CacheGlobalConfig::default() }));
         let schema = shipped_schema("mock/image-gen");
         let router = ProxyRouter::new(registry, cache, config);
 
@@ -707,8 +647,7 @@ mod tests {
         let _ = router.generate_image(&schema, &base, &extras_a, &materialized, OrgCredentials::default(), None).await.unwrap();
         let _ = router.generate_image(&schema, &base, &extras_b, &materialized, OrgCredentials::default(), None).await.unwrap();
         // Different size → cache miss → provider called twice.
-        assert_eq!(call_counter.load(Ordering::SeqCst), 2,
-            "Different size must NOT share a cache entry");
+        assert_eq!(call_counter.load(Ordering::SeqCst), 2, "Different size must NOT share a cache entry");
     }
 
     #[tokio::test]
@@ -745,29 +684,17 @@ mod tests {
                         timeout_seconds: 30,
                         rpm_limit: 0,
                     },
-                    DeploymentConfig {
-                        provider: "mock".to_string(),
-                        model: None,
-                        weight: 1,
-                        max_retries: 0,
-                        timeout_seconds: 30,
-                        rpm_limit: 0,
-                    },
+                    DeploymentConfig { provider: "mock".to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 },
                 ],
                 strategy: Some("fallback".to_string()),
                 cache: None,
             }],
-            circuit_breaker: CircuitBreakerConfig {
-                threshold: 2,
-                open_for_seconds: 60,
-            },
+            circuit_breaker: CircuitBreakerConfig { threshold: 2, open_for_seconds: 60 },
             ..AppConfig::default()
         });
 
         let registry = Arc::new(ProviderRegistry::new());
-        registry
-            .register_image_provider_named("always-failing", Arc::new(AlwaysFailingProvider))
-            .await;
+        registry.register_image_provider_named("always-failing", Arc::new(AlwaysFailingProvider)).await;
         {
             use crate::providers::image::mock::MockProvider;
             let mut mp = MockProvider::new();
@@ -791,10 +718,7 @@ mod tests {
         }
 
         // At this point the breaker for "always-failing" has 2 failures and is open (threshold=2).
-        assert!(
-            router.let_be("always-failing", "mock/image-gen", true).await.is_some(),
-            "Breaker for always-failing should be open after 2 failures"
-        );
+        assert!(router.let_be("always-failing", "mock/image-gen", true).await.is_some(), "Breaker for always-failing should be open after 2 failures");
 
         // Third call: breaker is open, "always-failing" is skipped, "mock" serves directly.
         let r = router.generate_image(&schema, &base, &extras, &materialized, OrgCredentials::default(), None).await;
@@ -821,7 +745,13 @@ mod tests {
         fn is_configured(&self) -> bool {
             true
         }
-        async fn generate(&self, _m: &ModelSchema, _b: &BaseGenerationRequest, _e: &ImageExtras, _r: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
+        async fn generate(
+            &self,
+            _m: &ModelSchema,
+            _b: &BaseGenerationRequest,
+            _e: &ImageExtras,
+            _r: &MaterializedRequest,
+        ) -> Result<GenerationOutput, ProviderError> {
             Err((self.fail)())
         }
         async fn check_key(&self) -> KeyCheck {
@@ -873,9 +803,7 @@ mod tests {
 
     async fn generate(router: &ProxyRouter) -> Result<ImageGenerationResponse, crate::proxy::router::ProxyError> {
         let schema = shipped_schema("mock/image-gen");
-        router
-            .generate_image(&schema, &make_base("e9", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
-            .await
+        router.generate_image(&schema, &make_base("e9", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None).await
     }
 
     /// E9: an adapter's refusal before any call is the caller's request,
@@ -970,9 +898,13 @@ mod tests {
 
     #[async_trait]
     impl ImageProvider for AcceptsThenFails {
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _model: &ModelSchema,
@@ -982,12 +914,7 @@ mod tests {
         ) -> Result<GenerationOutput, ProviderError> {
             self.counter.fetch_add(1, Ordering::SeqCst);
             extras.vendor_job.record("vendor-job-7");
-            Err(ProviderError::RequestFailed {
-                message: "poll failed".into(),
-                status_code: Some(502),
-                provider_error: None,
-                retryable: true,
-            })
+            Err(ProviderError::RequestFailed { message: "poll failed".into(), status_code: Some(502), provider_error: None, retryable: true })
         }
         async fn check_key(&self) -> KeyCheck {
             KeyCheck::accepted("ok")
@@ -1002,9 +929,13 @@ mod tests {
 
     #[async_trait]
     impl ImageProvider for NeverAnswers {
-        fn name(&self) -> &str { self.name }
+        fn name(&self) -> &str {
+            self.name
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _model: &ModelSchema,
@@ -1033,13 +964,16 @@ mod tests {
         let counter = Arc::new(AtomicUsize::new(0));
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_mock_image(Arc::new(AcceptsThenFails { counter: counter.clone() })).await;
-        let router = ProxyRouter::new(
-            registry,
-            Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-            Arc::new(AppConfig::default()),
-        );
+        let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()));
         let err = router
-            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
+            .generate_image(
+                &shipped_schema("mock/image-gen"),
+                &make_base("x", "mock/image-gen"),
+                &make_image_extras(),
+                &empty_materialized(),
+                OrgCredentials::default(),
+                None,
+            )
             .await
             .expect_err("the poll failed");
         assert_eq!(counter.load(Ordering::SeqCst), 1, "retryable, but the vendor already took the job");
@@ -1051,13 +985,16 @@ mod tests {
         let counter = Arc::new(AtomicUsize::new(0));
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_mock_image(Arc::new(NeverAnswers { name: "mock", counter: counter.clone() })).await;
-        let router = ProxyRouter::new(
-            registry,
-            Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-            one_second_timeout(),
-        );
+        let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), one_second_timeout());
         let err = router
-            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
+            .generate_image(
+                &shipped_schema("mock/image-gen"),
+                &make_base("x", "mock/image-gen"),
+                &make_image_extras(),
+                &empty_materialized(),
+                OrgCredentials::default(),
+                None,
+            )
             .await
             .expect_err("timed out");
         assert_eq!(counter.load(Ordering::SeqCst), 1);
@@ -1086,7 +1023,14 @@ mod tests {
         registry.register_image_provider_named("fast", Arc::new(fast)).await;
         let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), config);
         let err = router
-            .generate_image(&shipped_schema("mock/image-gen"), &make_base("x", "mock/image-gen"), &make_image_extras(), &empty_materialized(), OrgCredentials::default(), None)
+            .generate_image(
+                &shipped_schema("mock/image-gen"),
+                &make_base("x", "mock/image-gen"),
+                &make_image_extras(),
+                &empty_materialized(),
+                OrgCredentials::default(),
+                None,
+            )
             .await
             .expect_err("the first deployment may still bill its job");
         assert_eq!(err.status_code(), 504, "{err}");
@@ -1104,10 +1048,20 @@ mod tests {
 
     #[async_trait]
     impl ImageProvider for TakesThenEnds {
-        fn name(&self) -> &str { self.name }
+        fn name(&self) -> &str {
+            self.name
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
-        async fn generate(&self, _m: &ModelSchema, _b: &BaseGenerationRequest, extras: &ImageExtras, _r: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
+        fn is_configured(&self) -> bool {
+            true
+        }
+        async fn generate(
+            &self,
+            _m: &ModelSchema,
+            _b: &BaseGenerationRequest,
+            extras: &ImageExtras,
+            _r: &MaterializedRequest,
+        ) -> Result<GenerationOutput, ProviderError> {
             extras.vendor_job.record(format!("{}-job", self.name));
             let done = std::time::Instant::now() + self.takes;
             let mut budget = crate::providers::PollBudget::new(std::time::Duration::from_secs(30), std::time::Duration::from_millis(5));
@@ -1118,8 +1072,12 @@ mod tests {
             }
             Err(ProviderError::Timeout { timeout_ms: 0 })
         }
-        fn resumable(&self, _model: &ModelSchema) -> bool { true }
-        async fn check_key(&self) -> KeyCheck { KeyCheck::accepted("") }
+        fn resumable(&self, _model: &ModelSchema) -> bool {
+            true
+        }
+        async fn check_key(&self) -> KeyCheck {
+            KeyCheck::accepted("")
+        }
     }
 
     /// The vendor's own word on a job it had taken: it came to nothing.
@@ -1140,13 +1098,20 @@ mod tests {
     /// A router whose `mock/image-gen` goes to these, in this order, for 30 s
     /// each.
     async fn routed_over(providers: Vec<(&'static str, Arc<dyn ImageProvider>)>) -> ProxyRouter {
-        let deployments = providers.iter().map(|(name, _)| DeploymentConfig { provider: name.to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }).collect();
+        let deployments = providers
+            .iter()
+            .map(|(name, _)| DeploymentConfig { provider: name.to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 })
+            .collect();
         let route = ModelRouteConfig { model: "mock/image-gen".to_string(), deployments, strategy: Some("fallback".to_string()), cache: None };
         let registry = Arc::new(ProviderRegistry::new());
         for (name, provider) in providers {
             registry.register_image_provider_named(name, provider).await;
         }
-        ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig { model_routes: vec![route], ..AppConfig::default() }))
+        ProxyRouter::new(
+            registry,
+            Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
+            Arc::new(AppConfig { model_routes: vec![route], ..AppConfig::default() }),
+        )
     }
 
     /// A route goes on to its next deployment when a job's vendor says itself
@@ -1220,7 +1185,13 @@ mod tests {
         fn is_configured(&self) -> bool {
             true
         }
-        async fn generate(&self, _m: &ModelSchema, _b: &BaseGenerationRequest, extras: &ImageExtras, _r: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
+        async fn generate(
+            &self,
+            _m: &ModelSchema,
+            _b: &BaseGenerationRequest,
+            extras: &ImageExtras,
+            _r: &MaterializedRequest,
+        ) -> Result<GenerationOutput, ProviderError> {
             let Some(job) = self.job else {
                 return Err(ProviderError::Timeout { timeout_ms: 0 });
             };
@@ -1345,7 +1316,12 @@ mod tests {
             unreachable!("the job is submitted with the org's own key")
         }
         async fn poll_status(&self, _h: &crate::providers::VideoGenerationHandle) -> Result<crate::providers::VideoGenerationPollResult, ProviderError> {
-            Err(ProviderError::RequestFailed { message: "the platform key knows no such job".into(), status_code: Some(404), provider_error: None, retryable: false })
+            Err(ProviderError::RequestFailed {
+                message: "the platform key knows no such job".into(),
+                status_code: Some(404),
+                provider_error: None,
+                retryable: false,
+            })
         }
         async fn check_key(&self) -> crate::providers::KeyCheck {
             unreachable!()
@@ -1358,11 +1334,7 @@ mod tests {
     async fn a_video_is_polled_with_the_instance_that_took_it() {
         let registry = Arc::new(ProviderRegistry::new());
         registry.register_mock_video(Arc::new(PlatformKeyFails)).await;
-        let router = ProxyRouter::new(
-            registry,
-            Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-            Arc::new(AppConfig::default()),
-        );
+        let router = ProxyRouter::new(registry, Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()));
         let schema = shipped_schema("mock/video-gen");
         let base = make_base("byo polling", "mock/video-gen");
         let extras = crate::providers::VideoExtras {
@@ -1371,11 +1343,19 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         };
         let byo = crate::providers::auth::ProviderCredentials { api_key: Some("the-orgs-own-key".into()), ..Default::default() };
-        let submitted = router.generate_video(&schema, &base, &extras, &empty_materialized(), OrgCredentials::of("mock", Some(byo.clone()))).await.expect("submitted with the org's key");
+        let submitted = router
+            .generate_video(&schema, &base, &extras, &empty_materialized(), OrgCredentials::of("mock", Some(byo.clone())))
+            .await
+            .expect("submitted with the org's key");
         let polled = router.get_video_status(&submitted.id, None, None, true, &test_db().await).await;
         assert!(polled.is_ok(), "polled with the org's instance, not the platform's: {:?}", polled.err());
 
@@ -1388,14 +1368,24 @@ mod tests {
             Arc::new(AppConfig {
                 model_routes: vec![ModelRouteConfig {
                     model: "mock/video-gen".to_string(),
-                    deployments: vec![DeploymentConfig { provider: "mock".to_string(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+                    deployments: vec![DeploymentConfig {
+                        provider: "mock".to_string(),
+                        model: None,
+                        weight: 1,
+                        max_retries: 0,
+                        timeout_seconds: 30,
+                        rpm_limit: 0,
+                    }],
                     strategy: None,
                     cache: None,
                 }],
                 ..AppConfig::default()
             }),
         );
-        let submitted = routed.generate_video(&schema, &base, &extras, &empty_materialized(), OrgCredentials::of("mock", Some(byo))).await.expect("routed, with the org's key");
+        let submitted = routed
+            .generate_video(&schema, &base, &extras, &empty_materialized(), OrgCredentials::of("mock", Some(byo)))
+            .await
+            .expect("routed, with the org's key");
         let polled = routed.get_video_status(&submitted.id, None, None, true, &test_db().await).await;
         assert!(polled.is_ok(), "a routed job keeps its deployment's instance: {:?}", polled.err());
     }
@@ -1438,11 +1428,8 @@ mod tests {
             .with_max_level(tracing::Level::TRACE)
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
-        let router = ProxyRouter::new(
-            Arc::new(ProviderRegistry::new()),
-            Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-            Arc::new(AppConfig::default()),
-        );
+        let router =
+            ProxyRouter::new(Arc::new(ProviderRegistry::new()), Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()));
         let db = test_db().await;
         let job = |id| crate::proxy::delivery_lease::Delivery { db: &db, id, org_id: None };
         assert!(router.get_video_status_claimed(job("p8-video-job"), None, None, true).await.is_err(), "no such job");
@@ -1454,4 +1441,3 @@ mod tests {
         assert!(opened("get_model3d_status", "p8-3d-job"), "a client's 3D poll opened no span naming its job: {text:?}");
     }
 }
-

@@ -61,7 +61,8 @@ fn a_request_in_flight_when_its_replica_dies_is_given_back_by_the_next_sweep() {
     let (key_id, price) = dying.block_on(async {
         let db = Arc::new(SqliteDatabase::connect(&url).await.unwrap());
         let app = harness::app_over_with(db.clone(), dir.path(), |_| {}, Some(MASTER), litegen::config::Mode::SingleTenant).await;
-        let created = json_of(app.clone().oneshot(send("POST", "/v1/keys", Some(MASTER), json!({ "name": "crash", "token_quota": 10.0 }))).await.unwrap()).await;
+        let created =
+            json_of(app.clone().oneshot(send("POST", "/v1/keys", Some(MASTER), json!({ "name": "crash", "token_quota": 10.0 }))).await.unwrap()).await;
         let (key_id, secret) = (created["id"].as_str().unwrap().to_string(), created["key"].as_str().unwrap().to_string());
         let limits = app.clone().oneshot(send("PUT", &format!("/v1/keys/{key_id}/limits"), Some(MASTER), json!({ "max_budget_usd": 5.0 }))).await.unwrap();
         assert_eq!(limits.status(), StatusCode::OK);
@@ -88,10 +89,7 @@ fn a_request_in_flight_when_its_replica_dies_is_given_back_by_the_next_sweep() {
         let db = SqliteDatabase::connect(&url).await.unwrap();
         assert_eq!(held(&db, &key_id).await, (price, price), "the dead replica's request still holds its price");
         let side = side_pool(&url).await;
-        sqlx::query("UPDATE reservations SET expires_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-60.000 seconds')")
-            .execute(&side)
-            .await
-            .unwrap();
+        sqlx::query("UPDATE reservations SET expires_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-60.000 seconds')").execute(&side).await.unwrap();
         let given_back = litegen::management::reservations::sweep_lapsed(&db).await.unwrap();
         assert_eq!(held(&db, &key_id).await, (0.0, 0.0), "the sweep gave back the dead request's reservations");
         assert_eq!(given_back, 2, "one on the key's quota, one on its limits row");

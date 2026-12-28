@@ -22,6 +22,7 @@ use axum::{Extension, Json};
 use uuid::Uuid;
 
 use super::management::err;
+use crate::api::extract::{ApiPath, ApiQuery};
 use crate::api::middleware::body::BodyError;
 use crate::api::middleware::{AppState, KeyContext};
 use crate::db::{DatabaseStore, UploadReservation};
@@ -31,7 +32,6 @@ use crate::types::{SourceKind, Upload, UploadKind, UploadLink, UploadReference};
 use crate::util::blocking::image_work;
 use crate::util::content::{beside_the_pixels, image_size_on_disk, png_size};
 use crate::util::room::Room;
-use crate::api::extract::{ApiPath, ApiQuery};
 
 /// How long an upload's link takes the file.
 const LINK_LIFE: chrono::Duration = chrono::Duration::minutes(15);
@@ -252,7 +252,8 @@ pub async fn put_upload(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let invalid = || err(StatusCode::FORBIDDEN, "upload_link_invalid", "this is not an upload link of this server; make one with POST /v1/uploads and use it as it is");
+    let invalid =
+        || err(StatusCode::FORBIDDEN, "upload_link_invalid", "this is not an upload link of this server; make one with POST /v1/uploads and use it as it is");
     let owner = link.owner.as_str();
     let (Ok(id), Ok(expires)) = (Uuid::parse_str(&id), link.expires.parse::<i64>()) else { return invalid() };
     if !state.router.link_signer.verify_upload(owner, &id.to_string(), expires, &link.signature) {
@@ -291,7 +292,11 @@ pub async fn put_upload(
     let row = match state.db.reserve_upload(scope, tenant, &id.to_string(), &file, room, KEPT_FOR, MAX_HELD_BYTES).await {
         Ok(UploadReservation::Reserved(row)) => row,
         Ok(UploadReservation::Used) => {
-            return err(StatusCode::CONFLICT, "upload_already_used", "this upload link has taken its file; make another with POST /v1/uploads for another file");
+            return err(
+                StatusCode::CONFLICT,
+                "upload_already_used",
+                "this upload link has taken its file; make another with POST /v1/uploads for another file",
+            );
         }
         Ok(UploadReservation::Full) => {
             return err(
@@ -723,12 +728,19 @@ mod tests {
                 async move {
                     let answer = app.oneshot(request).await.unwrap();
                     let status = answer.status();
-                    (status, String::from_utf8_lossy(&axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap()).chars().take(200).collect::<String>())
+                    (
+                        status,
+                        String::from_utf8_lossy(&axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap()).chars().take(200).collect::<String>(),
+                    )
                 }
             };
             let upload = || serde_json::json!([{ "type": "upload", "value": Uuid::new_v4().to_string(), "role": "init" }]);
             let waiting: Vec<_> = (0..places).map(|_| tokio::spawn(ask(upload(), true))).collect();
-            let asked = async { while store.asked.load(std::sync::atomic::Ordering::SeqCst) < places { tokio::time::sleep(std::time::Duration::from_millis(5)).await } };
+            let asked = async {
+                while store.asked.load(std::sync::atomic::Ordering::SeqCst) < places {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await
+                }
+            };
             tokio::time::timeout(std::time::Duration::from_secs(20), asked).await.unwrap_or_else(|_| panic!("{waits:?}: each comes to the store"));
             let png = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, crate::providers::image::mock::MockProvider::placeholder_png());
             let (status, body) = ask(serde_json::json!([{ "type": "base64", "value": png, "role": "init" }]), false).await;

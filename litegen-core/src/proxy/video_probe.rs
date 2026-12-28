@@ -141,10 +141,8 @@ struct Track {
 
 /// The sample descriptions of tracks that hold no footage: timecodes,
 /// captions and text, and what phones and cameras record beside a clip.
-const DATA_SAMPLES: [&[u8; 4]; 17] = [
-    b"tmcd", b"mebx", b"gpmd", b"fdsc", b"camm", b"rtmd", b"metx", b"mett", b"urim", b"text", b"tx3g", b"c608", b"c708", b"wvtt", b"stpp",
-    b"sbtt", b"rtp ",
-];
+const DATA_SAMPLES: [&[u8; 4]; 17] =
+    [b"tmcd", b"mebx", b"gpmd", b"fdsc", b"camm", b"rtmd", b"metx", b"mett", b"urim", b"text", b"tx3g", b"c608", b"c708", b"wvtt", b"stpp", b"sbtt", b"rtp "];
 
 impl Track {
     /// `clock` is the movie's, which a track's own header counts in.
@@ -214,12 +212,20 @@ impl Track {
 
 /// `duration` ticks of a `clock`, in seconds; 0 when it doesn't say.
 fn seconds(duration: u64, clock: u32) -> f64 {
-    if clock > 0 { duration as f64 / f64::from(clock) } else { 0.0 }
+    if clock > 0 {
+        duration as f64 / f64::from(clock)
+    } else {
+        0.0
+    }
 }
 
 /// A 32-bit duration; all ones is "the duration can't be determined".
 fn ticks(duration: u32) -> u64 {
-    if duration == u32::MAX { 0 } else { u64::from(duration) }
+    if duration == u32::MAX {
+        0
+    } else {
+        u64::from(duration)
+    }
 }
 
 /// Whether boxes fill `data` to its end, but for a few zero bytes QuickTime
@@ -235,9 +241,7 @@ fn tiled(mut data: &[u8]) -> bool {
 /// Every box at the end of `path`, inside `data`: a second one of a kind is
 /// read too, since a vendor's reader may go by the last.
 fn within<'a>(data: &'a [u8], path: &[&[u8; 4]]) -> Vec<&'a [u8]> {
-    path.iter().fold(vec![data], |inside, kind| {
-        inside.into_iter().flat_map(|d| boxes(d).filter(|(k, _)| *k == *kind).map(|(_, payload)| payload)).collect()
-    })
+    path.iter().fold(vec![data], |inside, kind| inside.into_iter().flat_map(|d| boxes(d).filter(|(k, _)| *k == *kind).map(|(_, payload)| payload)).collect())
 }
 
 /// The most of an MP4's `moov` box [`probe_file`] reads into memory: far
@@ -344,7 +348,11 @@ fn byte(file: &mut impl Read) -> Option<u8> {
 
 /// The bytes of the colour table that `flags` announce.
 fn colour_table(flags: u8) -> u64 {
-    if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 }
+    if flags & 0x80 != 0 {
+        3 << ((flags & 7) + 1)
+    } else {
+        0
+    }
 }
 
 /// Move past `n` bytes that must be there.
@@ -415,11 +423,7 @@ fn timing(header: &[u8]) -> Option<(u32, u64)> {
 /// and frame rate, and whether there is sound.
 fn mp4(movie: &[u8]) -> Option<VideoMedia> {
     let (clock, duration) = timing(child(movie, b"mvhd")?)?;
-    let mut media = VideoMedia {
-        duration_s: (clock > 0).then(|| seconds(duration, clock)),
-        has_audio: Some(false),
-        ..Default::default()
-    };
+    let mut media = VideoMedia { duration_s: (clock > 0).then(|| seconds(duration, clock)), has_audio: Some(false), ..Default::default() };
     let mut pictured = false;
     for track in boxes(movie).filter(|(kind, _)| *kind == b"trak").map(|(_, track)| Track::read(track, clock)) {
         if track.sound {
@@ -714,17 +718,11 @@ mod tests {
     #[test]
     fn an_mp4_says_its_length_rate_size_and_audio() {
         // 2 s at 24 fps, 640×360, with an audio track.
-        let moov = [
-            bx(b"mvhd", &header(1000, 2000)),
-            trak(b"vide", Some((640, 360)), 12_288, 24_576, Some((48, 512))),
-            trak(b"soun", None, 48_000, 96_000, None),
-        ]
-        .concat();
+        let moov =
+            [bx(b"mvhd", &header(1000, 2000)), trak(b"vide", Some((640, 360)), 12_288, 24_576, Some((48, 512))), trak(b"soun", None, 48_000, 96_000, None)]
+                .concat();
         let file = [bx(b"ftyp", b"isomiso2"), bx(b"moov", &moov), bx(b"mdat", &[0; 16])].concat();
-        assert_eq!(
-            probe(&file),
-            VideoMedia { duration_s: Some(2.0), fps: Some(24.0), width: Some(640), height: Some(360), has_audio: Some(true) }
-        );
+        assert_eq!(probe(&file), VideoMedia { duration_s: Some(2.0), fps: Some(24.0), width: Some(640), height: Some(360), has_audio: Some(true) });
         let silent = [bx(b"moov", &[bx(b"mvhd", &header(1000, 2000)), trak(b"vide", Some((64, 64)), 10, 20, Some((20, 1)))].concat())].concat();
         assert_eq!(probe(&silent).has_audio, Some(false));
         assert_eq!(probe(&silent).fps, Some(10.0));
@@ -734,7 +732,11 @@ mod tests {
     /// `moov` comes after its media included.
     #[test]
     fn a_file_probes_as_its_bytes_do() {
-        let moov = bx(b"moov", &[bx(b"mvhd", &header(1000, 2000)), trak(b"vide", Some((640, 360)), 12_288, 24_576, Some((48, 512))), trak(b"soun", None, 48_000, 96_000, None)].concat());
+        let moov = bx(
+            b"moov",
+            &[bx(b"mvhd", &header(1000, 2000)), trak(b"vide", Some((640, 360)), 12_288, 24_576, Some((48, 512))), trak(b"soun", None, 48_000, 96_000, None)]
+                .concat(),
+        );
         let fast_start = [bx(b"ftyp", b"isomiso2"), moov.clone(), bx(b"mdat", &[0; 4096])].concat();
         let moov_last = [bx(b"ftyp", b"isomiso2"), bx(b"mdat", &[0; 4096]), moov].concat();
         let gif = crate::providers::video::visual_mock::generate_sprite_gif(2.0, 4, true);

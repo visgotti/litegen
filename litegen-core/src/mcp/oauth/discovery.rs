@@ -17,10 +17,10 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
 
+use crate::api::extract::ApiPath;
 use crate::api::middleware::AppState;
 use crate::config::Mode;
 use crate::mcp::Surface;
-use crate::api::extract::ApiPath;
 
 /// The authorization server's issuer: `server.public_base_url`.
 pub fn issuer(state: &AppState) -> String {
@@ -91,11 +91,8 @@ pub fn surfaces(state: &AppState) -> Vec<Surface> {
 pub fn challenge_header(state: &AppState, path: &str, error: Option<&str>) -> String {
     match Surface::from_path(path) {
         Some(surface) if super::available(state) => {
-            let mut value = format!(
-                r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource{path}", scope="{}""#,
-                issuer(state),
-                scopes(surface).join(" ")
-            );
+            let mut value =
+                format!(r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource{path}", scope="{}""#, issuer(state), scopes(surface).join(" "));
             if let Some(error) = error {
                 value.push_str(&format!(r#", error="{error}""#));
             }

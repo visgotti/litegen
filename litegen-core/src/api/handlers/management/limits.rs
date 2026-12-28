@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::{audit, bad_request, ctx_of, internal, missing_scope, not_found, require_org, store, Access, DeletedResponse};
 use crate::api::audit::Change;
 use crate::api::errors::field_error;
+use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::api::handlers::keys::{limits_unchanged, Writer};
 use crate::api::middleware::{is_platform_admin, AppState, KeyContext, Scope};
 use crate::api::names::Names;
@@ -25,7 +26,6 @@ use crate::management::enforce::{as_of, default_budget, in_force, load_current, 
 use crate::management::store::ManagementStore;
 use crate::management::types::*;
 use crate::types::ErrorResponse;
-use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
 
 // ─── Shared limits logic ─────────────────────────────────────────────────────
 
@@ -175,7 +175,13 @@ async fn put_limits(
 /// Take away the limits somebody set: a key's, as far as `by` may. What is left
 /// holds from then on: the gateway's default, with nothing spent, where there is
 /// one.
-async fn delete_limits(state: &AppState, ctx: &KeyContext, store: &dyn ManagementStore, whose: Whose<'_>, by: Option<KeyWriter<'_>>) -> Result<Response, KeyRefusal> {
+async fn delete_limits(
+    state: &AppState,
+    ctx: &KeyContext,
+    store: &dyn ManagementStore,
+    whose: Whose<'_>,
+    by: Option<KeyWriter<'_>>,
+) -> Result<Response, KeyRefusal> {
     let (t, id, org_id) = whose;
     let before = match store.get_limits(t, id).await? {
         Some(row) if row.follows_default => return Ok(not_found("limits_not_found", "nobody set these limits: they are the gateway's default")),
@@ -190,7 +196,13 @@ async fn delete_limits(state: &AppState, ctx: &KeyContext, store: &dyn Managemen
 }
 
 /// Zero spend and start a fresh window from now: a key's, as far as `by` may.
-async fn reset_limits(state: &AppState, ctx: &KeyContext, store: &dyn ManagementStore, whose: Whose<'_>, by: Option<KeyWriter<'_>>) -> Result<Response, KeyRefusal> {
+async fn reset_limits(
+    state: &AppState,
+    ctx: &KeyContext,
+    store: &dyn ManagementStore,
+    whose: Whose<'_>,
+    by: Option<KeyWriter<'_>>,
+) -> Result<Response, KeyRefusal> {
     let (t, id, org_id) = whose;
     let (before, limits) = loop {
         let Some(before) = load_current(state, store, whose).await? else { return Ok(none_set(t)) };
@@ -266,13 +278,15 @@ pub struct ListLimitsQuery {
     ),
     tag = "Budgets"
 )]
-pub async fn list_limits(
-    State(state): State<Arc<AppState>>,
-    ctx: Option<Extension<KeyContext>>,
-    ApiQuery(q): ApiQuery<ListLimitsQuery>,
-) -> Response {
-    let ctx = match ctx_of(ctx) { Ok(c) => c, Err(r) => return r };
-    let store = match store(&state) { Ok(s) => s, Err(r) => return r };
+pub async fn list_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiQuery(q): ApiQuery<ListLimitsQuery>) -> Response {
+    let ctx = match ctx_of(ctx) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let store = match store(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let entity_type = match q.entity_type.as_deref().filter(|s| !s.is_empty()) {
         None => None,
         Some(s) => match EntityType::parse(s) {
@@ -280,7 +294,10 @@ pub async fn list_limits(
             None => return bad_request("invalid_entity_type", "entity_type must be key, org, org_cap, app, member or end_user"),
         },
     };
-    let org = match super::active_org(&ctx, q.org_id.as_deref()) { Ok(o) => o, Err(r) => return r };
+    let org = match super::active_org(&ctx, q.org_id.as_deref()) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     if let Err(r) = require_org(&state, &ctx, &org, Access::Read, Permission::OrgRead).await {
         return r;
     }
@@ -323,8 +340,14 @@ pub async fn list_limits(
     tag = "Budgets"
 )]
 pub async fn my_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>) -> Response {
-    let ctx = match ctx_of(ctx) { Ok(c) => c, Err(r) => return r };
-    let store = match store(&state) { Ok(s) => s, Err(r) => return r };
+    let ctx = match ctx_of(ctx) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let store = match store(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let (_, wanted) = crate::management::enforce::principals(Some(&ctx), None);
     let rows = match store.limits_of_each(&wanted).await {
         Ok(rows) => rows,
@@ -336,7 +359,9 @@ pub async fn my_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension
     let beside_them = async {
         Names::told(&*state.db, Some(&ctx), ctx.org_id.as_deref()).of_limits(&mut rows).await?;
         let key = match &ctx.key_id {
-            Some(id) => state.db.get_api_key(id).await?.map(|k| KeyAllowance { token_quota: k.token_quota, tokens_used: k.tokens_used, rpm_limit: k.rpm_limit }),
+            Some(id) => {
+                state.db.get_api_key(id).await?.map(|k| KeyAllowance { token_quota: k.token_quota, tokens_used: k.tokens_used, rpm_limit: k.rpm_limit })
+            }
             None => None,
         };
         let (pool, access) = state.db.models_allowed(ctx.org_id.as_deref(), ctx.app_id.as_deref()).await?;
@@ -393,9 +418,18 @@ async fn authorize_key(state: &AppState, ctx: &KeyContext, id: &str, access: Acc
 
 macro_rules! key_handler {
     ($state:ident, $ctx:ident, $id:ident, $access:expr, |$store:ident, $key:ident| $body:expr) => {{
-        let $ctx = match ctx_of($ctx) { Ok(c) => c, Err(r) => return r };
-        let $store = match store(&$state) { Ok(s) => s, Err(r) => return r };
-        let $key = match authorize_key(&$state, &$ctx, &$id, $access).await { Ok(k) => k, Err(r) => return r };
+        let $ctx = match ctx_of($ctx) {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
+        let $store = match store(&$state) {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        let $key = match authorize_key(&$state, &$ctx, &$id, $access).await {
+            Ok(k) => k,
+            Err(r) => return r,
+        };
         $body
     }};
 }
@@ -441,7 +475,10 @@ pub async fn put_key_limits(
     ApiJson(input): ApiJson<LimitsInput>,
 ) -> Response {
     key_handler!(state, ctx, id, Access::Write, |store, key| {
-        let by = match Writer::of(&state, Some(&ctx)).await { Ok(by) => by, Err(r) => return r };
+        let by = match Writer::of(&state, Some(&ctx)).await {
+            Ok(by) => by,
+            Err(r) => return r,
+        };
         let whose = (EntityType::Key, &*key.id.to_string(), key.org_id.as_deref());
         put_limits(&state, &ctx, store, whose, input, Some(by.writes())).await.unwrap_or_else(limits_unchanged)
     })
@@ -462,7 +499,10 @@ pub async fn put_key_limits(
 )]
 pub async fn delete_key_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
     key_handler!(state, ctx, id, Access::Write, |store, key| {
-        let by = match Writer::of(&state, Some(&ctx)).await { Ok(by) => by, Err(r) => return r };
+        let by = match Writer::of(&state, Some(&ctx)).await {
+            Ok(by) => by,
+            Err(r) => return r,
+        };
         let whose = (EntityType::Key, &*key.id.to_string(), key.org_id.as_deref());
         delete_limits(&state, &ctx, store, whose, Some(by.writes())).await.unwrap_or_else(limits_unchanged)
     })
@@ -483,7 +523,10 @@ pub async fn delete_key_limits(State(state): State<Arc<AppState>>, ctx: Option<E
 )]
 pub async fn reset_key_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
     key_handler!(state, ctx, id, Access::Write, |store, key| {
-        let by = match Writer::of(&state, Some(&ctx)).await { Ok(by) => by, Err(r) => return r };
+        let by = match Writer::of(&state, Some(&ctx)).await {
+            Ok(by) => by,
+            Err(r) => return r,
+        };
         let whose = (EntityType::Key, &*key.id.to_string(), key.org_id.as_deref());
         reset_limits(&state, &ctx, store, whose, Some(by.writes())).await.unwrap_or_else(limits_unchanged)
     })
@@ -493,7 +536,15 @@ async fn set_key_active(state: &AppState, ctx: &KeyContext, key: crate::types::A
     if let Err(resp) = crate::api::handlers::keys::switch_key(state, Some(ctx), &key.id, active).await {
         return resp;
     }
-    audit(state, ctx, key.org_id.as_deref(), if active { "key.unblock" } else { "key.block" }, "api_key", &key.id.to_string(), Change::of(crate::api::handlers::keys::named(&key)));
+    audit(
+        state,
+        ctx,
+        key.org_id.as_deref(),
+        if active { "key.unblock" } else { "key.block" },
+        "api_key",
+        &key.id.to_string(),
+        Change::of(crate::api::handlers::keys::named(&key)),
+    );
     // A revoked key can be blocked, and is off either way.
     (StatusCode::OK, Json(KeyActiveResponse { id: key.id, is_active: active })).into_response()
 }
@@ -542,8 +593,14 @@ pub struct KeyActiveResponse {
 
 macro_rules! org_handler {
     ($state:ident, $ctx:ident, $org:expr, $access:expr, $perm:expr, |$store:ident| $body:expr) => {{
-        let $ctx = match ctx_of($ctx) { Ok(c) => c, Err(r) => return r };
-        let $store = match store(&$state) { Ok(s) => s, Err(r) => return r };
+        let $ctx = match ctx_of($ctx) {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
+        let $store = match store(&$state) {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
         if let Err(r) = require_org(&$state, &$ctx, $org, $access, $perm).await {
             return r;
         }
@@ -597,7 +654,9 @@ pub async fn put_org_limits(
     ApiJson(input): ApiJson<LimitsInput>,
 ) -> Response {
     org_handler!(state, ctx, &id, Access::Write, Permission::OrgWrite, |store| {
-        if let Err(r) = org_exists(&state, &id).await { return r; }
+        if let Err(r) = org_exists(&state, &id).await {
+            return r;
+        }
         do_put(&state, &ctx, store, EntityType::Org, &id, Some(id.clone()), input).await
     })
 }
@@ -615,9 +674,7 @@ pub async fn put_org_limits(
     tag = "Budgets"
 )]
 pub async fn delete_org_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
-    org_handler!(state, ctx, &id, Access::Write, Permission::OrgWrite, |store| {
-        do_delete(&state, &ctx, store, EntityType::Org, &id, Some(&id)).await
-    })
+    org_handler!(state, ctx, &id, Access::Write, Permission::OrgWrite, |store| do_delete(&state, &ctx, store, EntityType::Org, &id, Some(&id)).await)
 }
 
 /// POST /v1/orgs/{id}/limits/reset — Count what the organization spends from 0
@@ -633,9 +690,7 @@ pub async fn delete_org_limits(State(state): State<Arc<AppState>>, ctx: Option<E
     tag = "Budgets"
 )]
 pub async fn reset_org_limits(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
-    org_handler!(state, ctx, &id, Access::Write, Permission::OrgWrite, |store| {
-        do_reset(&state, &ctx, store, EntityType::Org, &id, Some(&id)).await
-    })
+    org_handler!(state, ctx, &id, Access::Write, Permission::OrgWrite, |store| do_reset(&state, &ctx, store, EntityType::Org, &id, Some(&id)).await)
 }
 
 async fn member_exists(state: &AppState, org_id: &str, user_id: &str) -> Result<(), Response> {
@@ -689,7 +744,9 @@ pub async fn put_member_limits(
     ApiJson(input): ApiJson<LimitsInput>,
 ) -> Response {
     org_handler!(state, ctx, &id, Access::Write, Permission::MemberWrite, |store| {
-        if let Err(r) = member_exists(&state, &id, &user_id).await { return r; }
+        if let Err(r) = member_exists(&state, &id, &user_id).await {
+            return r;
+        }
         do_put(&state, &ctx, store, EntityType::Member, &member_entity_id(&id, &user_id), Some(id.clone()), input).await
     })
 }
@@ -748,7 +805,10 @@ async fn app_org(state: &AppState, app_id: &str) -> Result<String, Response> {
 
 macro_rules! app_handler {
     ($state:ident, $ctx:ident, $app:ident, $access:expr, $perm:expr, |$store:ident, $org:ident| $body:expr) => {{
-        let $org = match app_org(&$state, &$app).await { Ok(o) => o, Err(r) => return r };
+        let $org = match app_org(&$state, &$app).await {
+            Ok(o) => o,
+            Err(r) => return r,
+        };
         org_handler!($state, $ctx, &$org, $access, $perm, |$store| $body)
     }};
 }

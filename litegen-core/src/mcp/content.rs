@@ -65,9 +65,8 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
         "create_upload" => say_how_to_send(&mut parsed),
         _ => {}
     }
-    let nothing_usable = name == "list_models"
-        && args.get("all").and_then(Value::as_bool) != Some(true)
-        && parsed["data"].as_array().is_some_and(Vec::is_empty);
+    let nothing_usable =
+        name == "list_models" && args.get("all").and_then(Value::as_bool) != Some(true) && parsed["data"].as_array().is_some_and(Vec::is_empty);
     let mut result = shaped_json(spec, reply, Some(parsed));
     if nothing_usable {
         note(&mut result, NOTHING_USABLE);
@@ -83,7 +82,10 @@ pub async fn to_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, arg
     }
     if name == GENERATE_IMAGE && reply.status == axum::http::StatusCode::ACCEPTED {
         let id = result.structured_content.as_ref().and_then(|job| job["id"].as_str()).unwrap_or_default().to_string();
-        note(&mut result, format!("The image is still being made. Call wait_for_generation with id \"{id}\" for it: don't send this request again, or you pay for two."));
+        note(
+            &mut result,
+            format!("The image is still being made. Call wait_for_generation with id \"{id}\" for it: don't send this request again, or you pay for two."),
+        );
     }
     // A job's state, in place of an answer given before it ended (`dispatch::as_it_stands`).
     if name == GENERATE_IMAGE && result.structured_content.as_ref().is_some_and(|job| ["failed", "cancelled"].iter().any(|end| job["status"] == *end)) {
@@ -183,11 +185,8 @@ fn shaped_json(spec: &ToolSpec, reply: &HttpReply, body: Option<Value>) -> CallT
 /// next. A client may give its model the data in place of the text, so the
 /// message in it says the same.
 pub fn error_result(spec: &ToolSpec, reply: &HttpReply, parsed: Option<Value>) -> CallToolResult {
-    let mut error = parsed
-        .as_ref()
-        .and_then(|v| v.get("error"))
-        .cloned()
-        .unwrap_or_else(|| json!({ "message": String::from_utf8_lossy(&reply.body).trim().to_string() }));
+    let mut error =
+        parsed.as_ref().and_then(|v| v.get("error")).cloned().unwrap_or_else(|| json!({ "message": String::from_utf8_lossy(&reply.body).trim().to_string() }));
     let code = error
         .get("code")
         .or_else(|| error.get("type"))
@@ -355,7 +354,8 @@ const LISTED_TEXT: usize = 200;
 /// one is a stored record, with its lease, its digests and the parameters that
 /// were not sent: a page of fifty was over what a client shows of a result.
 fn summarize_generations(list: &mut Value) {
-    const KEPT: [&str; 10] = ["id", "status", "media_type", "model", "created_at", "cost_usd", "result_url", "files_kept_until", "files_deleted_at", "files_deleted_reason"];
+    const KEPT: [&str; 10] =
+        ["id", "status", "media_type", "model", "created_at", "cost_usd", "result_url", "files_kept_until", "files_deleted_at", "files_deleted_reason"];
     let beginning = |text: &str| match text.char_indices().nth(LISTED_TEXT - 1) {
         Some((cut, _)) if text.chars().count() > LISTED_TEXT => format!("{}…", &text[..cut]),
         _ => text.to_string(),
@@ -795,11 +795,8 @@ async fn fetch_image(shared: &McpShared, caller: &Caller, url: &str) -> Option<b
 /// A small JPEG of a picture, and whether part of that is transparent.
 fn preview_jpeg(bytes: &[u8]) -> Option<(Vec<u8>, bool)> {
     let (image, transparent) = over_a_checkerboard(decode_image(bytes).ok()?);
-    let image = if image.width().max(image.height()) > PREVIEW_EDGE {
-        image.resize(PREVIEW_EDGE, PREVIEW_EDGE, image::imageops::FilterType::Triangle)
-    } else {
-        image
-    };
+    let image =
+        if image.width().max(image.height()) > PREVIEW_EDGE { image.resize(PREVIEW_EDGE, PREVIEW_EDGE, image::imageops::FilterType::Triangle) } else { image };
     Some((encode_jpeg(&image, PREVIEW_QUALITY)?, transparent))
 }
 
@@ -870,7 +867,8 @@ async fn file_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args:
             if mime.starts_with("image/") && !reply.too_long && size <= MAX_PREVIEWED_ASSET_BYTES && wants_previews(args) {
                 let preview = previews(shared, caller, vec![ImageSource::Bytes(reply.body.clone())]).await;
                 if !preview.is_empty() {
-                    let mut result = CallToolResult::success(vec![ContentBlock::text(format!("Asset {index} of {id}: {mime}, {size} bytes (shown as a preview)."))]);
+                    let mut result =
+                        CallToolResult::success(vec![ContentBlock::text(format!("Asset {index} of {id}: {mime}, {size} bytes (shown as a preview)."))]);
                     attach(&mut result, preview);
                     return result;
                 }
@@ -884,7 +882,8 @@ async fn file_result(shared: &McpShared, caller: &Caller, spec: &ToolSpec, args:
             let listed: Value = serde_json::from_slice(&list.body).unwrap_or(Value::Null);
             let wanted: Option<u64> = index.parse().ok();
             let asset = listed["data"].as_array().into_iter().flatten().find(|a| wanted.is_some() && a["index"].as_u64() == wanted);
-            let mut content = vec![ContentBlock::text(format!("Asset {index} of {id} is over MCP's 8 MiB limit, too large to embed; download it from its URL."))];
+            let mut content =
+                vec![ContentBlock::text(format!("Asset {index} of {id} is over MCP's 8 MiB limit, too large to embed; download it from its URL."))];
             content.extend(asset.and_then(asset_link));
             CallToolResult::success(content)
         }

@@ -174,9 +174,7 @@ pub(crate) fn check_answer(hooked: &HookedRequest, answer: &Value) -> Result<(),
         if body != &original["body"] {
             match &hooked.content {
                 Content::Read { parsed: Parsed::Json | Parsed::Multipart(_), .. } => {}
-                Content::Read { parsed: Parsed::Opaque, .. } => {
-                    return Err("this request's body isn't JSON, so a hook can't change it".into())
-                }
+                Content::Read { parsed: Parsed::Opaque, .. } => return Err("this request's body isn't JSON, so a hook can't change it".into()),
                 Content::Stream(_) => return Err("this request's body can't be changed by a hook".into()),
             }
         }
@@ -260,7 +258,7 @@ pub(crate) fn merge_headers(original: &HeaderMap, shown: &Value, answer: &Value)
                     out.append(name.clone(), v.clone());
                 }
             }
-            (Some(_), _) => {} // changed: set below
+            (Some(_), _) => {}    // changed: set below
             (None, Some(_)) => {} // shown, then dropped by the hook
             (None, None) => {
                 for v in original.get_all(name) {

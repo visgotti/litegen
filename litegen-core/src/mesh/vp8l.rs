@@ -66,7 +66,15 @@ fn count(bits: &mut Bits<impl Read>, (mut width, height): (u32, u32), most: u64)
             3 => {
                 let colours = bits.take(8)? + 1;
                 bits.picture(colours, 1)?;
-                width = blocks(width, match colours { 0..=2 => 3, 3..=4 => 2, 5..=16 => 1, _ => 0 });
+                width = blocks(
+                    width,
+                    match colours {
+                        0..=2 => 3,
+                        3..=4 => 2,
+                        5..=16 => 1,
+                        _ => 0,
+                    },
+                );
             }
             _ => {}
         }
@@ -122,7 +130,11 @@ impl Code {
         }
         // Each length has half as many places as the next, and all are taken.
         let taken: u32 = (1..16).map(|length| u32::from(code.of_length[length]) << (15 - length)).sum();
-        if taken == 1 << 15 { Ok(code) } else { Err(broken()) }
+        if taken == 1 << 15 {
+            Ok(code)
+        } else {
+            Err(broken())
+        }
     }
 
     /// The memory the decoder takes for it: a table of 1,024 places at the most,
@@ -181,7 +193,11 @@ impl<R: Read> Bits<'_, R> {
         let is_one = self.take(8)? == 0x2f;
         let size = (self.take(14)? + 1, self.take(14)? + 1);
         // Whether there is transparency, then the format's version.
-        if is_one && self.take(4)? >> 1 == 0 { Ok(size) } else { Err(broken()) }
+        if is_one && self.take(4)? >> 1 == 0 {
+            Ok(size)
+        } else {
+            Err(broken())
+        }
     }
 
     /// How many of the colours it had last a picture can name by number.
@@ -250,7 +266,11 @@ impl<R: Read> Bits<'_, R> {
             };
             lengths.resize(lengths.len() + times as usize, length);
         }
-        if lengths.len() > symbols { Err(broken()) } else { Code::of(&lengths) }
+        if lengths.len() > symbols {
+            Err(broken())
+        } else {
+            Code::of(&lengths)
+        }
     }
 
     /// The pixels of a picture in the picture, each red, green, blue and alpha.

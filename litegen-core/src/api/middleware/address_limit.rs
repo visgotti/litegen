@@ -282,7 +282,8 @@ mod tests {
     #[tokio::test]
     async fn two_limiters_share_an_address() {
         let Some((sa, sb)) = two_shared().await else { return };
-        let (a, b, other_scope) = (AddressLimiter::new("test", Some(sa)), AddressLimiter::new("test", Some(sb.clone())), AddressLimiter::new("another", Some(sb)));
+        let (a, b, other_scope) =
+            (AddressLimiter::new("test", Some(sa)), AddressLimiter::new("test", Some(sb.clone())), AddressLimiter::new("another", Some(sb)));
         let ip: IpAddr = "203.0.113.9".parse().unwrap();
         assert!(a.try_take(ip, 2, Instant::now()).await.is_ok());
         assert!(b.try_take(ip, 2, Instant::now()).await.is_ok());

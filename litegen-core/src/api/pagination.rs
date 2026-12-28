@@ -90,7 +90,13 @@ pub fn rows_of<T: serde::Serialize>(rows: impl IntoIterator<Item = T>, total: u6
 }
 
 /// Such a page with `head` and `tail` around its rows.
-pub fn rows_between<T: serde::Serialize>(head: &str, rows: impl IntoIterator<Item = T>, tail: &str, total: u64, (page, per_page): (u32, u32)) -> axum::response::Response {
+pub fn rows_between<T: serde::Serialize>(
+    head: &str,
+    rows: impl IntoIterator<Item = T>,
+    tail: &str,
+    total: u64,
+    (page, per_page): (u32, u32),
+) -> axum::response::Response {
     let (mut written, mut holds) = (PageWriter::default(), 0);
     for row in rows {
         written.push(&row);

@@ -45,7 +45,13 @@ impl SetAside {
     }
 
     /// [`in_shares`], of this memory.
-    async fn in_shares<T: Send + 'static, E: Send + 'static>(&self, first: u64, wait: Duration, more: fn(&E) -> Option<usize>, work: impl Fn(Option<usize>) -> Result<T, E> + Send + Sync + 'static) -> Result<Result<T, E>, NotDone> {
+    async fn in_shares<T: Send + 'static, E: Send + 'static>(
+        &self,
+        first: u64,
+        wait: Duration,
+        more: fn(&E) -> Option<usize>,
+        work: impl Fn(Option<usize>) -> Result<T, E> + Send + Sync + 'static,
+    ) -> Result<Result<T, E>, NotDone> {
         let work = Arc::new(work);
         let mut bytes = first;
         loop {
@@ -66,7 +72,11 @@ impl SetAside {
 }
 
 /// Run `work` on a blocking thread, with its share until it ends.
-async fn on_a_thread<T: Send + 'static, E: Send + 'static>(share: Share, work: Arc<impl Fn(Option<usize>) -> Result<T, E> + Send + Sync + 'static>, has: Option<usize>) -> Result<Result<T, E>, NotDone> {
+async fn on_a_thread<T: Send + 'static, E: Send + 'static>(
+    share: Share,
+    work: Arc<impl Fn(Option<usize>) -> Result<T, E> + Send + Sync + 'static>,
+    has: Option<usize>,
+) -> Result<Result<T, E>, NotDone> {
     let done = tokio::task::spawn_blocking(move || {
         let _held = share;
         work(has)
@@ -113,7 +123,12 @@ pub enum NotDone {
 /// last where that is more, until it has all there is; then its error stands,
 /// and so does one that asks for more than all. `None` stands for no bound, where nothing was set aside. Nobody waits longer
 /// than `wait` for a share.
-pub async fn in_shares<T: Send + 'static, E: Send + 'static>(first: u64, wait: Duration, more: fn(&E) -> Option<usize>, work: impl Fn(Option<usize>) -> Result<T, E> + Send + Sync + 'static) -> Result<Result<T, E>, NotDone> {
+pub async fn in_shares<T: Send + 'static, E: Send + 'static>(
+    first: u64,
+    wait: Duration,
+    more: fn(&E) -> Option<usize>,
+    work: impl Fn(Option<usize>) -> Result<T, E> + Send + Sync + 'static,
+) -> Result<Result<T, E>, NotDone> {
     match SET_ASIDE.get() {
         Some(set_aside) => set_aside.in_shares(first, wait, more, work).await,
         None => on_a_thread(Share::default(), Arc::new(work), None).await,
@@ -194,7 +209,11 @@ mod tests {
             let told = told.clone();
             move |has: Option<usize>| {
                 told.lock().unwrap().push(has.map(|bytes| bytes >> 20));
-                if has.is_some_and(|bytes| bytes >> 20 < needs) { Err(needs << 20) } else { Ok(()) }
+                if has.is_some_and(|bytes| bytes >> 20 < needs) {
+                    Err(needs << 20)
+                } else {
+                    Ok(())
+                }
             }
         };
         let done = set_aside.in_shares(first * MIB, Duration::from_secs(5), |needs: &usize| Some(*needs), work).await.unwrap();

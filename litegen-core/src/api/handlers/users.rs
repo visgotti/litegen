@@ -11,18 +11,18 @@ use uuid::Uuid;
 
 use crate::api::audit::{audit, transfer, Change};
 use crate::api::errors::{error, internal, missing_permission};
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
 use crate::api::handlers::auth_password::{password_disabled_resp, password_error};
 use crate::api::handlers::orgs::{audit_revoked_invitations, changed_meanwhile, may_act_on, OrgSummary, Revoker, JUDGED_AT_MOST};
 use crate::api::middleware::address_limit::Visitor;
 use crate::api::middleware::{is_platform_admin, person_holds, person_or_master_key_required, person_required, AppState, KeyContext, DEFAULT_ORG_ID};
+use crate::api::pagination::{rows_of, RowsQuery, MOST_ROWS};
 use crate::auth::password_check::check_password;
 use crate::auth::permissions::Permission;
 use crate::auth::tokens::generate_session_token;
 use crate::config::Mode;
 use crate::db::{Accepted, AccountChange};
 use crate::types::{Invitation, Role, User};
-use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
-use crate::api::pagination::{rows_of, RowsQuery, MOST_ROWS};
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -43,11 +43,7 @@ use crate::api::pagination::{rows_of, RowsQuery, MOST_ROWS};
 /// directly, gated by the permission of their role in the default org; a
 /// role in any other org carries none of it. The master key does too, as the
 /// deployment's superuser (README), though it holds no role.
-fn authorize_global_user_admin(
-    state: &AppState,
-    ctx: &KeyContext,
-    perm: Permission,
-) -> Result<(), Response> {
+fn authorize_global_user_admin(state: &AppState, ctx: &KeyContext, perm: Permission) -> Result<(), Response> {
     if may_manage_users(state, ctx, perm) {
         return Ok(());
     }
@@ -140,11 +136,7 @@ pub(super) async fn log_audit_about_account(state: &AppState, ctx: &KeyContext, 
     ),
     tag = "Users"
 )]
-pub async fn list_users(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiQuery(rows): ApiQuery<RowsQuery>,
-) -> Response {
+pub async fn list_users(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiQuery(rows): ApiQuery<RowsQuery>) -> Response {
     if let Err(resp) = authorize_global_user_admin(&state, &ctx, Permission::UserReadAny) {
         return resp;
     }
@@ -238,11 +230,7 @@ pub(crate) fn invitation_created(state: &AppState, inv: &Invitation) -> Response
     ),
     tag = "Users"
 )]
-pub async fn invite_user(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiJson(body): ApiJson<InviteRequest>,
-) -> Response {
+pub async fn invite_user(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiJson(body): ApiJson<InviteRequest>) -> Response {
     // The invitation is into the org the caller acts in, so the invitee joins
     // it on accept. With none, a single-tenant caller acts for the deployment,
     // whose org is the default one; in hosted mode the default org is the
@@ -262,11 +250,7 @@ pub async fn invite_user(
         return missing_permission("invitation:send");
     }
     if body.role == Role::Owner {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "cannot_invite_owner",
-            "Cannot invite an Owner directly. Use transfer-owner.",
-        );
+        return error(StatusCode::BAD_REQUEST, "cannot_invite_owner", "Cannot invite an Owner directly. Use transfer-owner.");
     }
     // The invited role must be below the inviter's own there, as a role
     // change needs (review round 3b, S4): removing a Member and inviting them
@@ -305,15 +289,7 @@ pub async fn invite_user(
         Err(e) => return internal(&e),
     }
 
-    audit(
-        &state,
-        &ctx,
-        None,
-        "invitation.create",
-        "invitation",
-        &inv.id,
-        Some(json!({ "email": email, "role": inv.role.as_str() })),
-    );
+    audit(&state, &ctx, None, "invitation.create", "invitation", &inv.id, Some(json!({ "email": email, "role": inv.role.as_str() })));
 
     invitation_created(&state, &inv)
 }
@@ -346,18 +322,11 @@ pub struct InvitationView {
     ),
     tag = "Users"
 )]
-pub async fn get_invitation(
-    State(state): State<Arc<AppState>>,
-    ApiPath(token): ApiPath<String>,
-) -> Response {
+pub async fn get_invitation(State(state): State<Arc<AppState>>, ApiPath(token): ApiPath<String>) -> Response {
     match state.db.get_invitation(&token).await {
         Ok(Some(inv)) => {
             if inv.used_at.is_some() || inv.expires_at < chrono::Utc::now() {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "invitation_expired",
-                    "Invitation has expired or was already used",
-                );
+                return error(StatusCode::BAD_REQUEST, "invitation_expired", "Invitation has expired or was already used");
             }
             let named = async {
                 let org = state.db.get_organization(&inv.org_id).await?;
@@ -423,11 +392,7 @@ pub async fn accept_invitation(
     let password = match body.password {
         Some(p) => p,
         None => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "password_or_oauth_required",
-                "A password is required to accept this invitation",
-            );
+            return error(StatusCode::BAD_REQUEST, "password_or_oauth_required", "A password is required to accept this invitation");
         }
     };
 
@@ -515,11 +480,18 @@ pub async fn accept_invitation(
     }
 
     // Create session
-    let (_, _, session_cookie, csrf_cookie) =
-        match crate::api::middleware::create_session_cookies(&state.db, &user.id, &visitor, Some(begun), crate::api::middleware::cookies_are_secure(&state.router.config, &visitor)).await {
-            Ok(v) => v,
-            Err(e) => return internal(&e),
-        };
+    let (_, _, session_cookie, csrf_cookie) = match crate::api::middleware::create_session_cookies(
+        &state.db,
+        &user.id,
+        &visitor,
+        Some(begun),
+        crate::api::middleware::cookies_are_secure(&state.router.config, &visitor),
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(e) => return internal(&e),
+    };
 
     let public = PublicUser::from(user);
     let mut resp = (StatusCode::OK, Json(AcceptedInvitation { user: public })).into_response();
@@ -555,9 +527,7 @@ async fn use_up(state: &AppState, token: &str, new_user: Option<&User>, user_id:
         Ok(Accepted::SenderRevoked) => {
             refuse("invitation_revoked", "Whoever sent this invitation may no longer invite to this role. Ask for a new invitation.")
         }
-        Ok(Accepted::AccountInactive) => {
-            refuse("account_inactive", "This account is deactivated, so it can't join. Ask an administrator to reactivate it.")
-        }
+        Ok(Accepted::AccountInactive) => refuse("account_inactive", "This account is deactivated, so it can't join. Ask an administrator to reactivate it."),
         Err(e) => Err(internal(&e)),
     }
 }
@@ -578,7 +548,11 @@ async fn use_up(state: &AppState, token: &str, new_user: Option<&User>, user_id:
     ),
     tag = "Account"
 )]
-pub async fn accept_invitation_signed_in(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(token): ApiPath<String>) -> Response {
+pub async fn accept_invitation_signed_in(
+    State(state): State<Arc<AppState>>,
+    Extension(ctx): Extension<KeyContext>,
+    ApiPath(token): ApiPath<String>,
+) -> Response {
     let (Some(_), Some(person)) = (&ctx.session_id, &ctx.user) else {
         return person_required(&state, &ctx);
     };
@@ -734,7 +708,11 @@ pub async fn patch_user(
         let email = email.as_deref().filter(|new| *new != account.email);
         if email.is_some() {
             if ctx.user.as_ref().is_some_and(|who| who.user_id == account.id) {
-                return error(StatusCode::FORBIDDEN, "forbidden_permission", "Not for your own address: change it with PATCH /v1/account, which asks for your password");
+                return error(
+                    StatusCode::FORBIDDEN,
+                    "forbidden_permission",
+                    "Not for your own address: change it with PATCH /v1/account, which asks for your password",
+                );
             }
             let theirs = if is_deployment_owner(state.mode, &account, membership) { Some(Role::Owner) } else { membership };
             if let Err(resp) = outranks(&state, &ctx, theirs, "Changing somebody's address").await {
@@ -799,11 +777,7 @@ pub async fn patch_user(
     ),
     tag = "Users"
 )]
-pub async fn delete_user(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(id): ApiPath<String>,
-) -> Response {
+pub async fn delete_user(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(id): ApiPath<String>) -> Response {
     if let Err(resp) = authorize_global_user_admin(&state, &ctx, Permission::UserDeleteAny) {
         return resp;
     }
@@ -898,9 +872,7 @@ pub async fn transfer_owner(
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(false) => error(StatusCode::BAD_REQUEST, "user_inactive", "Cannot transfer ownership to an inactive user"),
-        Err(sqlx::Error::RowNotFound) => {
-            error(StatusCode::NOT_FOUND, "not_a_member", "The new Owner must be a member of the default organization")
-        }
+        Err(sqlx::Error::RowNotFound) => error(StatusCode::NOT_FOUND, "not_a_member", "The new Owner must be a member of the default organization"),
         Err(e) => internal(&e),
     }
 }
@@ -989,11 +961,7 @@ async fn may_issue_reset_link(state: &AppState, ctx: &KeyContext, target: &User)
     ),
     tag = "Users"
 )]
-pub async fn issue_password_reset(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(id): ApiPath<String>,
-) -> Response {
+pub async fn issue_password_reset(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(id): ApiPath<String>) -> Response {
     // Only the master key and signed-in people can hold the right; a key
     // never does.
     if !is_platform_admin(&ctx) && ctx.user.is_none() {
@@ -1188,10 +1156,7 @@ mod tests {
         let db = build_db().await;
         sqlx::query("ALTER TABLE invitations RENAME TO invitations_away").execute(db.pool()).await.unwrap();
         let app = build_users_router(build_state(db).await);
-        let resp = app
-            .oneshot(Request::builder().uri("/v1/auth/invitations/any-token").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
+        let resp = app.oneshot(Request::builder().uri("/v1/auth/invitations/any-token").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let text = String::from_utf8_lossy(&body).to_string();
@@ -1208,11 +1173,7 @@ mod tests {
         let (_, viewer_sess, _) = seed_user_with_session(&db, Role::Viewer).await;
         let app = build_users_router(build_state(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/users")
-            .header("cookie", format!("litegen_session={}", viewer_sess))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/users").header("cookie", format!("litegen_session={}", viewer_sess)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
@@ -1223,11 +1184,7 @@ mod tests {
         let (_, member_sess, _) = seed_user_with_session(&db, Role::Member).await;
         let app = build_users_router(build_state(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/users")
-            .header("cookie", format!("litegen_session={}", member_sess))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/users").header("cookie", format!("litegen_session={}", member_sess)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
@@ -1238,11 +1195,7 @@ mod tests {
         let (_, admin_sess, _) = seed_user_with_session(&db, Role::Admin).await;
         let app = build_users_router(build_state(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/users")
-            .header("cookie", format!("litegen_session={}", admin_sess))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/users").header("cookie", format!("litegen_session={}", admin_sess)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -1268,11 +1221,7 @@ mod tests {
         let (_, owner_sess, _) = seed_user_with_session(&db, Role::Owner).await;
         let app = build_users_router(build_state_hosted(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/users")
-            .header("cookie", format!("litegen_session={}", owner_sess))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/users").header("cookie", format!("litegen_session={}", owner_sess)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     }
@@ -1305,11 +1254,7 @@ mod tests {
         let _ = seed_user_with_session(&db, Role::Owner).await;
         let app = build_users_router(build_state_hosted(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/users")
-            .header("authorization", "Bearer master")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/users").header("authorization", "Bearer master").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
@@ -1816,7 +1761,11 @@ mod tests {
         for still in [&peer.id, &admin.id] {
             assert!(db.get_user_by_id(still).await.unwrap().unwrap().is_active, "refused: {still} stays active");
         }
-        assert_eq!(db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.len(), 1, "a refusal revokes none of their invitations");
+        assert_eq!(
+            db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.len(),
+            1,
+            "a refusal revokes none of their invitations"
+        );
         for (who, req, expected) in [
             ("an admin deactivating a member", call("PATCH", &member.id, off(), as_admin), StatusCode::OK),
             ("an admin deleting a viewer", call("DELETE", &viewer.id, None, as_admin), StatusCode::NO_CONTENT),
@@ -2007,7 +1956,8 @@ mod tests {
         ] {
             assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::OK, "{who}");
         }
-        let mut invited: Vec<String> = db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.into_iter().map(|i| i.row.email).collect();
+        let mut invited: Vec<String> =
+            db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.into_iter().map(|i| i.row.email).collect();
         invited.sort();
         assert_eq!(invited, ["new-admin@test.com", "new-member@test.com", "new-viewer@test.com"]);
     }
@@ -2169,7 +2119,14 @@ mod tests {
                         match ending {
                             Some("reset") => {
                                 let (token, now) = (generate_session_token(), chrono::Utc::now());
-                                let rescue = crate::types::PasswordReset { token: token.clone(), user_id: admin_id, expires_at: now + chrono::Duration::hours(1), used_at: None, created_at: now, issued_by: None };
+                                let rescue = crate::types::PasswordReset {
+                                    token: token.clone(),
+                                    user_id: admin_id,
+                                    expires_at: now + chrono::Duration::hours(1),
+                                    used_at: None,
+                                    created_at: now,
+                                    issued_by: None,
+                                };
                                 db.create_password_reset(&rescue).await.unwrap();
                                 let confirmed = db.confirm_password_reset(&token, "reset-hash", crate::config::Mode::SingleTenant).await.unwrap();
                                 assert!(matches!(confirmed, crate::db::ResetConfirm::Done { .. }));
@@ -2198,7 +2155,15 @@ mod tests {
                 // A live session for each request (the last one's ended).
                 db.update_user(&admin.id, None, Some(true), None).await.unwrap();
                 let (sid, csrf, now) = (generate_session_token(), generate_csrf_token(), chrono::Utc::now());
-                let session = Session { id: sid.clone(), user_id: admin.id.clone(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: csrf.clone() };
+                let session = Session {
+                    id: sid.clone(),
+                    user_id: admin.id.clone(),
+                    created_at: now,
+                    expires_at: now + chrono::Duration::days(7),
+                    ip: None,
+                    user_agent: None,
+                    csrf_token: csrf.clone(),
+                };
                 db.create_session(&session).await.unwrap();
                 let req = Request::builder().method("POST").uri(&path).header("cookie", format!("litegen_session={sid}")).header("x-csrf-token", &csrf);
                 let req = match body {
@@ -2243,7 +2208,8 @@ mod tests {
             .body(Body::from(serde_json::to_vec(&json!({ "is_active": false })).unwrap()))
             .unwrap();
         assert_eq!(app.clone().oneshot(patch).await.unwrap().status(), StatusCode::OK, "PATCH");
-        let delete = Request::builder().method("DELETE").uri(format!("/v1/users/{}", second.id)).header("authorization", "Bearer master").body(Body::empty()).unwrap();
+        let delete =
+            Request::builder().method("DELETE").uri(format!("/v1/users/{}", second.id)).header("authorization", "Bearer master").body(Body::empty()).unwrap();
         assert_eq!(app.oneshot(delete).await.unwrap().status(), StatusCode::NO_CONTENT, "DELETE");
         for gone in [&first.id, &second.id] {
             assert!(!db.get_user_by_id(gone).await.unwrap().unwrap().is_active);
@@ -2380,10 +2346,7 @@ mod tests {
         let (_, admin_sess, admin_csrf) = seed_user_with_session(&db, Role::Admin).await;
         // Build state with expose_invite_tokens: true (parsed config flag, not env var).
         let mut state = build_state(db).await;
-        Arc::get_mut(&mut state)
-            .expect("unique Arc")
-            .dev
-            .expose_invite_tokens = true;
+        Arc::get_mut(&mut state).expect("unique Arc").dev.expose_invite_tokens = true;
         let app = build_users_router(state);
 
         let body = serde_json::to_vec(&json!({ "email": "tokentest@example.com", "role": "viewer" })).unwrap();
@@ -2421,10 +2384,7 @@ mod tests {
         db.create_invitation(&inv).await.unwrap();
         let app = build_users_router(build_state(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/auth/invitations/test-token-abc")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/auth/invitations/test-token-abc").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -2450,10 +2410,7 @@ mod tests {
         db.create_invitation(&inv).await.unwrap();
         let app = build_users_router(build_state(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/auth/invitations/expired-token")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/auth/invitations/expired-token").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
@@ -2526,12 +2483,7 @@ mod tests {
     }
 
     /// Insert an existing user with a real argon2 password hash and return them.
-    async fn seed_existing_password_user(
-        db: &Arc<SqliteDatabase>,
-        email: &str,
-        plaintext_password: &str,
-        role: Role,
-    ) -> User {
+    async fn seed_existing_password_user(db: &Arc<SqliteDatabase>, email: &str, plaintext_password: &str, role: Role) -> User {
         let hash = crate::auth::password::hash_password(plaintext_password).expect("hash");
         let user = User {
             id: format!("u-{}", Uuid::new_v4()),
@@ -2573,13 +2525,7 @@ mod tests {
         let db = build_db().await;
         let org_id = crate::api::middleware::DEFAULT_ORG_ID.to_string();
         // Victim account already exists with a known password.
-        let victim = seed_existing_password_user(
-            &db,
-            "victim@example.com",
-            "victim-real-password-9000",
-            Role::Owner,
-        )
-        .await;
+        let victim = seed_existing_password_user(&db, "victim@example.com", "victim-real-password-9000", Role::Owner).await;
         // An org admin invites the victim's email into some org as a member.
         let inv = make_invitation("victim@example.com", "takeover-token", Role::Member, &org_id);
         db.create_invitation(&inv).await.unwrap();
@@ -2596,28 +2542,15 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
 
         // Must be rejected with 401 — no session for the victim.
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "wrong password must be rejected, not silently logged in as the existing user"
-        );
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "wrong password must be rejected, not silently logged in as the existing user");
         // No session cookie must be issued.
-        assert!(
-            resp.headers().get("set-cookie").is_none(),
-            "no session/set-cookie may be issued on a failed existing-user accept"
-        );
+        assert!(resp.headers().get("set-cookie").is_none(), "no session/set-cookie may be issued on a failed existing-user accept");
         // No membership may have been granted to the victim in the invited org.
         let membership = db.get_membership(&org_id, &victim.id).await.unwrap();
-        assert!(
-            membership.is_none(),
-            "no membership may be added on a failed existing-user accept"
-        );
+        assert!(membership.is_none(), "no membership may be added on a failed existing-user accept");
         // Invitation must remain unused so it isn't burned by a failed attempt.
         let inv_after = db.get_invitation("takeover-token").await.unwrap().unwrap();
-        assert!(
-            inv_after.used_at.is_none(),
-            "a rejected accept must not consume the invitation"
-        );
+        assert!(inv_after.used_at.is_none(), "a rejected accept must not consume the invitation");
     }
 
     /// Regression: an existing user accepting with the CORRECT password succeeds —
@@ -2626,13 +2559,7 @@ mod tests {
     async fn accept_invitation_existing_user_correct_password_succeeds() {
         let db = build_db().await;
         let org_id = crate::api::middleware::DEFAULT_ORG_ID.to_string();
-        let user = seed_existing_password_user(
-            &db,
-            "existing@example.com",
-            "existing-real-password-1",
-            Role::Admin,
-        )
-        .await;
+        let user = seed_existing_password_user(&db, "existing@example.com", "existing-real-password-1", Role::Admin).await;
         let inv = make_invitation("existing@example.com", "good-token", Role::Member, &org_id);
         db.create_invitation(&inv).await.unwrap();
         let app = build_users_router(build_state(db.clone()).await);
@@ -2647,10 +2574,7 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
 
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(
-            resp.headers().get("set-cookie").is_some(),
-            "a correct-password accept must issue a session"
-        );
+        assert!(resp.headers().get("set-cookie").is_some(), "a correct-password accept must issue a session");
         // Membership added in the invited org.
         let membership = db.get_membership(&org_id, &user.id).await.unwrap();
         assert!(membership.is_some(), "membership must be added on success");
@@ -2693,15 +2617,8 @@ mod tests {
             .unwrap();
         let resp = app.oneshot(req).await.unwrap();
 
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "OAuth-only users cannot be authenticated via the password path"
-        );
-        assert!(
-            resp.headers().get("set-cookie").is_none(),
-            "no session may be issued for an OAuth-only existing user"
-        );
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "OAuth-only users cannot be authenticated via the password path");
+        assert!(resp.headers().get("set-cookie").is_none(), "no session may be issued for an OAuth-only existing user");
         let membership = db.get_membership(&org_id, &victim.id).await.unwrap();
         assert!(membership.is_none(), "no membership added for rejected OAuth-only accept");
     }
@@ -2835,15 +2752,16 @@ mod tests {
         assert_eq!(split_owner_records(&*db).await.unwrap(), None, "one Owner, in both places");
         // What a Members-page transfer did before the fix.
         db.transfer_org_owner(DEFAULT_ORG_ID, &admin.id).await.unwrap();
-        assert_eq!(
-            split_owner_records(&*db).await.unwrap(),
-            Some((vec![admin.id.clone()], vec![owner.id.clone()])),
-            "(by membership, by account role)"
-        );
+        assert_eq!(split_owner_records(&*db).await.unwrap(), Some((vec![admin.id.clone()], vec![owner.id.clone()])), "(by membership, by account role)");
         db.transfer_deployment_owner(DEFAULT_ORG_ID, &admin.id).await.unwrap();
         assert_eq!(split_owner_records(&*db).await.unwrap(), None, "one transfer repairs it");
         // Accounts, but no Owner in either record, needs the same transfer.
-        sqlx::query("UPDATE organization_members SET role = 'admin' WHERE org_id = ? AND user_id = ?").bind(DEFAULT_ORG_ID).bind(&admin.id).execute(db.pool()).await.unwrap();
+        sqlx::query("UPDATE organization_members SET role = 'admin' WHERE org_id = ? AND user_id = ?")
+            .bind(DEFAULT_ORG_ID)
+            .bind(&admin.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
         db.update_user(&admin.id, Some(Role::Admin), None, None).await.unwrap();
         assert_eq!(split_owner_records(&*db).await.unwrap(), Some((vec![], vec![])), "no Owner at all");
     }

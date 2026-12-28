@@ -6,14 +6,14 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{base64_data_uri, MaterializedRequest};
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageJobPoll,
-    ImageProvider, Made, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask,
-};
 use crate::providers::model3d::fal::{
     fal_refusal, fal_result_refusal, fal_run_refusal, made_by_its_type, made_by_the_run, queue_app, same_origin_url, DEFAULT_QUEUE_BASE,
 };
+use crate::providers::{
+    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider, Made, ProviderError, ProviderInstanceConfig, SegmentationInput,
+    VendorMask,
+};
+use crate::proxy::materializer::{base64_data_uri, MaterializedRequest};
 use crate::types::*;
 
 mod resold;
@@ -29,17 +29,59 @@ const DEFAULT_SYNC_BASE: &str = "https://fal.run";
 /// would bill every image it made while litegen keeps one, and a `data:` URI
 /// result is not one the adapter fetches.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "num_images", "image_size", "seed", "negative_prompt", "guidance_scale",
-    "num_inference_steps", "strength", "style", "image_url", "sync_mode", "output_format", "format",
-    "image_urls", "aspect_ratio", "resolution", "expand_left", "expand_top", "expand_right", "expand_bottom",
-    "mask_url", "dilate_pixels", "colors", "bounding_boxes",
+    "prompt",
+    "num_images",
+    "image_size",
+    "seed",
+    "negative_prompt",
+    "guidance_scale",
+    "num_inference_steps",
+    "strength",
+    "style",
+    "image_url",
+    "sync_mode",
+    "output_format",
+    "format",
+    "image_urls",
+    "aspect_ratio",
+    "resolution",
+    "expand_left",
+    "expand_top",
+    "expand_right",
+    "expand_bottom",
+    "mask_url",
+    "dilate_pixels",
+    "colors",
+    "bounding_boxes",
     // Bria's names for the prompt, the steps, the container and the canvas.
-    "instruction", "steps_num", "output_type", "canvas_size", "original_image_size", "original_image_location",
+    "instruction",
+    "steps_num",
+    "output_type",
+    "canvas_size",
+    "original_image_size",
+    "original_image_location",
     // The person of a try-on, and what they wear or hold (`PersonFields`).
-    "human_image_url", "garment_image_url", "person_image_url", "garment_image_urls", "product_image_urls",
+    "human_image_url",
+    "garment_image_url",
+    "person_image_url",
+    "garment_image_urls",
+    "product_image_urls",
     // The resold models' own (`resold`).
-    "quality", "background", "reference_image_urls", "image_style_references", "mask_image_url", "product_image_url",
-    "rendering_speed", "upscale_factor", "left", "top", "right", "bottom", "skill", "style_image_url", "subject_image_url",
+    "quality",
+    "background",
+    "reference_image_urls",
+    "image_style_references",
+    "mask_image_url",
+    "product_image_url",
+    "rendering_speed",
+    "upscale_factor",
+    "left",
+    "top",
+    "right",
+    "bottom",
+    "skill",
+    "style_image_url",
+    "subject_image_url",
 ];
 
 /// The names one endpoint gives the fields most of fal's endpoints share.
@@ -219,11 +261,7 @@ impl FalProvider {
     /// Resolve litegen model ID to the Fal endpoint path (e.g. "fal-ai/flux/dev").
     /// `None` for an id with no arm: refused, not billed as FLUX.1 [dev] (L13).
     fn resolve_endpoint(&self, model_id: &str) -> Option<&'static str> {
-        let native = if let Some(rest) = model_id.strip_prefix("fal/") {
-            rest
-        } else {
-            model_id
-        };
+        let native = if let Some(rest) = model_id.strip_prefix("fal/") { rest } else { model_id };
 
         Some(match native {
             "flux-schnell" => "fal-ai/flux/schnell",
@@ -432,8 +470,12 @@ impl FalProvider {
     fn lists_images(endpoint: &str) -> bool {
         matches!(
             endpoint,
-            "recraft/v4/style/text-to-image" | "recraft/v4/style/pro/text-to-image" | "recraft/v4/style/text-to-vector" | "recraft/v4/style/pro/text-to-vector"
-                | "bria/fibo-2/edit" | "bria/fibo-edit-1.5/edit"
+            "recraft/v4/style/text-to-image"
+                | "recraft/v4/style/pro/text-to-image"
+                | "recraft/v4/style/text-to-vector"
+                | "recraft/v4/style/pro/text-to-vector"
+                | "bria/fibo-2/edit"
+                | "bria/fibo-edit-1.5/edit"
         )
     }
 
@@ -528,10 +570,7 @@ impl FalProvider {
         let queue = self.queue_base();
         let own = format!("{queue}/{}/requests/{id}", queue_app(endpoint));
         let given = |field: &str| same_origin_url(&queue, urls[field].as_str());
-        QueueJob {
-            status_url: given("status_url").unwrap_or_else(|| format!("{own}/status")),
-            response_url: given("response_url").unwrap_or(own),
-        }
+        QueueJob { status_url: given("status_url").unwrap_or_else(|| format!("{own}/status")), response_url: given("response_url").unwrap_or(own) }
     }
 
     /// Ask about a queued request: what it made, once it is done. A run that
@@ -565,7 +604,14 @@ impl FalProvider {
     /// change it. RMBG 2.0's optional `prompt` is billed $0.03 instead of
     /// $0.018, and litegen's background removal takes none, so neither RMBG is
     /// sent one.
-    async fn image_op(&self, endpoint: &str, container: &str, model: &ModelSchema, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
+    async fn image_op(
+        &self,
+        endpoint: &str,
+        container: &str,
+        model: &ModelSchema,
+        extras: &ImageExtras,
+        materialized: &MaterializedRequest,
+    ) -> Result<GenerationOutput, ProviderError> {
         // The init image (the preflight refused a request without one).
         let image_url = materialized.refs.iter().find(|r| r.role == "init").map(|r| r.form.to_url());
         let mut body = json!({ "image_url": image_url });
@@ -621,7 +667,12 @@ impl FalProvider {
     /// 25 megapixels or more is refused here, since only the bytes say how
     /// large the image is.
     /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bria/fibo-edit-1.5/expand> (2026-12-23)
-    fn bria_expand_body(model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
+    fn bria_expand_body(
+        model: &ModelSchema,
+        base: &BaseGenerationRequest,
+        extras: &ImageExtras,
+        materialized: &MaterializedRequest,
+    ) -> Result<Value, ProviderError> {
         let refuse = |why: &str| ProviderError::InvalidRequest(format!("{}: {why}", model.id));
         let init = materialized.refs.iter().find(|r| r.role == "init").map(|r| &r.form);
         let init = init.ok_or_else(|| refuse("needs an init image"))?;
@@ -662,7 +713,11 @@ impl FalProvider {
         model.capabilities.background_removal
             || matches!(
                 endpoint,
-                "fal-ai/recraft/vectorize" | "recraft/vectorize/pro" | "fal-ai/recraft/upscale/crisp" | "fal-ai/recraft/upscale/creative" | "bria/increase-resolution"
+                "fal-ai/recraft/vectorize"
+                    | "recraft/vectorize/pro"
+                    | "fal-ai/recraft/upscale/crisp"
+                    | "fal-ai/recraft/upscale/creative"
+                    | "bria/increase-resolution"
             )
     }
 
@@ -1077,9 +1132,7 @@ impl ImageProvider for FalProvider {
         for p in &input.prompts {
             match p {
                 SegmentationPrompt::Point { x, y, label } => points.push(json!({ "x": x, "y": y, "label": label, "object_id": 1 })),
-                SegmentationPrompt::Box { x, y, w, h } => {
-                    boxes.push(json!({ "x_min": x, "y_min": y, "x_max": x + w, "y_max": y + h, "object_id": 1 }))
-                }
+                SegmentationPrompt::Box { x, y, w, h } => boxes.push(json!({ "x_min": x, "y_min": y, "x_max": x + w, "y_max": y + h, "object_id": 1 })),
                 SegmentationPrompt::Text { text: t } => text = Some(t.clone()),
             }
         }
@@ -1104,9 +1157,9 @@ impl ImageProvider for FalProvider {
         for (i, m) in masks.iter().enumerate() {
             let at = m["url"].as_str().ok_or_else(|| super::failed(format!("Fal mask {i} has no url"), &answer))?;
             let bytes = self.result_bytes(at).await?;
-            let score = answer["scores"][i].as_f64().or_else(|| {
-                answer["metadata"].as_array()?.iter().find(|d| d["index"].as_u64() == Some(i as u64))?["score"].as_f64()
-            });
+            let score = answer["scores"][i]
+                .as_f64()
+                .or_else(|| answer["metadata"].as_array()?.iter().find(|d| d["index"].as_u64() == Some(i as u64))?["score"].as_f64());
             out.push(VendorMask { bytes, score });
         }
         Ok(out)
@@ -1121,8 +1174,8 @@ impl ImageProvider for FalProvider {
 mod tests {
     use super::*;
     use crate::proxy::materializer::MaterializedRefForm;
-    use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// L13: every catalog row has its own arm, and an id with none is refused
     /// rather than billed as another model.
@@ -1158,9 +1211,7 @@ mod tests {
     // ─── Background removal (PixelGenie L8) ────────────────────────────────────
 
     fn init_ref(form: crate::proxy::materializer::MaterializedRefForm) -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form, time_s: None }],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form, time_s: None }] }
     }
 
     /// An uploaded image goes to fal as the type its bytes are, which a `data:`
@@ -1180,7 +1231,9 @@ mod tests {
             ("fal/recraft-remove-background", matting_extras(), "/image_url"),
             ("fal/flux-2-pro-outpaint", grown, "/image_url"),
         ] {
-            p.generate(&ref_schema(id), &make_base("a fox", id), &extras, &init_ref(MaterializedRefForm::Base64(jpeg.clone()))).await.unwrap_or_else(|e| panic!("{id}: {e}"));
+            p.generate(&ref_schema(id), &make_base("a fox", id), &extras, &init_ref(MaterializedRefForm::Base64(jpeg.clone())))
+                .await
+                .unwrap_or_else(|e| panic!("{id}: {e}"));
             let sent = server.received_requests().await.unwrap().pop().unwrap();
             let body: Value = serde_json::from_slice(&sent.body).unwrap();
             assert_eq!(body.pointer(at), Some(&json!(format!("data:image/jpeg;base64,{jpeg}"))), "{id}: {body}");
@@ -1231,21 +1284,14 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET")).and(path("/cut.webp")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"WEBPCUT".to_vec())).mount(&cdn).await;
-        let extras = ImageExtras {
-            output_format: Some("webp".into()),
-            extra: Some(json!({ "operating_resolution": "2048x2048" })),
-            ..matting_extras()
-        };
+        let extras = ImageExtras { output_format: Some("webp".into()), extra: Some(json!({ "operating_resolution": "2048x2048" })), ..matting_extras() };
         let out = make_provider(&server.uri())
             .generate(&ref_schema("fal/birefnet-v2"), &make_base("", "fal/birefnet-v2"), &extras, &init_ref(MaterializedRefForm::Base64("aGk=".into())))
             .await
             .expect("generate");
         assert_eq!(out.data, b"WEBPCUT");
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
-        assert_eq!(
-            body,
-            json!({ "image_url": "data:image/png;base64,aGk=", "sync_mode": true, "output_format": "webp", "operating_resolution": "2048x2048" })
-        );
+        assert_eq!(body, json!({ "image_url": "data:image/png;base64,aGk=", "sync_mode": true, "output_format": "webp", "operating_resolution": "2048x2048" }));
         assert!(cdn.received_requests().await.unwrap()[0].headers.get("authorization").is_none(), "no key to the CDN");
     }
 
@@ -1340,10 +1386,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
         assert!(body["image_url"].as_str().unwrap().starts_with("data:image/png;base64,"), "{body}");
         assert_eq!(body["prompt"], "");
-        assert_eq!(
-            body["point_prompts"],
-            json!([{ "x": 5, "y": 6, "label": 1, "object_id": 1 }, { "x": 7, "y": 8, "label": 0, "object_id": 1 }])
-        );
+        assert_eq!(body["point_prompts"], json!([{ "x": 5, "y": 6, "label": 1, "object_id": 1 }, { "x": 7, "y": 8, "label": 0, "object_id": 1 }]));
         assert_eq!(body["box_prompts"], json!([{ "x_min": 1, "y_min": 2, "x_max": 11, "y_max": 22, "object_id": 1 }]));
         for (field, want) in [
             ("return_multiple_masks", json!(false)),
@@ -1411,9 +1454,7 @@ mod tests {
 
     #[cfg(test)]
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     /// A provider against a mock fal. Its result URLs are on loopback, so the
@@ -1448,7 +1489,11 @@ mod tests {
         for (at, answer) in [("/fal-ai/app/requests/r1/status", json!({ "status": "COMPLETED" })), ("/fal-ai/app/requests/r1", json!({ "images": images }))] {
             Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
         }
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/out.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec()))
+            .mount(&server)
+            .await;
         server
     }
 
@@ -1470,20 +1515,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: Some("1024x1024".to_string()),
-            resolution: None, aspect_ratio: None,
+            resolution: None,
+            aspect_ratio: None,
             quality: None,
             style: None,
             steps: Some(28),
             guidance_scale: Some(3.5),
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -1524,7 +1575,8 @@ mod tests {
             let last = sent.iter().rfind(|r| r.method == wiremock::http::Method::POST).unwrap();
             assert_eq!(last.url.path(), "/acme/private-app", "{id}");
             let body: Value = serde_json::from_slice(&last.body).unwrap();
-            let images: serde_json::Map<String, Value> = body.as_object().unwrap().iter().filter(|(k, _)| k.starts_with("image_url")).map(|(k, v)| (k.clone(), v.clone())).collect();
+            let images: serde_json::Map<String, Value> =
+                body.as_object().unwrap().iter().filter(|(k, _)| k.starts_with("image_url")).map(|(k, v)| (k.clone(), v.clone())).collect();
             assert_eq!(Value::Object(images), want, "{id} with {} images: {body}", roles.len());
         }
     }
@@ -1541,8 +1593,16 @@ mod tests {
         let p = make_provider(&server.uri());
         let two = || MaterializedRequest {
             refs: vec![
-                crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None },
-                crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/b.png".into()), time_s: None },
+                crate::proxy::materializer::MaterializedRef {
+                    role: "init".into(),
+                    form: MaterializedRefForm::Url("https://cdn.example/a.png".into()),
+                    time_s: None,
+                },
+                crate::proxy::materializer::MaterializedRef {
+                    role: "init".into(),
+                    form: MaterializedRefForm::Url("https://cdn.example/b.png".into()),
+                    time_s: None,
+                },
             ],
         };
         let none = || MaterializedRequest { refs: vec![] };
@@ -1600,16 +1660,25 @@ mod tests {
                 let sent = received.iter().rev().find(|r| r.method == wiremock::http::Method::POST).unwrap();
                 assert_eq!(sent.url.path(), format!("/{base}/text-to-image"), "{id}");
                 let body: Value = serde_json::from_slice(&sent.body).unwrap();
-                assert_eq!((body["resolution"].as_str(), body["aspect_ratio"].as_str(), body["prompt"].as_str()), (Some(theirs), Some("21:9"), Some("a canyon")), "{id}: {body}");
+                assert_eq!(
+                    (body["resolution"].as_str(), body["aspect_ratio"].as_str(), body["prompt"].as_str()),
+                    (Some(theirs), Some("21:9"), Some("a canyon")),
+                    "{id}: {body}"
+                );
                 assert_eq!((&body["safety_tolerance"], &body["enable_prompt_expansion"]), (&json!(4), &json!(true)), "{id}: {body}");
                 for absent in ["image_size", "image_urls", "image_url", "num_images", "bounding_boxes"] {
                     assert!(body.get(absent).is_none(), "{id} {absent}: {body}");
                 }
             }
             let two = vec![image("https://cdn.example/a.png"), image("https://cdn.example/b.png")];
-            p.generate(&ref_schema(id), &make_base("merge them", id), &make_extras_no_size(), &with(two)).await.unwrap_or_else(|err| panic!("{id} edit: {err:?}"));
+            p.generate(&ref_schema(id), &make_base("merge them", id), &make_extras_no_size(), &with(two))
+                .await
+                .unwrap_or_else(|err| panic!("{id} edit: {err:?}"));
             let received = server.received_requests().await.unwrap();
-            let edit: Value = serde_json::from_slice(&received.iter().find(|r| r.url.path() == format!("/{base}/edit-image")).unwrap_or_else(|| panic!("no call to {base}/edit-image")).body).unwrap();
+            let edit: Value = serde_json::from_slice(
+                &received.iter().find(|r| r.url.path() == format!("/{base}/edit-image")).unwrap_or_else(|| panic!("no call to {base}/edit-image")).body,
+            )
+            .unwrap();
             assert_eq!(edit["image_urls"], json!(["https://cdn.example/a.png", "https://cdn.example/b.png"]), "{id}: {edit}");
             assert!(edit.get("image_url").is_none(), "{id}: {edit}");
         }
@@ -1677,8 +1746,12 @@ mod tests {
         let server = MockServer::start().await;
         let uri = server.uri();
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "image": { "url": format!("{uri}/one.png"), "content_type": "image/png" }, "images": [], "vgl": {} })))
-            .mount(&server).await;
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "image": { "url": format!("{uri}/one.png"), "content_type": "image/png" }, "images": [], "vgl": {} })),
+            )
+            .mount(&server)
+            .await;
         Mock::given(method("GET")).and(path("/one.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"ONEPNG".to_vec())).mount(&server).await;
         server
     }
@@ -1779,7 +1852,9 @@ mod tests {
         );
         let mut plain = make_extras_no_size();
         (plain.steps, plain.guidance_scale) = (None, None);
-        p.generate(&ref_schema(id), &make_base("a canyon", id), &plain, &with_refs(vec![bria_ref("redux", "https://cdn.example/r.png")])).await.expect("inspire");
+        p.generate(&ref_schema(id), &make_base("a canyon", id), &plain, &with_refs(vec![bria_ref("redux", "https://cdn.example/r.png")]))
+            .await
+            .expect("inspire");
         assert_eq!(bria_body(&server, "bria/fibo-2/generate").await, json!({ "prompt": "a canyon", "seed": 42, "image_url": "https://cdn.example/r.png" }));
 
         let id = "fal/bria-fibo-gen-1.5";
@@ -1833,7 +1908,12 @@ mod tests {
             ("fal/bria-fibo-2", styled, vec![bria_ref("redux", "https://cdn.example/r.png")], "a style can't go with a reference image"),
             ("fal/bria-fibo-2-edit", make_extras_no_size(), vec![init(), init(), mask()], "a mask edits a single image"),
             ("fal/bria-fibo-edit-1.5", make_extras_no_size(), vec![init(), init(), mask()], "a mask edits a single image"),
-            ("fal/bria-fibo-2-edit", ImageExtras { aspect_ratio: Some("16:9".into()), ..make_extras_no_size() }, vec![init()], "an aspect_ratio needs at least 2 images"),
+            (
+                "fal/bria-fibo-2-edit",
+                ImageExtras { aspect_ratio: Some("16:9".into()), ..make_extras_no_size() },
+                vec![init()],
+                "an aspect_ratio needs at least 2 images",
+            ),
             ("fal/bria-fibo-edit-1.5", framed, vec![init()], "an aspect_ratio needs at least 2 images"),
             ("fal/bria-genfill-v2", make_extras_no_size(), vec![init()], "send a mask, or a region to edit"),
             ("fal/bria-eraser", make_extras_no_size(), vec![init()], "send a mask, or a region to edit"),
@@ -1866,20 +1946,62 @@ mod tests {
         let mut swap = make_base("a kitchen", "fal/bria-replace-background");
         swap.negative_prompt = Some("people".into());
         let cases = [
-            ("fal/bria-genfill-v2", "bria/genfill/v2", make_base("a red door", "x"), ImageExtras { steps: Some(40), ..bare() }, vec![init(), mask()],
-                json!({ "instruction": "a red door", "seed": 42, "steps_num": 40, "image_url": a, "mask_url": m })),
-            ("fal/bria-eraser", "bria/fibo-edit-1.5/eraser", make_base("", "x"), ImageExtras { extra: Some(json!({ "composite": true })), ..bare() }, vec![init(), mask()],
-                json!({ "seed": 42, "composite": true, "image_url": a, "mask_url": m })),
-            ("fal/bria-replace-background", "bria/replace-background", swap, bare(), vec![init()],
-                json!({ "prompt": "a kitchen", "negative_prompt": "people", "seed": 42, "image_url": a })),
-            ("fal/bria-increase-resolution", "bria/increase-resolution", make_base("", "x"), ImageExtras { output_format: Some("jpeg".into()), extra: Some(json!({ "desired_increase": 4 })), ..bare() }, vec![init()],
-                json!({ "image_url": a, "desired_increase": 4, "output_type": "jpeg" })),
-            ("fal/bria-upscale-exact", "bria/upscale/image/exact", make_base("", "x"), ImageExtras { output_format: Some("png".into()), ..bare() }, vec![init()],
-                json!({ "seed": 42, "image_url": a, "output_format": "png" })),
-            ("fal/bria-guided-remove-background", "bria/guided-remove-background", BaseGenerationRequest { seed: None, ..make_base("only the chair", "x") }, bare(), vec![init()],
-                json!({ "prompt": "only the chair", "image_url": a })),
-            ("fal/bria-extract-object", "bria/extract-object", BaseGenerationRequest { seed: None, ..make_base("the red car", "x") }, ImageExtras { extra: Some(json!({ "autocrop": true })), ..bare() }, vec![init()],
-                json!({ "prompt": "the red car", "autocrop": true, "image_url": a })),
+            (
+                "fal/bria-genfill-v2",
+                "bria/genfill/v2",
+                make_base("a red door", "x"),
+                ImageExtras { steps: Some(40), ..bare() },
+                vec![init(), mask()],
+                json!({ "instruction": "a red door", "seed": 42, "steps_num": 40, "image_url": a, "mask_url": m }),
+            ),
+            (
+                "fal/bria-eraser",
+                "bria/fibo-edit-1.5/eraser",
+                make_base("", "x"),
+                ImageExtras { extra: Some(json!({ "composite": true })), ..bare() },
+                vec![init(), mask()],
+                json!({ "seed": 42, "composite": true, "image_url": a, "mask_url": m }),
+            ),
+            (
+                "fal/bria-replace-background",
+                "bria/replace-background",
+                swap,
+                bare(),
+                vec![init()],
+                json!({ "prompt": "a kitchen", "negative_prompt": "people", "seed": 42, "image_url": a }),
+            ),
+            (
+                "fal/bria-increase-resolution",
+                "bria/increase-resolution",
+                make_base("", "x"),
+                ImageExtras { output_format: Some("jpeg".into()), extra: Some(json!({ "desired_increase": 4 })), ..bare() },
+                vec![init()],
+                json!({ "image_url": a, "desired_increase": 4, "output_type": "jpeg" }),
+            ),
+            (
+                "fal/bria-upscale-exact",
+                "bria/upscale/image/exact",
+                make_base("", "x"),
+                ImageExtras { output_format: Some("png".into()), ..bare() },
+                vec![init()],
+                json!({ "seed": 42, "image_url": a, "output_format": "png" }),
+            ),
+            (
+                "fal/bria-guided-remove-background",
+                "bria/guided-remove-background",
+                BaseGenerationRequest { seed: None, ..make_base("only the chair", "x") },
+                bare(),
+                vec![init()],
+                json!({ "prompt": "only the chair", "image_url": a }),
+            ),
+            (
+                "fal/bria-extract-object",
+                "bria/extract-object",
+                BaseGenerationRequest { seed: None, ..make_base("the red car", "x") },
+                ImageExtras { extra: Some(json!({ "autocrop": true })), ..bare() },
+                vec![init()],
+                json!({ "prompt": "the red car", "autocrop": true, "image_url": a }),
+            ),
         ];
         for (id, at, base, e, refs, want) in cases {
             let out = p.generate(&ref_schema(id), &base, &e, &with_refs(refs)).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
@@ -1939,11 +2061,17 @@ mod tests {
         let server = MockServer::start().await;
         let uri = server.uri();
         for at in ["blackforestlabs/flux-3/klein/base/text-to-image/lora", "blackforestlabs/flux-3/klein/base/edit-image/lora"] {
-            Mock::given(method("POST")).and(path(format!("/{at}")))
+            Mock::given(method("POST"))
+                .and(path(format!("/{at}")))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-                .mount(&server).await;
+                .mount(&server)
+                .await;
         }
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/out.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec()))
+            .mount(&server)
+            .await;
         let p = make_provider(&server.uri());
         let id = "fal/flux-3-image-klein-base";
         let mut e = make_extras();
@@ -1952,7 +2080,11 @@ mod tests {
         let none = MaterializedRequest { refs: vec![] };
         p.generate(&ref_schema(id), &make_base("a canyon", id), &e, &none).await.expect("generated");
         let one = MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None }],
+            refs: vec![crate::proxy::materializer::MaterializedRef {
+                role: "init".into(),
+                form: MaterializedRefForm::Url("https://cdn.example/a.png".into()),
+                time_s: None,
+            }],
         };
         p.generate(&ref_schema(id), &make_base("recolour it", id), &make_extras_no_size(), &one).await.expect("generated");
         let received = server.received_requests().await.unwrap();
@@ -1996,13 +2128,26 @@ mod tests {
         let uri = server.uri();
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/out.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec()))
+            .mount(&server)
+            .await;
         let p = make_provider(&server.uri());
         let two = || MaterializedRequest {
             refs: vec![
-                crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None },
-                crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/b.png".into()), time_s: None },
+                crate::proxy::materializer::MaterializedRef {
+                    role: "init".into(),
+                    form: MaterializedRefForm::Url("https://cdn.example/a.png".into()),
+                    time_s: None,
+                },
+                crate::proxy::materializer::MaterializedRef {
+                    role: "init".into(),
+                    form: MaterializedRefForm::Url("https://cdn.example/b.png".into()),
+                    time_s: None,
+                },
             ],
         };
         let none = || MaterializedRequest { refs: vec![] };
@@ -2052,14 +2197,24 @@ mod tests {
     async fn flux_2_pro_outpaint_on_fal_sends_the_sides_and_no_prompt() {
         let server = MockServer::start().await;
         let uri = server.uri();
-        Mock::given(method("POST")).and(path("/fal-ai/flux-2-pro/outpaint"))
+        Mock::given(method("POST"))
+            .and(path("/fal-ai/flux-2-pro/outpaint"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/out.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec()))
+            .mount(&server)
+            .await;
         let p = make_provider(&server.uri());
         let id = "fal/flux-2-pro-outpaint";
         let init = || MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://cdn.example/a.png".into()), time_s: None }],
+            refs: vec![crate::proxy::materializer::MaterializedRef {
+                role: "init".into(),
+                form: MaterializedRefForm::Url("https://cdn.example/a.png".into()),
+                time_s: None,
+            }],
         };
         let mut e = make_extras_no_size();
         e.expand = Some(crate::types::Expand { left: 256, top: 0, right: 256, bottom: 128 });
@@ -2098,20 +2253,30 @@ mod tests {
         let uri = server.uri();
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/out.png"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec()))
+            .mount(&server)
+            .await;
         let p = make_provider(&server.uri());
-        let image = |role: &str, url: &str| crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
+        let image =
+            |role: &str, url: &str| crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
         let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs };
         let mut ratio = make_extras_no_size();
         ratio.aspect_ratio = Some("21:9".into());
         for (id, base) in [("fal/flux-kontext-pro", "fal-ai/flux-pro/kontext"), ("fal/flux-kontext-max", "fal-ai/flux-pro/kontext/max")] {
             p.generate(&ref_schema(id), &make_base("a canyon", id), &ratio, &with(vec![])).await.unwrap_or_else(|e| panic!("{id} text: {e:?}"));
-            p.generate(&ref_schema(id), &make_base("make it night", id), &ratio, &with(vec![image("init", "https://cdn.example/a.png")])).await.unwrap_or_else(|e| panic!("{id} one: {e:?}"));
+            p.generate(&ref_schema(id), &make_base("make it night", id), &ratio, &with(vec![image("init", "https://cdn.example/a.png")]))
+                .await
+                .unwrap_or_else(|e| panic!("{id} one: {e:?}"));
             let two = vec![image("init", "https://cdn.example/a.png"), image("init", "https://cdn.example/b.png")];
             p.generate(&ref_schema(id), &make_base("merge them", id), &ratio, &with(two)).await.unwrap_or_else(|e| panic!("{id} two: {e:?}"));
             let received = server.received_requests().await.unwrap();
-            let body_at = |at: String| -> Value { serde_json::from_slice(&received.iter().rev().find(|r| r.url.path() == at).unwrap_or_else(|| panic!("no call to {at}")).body).unwrap() };
+            let body_at = |at: String| -> Value {
+                serde_json::from_slice(&received.iter().rev().find(|r| r.url.path() == at).unwrap_or_else(|| panic!("no call to {at}")).body).unwrap()
+            };
             let t2i = body_at(format!("/{base}/text-to-image"));
             assert_eq!(t2i["aspect_ratio"], "21:9", "{id}: {t2i}");
             assert!(t2i.get("image_url").is_none() && t2i.get("image_urls").is_none(), "{id}: {t2i}");
@@ -2125,13 +2290,29 @@ mod tests {
         let id = "fal/flux-pro-1.1-ultra";
         p.generate(&ref_schema(id), &make_base("a canyon", id), &ratio, &with(vec![image("redux", "https://cdn.example/style.png")])).await.expect("ultra");
         let id = "fal/flux-pro-fill";
-        p.generate(&ref_schema(id), &make_base("a red door", id), &make_extras_no_size(), &with(vec![image("init", "https://cdn.example/a.png"), image("mask", "https://cdn.example/m.png")])).await.expect("fill");
+        p.generate(
+            &ref_schema(id),
+            &make_base("a red door", id),
+            &make_extras_no_size(),
+            &with(vec![image("init", "https://cdn.example/a.png"), image("mask", "https://cdn.example/m.png")]),
+        )
+        .await
+        .expect("fill");
         let id = "fal/flux-pro-erase";
-        p.generate(&ref_schema(id), &make_base("", id), &make_extras_no_size(), &with(vec![image("mask", "https://cdn.example/m.png"), image("init", "https://cdn.example/a.png")])).await.expect("erase");
+        p.generate(
+            &ref_schema(id),
+            &make_base("", id),
+            &make_extras_no_size(),
+            &with(vec![image("mask", "https://cdn.example/m.png"), image("init", "https://cdn.example/a.png")]),
+        )
+        .await
+        .expect("erase");
         let id = "fal/flux-pro-1.1-redux";
         p.generate(&ref_schema(id), &make_base("", id), &make_extras_no_size(), &with(vec![image("init", "https://cdn.example/a.png")])).await.expect("redux");
         let received = server.received_requests().await.unwrap();
-        let body_at = |at: &str| -> Value { serde_json::from_slice(&received.iter().rev().find(|r| r.url.path() == at).unwrap_or_else(|| panic!("no call to {at}")).body).unwrap() };
+        let body_at = |at: &str| -> Value {
+            serde_json::from_slice(&received.iter().rev().find(|r| r.url.path() == at).unwrap_or_else(|| panic!("no call to {at}")).body).unwrap()
+        };
         let ultra = body_at("/fal-ai/flux-pro/v1.1-ultra");
         assert_eq!((ultra["image_url"].as_str(), ultra["aspect_ratio"].as_str()), (Some("https://cdn.example/style.png"), Some("21:9")), "{ultra}");
         for at in ["/fal-ai/flux-pro/v1/fill", "/fal-ai/flux-pro/v1/erase"] {
@@ -2146,7 +2327,10 @@ mod tests {
         // it nothing is sent ("mask_url" is required on both).
         let sent = received.len();
         for id in ["fal/flux-pro-fill", "fal/flux-pro-erase"] {
-            let err = p.generate(&ref_schema(id), &make_base("", id), &make_extras_no_size(), &with(vec![image("init", "https://cdn.example/a.png")])).await.expect_err(id);
+            let err = p
+                .generate(&ref_schema(id), &make_base("", id), &make_extras_no_size(), &with(vec![image("init", "https://cdn.example/a.png")]))
+                .await
+                .expect_err(id);
             assert!(matches!(err, ProviderError::InvalidRequest(_)), "{id}: {err:?}");
         }
         assert_eq!(server.received_requests().await.unwrap().len(), sent, "nothing more was sent");
@@ -2176,21 +2360,30 @@ mod tests {
         let uri = server.uri();
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.svg"), "content_type": "image/svg+xml" }] })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/out.svg")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec())).mount(&server).await;
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/out.svg"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec()))
+            .mount(&server)
+            .await;
         let p = make_provider(&server.uri());
         for (id, _) in rows {
             let mut e = make_extras_no_size();
             e.size = Some(if id.contains("pro") { "2048x2048" } else { "1536x768" }.into());
             e.palette = Some(vec!["#ff6432".into(), "#081820".into()]);
-            let out = p.generate(&ref_schema(id), &make_base("a fox logo", id), &e, &MaterializedRequest { refs: vec![] })
+            let out = p
+                .generate(&ref_schema(id), &make_base("a fox logo", id), &e, &MaterializedRequest { refs: vec![] })
                 .await
                 .unwrap_or_else(|err| panic!("{id}: {err:?}"));
             assert_eq!(out.content_type, "image/svg+xml", "{id}: fal's own content_type");
         }
         let received = server.received_requests().await.unwrap();
         for (id, endpoint) in rows {
-            let body: Value = serde_json::from_slice(&received.iter().find(|r| r.url.path() == format!("/{endpoint}")).unwrap_or_else(|| panic!("no call to {endpoint}")).body).unwrap();
+            let body: Value = serde_json::from_slice(
+                &received.iter().find(|r| r.url.path() == format!("/{endpoint}")).unwrap_or_else(|| panic!("no call to {endpoint}")).body,
+            )
+            .unwrap();
             let (w, h) = if id.contains("pro") { (2048, 2048) } else { (1536, 768) };
             assert_eq!(body["image_size"], json!({ "width": w, "height": h }), "{id}: {body}");
             assert_eq!(body["colors"], json!([{ "r": 255, "g": 100, "b": 50 }, { "r": 8, "g": 24, "b": 32 }]), "{id}: {body}");
@@ -2213,18 +2406,24 @@ mod tests {
         let server = MockServer::start().await;
         let uri = server.uri();
         for at in ["/fal-ai/recraft/vectorize", "/recraft/vectorize/pro", "/fal-ai/recraft/upscale/crisp", "/fal-ai/recraft/upscale/creative"] {
-            Mock::given(method("POST")).and(path(at))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "image": { "url": format!("{uri}/one.svg"), "content_type": "image/svg+xml" } })))
-                .mount(&server).await;
+            Mock::given(method("POST"))
+                .and(path(at))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({ "image": { "url": format!("{uri}/one.svg"), "content_type": "image/svg+xml" } })),
+                )
+                .mount(&server)
+                .await;
         }
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{uri}/out.png"), "content_type": "image/png" }] })))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         for (at, bytes) in [("/out.png", &b"\x89PNG\r\n\x1a\nX"[..]), ("/one.svg", &b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"[..])] {
             Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_bytes(bytes)).mount(&server).await;
         }
         let p = make_provider(&server.uri());
-        let image = |role: &str, url: &str| crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
+        let image =
+            |role: &str, url: &str| crate::proxy::materializer::MaterializedRef { role: role.into(), form: MaterializedRefForm::Url(url.into()), time_s: None };
         let with = |refs: Vec<crate::proxy::materializer::MaterializedRef>| MaterializedRequest { refs };
         let mut e = make_extras_no_size();
         e.strength = Some(0.3);
@@ -2238,13 +2437,20 @@ mod tests {
         let refs = vec![image("style", "https://cdn.example/s1.png"), image("style", "https://cdn.example/s2.png")];
         p.generate(&ref_schema("fal/recraft-v4-style"), &make_base("a fox", "fal/recraft-v4-style"), &styled, &with(refs)).await.expect("style");
         for id in ["fal/recraft-vectorize", "fal/recraft-vectorize-pro", "fal/recraft-upscale-crisp", "fal/recraft-upscale-creative"] {
-            let out = p.generate(&ref_schema(id), &make_base("", id), &make_extras_no_size(), &with(vec![image("init", "https://cdn.example/a.png")])).await.unwrap_or_else(|err| panic!("{id}: {err:?}"));
+            let out = p
+                .generate(&ref_schema(id), &make_base("", id), &make_extras_no_size(), &with(vec![image("init", "https://cdn.example/a.png")]))
+                .await
+                .unwrap_or_else(|err| panic!("{id}: {err:?}"));
             assert_eq!(out.content_type, "image/svg+xml", "{id}: fal's own content_type");
         }
         let received = server.received_requests().await.unwrap();
         let bodies = |at: &str| -> Vec<Value> { received.iter().filter(|r| r.url.path() == at).map(|r| serde_json::from_slice(&r.body).unwrap()).collect() };
         let i2i = &bodies("/fal-ai/recraft/v3/image-to-image")[0];
-        assert_eq!((i2i["image_url"].as_str(), &i2i["strength"], i2i["negative_prompt"].as_str()), (Some("https://cdn.example/a.png"), &json!(0.3), Some("blur")), "{i2i}");
+        assert_eq!(
+            (i2i["image_url"].as_str(), &i2i["strength"], i2i["negative_prompt"].as_str()),
+            (Some("https://cdn.example/a.png"), &json!(0.3), Some("blur")),
+            "{i2i}"
+        );
         assert_eq!(i2i["colors"], json!([{ "r": 255, "g": 100, "b": 50 }]), "{i2i}");
         let t2i = &bodies("/fal-ai/recraft/v3/text-to-image")[0];
         assert!(t2i.get("strength").is_none() && t2i.get("negative_prompt").is_none() && t2i.get("image_url").is_none(), "text-to-image takes neither: {t2i}");
@@ -2287,11 +2493,7 @@ mod tests {
 
         // Mock GET to image URL
         Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_bytes(b"FAKEJPEGDATA".to_vec())
-                    .insert_header("content-type", "image/jpeg"),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"FAKEJPEGDATA".to_vec()).insert_header("content-type", "image/jpeg"))
             .mount(&image_server)
             .await;
 
@@ -2341,10 +2543,7 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"FAKEWEBP".to_vec()))
-            .mount(&image_server)
-            .await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"FAKEWEBP".to_vec())).mount(&image_server).await;
 
         let provider = make_provider(&server.uri());
         let schema = ref_schema("fal/recraft-v3");
@@ -2360,10 +2559,7 @@ mod tests {
             ..make_extras()
         };
 
-        let output = provider
-            .generate(&schema, &base, &extras, &empty_materialized())
-            .await
-            .expect("generate");
+        let output = provider.generate(&schema, &base, &extras, &empty_materialized()).await.expect("generate");
         assert_eq!(output.data, b"FAKEWEBP");
 
         let received = server.received_requests().await.unwrap();
@@ -2392,18 +2588,12 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"FAKEPNG".to_vec()))
-            .mount(&image_server)
-            .await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"FAKEPNG".to_vec())).mount(&image_server).await;
 
         let provider = make_provider(&server.uri());
         let schema = ref_schema("fal/flux-2");
         let base = make_base("a neon city at night", "fal/flux-2");
-        let output = provider
-            .generate(&schema, &base, &make_extras(), &empty_materialized())
-            .await
-            .expect("generate");
+        let output = provider.generate(&schema, &base, &make_extras(), &empty_materialized()).await.expect("generate");
         assert_eq!(output.data, b"FAKEPNG");
 
         let received = server.received_requests().await.unwrap();
@@ -2437,7 +2627,9 @@ mod tests {
     async fn image_answer(server: &MockServer, endpoint: &str, images: &MockServer) {
         Mock::given(method("POST"))
             .and(path(format!("/{endpoint}")))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{}/out.png", images.uri()), "content_type": "image/png" }] })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{}/out.png", images.uri()), "content_type": "image/png" }] })),
+            )
             .mount(server)
             .await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"PNG".to_vec())).mount(images).await;
@@ -2453,7 +2645,8 @@ mod tests {
         let mut base = make_base("a lighthouse", "fal/flux-dev");
         base.n = 2;
         let mut extras = make_extras();
-        extras.extra = Some(json!({ "prompt": "something else", "num_images": 4, "sync_mode": true, "seed": 7, "image_size": "square", "enable_safety_checker": false }));
+        extras.extra =
+            Some(json!({ "prompt": "something else", "num_images": 4, "sync_mode": true, "seed": 7, "image_size": "square", "enable_safety_checker": false }));
         make_provider(&server.uri()).generate(&ref_schema("fal/flux-dev"), &base, &extras, &empty_materialized()).await.unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert_eq!((body["prompt"].as_str(), body["seed"].as_i64()), (Some("a lighthouse"), Some(42)), "{body}");
@@ -2506,10 +2699,23 @@ mod tests {
     #[tokio::test]
     async fn fals_errors_are_read_whole_whatever_their_shape() {
         for (answer, says, retryable) in [
-            (ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "image_size"], "msg": "unsupported size", "type": "value_error" }] })), "body.image_size: unsupported size", false),
+            (
+                ResponseTemplate::new(422)
+                    .set_body_json(json!({ "detail": [{ "loc": ["body", "image_size"], "msg": "unsupported size", "type": "value_error" }] })),
+                "body.image_size: unsupported size",
+                false,
+            ),
             (ResponseTemplate::new(502).set_body_string("<html>Bad Gateway</html>"), "Bad Gateway", true),
-            (ResponseTemplate::new(429).set_body_json(json!({ "detail": "Too many concurrent requests", "error_type": "rate_limited" })), "Too many concurrent requests", true),
-            (ResponseTemplate::new(500).insert_header("x-fal-needs-retry", "0").set_body_json(json!({ "detail": "the model failed" })), "the model failed", false),
+            (
+                ResponseTemplate::new(429).set_body_json(json!({ "detail": "Too many concurrent requests", "error_type": "rate_limited" })),
+                "Too many concurrent requests",
+                true,
+            ),
+            (
+                ResponseTemplate::new(500).insert_header("x-fal-needs-retry", "0").set_body_json(json!({ "detail": "the model failed" })),
+                "the model failed",
+                false,
+            ),
             (ResponseTemplate::new(400).insert_header("x-fal-needs-retry", "1").set_body_json(json!({ "detail": "try again" })), "try again", true),
         ] {
             let server = MockServer::start().await;
@@ -2555,8 +2761,18 @@ mod tests {
             // "Bad user input, validation failure | 422 or 400" is what fal tells whoever writes a model, and a runner's answer names it.
             ("the model turned it down", says(400).insert_header("X-Fal-Served-From", "runner-1"), Made::Maybe, false),
             ("too many at once", says(429), Made::Nothing, true),
-            ("the model broke", ResponseTemplate::new(500).insert_header("X-Fal-Error-Type", "internal_server_error").set_body_json(json!({ "detail": "no" })), Made::Nothing, true),
-            ("the model ran out of time", ResponseTemplate::new(504).insert_header("X-Fal-Error-Type", "generation_timeout").set_body_json(json!({ "detail": "no" })), Made::Nothing, true),
+            (
+                "the model broke",
+                ResponseTemplate::new(500).insert_header("X-Fal-Error-Type", "internal_server_error").set_body_json(json!({ "detail": "no" })),
+                Made::Nothing,
+                true,
+            ),
+            (
+                "the model ran out of time",
+                ResponseTemplate::new(504).insert_header("X-Fal-Error-Type", "generation_timeout").set_body_json(json!({ "detail": "no" })),
+                Made::Nothing,
+                true,
+            ),
             ("a gateway was broken", page(502), Made::Nothing, true),
             ("a gateway gave up waiting", page(504), Made::Maybe, false),
         ] {
@@ -2576,15 +2792,15 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/fal-ai/flux/dev"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": "http://169.254.169.254/latest/meta-data", "content_type": "image/png" }] })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "images": [{ "url": "http://169.254.169.254/latest/meta-data", "content_type": "image/png" }] })),
+            )
             .mount(&server)
             .await;
         let mut p = make_provider(&server.uri());
         p.public_assets_only = true;
-        let err = p
-            .generate(&ref_schema("fal/flux-dev"), &make_base("x", "fal/flux-dev"), &make_extras(), &empty_materialized())
-            .await
-            .unwrap_err();
+        let err = p.generate(&ref_schema("fal/flux-dev"), &make_base("x", "fal/flux-dev"), &make_extras(), &empty_materialized()).await.unwrap_err();
         assert!(matches!(&err, ProviderError::Lost { message, .. } if message.contains("refused")), "{err:?}");
     }
 }

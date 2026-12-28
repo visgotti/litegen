@@ -272,7 +272,8 @@ fn a_step_that_builds_indexes_has_one_table_and_writes_no_rows() {
     for step in sqlx::migrate!("./migrations/postgres").migrations.iter().filter(|m| m.version >= 20240101000049) {
         let sql: Vec<&str> = step.sql.lines().filter(|line| !line.trim_start().starts_with("--")).collect();
         let sql = sql.join("\n");
-        let tables: std::collections::BTreeSet<&str> = sql.split("INDEX IF NOT EXISTS").skip(1).filter_map(|s| s.split(" ON ").nth(1)?.split('(').next()).collect();
+        let tables: std::collections::BTreeSet<&str> =
+            sql.split("INDEX IF NOT EXISTS").skip(1).filter_map(|s| s.split(" ON ").nth(1)?.split('(').next()).collect();
         let writes = ["UPDATE ", "DELETE FROM ", "INSERT INTO "].iter().any(|word| sql.contains(word));
         assert!(tables.len() <= 1 && !(writes && tables.len() == 1), "{}: indexes on {tables:?}, rows written too: {writes}", step.version);
     }
@@ -333,7 +334,10 @@ macro_rules! budgets_after_058 {
     ($pool:expr, $migrations:literal) => {{
         let pool = $pool;
         until!($migrations, 58).run(&pool).await.expect("the migrations before 058");
-        sqlx::query("INSERT INTO entity_limits (entity_type, entity_id, org_id, max_budget_usd, spend_usd) VALUES ('end_user', 'o:ann', 'o', 5, 2)").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO entity_limits (entity_type, entity_id, org_id, max_budget_usd, spend_usd) VALUES ('end_user', 'o:ann', 'o', 5, 2)")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::migrate!($migrations).run(&pool).await.expect("058 and those after it");
         let kept: (f64, f64, bool) = sqlx::query_as("SELECT max_budget_usd, spend_usd, follows_default FROM entity_limits").fetch_one(&pool).await.unwrap();
         pool.close().await;
@@ -448,7 +452,8 @@ macro_rules! set_by_others_after_064 {
             sqlx::query(row).execute(&pool).await.unwrap_or_else(|e| panic!("{row}: {e}"));
         }
         sqlx::migrate!($migrations).run(&pool).await.expect("064 and those after it");
-        let held: Vec<(String, Option<String>)> = sqlx::query_as("SELECT id, set_by_others FROM api_keys WHERE set_by_others IS NOT NULL ORDER BY id").fetch_all(&pool).await.unwrap();
+        let held: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, set_by_others FROM api_keys WHERE set_by_others IS NOT NULL ORDER BY id").fetch_all(&pool).await.unwrap();
         pool.close().await;
         held.into_iter().map(|(id, set)| (id, crate::management::set_by_others::SetByOthers::read(set.as_deref()))).collect::<Vec<_>>()
     }};
@@ -528,7 +533,11 @@ async fn a_webhooks_address_is_out_of_the_audit_log_after_the_upgrade() {
             for (id, after) in [(format!("{n:02}"), false), (format!("{n:02}-after"), true)] {
                 let entry = read(&id, after);
                 assert_eq!(entry["webhook_url"].to_string(), *want, "{on}: {url}");
-                assert_eq!((entry["name"].as_str(), entry["token_quota"].as_f64()), (Some(r#"a "webhook_url":"https://x.example/kept""#), Some(5.0)), "{on}: {url}: the rest stays");
+                assert_eq!(
+                    (entry["name"].as_str(), entry["token_quota"].as_f64()),
+                    (Some(r#"a "webhook_url":"https://x.example/kept""#), Some(5.0)),
+                    "{on}: {url}: the rest stays"
+                );
             }
         }
         assert_eq!(read("other", false)["webhook_url"], "https://hooks.example.com/of-something-else", "{on}");

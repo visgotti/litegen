@@ -1,14 +1,13 @@
 use async_trait::async_trait;
 use std::collections::HashMap;
 
-use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::{
-    BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider,
-    KeyCheck, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask,
-};
-use crate::types::*;
 use super::visual_mock::generate_visual_image_png;
+use crate::capabilities::ModelSchema;
+use crate::providers::{
+    BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig, SegmentationInput, VendorMask,
+};
+use crate::proxy::materializer::MaterializedRequest;
+use crate::types::*;
 
 /// The model that answers slower than any vendor timeout litegen waits for.
 const SLOW_MODEL: &str = "mock/slow-image";
@@ -235,8 +234,14 @@ const LAYOUT_MODEL: &str = "mock/layout-image";
 
 /// Distinct colours, one per layout box in order.
 const LAYOUT_PALETTE: [[u8; 4]; 8] = [
-    [0xe6, 0x19, 0x4b, 0xff], [0x3c, 0xb4, 0x4b, 0xff], [0xff, 0xe1, 0x19, 0xff], [0x43, 0x63, 0xd8, 0xff],
-    [0xf5, 0x82, 0x31, 0xff], [0x91, 0x1e, 0xb4, 0xff], [0x46, 0xf0, 0xf0, 0xff], [0xf0, 0x32, 0xe6, 0xff],
+    [0xe6, 0x19, 0x4b, 0xff],
+    [0x3c, 0xb4, 0x4b, 0xff],
+    [0xff, 0xe1, 0x19, 0xff],
+    [0x43, 0x63, 0xd8, 0xff],
+    [0xf5, 0x82, 0x31, 0xff],
+    [0x91, 0x1e, 0xb4, 0xff],
+    [0x46, 0xf0, 0xf0, 0xff],
+    [0xf0, 0x32, 0xe6, 0xff],
 ];
 
 /// `mock/layout-image`'s answer: a 256 px grey square with box i painted
@@ -378,16 +383,17 @@ fn fill_edit_area(model_id: &str, extras: &ImageExtras, materialized: &Materiali
 }
 
 fn should_render_visual_image(model_id: &str) -> bool {
-    matches!(model_id,
-        "mock/visual-image-gen" |
-        "mock/all-params-image" |
-        "mock/freeform-size-image" |
-        "mock/url-refs-image" |
-        "mock/base64-refs-image" |
-        "mock/multipart-refs-image" |
-        "mock/inpainting-image" |
-        "mock/passthrough-image" |
-        "mock/expensive-image"
+    matches!(
+        model_id,
+        "mock/visual-image-gen"
+            | "mock/all-params-image"
+            | "mock/freeform-size-image"
+            | "mock/url-refs-image"
+            | "mock/base64-refs-image"
+            | "mock/multipart-refs-image"
+            | "mock/inpainting-image"
+            | "mock/passthrough-image"
+            | "mock/expensive-image"
     )
 }
 
@@ -419,8 +425,7 @@ impl MockProvider {
             0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, // RGBA
             0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, // IDAT chunk
             0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, // compressed data
-            0x0D, 0x0A, 0x2D, 0xB4,
-            0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, // IEND chunk
+            0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, // IEND chunk
             0xAE, 0x42, 0x60, 0x82,
         ]
     }
@@ -541,20 +546,10 @@ impl ImageProvider for MockProvider {
             return Ok(GenerationOutput { data, content_type: "image/png".to_string(), metadata, more: Vec::new() });
         }
         if model.id == EXPAND_MODEL {
-            return Ok(GenerationOutput {
-                data: expand_canvas(_extras, _materialized)?,
-                content_type: "image/png".to_string(),
-                metadata,
-                more: Vec::new(),
-            });
+            return Ok(GenerationOutput { data: expand_canvas(_extras, _materialized)?, content_type: "image/png".to_string(), metadata, more: Vec::new() });
         }
         if model.id == REMOVE_BACKGROUND_MODEL {
-            return Ok(GenerationOutput {
-                data: remove_background(_materialized)?,
-                content_type: "image/png".to_string(),
-                metadata,
-                more: Vec::new(),
-            });
+            return Ok(GenerationOutput { data: remove_background(_materialized)?, content_type: "image/png".to_string(), metadata, more: Vec::new() });
         }
         if model.id == MULTIVIEW_MODEL {
             return multiview_images(&base.prompt, &_extras.views)
@@ -570,11 +565,7 @@ impl ImageProvider for MockProvider {
             }
             *LAST_REF_URL.lock().unwrap_or_else(|p| p.into_inner()) = url;
         }
-        let edited = if model.id == INPAINTING_MODEL || model.id == REGION_MODEL {
-            fill_edit_area(&model.id, _extras, _materialized)?
-        } else {
-            None
-        };
+        let edited = if model.id == INPAINTING_MODEL || model.id == REGION_MODEL { fill_edit_area(&model.id, _extras, _materialized)? } else { None };
         let data = if let Some(edited) = edited {
             edited
         } else if should_render_visual_image(&model.id) {
@@ -583,12 +574,7 @@ impl ImageProvider for MockProvider {
             Self::placeholder_png()
         };
 
-        Ok(GenerationOutput {
-            data,
-            content_type: "image/png".to_string(),
-            metadata,
-            more: Vec::new(),
-        })
+        Ok(GenerationOutput { data, content_type: "image/png".to_string(), metadata, more: Vec::new() })
     }
 
     fn resumable(&self, _model: &ModelSchema) -> bool {
@@ -620,7 +606,11 @@ impl ImageProvider for MockProvider {
     }
 
     async fn check_key(&self) -> KeyCheck {
-        if self.configured { KeyCheck::accepted("Mock provider ready") } else { KeyCheck::unknown("Mock provider not configured") }
+        if self.configured {
+            KeyCheck::accepted("Mock provider ready")
+        } else {
+            KeyCheck::unknown("Mock provider not configured")
+        }
     }
 }
 
@@ -637,9 +627,7 @@ mod tests {
 
     #[cfg(test)]
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
@@ -660,20 +648,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: None,
-            resolution: None, aspect_ratio: None,
+            resolution: None,
+            aspect_ratio: None,
             quality: None,
             style: None,
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -726,10 +720,7 @@ mod tests {
         assert_eq!(output.content_type, "image/png");
 
         // Metadata should contain the prompt
-        assert_eq!(
-            output.metadata.get("prompt").and_then(|v| v.as_str()),
-            Some("a beautiful landscape")
-        );
+        assert_eq!(output.metadata.get("prompt").and_then(|v| v.as_str()), Some("a beautiful landscape"));
     }
 
     #[tokio::test]
@@ -755,18 +746,9 @@ mod tests {
         let output = result.unwrap();
 
         // Must start with PNG magic bytes
-        assert_eq!(
-            &output.data[..8],
-            &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
-            "output must start with PNG magic"
-        );
+        assert_eq!(&output.data[..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], "output must start with PNG magic");
         // Must be a real image (not the 4-byte placeholder)
-        assert!(
-            output.data.len() > 1000,
-            "expected real PNG > 1000 bytes, got {}",
-            output.data.len()
-        );
+        assert!(output.data.len() > 1000, "expected real PNG > 1000 bytes, got {}", output.data.len());
         assert_eq!(output.content_type, "image/png");
     }
-
 }

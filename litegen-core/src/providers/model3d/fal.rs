@@ -58,8 +58,8 @@ use std::time::Duration;
 use super::download::{turn, Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
 use crate::providers::{
-    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, Made, Model3dExtras, Model3dGenerationHandle,
-    Model3dGenerationPollResult, Model3dProvider, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, Made, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider,
+    ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::MaterializedRequest;
 use crate::proxy::model3d_convert;
@@ -226,13 +226,8 @@ const MESHY: EndpointSpec = EndpointSpec {
 };
 
 /// Where Meshy's endpoints on fal name each container they made.
-const MESHY_OUTPUTS: [(&str, &str); 5] = [
-    ("glb", "model_glb"),
-    ("obj", "model_urls.obj"),
-    ("fbx", "model_urls.fbx"),
-    ("stl", "model_urls.stl"),
-    ("usdz", "model_urls.usdz"),
-];
+const MESHY_OUTPUTS: [(&str, &str); 5] =
+    [("glb", "model_glb"), ("obj", "model_urls.obj"), ("fbx", "model_urls.fbx"), ("stl", "model_urls.stl"), ("usdz", "model_urls.usdz")];
 
 /// Tripo's models on fal.
 const TRIPO: EndpointSpec = EndpointSpec {
@@ -298,17 +293,31 @@ enum Views {
     None,
     /// One array in this order, read by position: a view needs every view
     /// before it, or the next one would be read in its place.
-    Ordered { field: &'static str, order: &'static [&'static str] },
+    Ordered {
+        field: &'static str,
+        order: &'static [&'static str],
+    },
     /// One field per view: `(view, field)`.
     Named(&'static [(&'static str, &'static str)]),
     /// One unlabelled array the vendor reads as views of one object in any
     /// order: sent in this order (front first), skipping views not sent.
-    Unordered { field: &'static str, views: &'static [&'static str] },
+    Unordered {
+        field: &'static str,
+        views: &'static [&'static str],
+    },
     /// That array beside one of labels, `(view, label)`.
-    Labelled { field: &'static str, labels: &'static str, views: &'static [(&'static str, &'static str)] },
+    Labelled {
+        field: &'static str,
+        labels: &'static str,
+        views: &'static [(&'static str, &'static str)],
+    },
     /// The front in a field of its own, and the others in an array of
     /// `{view, image_url}`: `(view, name)`.
-    Objects { front: &'static str, field: &'static str, views: &'static [(&'static str, &'static str)] },
+    Objects {
+        front: &'static str,
+        field: &'static str,
+        views: &'static [(&'static str, &'static str)],
+    },
 }
 
 /// The ten canonical views, front first, the sides by yaw, then top and
@@ -320,7 +329,11 @@ const ALL_VIEWS: &[&str] = &["front", "front-left", "left", "back-left", "back",
 enum Toggle {
     Bool(&'static str),
     /// One of two values of a choice field.
-    Choice { field: &'static str, on: &'static str, off: &'static str },
+    Choice {
+        field: &'static str,
+        on: &'static str,
+        off: &'static str,
+    },
 }
 
 impl Toggle {
@@ -402,10 +415,7 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
             prompt: Prompt::Every,
             image_field: "input_image_urls",
             image_is_array: true,
-            views: Views::Unordered {
-                field: "input_image_urls",
-                views: ALL_VIEWS,
-            },
+            views: Views::Unordered { field: "input_image_urls", views: ALL_VIEWS },
             format_field: Some("geometry_file_format"),
             format_values: &["glb", "usdz", "fbx", "obj", "stl"],
             seed_field: "seed",
@@ -758,12 +768,9 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
         }),
         // Microsoft TRELLIS.2.
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis-2>
-        "fal/trellis-2" => Some(EndpointSpec {
-            image_to_3d: Some("fal-ai/trellis-2"),
-            seed_max: Some(U32),
-            texture_resolution: Some(("texture_size", Sizes::Pixels)),
-            ..BASE
-        }),
+        "fal/trellis-2" => {
+            Some(EndpointSpec { image_to_3d: Some("fal-ai/trellis-2"), seed_max: Some(U32), texture_resolution: Some(("texture_size", Sizes::Pixels)), ..BASE })
+        }
         // Hitem3D Hi3D 3.0. It takes up to 5,000,000 faces; the row stops at
         // what litegen reads.
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/v3.0/image-to-3d>
@@ -771,12 +778,7 @@ fn resolve_spec(model: &str) -> Option<EndpointSpec> {
         "fal/hi3d-v3" => Some(EndpointSpec {
             image_to_3d: Some("hitem3d/hi3d/v3.0/image-to-3d"),
             multiview_to_3d: Some("hitem3d/hi3d/v3.0/multi-view-to-3d"),
-            views: Views::Named(&[
-                ("front", "front_image_url"),
-                ("back", "back_image_url"),
-                ("left", "left_image_url"),
-                ("right", "right_image_url"),
-            ]),
+            views: Views::Named(&[("front", "front_image_url"), ("back", "back_image_url"), ("left", "left_image_url"), ("right", "right_image_url")]),
             format_field: Some("export_format"),
             format_values: &["glb", "obj", "stl", "fbx", "usdz", "3mf"],
             texture: Some(Toggle::Bool("enable_texture")),
@@ -808,12 +810,7 @@ const RODIN_2_5: EndpointSpec = EndpointSpec {
 };
 
 /// Idol Max, both speeds.
-const IDOL: EndpointSpec = EndpointSpec {
-    seed_max: Some(U32),
-    pbr_field: Some("enable_pbr"),
-    mesh_field: Some("game_glb"),
-    ..BASE
-};
+const IDOL: EndpointSpec = EndpointSpec { seed_max: Some(U32), pbr_field: Some("enable_pbr"), mesh_field: Some("game_glb"), ..BASE };
 
 /// The litegen operations this adapter serves (models whose task is not
 /// `generate`) — the arms of `resolve_operation`, tied to the catalog by the
@@ -915,25 +912,16 @@ const OPERATION: OperationSpec = OperationSpec {
 };
 
 /// Meshy's retexture on fal: every container at once, as its models return.
-const MESHY_RETEXTURE: OperationSpec = OperationSpec {
-    style_field: Some("image_style_url"),
-    keep_uvs_field: Some("enable_original_uv"),
-    outputs: &MESHY_OUTPUTS,
-    ..OPERATION
-};
+const MESHY_RETEXTURE: OperationSpec =
+    OperationSpec { style_field: Some("image_style_url"), keep_uvs_field: Some("enable_original_uv"), outputs: &MESHY_OUTPUTS, ..OPERATION };
 
 /// Hi3D's splitter, whose one endpoint has two kinds of split, each with
 /// fields of its own. "Character split currently supports only 'glb'", and a
 /// glb holds the parts of either.
 /// @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=hitem3d/hi3d/split> (2026-12-27)
 /// @see <https://docs.hi3d.ai/en/api/api-reference/list/split-create-task.md> (2026-12-27)
-const HI3D_SPLIT: OperationSpec = OperationSpec {
-    endpoint: "hitem3d/hi3d/split",
-    source_field: "mesh_url",
-    format_field: Some("export_format"),
-    format_values: &["glb"],
-    ..OPERATION
-};
+const HI3D_SPLIT: OperationSpec =
+    OperationSpec { endpoint: "hitem3d/hi3d/split", source_field: "mesh_url", format_field: Some("export_format"), format_values: &["glb"], ..OPERATION };
 
 /// Resolve a litegen operation id to its fal endpoint.
 fn resolve_operation(model: &str) -> Option<OperationSpec> {
@@ -994,11 +982,7 @@ fn resolve_operation(model: &str) -> Option<OperationSpec> {
         }),
         // N1 paints from images alone, one or up to four views.
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/n1/retexture>
-        "fal/meshy-n1-retexture" => Some(OperationSpec {
-            endpoint: "meshy/n1/retexture",
-            styles_field: Some("multiview_image_urls"),
-            ..MESHY_RETEXTURE
-        }),
+        "fal/meshy-n1-retexture" => Some(OperationSpec { endpoint: "meshy/n1/retexture", styles_field: Some("multiview_image_urls"), ..MESHY_RETEXTURE }),
         // @see <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=meshy/v6-lite/retexture>
         "fal/meshy-v6-lite-retexture" => Some(OperationSpec {
             endpoint: "meshy/v6-lite/retexture",
@@ -1066,10 +1050,7 @@ fn vendor_format(spec: &EndpointSpec, requested: &[String], source: Option<crate
 /// [`vendor_format`] for an endpoint that makes one of `values`.
 fn one_container(values: &[&str], requested: &[String], source: Option<crate::types::Model3dFormatSource>) -> Option<String> {
     let offers = |f: &str| values.iter().any(|v| v.eq_ignore_ascii_case(f));
-    if let Some(native) = requested
-        .iter()
-        .find(|r| model3d_convert::asks_vendor_for(r, source) && offers(r))
-    {
+    if let Some(native) = requested.iter().find(|r| model3d_convert::asks_vendor_for(r, source) && offers(r)) {
         return Some(native.to_ascii_lowercase());
     }
     if offers(DEFAULT_MODEL3D_FORMAT) {
@@ -1077,11 +1058,7 @@ fn one_container(values: &[&str], requested: &[String], source: Option<crate::ty
     }
     // No GLB on offer: something the caller actually wants, then whatever the
     // endpoint lists first.
-    requested
-        .iter()
-        .find(|r| offers(r))
-        .map(|r| r.to_ascii_lowercase())
-        .or_else(|| values.first().map(|s| s.to_string()))
+    requested.iter().find(|r| offers(r)).map(|r| r.to_ascii_lowercase()).or_else(|| values.first().map(|s| s.to_string()))
 }
 
 /// Which of the containers one job returns together to download: the glb, plus
@@ -1161,10 +1138,7 @@ pub(crate) fn fal_error_message(body: &Value) -> String {
                 // a 422 — "field required" alone says nothing.
                 match d["loc"].as_array() {
                     Some(loc) if !loc.is_empty() => {
-                        let path: Vec<String> = loc
-                            .iter()
-                            .map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string()))
-                            .collect();
+                        let path: Vec<String> = loc.iter().map(|p| p.as_str().map(str::to_string).unwrap_or_else(|| p.to_string())).collect();
                         Some(format!("{}: {msg}", path.join(".")))
                     }
                     _ => Some(msg.to_string()),
@@ -1301,9 +1275,20 @@ pub(crate) fn fal_result_refusal(answer: &vendor_call::Answer) -> Option<Refusal
 /// @see <https://fal.ai/docs/documentation/model-apis/request-errors.md> (2026-12-26)
 /// @see <https://fal.ai/docs/documentation/model-apis/errors.md> (2026-12-26)
 const SERVER_ERRORS: &[&str] = &[
-    "request_timeout", "startup_timeout", "runner_scheduling_failure", "runner_connection_timeout", "runner_disconnected",
-    "runner_connection_refused", "runner_connection_error", "runner_incomplete_response", "runner_server_error", "internal_error",
-    "internal_server_error", "generation_timeout", "downstream_service_error", "downstream_service_unavailable",
+    "request_timeout",
+    "startup_timeout",
+    "runner_scheduling_failure",
+    "runner_connection_timeout",
+    "runner_disconnected",
+    "runner_connection_refused",
+    "runner_connection_error",
+    "runner_incomplete_response",
+    "runner_server_error",
+    "internal_error",
+    "internal_server_error",
+    "generation_timeout",
+    "downstream_service_error",
+    "downstream_service_unavailable",
 ];
 
 /// The refusals of a field, which are made before anything runs: fal's own
@@ -1314,11 +1299,46 @@ const SERVER_ERRORS: &[&str] = &[
 /// @see <https://fal.ai/docs/documentation/model-apis/errors.md> (2026-12-26)
 /// @see <https://docs.pydantic.dev/latest/errors/validation_errors/> (2026-12-26)
 const FIELD_ERRORS: &[&str] = &[
-    "missing", "greater_than", "greater_than_equal", "less_than", "less_than_equal", "multiple_of", "sequence_too_short", "sequence_too_long", "one_of",
-    "bool_parsing", "bool_type", "dict_type", "enum", "extra_forbidden", "finite_number", "float_parsing", "float_type", "int_from_float", "int_parsing",
-    "int_parsing_size", "int_type", "json_invalid", "json_type", "list_type", "literal_error", "model_attributes_type", "model_type",
-    "string_pattern_mismatch", "string_too_long", "string_too_short", "string_type", "too_long", "too_short", "union_tag_invalid",
-    "union_tag_not_found", "url_parsing", "url_scheme", "url_syntax_violation", "url_too_long", "url_type",
+    "missing",
+    "greater_than",
+    "greater_than_equal",
+    "less_than",
+    "less_than_equal",
+    "multiple_of",
+    "sequence_too_short",
+    "sequence_too_long",
+    "one_of",
+    "bool_parsing",
+    "bool_type",
+    "dict_type",
+    "enum",
+    "extra_forbidden",
+    "finite_number",
+    "float_parsing",
+    "float_type",
+    "int_from_float",
+    "int_parsing",
+    "int_parsing_size",
+    "int_type",
+    "json_invalid",
+    "json_type",
+    "list_type",
+    "literal_error",
+    "model_attributes_type",
+    "model_type",
+    "string_pattern_mismatch",
+    "string_too_long",
+    "string_too_short",
+    "string_type",
+    "too_long",
+    "too_short",
+    "union_tag_invalid",
+    "union_tag_not_found",
+    "url_parsing",
+    "url_scheme",
+    "url_syntax_violation",
+    "url_too_long",
+    "url_type",
 ];
 
 /// What a run made that ended with `error`, by the types the error has: a request
@@ -1332,7 +1352,11 @@ pub(crate) fn made_by_its_type(error: &Value) -> Made {
     let entries = error["detail"].as_array().into_iter().flatten().map(|entry| &entry["type"]);
     let types: Vec<&Value> = entries.chain(error.get("error_type").filter(|kind| !kind.is_null())).collect();
     let free = |kind: &&Value| kind.as_str().is_some_and(|kind| SERVER_ERRORS.contains(&kind) || FIELD_ERRORS.contains(&kind));
-    if !types.is_empty() && types.iter().all(free) { Made::Nothing } else { Made::Maybe }
+    if !types.is_empty() && types.iter().all(free) {
+        Made::Nothing
+    } else {
+        Made::Maybe
+    }
 }
 
 /// What a run made, by an error `answer` in place of its result. A server error
@@ -1393,9 +1417,7 @@ pub(crate) fn same_origin_url(base: &str, candidate: Option<&str>) -> Option<Str
     let candidate = candidate.filter(|u| !u.is_empty())?;
     let url = reqwest::Url::parse(candidate).ok()?;
     let base = reqwest::Url::parse(base).ok()?;
-    let same = url.scheme() == base.scheme()
-        && url.host_str() == base.host_str()
-        && url.port_or_known_default() == base.port_or_known_default();
+    let same = url.scheme() == base.scheme() && url.host_str() == base.host_str() && url.port_or_known_default() == base.port_or_known_default();
     same.then(|| candidate.to_string())
 }
 
@@ -1426,12 +1448,11 @@ const KEY_QUESTION: Question = Question::get("fal", "/models/pricing?endpoint_id
 ///   it belongs to a different account.", `{"status": "NOT_FOUND"}`; "'401'", `BadCredentials`
 /// @see <https://fal.ai/docs/api-reference/platform-apis/authentication.md> (2026-12-23) — "403 Forbidden The key does not carry
 ///   the permission the endpoint requires."
-const QUEUE_KEY_QUESTION: Question =
-    Question::get("fal", "/fal-ai/trellis/requests/00000000-0000-0000-0000-000000000000/status", |a| match a.status {
-        404 if a.body["status"] == "NOT_FOUND" => Some(a.accepted()),
-        403 => Some(locked_account(a).unwrap_or_else(|| a.not_permitted("read requests"))),
-        _ => None,
-    });
+const QUEUE_KEY_QUESTION: Question = Question::get("fal", "/fal-ai/trellis/requests/00000000-0000-0000-0000-000000000000/status", |a| match a.status {
+    404 if a.body["status"] == "NOT_FOUND" => Some(a.accepted()),
+    403 => Some(locked_account(a).unwrap_or_else(|| a.not_permitted("read requests"))),
+    _ => None,
+});
 
 /// A key whose account fal has locked for want of credit is a good key; one
 /// fal locked itself is not allowed.
@@ -1477,10 +1498,7 @@ impl Default for FalModel3dProvider {
 
 impl FalModel3dProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("fal", DEFAULT_QUEUE_BASE, fal_auth(), Duration::from_secs(600)),
-            files: ResultFiles::of("fal"),
-        }
+        Self { api: VendorApi::new("fal", DEFAULT_QUEUE_BASE, fal_auth(), Duration::from_secs(600)), files: ResultFiles::of("fal") }
     }
 
     /// A queue URL fal handed back, kept only when it is on the origin this
@@ -1556,22 +1574,24 @@ impl FalModel3dProvider {
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
-        let source = extras.source.as_ref().ok_or_else(|| {
-            ProviderError::InvalidRequest(format!("'{}' works on a mesh; send source_model", model.id))
-        })?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' works on a mesh; send source_model", model.id)))?;
         // The catalog holds the source to these before anything is reserved;
         // checked again here so no caller can submit what fal would only
         // refuse after queueing it.
         if !op.source_formats.iter().any(|f| f.eq_ignore_ascii_case(&source.format)) {
             return Err(ProviderError::InvalidRequest(format!(
                 "'{}' takes a source in {}, not {}",
-                model.id, crate::util::words::listed(op.source_formats, "or"), source.format
+                model.id,
+                crate::util::words::listed(op.source_formats, "or"),
+                source.format
             )));
         }
         if source.bytes.len() as u64 > op.source_max_bytes {
             return Err(ProviderError::InvalidRequest(format!(
                 "'{}' takes a source of at most {} bytes inline; this one is {}",
-                model.id, op.source_max_bytes, source.bytes.len()
+                model.id,
+                op.source_max_bytes,
+                source.bytes.len()
             )));
         }
         if let Some(max) = op.source_max_faces.filter(|max| source.facts.triangles > *max) {
@@ -1599,9 +1619,10 @@ impl FalModel3dProvider {
             body.insert(field.into(), json!(h));
         }
         if let (Some((field, names)), Some(skeleton)) = (op.skeletons, extras.skeleton.as_deref()) {
-            let (_, name) = names.iter().find(|(s, _)| *s == skeleton).ok_or_else(|| {
-                ProviderError::InvalidRequest(format!("'{}' rigs no '{skeleton}' skeleton", model.id))
-            })?;
+            let (_, name) = names
+                .iter()
+                .find(|(s, _)| *s == skeleton)
+                .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' rigs no '{skeleton}' skeleton", model.id)))?;
             body.insert(field.into(), json!(name));
         }
         // What a texture is painted from: a prompt, or images of the look.
@@ -1613,10 +1634,7 @@ impl FalModel3dProvider {
                 // Meshy: "If both are provided, image_style_url takes
                 // precedence", so the prompt would go nowhere.
                 Some(_) if !styles.is_empty() && base.strict => {
-                    return Err(ProviderError::InvalidRequest(format!(
-                        "'{}' paints from a prompt or a style image, not both; send one",
-                        model.id
-                    )));
+                    return Err(ProviderError::InvalidRequest(format!("'{}' paints from a prompt or a style image, not both; send one", model.id)));
                 }
                 Some(_) if !styles.is_empty() => {
                     tracing::warn!(model = %model.id, "fal 3d: dropping the prompt sent beside a style image, which the endpoint would ignore");
@@ -1674,12 +1692,7 @@ impl FalModel3dProvider {
         if !op.outputs.is_empty() {
             queue["want"] = json!(wanted(op.outputs, extras));
         }
-        Ok(Model3dGenerationHandle {
-            provider_job_id: request_id,
-            provider: "fal".to_string(),
-            model: model.id.clone(),
-            stage_context: Some(queue),
-        })
+        Ok(Model3dGenerationHandle { provider_job_id: request_id, provider: "fal".to_string(), model: model.id.clone(), stage_context: Some(queue) })
     }
 }
 
@@ -1718,10 +1731,7 @@ impl Model3dProvider for FalModel3dProvider {
         if let Some(op) = resolve_operation(&model.id) {
             return self.submit_operation(model, &op, base, extras, materialized).await;
         }
-        let spec = resolve_spec(&model.id).ok_or_else(|| ProviderError::ModelNotSupported {
-            model: model.id.clone(),
-            provider: "fal".into(),
-        })?;
+        let spec = resolve_spec(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "fal".into() })?;
 
         let refs = image_urls(materialized);
         let mut views: Vec<(&str, &str)> = refs.iter().filter_map(|(role, u)| Some((role.strip_prefix("view-")?, u.as_str()))).collect();
@@ -1741,32 +1751,19 @@ impl Model3dProvider for FalModel3dProvider {
         // reject — or, worse, accept and silently answer from the wrong arm.
         let endpoint = if !views.is_empty() {
             if views.len() != refs.len() {
-                return Err(ProviderError::InvalidRequest(
-                    "send an init image (image-to-3D) or view-* images (multiview-to-3D), not both".into(),
-                ));
+                return Err(ProviderError::InvalidRequest("send an init image (image-to-3D) or view-* images (multiview-to-3D), not both".into()));
             }
-            spec.multiview_to_3d.ok_or_else(|| {
-                ProviderError::InvalidRequest(format!("'{}' takes no views; send one init image", model.id))
-            })?
+            spec.multiview_to_3d.ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' takes no views; send one init image", model.id)))?
         } else if images.is_empty() {
-            let endpoint = spec.text_to_3d.ok_or_else(|| {
-                ProviderError::InvalidRequest(format!(
-                    "'{}' has no text-to-3D mode; send a reference image",
-                    model.id
-                ))
-            })?;
+            let endpoint =
+                spec.text_to_3d.ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' has no text-to-3D mode; send a reference image", model.id)))?;
             if base.prompt.trim().is_empty() {
-                return Err(ProviderError::InvalidRequest(
-                    "text-to-3D needs a prompt; send one, or a reference image".into(),
-                ));
+                return Err(ProviderError::InvalidRequest("text-to-3D needs a prompt; send one, or a reference image".into()));
             }
             endpoint
         } else {
             spec.image_to_3d.ok_or_else(|| match spec.multiview_to_3d {
-                Some(_) => ProviderError::InvalidRequest(format!(
-                    "'{}' makes a mesh from views: send them as view-<name> references",
-                    model.id
-                )),
+                Some(_) => ProviderError::InvalidRequest(format!("'{}' makes a mesh from views: send them as view-<name> references", model.id)),
                 None => ProviderError::InvalidRequest(format!("'{}' does not take reference images", model.id)),
             })?
         };
@@ -1795,7 +1792,9 @@ impl Model3dProvider for FalModel3dProvider {
                 // The endpoint has nowhere for it: said, rather than lost.
                 Prompt::TextOnly | Prompt::TextureGuide(_) if base.strict => {
                     return Err(ProviderError::InvalidRequest(match spec.prompt {
-                        Prompt::TextureGuide(_) => format!("'{}' reads a prompt beside an image as guidance for the texture, and this mesh has none; leave the prompt out", model.id),
+                        Prompt::TextureGuide(_) => {
+                            format!("'{}' reads a prompt beside an image as guidance for the texture, and this mesh has none; leave the prompt out", model.id)
+                        }
                         _ => format!("'{}' takes a prompt or an image, not both; leave the prompt out", model.id),
                     }));
                 }
@@ -1848,10 +1847,7 @@ impl Model3dProvider for FalModel3dProvider {
                     sent.iter().map(|(v, _)| *v).collect()
                 }
                 Views::Objects { front, field, views: taken } => {
-                    let others: Vec<(&str, Value)> = taken
-                        .iter()
-                        .filter_map(|(v, name)| Some((*v, json!({ "view": name, "image_url": url(v)? }))))
-                        .collect();
+                    let others: Vec<(&str, Value)> = taken.iter().filter_map(|(v, name)| Some((*v, json!({ "view": name, "image_url": url(v)? })))).collect();
                     body.insert(front.into(), json!(url("front")));
                     body.insert(field.into(), json!(others.iter().map(|(_, view)| view).collect::<Vec<_>>()));
                     std::iter::once("front").chain(others.iter().map(|(v, _)| *v)).collect()
@@ -1914,10 +1910,7 @@ impl Model3dProvider for FalModel3dProvider {
         let polycount = if spec.row_defaults { super::int_or_default(model, "target_polycount", extras.target_polycount) } else { extras.target_polycount };
         if let (Some((field, min, max)), Some(polycount)) = (spec.polycount, polycount) {
             if !(min..=max).contains(&polycount) {
-                return Err(ProviderError::InvalidRequest(format!(
-                    "'{}' takes a target_polycount in {min}..={max}; got {polycount}",
-                    model.id
-                )));
+                return Err(ProviderError::InvalidRequest(format!("'{}' takes a target_polycount in {min}..={max}; got {polycount}", model.id)));
             }
             body.insert(field.into(), json!(polycount));
         }
@@ -1958,10 +1951,7 @@ impl Model3dProvider for FalModel3dProvider {
     /// the normal terminal path, webhook included. The first is fal's own word.
     ///
     /// @see <https://fal.ai/docs/documentation/model-apis/inference/queue>
-    async fn poll_status(
-        &self,
-        handle: &Model3dGenerationHandle,
-    ) -> Result<Model3dGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &Model3dGenerationHandle) -> Result<Model3dGenerationPollResult, ProviderError> {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
@@ -2089,19 +2079,32 @@ mod tests {
             rig: None,
             extra: None,
             source: None,
-            animations: Vec::new(), fps: None,
-            skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-            texture_resolution: None, keep_uvs: None,
-            ground: None, center: None,
+            animations: Vec::new(),
+            fps: None,
+            skeleton: None,
+            joint_naming: None,
+            height_m: None,
+            preflight: None,
+            fbx_color_space: None,
+            fbx_light_units: None,
+            fbx_encoding: None,
+            usd_light_units: None,
+            dae_morphs: None,
+            usdz_root: None,
+            usd_clips: None,
+            format_source: None,
+            output_packages: None,
+            ktx2_textures: None,
+            texture_resolution: None,
+            keep_uvs: None,
+            ground: None,
+            center: None,
         }
     }
 
     fn images(urls: &[&str]) -> MaterializedRequest {
         MaterializedRequest {
-            refs: urls
-                .iter()
-                .map(|u| MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None })
-                .collect(),
+            refs: urls.iter().map(|u| MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None }).collect(),
         }
     }
 
@@ -2164,10 +2167,7 @@ mod tests {
         let mut x = extras(&["glb", "obj"]);
         x.pbr = Some(true);
 
-        let h = provider(&server)
-            .generate(&schema("fal/hyper3d-rodin"), &b, &x, &no_images())
-            .await
-            .expect("submit");
+        let h = provider(&server).generate(&schema("fal/hyper3d-rodin"), &b, &x, &no_images()).await.expect("submit");
         assert_eq!(h.provider_job_id, "r-1");
         assert_eq!(h.stage_context.as_ref().unwrap()["endpoint"], "fal-ai/hyper3d/rodin");
 
@@ -2208,10 +2208,7 @@ mod tests {
         mount_submit(&server, "fal-ai/hyper3d/rodin", "r-3").await;
         let mut x = extras(&["fbx"]);
         x.pbr = Some(false);
-        provider(&server)
-            .generate(&schema("fal/hyper3d-rodin"), &base("a chair", "fal/hyper3d-rodin"), &x, &no_images())
-            .await
-            .expect("submit");
+        provider(&server).generate(&schema("fal/hyper3d-rodin"), &base("a chair", "fal/hyper3d-rodin"), &x, &no_images()).await.expect("submit");
         let body = submitted_body(&server).await;
         assert_eq!(body["geometry_file_format"], "fbx");
         assert_eq!(body["material"], "Shaded", "pbr: false is flat shading, not no material");
@@ -2223,19 +2220,12 @@ mod tests {
     /// still asks for Rodin's own fbx.
     #[tokio::test]
     async fn format_source_glb_asks_rodin_for_its_glb() {
-        for (source, want) in [
-            (Some(crate::types::Model3dFormatSource::Glb), "glb"),
-            (Some(crate::types::Model3dFormatSource::Native), "fbx"),
-            (None, "fbx"),
-        ] {
+        for (source, want) in [(Some(crate::types::Model3dFormatSource::Glb), "glb"), (Some(crate::types::Model3dFormatSource::Native), "fbx"), (None, "fbx")] {
             let server = MockServer::start().await;
             mount_submit(&server, "fal-ai/hyper3d/rodin", "r-4").await;
             let mut x = extras(&["glb", "fbx", "usdz"]);
             x.format_source = source;
-            provider(&server)
-                .generate(&schema("fal/hyper3d-rodin"), &base("a chair", "fal/hyper3d-rodin"), &x, &no_images())
-                .await
-                .expect("submit");
+            provider(&server).generate(&schema("fal/hyper3d-rodin"), &base("a chair", "fal/hyper3d-rodin"), &x, &no_images()).await.expect("submit");
             assert_eq!(submitted_body(&server).await["geometry_file_format"], want, "{source:?}");
         }
     }
@@ -2249,10 +2239,7 @@ mod tests {
         b.seed = Some(42);
         let mut x = extras(&["glb", "obj", "stl", "ply"]);
         x.extra = Some(json!({ "mesh_simplify": 0.95, "texture_size": 2048 }));
-        provider(&server)
-            .generate(&schema("fal/trellis"), &b, &x, &images(&["https://example.com/robot.png"]))
-            .await
-            .expect("submit");
+        provider(&server).generate(&schema("fal/trellis"), &b, &x, &images(&["https://example.com/robot.png"])).await.expect("submit");
         let body = submitted_body(&server).await;
         assert_eq!(body["image_url"], "https://example.com/robot.png", "a scalar, not an array");
         assert!(body.get("prompt").is_none(), "TrellisInput defines no prompt: {body}");
@@ -2308,10 +2295,7 @@ mod tests {
         x.target_polycount = Some(20_000);
         let mut b = base("", TRIPO_MV);
         b.seed = Some(7);
-        provider(&server)
-            .generate(&schema(TRIPO_MV), &b, &x, &views(&["view-back", "view-front", "view-left"]))
-            .await
-            .expect("submit");
+        provider(&server).generate(&schema(TRIPO_MV), &b, &x, &views(&["view-back", "view-front", "view-left"])).await.expect("submit");
         let body = submitted_body(&server).await;
         assert_eq!(
             body["image_urls"],
@@ -2325,10 +2309,8 @@ mod tests {
     #[tokio::test]
     async fn tripo_multiview_refuses_a_lone_image_before_submitting() {
         let server = MockServer::start().await;
-        let err = provider(&server)
-            .generate(&schema(TRIPO_MV), &base("", TRIPO_MV), &extras(&["glb"]), &images(&["https://example.com/a.png"]))
-            .await
-            .unwrap_err();
+        let err =
+            provider(&server).generate(&schema(TRIPO_MV), &base("", TRIPO_MV), &extras(&["glb"]), &images(&["https://example.com/a.png"])).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err}");
         assert!(server.received_requests().await.unwrap().is_empty());
     }
@@ -2385,12 +2367,13 @@ mod tests {
         mount_submit(&server, "fal-ai/hunyuan-3d/v3.1/pro/image-to-3d", "h-2").await;
         let mut x = extras(&["glb"]);
         x.texture = Some(true);
-        provider(&server)
-            .generate(&schema(HUNYUAN_31), &base("", HUNYUAN_31), &x, &images(&["https://example.com/robot.png"]))
-            .await
-            .expect("submit");
+        provider(&server).generate(&schema(HUNYUAN_31), &base("", HUNYUAN_31), &x, &images(&["https://example.com/robot.png"])).await.expect("submit");
         let body = submitted_body(&server).await;
-        assert_eq!(body, json!({ "input_image_url": "https://example.com/robot.png", "generate_type": "Normal" }), "PBR, views and a face count each cost $0.15");
+        assert_eq!(
+            body,
+            json!({ "input_image_url": "https://example.com/robot.png", "generate_type": "Normal" }),
+            "PBR, views and a face count each cost $0.15"
+        );
     }
 
     #[tokio::test]
@@ -2406,10 +2389,7 @@ mod tests {
             "input_image_urls": ["http://169.254.169.254/latest"],
             "quality": "high",
         }));
-        provider(&server)
-            .generate(&schema("fal/hyper3d-rodin"), &base("a lamp", "fal/hyper3d-rodin"), &x, &no_images())
-            .await
-            .expect("submit");
+        provider(&server).generate(&schema("fal/hyper3d-rodin"), &base("a lamp", "fal/hyper3d-rodin"), &x, &no_images()).await.expect("submit");
         let body = submitted_body(&server).await;
         assert_eq!(body["geometry_file_format"], "glb");
         assert!(body.get("seed").is_none(), "an unvalidated seed must not slip in: {body}");
@@ -2422,13 +2402,8 @@ mod tests {
         let server = MockServer::start().await;
         mount_submit(&server, "fal-ai/trellis", "t-2").await;
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG);
-        let refs = MaterializedRequest {
-            refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(b64.clone()), time_s: None }],
-        };
-        provider(&server)
-            .generate(&schema("fal/trellis"), &base("", "fal/trellis"), &extras(&["glb"]), &refs)
-            .await
-            .expect("submit");
+        let refs = MaterializedRequest { refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(b64.clone()), time_s: None }] };
+        provider(&server).generate(&schema("fal/trellis"), &base("", "fal/trellis"), &extras(&["glb"]), &refs).await.expect("submit");
         assert_eq!(submitted_body(&server).await["image_url"], format!("data:image/png;base64,{b64}"));
     }
 
@@ -2438,26 +2413,17 @@ mod tests {
         let p = provider(&server);
 
         // No image for an image-only model.
-        let err = p
-            .generate(&schema("fal/trellis"), &base("", "fal/trellis"), &extras(&["glb"]), &no_images())
-            .await
-            .unwrap_err();
+        let err = p.generate(&schema("fal/trellis"), &base("", "fal/trellis"), &extras(&["glb"]), &no_images()).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains("no text-to-3D mode")), "{err}");
 
         // Text-to-3D with nothing to generate from.
-        let err = p
-            .generate(&schema("fal/hyper3d-rodin"), &base("  ", "fal/hyper3d-rodin"), &extras(&["glb"]), &no_images())
-            .await
-            .unwrap_err();
+        let err = p.generate(&schema("fal/hyper3d-rodin"), &base("  ", "fal/hyper3d-rodin"), &extras(&["glb"]), &no_images()).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains("needs a prompt")), "{err}");
 
         // Rodin's u16 seed ceiling: refused, never clamped.
         let mut b = base("a key", "fal/hyper3d-rodin");
         b.seed = Some(65_536);
-        let err = p
-            .generate(&schema("fal/hyper3d-rodin"), &b, &extras(&["glb"]), &no_images())
-            .await
-            .unwrap_err();
+        let err = p.generate(&schema("fal/hyper3d-rodin"), &b, &extras(&["glb"]), &no_images()).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(ref m) if m.contains("0..=65535")), "{err}");
 
         // Not a fal 3D model at all.
@@ -2483,11 +2449,7 @@ mod tests {
             ),
             (ResponseTemplate::new(429).set_body_json(json!({ "detail": "Too many requests" })), true, "Too many requests"),
             (ResponseTemplate::new(502).set_body_string("<html>Bad Gateway</html>"), true, "Bad Gateway"),
-            (
-                ResponseTemplate::new(400).insert_header("X-Fal-Needs-Retry", "1").set_body_json(json!({ "detail": "busy" })),
-                true,
-                "busy",
-            ),
+            (ResponseTemplate::new(400).insert_header("X-Fal-Needs-Retry", "1").set_body_json(json!({ "detail": "busy" })), true, "busy"),
             (
                 ResponseTemplate::new(500)
                     .insert_header("X-Fal-Needs-Retry", "0")
@@ -2642,7 +2604,8 @@ mod tests {
         )
         .await;
         mount_get(&server, "/files/base_basic_pbr.glb", ResponseTemplate::new(200).set_body_bytes(b"glTF\x02\x00\x00\x00mesh".to_vec())).await;
-        mount_get(&server, "/files/texture_diffuse.png", ResponseTemplate::new(200).insert_header("content-type", "image/png").set_body_bytes(PNG.to_vec())).await;
+        mount_get(&server, "/files/texture_diffuse.png", ResponseTemplate::new(200).insert_header("content-type", "image/png").set_body_bytes(PNG.to_vec()))
+            .await;
 
         let done = poll(&server, "fal/hyper3d-rodin", RODIN, "ok").await.unwrap();
         assert_eq!(done.status, GenerationStatus::Completed);
@@ -2945,10 +2908,7 @@ mod tests {
             r.files.iter().map(|f| (f.kind, f.source_url.clone().unwrap_or_default(), f.size_bytes, f.bytes.len())).collect();
         assert_eq!(
             got,
-            [
-                (Model3dAssetKind::Mesh, format!("{files}/m.glb"), Some(9_437_184), 0),
-                (Model3dAssetKind::Texture, format!("{files}/t.png"), Some(2_097_152), 0),
-            ],
+            [(Model3dAssetKind::Mesh, format!("{files}/m.glb"), Some(9_437_184), 0), (Model3dAssetKind::Texture, format!("{files}/t.png"), Some(2_097_152), 0),],
             "each vendor link with its size, and no bytes"
         );
         let one_byte = Some("bytes=0-0".to_string());
@@ -3051,12 +3011,7 @@ mod tests {
         // "A URL that contains the endpoint path … returns 405."
         // @see <https://fal.ai/docs/documentation/model-apis/inference/queue>
         mount_get(&server, "/fal-ai/hunyuan3d/requests/lost/status", ResponseTemplate::new(200).set_body_json(json!({ "status": "IN_PROGRESS" }))).await;
-        let h = Model3dGenerationHandle {
-            provider_job_id: "lost".into(),
-            provider: "fal".into(),
-            model: "fal/hunyuan3d-v2".into(),
-            stage_context: None,
-        };
+        let h = Model3dGenerationHandle { provider_job_id: "lost".into(), provider: "fal".into(), model: "fal/hunyuan3d-v2".into(), stage_context: None };
         let polled = provider(&server).poll_status(&h).await.expect("rebuilt");
         assert_eq!(polled.status, GenerationStatus::Processing);
     }
@@ -3145,17 +3100,17 @@ mod tests {
         let price = json!({ "endpoint_id": "fal-ai/trellis", "unit_price": 0.02, "unit": "generation", "currency": "USD" });
         let locked = |reason: &str| answer(403, json!({ "detail": format!("User is locked. Reason: {reason}") }));
         reads(
-            &[
-                image::<crate::providers::image::fal::FalProvider>(),
-                video::<crate::providers::video::fal::FalVideoProvider>(),
-                mesh::<FalModel3dProvider>(),
-            ],
+            &[image::<crate::providers::image::fal::FalProvider>(), video::<crate::providers::video::fal::FalVideoProvider>(), mesh::<FalModel3dProvider>()],
             "GET /models/pricing?endpoint_id=fal-ai/trellis",
             ("authorization", "Key the-key"),
             &[
                 (answer(200, json!({ "prices": [price], "next_cursor": null, "has_more": false })), Accepted, ""),
                 // What a made-up key got on 2026-12-23.
-                (answer(401, json!({ "error": { "type": "authorization_error", "message": "Invalid API key" } })), Refused, "fal refused the key (HTTP 401): Invalid API key"),
+                (
+                    answer(401, json!({ "error": { "type": "authorization_error", "message": "Invalid API key" } })),
+                    Refused,
+                    "fal refused the key (HTTP 401): Invalid API key",
+                ),
                 (locked("Exhausted balance. Top up your balance at fal.ai/dashboard/billing."), Accepted, "no credit"),
                 (locked("TOP_UP."), Accepted, "no credit"),
                 (locked("Admin lock. Please contact support@fal.ai"), Refused, "Admin lock"),
@@ -3172,11 +3127,8 @@ mod tests {
     #[test]
     fn every_fal_3d_row_is_served_here_and_every_arm_is_in_the_catalog() {
         let cat = catalog();
-        let rows: Vec<String> = cat
-            .all()
-            .filter(|m| m.provider == "fal" && m.media_type == crate::capabilities::MediaType::Model3d)
-            .map(|m| m.id.clone())
-            .collect();
+        let rows: Vec<String> =
+            cat.all().filter(|m| m.provider == "fal" && m.media_type == crate::capabilities::MediaType::Model3d).map(|m| m.id.clone()).collect();
         let mut sorted_models: Vec<String> = MODELS.iter().chain(OPERATIONS).map(|s| s.to_string()).collect();
         let mut sorted_rows = rows.clone();
         sorted_models.sort();
@@ -3242,10 +3194,7 @@ mod tests {
     #[tokio::test]
     async fn an_operation_without_its_source_is_refused_before_any_call() {
         let server = MockServer::start().await;
-        let err = provider(&server)
-            .generate(&schema("fal/meshy-rig"), &base("", "fal/meshy-rig"), &extras(&["glb"]), &no_images())
-            .await
-            .unwrap_err();
+        let err = provider(&server).generate(&schema("fal/meshy-rig"), &base("", "fal/meshy-rig"), &extras(&["glb"]), &no_images()).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
         assert!(server.received_requests().await.unwrap().is_empty());
     }
@@ -3254,23 +3203,44 @@ mod tests {
     async fn a_finished_rig_downloads_the_promised_containers() {
         let server = MockServer::start().await;
         let rig = crate::providers::model3d::humanoid::rigged_humanoid_glb(&crate::providers::model3d::humanoid::MOCK_JOINTS);
-        Mock::given(method("GET")).and(path("/cdn/rigged_character.glb")).respond_with(ResponseTemplate::new(200).set_body_bytes(rig.clone())).mount(&server).await;
-        Mock::given(method("GET")).and(path("/cdn/rigged_character.fbx")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec())).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/cdn/rigged_character.glb"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(rig.clone()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/cdn/rigged_character.fbx"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec()))
+            .mount(&server)
+            .await;
         let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "file_name": name, "file_size": 10, "content_type": "application/octet-stream" });
         for (want, formats) in [(json!(["glb"]), vec!["glb"]), (json!(["glb", "fbx"]), vec!["glb", "fbx"])] {
             let mut h = handle("fal/meshy-rig", "fal-ai/meshy/rigging", "rig-1", &server);
             h.stage_context.as_mut().unwrap()["want"] = want;
             let app = "/fal-ai/meshy/requests/rig-1";
             server.reset().await;
-            Mock::given(method("GET")).and(path("/cdn/rigged_character.glb")).respond_with(ResponseTemplate::new(200).set_body_bytes(rig.clone())).mount(&server).await;
-            Mock::given(method("GET")).and(path("/cdn/rigged_character.fbx")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec())).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/cdn/rigged_character.glb"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(rig.clone()))
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/cdn/rigged_character.fbx"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec()))
+                .mount(&server)
+                .await;
             mount_get(&server, &format!("{app}/status"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
-            mount_get(&server, app, ResponseTemplate::new(200).set_body_json(json!({
-                "rigged_character_glb": file("rigged_character.glb"),
-                "rigged_character_fbx": file("rigged_character.fbx"),
-                "basic_animations": { "walking_glb": file("walking.glb") },
-                "rig_task_id": "meshy-rig-9",
-            }))).await;
+            mount_get(
+                &server,
+                app,
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "rigged_character_glb": file("rigged_character.glb"),
+                    "rigged_character_fbx": file("rigged_character.fbx"),
+                    "basic_animations": { "walking_glb": file("walking.glb") },
+                    "rig_task_id": "meshy-rig-9",
+                })),
+            )
+            .await;
             let done = provider(&server).poll_status(&h).await.unwrap();
             assert_eq!(done.status, GenerationStatus::Completed, "{:?}", done.error);
             let got: Vec<&str> = done.files.iter().map(|f| f.format.as_str()).collect();
@@ -3287,11 +3257,15 @@ mod tests {
         let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "file_name": name, "content_type": "application/octet-stream" });
         let app = "/fal-ai/meshy/requests/rig-1";
         mount_get(server, &format!("{app}/status"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
-        mount_get(server, app, ResponseTemplate::new(200).set_body_json(json!({
-            "rigged_character_glb": file("rigged_character.glb"),
-            "rigged_character_fbx": file("rigged_character.fbx"),
-            "rig_task_id": "meshy-rig-9",
-        })))
+        mount_get(
+            server,
+            app,
+            ResponseTemplate::new(200).set_body_json(json!({
+                "rigged_character_glb": file("rigged_character.glb"),
+                "rigged_character_fbx": file("rigged_character.fbx"),
+                "rig_task_id": "meshy-rig-9",
+            })),
+        )
         .await;
         let mut h = handle("fal/meshy-rig", "fal-ai/meshy/rigging", "rig-1", server);
         h.stage_context.as_mut().unwrap()["want"] = json!(["glb", "fbx"]);
@@ -3980,10 +3954,15 @@ mod tests {
         let endpoint = "meshy/v7.5/image-to-3d";
         let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "content_type": "application/octet-stream" });
         mount_get(&server, &status_path(endpoint, "m-1"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
-        mount_get(&server, &result_path(endpoint, "m-1"), ResponseTemplate::new(200).set_body_json(json!({
-            "model_glb": file("model.glb"),
-            "model_urls": { "glb": file("model.glb"), "fbx": file("model.fbx"), "obj": file("model.obj"), "usdz": null },
-        }))).await;
+        mount_get(
+            &server,
+            &result_path(endpoint, "m-1"),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "model_glb": file("model.glb"),
+                "model_urls": { "glb": file("model.glb"), "fbx": file("model.fbx"), "obj": file("model.obj"), "usdz": null },
+            })),
+        )
+        .await;
         let glb = crate::providers::model3d::glb::generate_cube_glb("an owl");
         mount_get(&server, "/cdn/model.glb", ResponseTemplate::new(200).set_body_bytes(glb.clone())).await;
         mount_get(&server, "/cdn/model.fbx", ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec())).await;
@@ -4005,7 +3984,12 @@ mod tests {
         let endpoint = "speridlabs/idol/max";
         let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "content_type": "model/gltf-binary" });
         mount_get(&server, &status_path(endpoint, "i-1"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
-        mount_get(&server, &result_path(endpoint, "i-1"), ResponseTemplate::new(200).set_body_json(json!({ "model_glb": file("raw.glb"), "game_glb": file("game.glb") }))).await;
+        mount_get(
+            &server,
+            &result_path(endpoint, "i-1"),
+            ResponseTemplate::new(200).set_body_json(json!({ "model_glb": file("raw.glb"), "game_glb": file("game.glb") })),
+        )
+        .await;
         let game = crate::providers::model3d::glb::generate_cube_glb("a chest");
         mount_get(&server, "/cdn/game.glb", ResponseTemplate::new(200).set_body_bytes(game.clone())).await;
         let done = poll(&server, "fal/idol-max", endpoint, "i-1").await.unwrap();
@@ -4019,10 +4003,7 @@ mod tests {
     /// The style images of a texture request.
     fn styles(urls: &[&str]) -> MaterializedRequest {
         MaterializedRequest {
-            refs: urls
-                .iter()
-                .map(|u| MaterializedRef { role: "style".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None })
-                .collect(),
+            refs: urls.iter().map(|u| MaterializedRef { role: "style".into(), form: MaterializedRefForm::Url(u.to_string()), time_s: None }).collect(),
         }
     }
 
@@ -4055,9 +4036,14 @@ mod tests {
         let endpoint = "hyper3d/rigging";
         let file = |name: &str| json!({ "url": format!("{}/cdn/{name}", server.uri()), "content_type": "application/octet-stream" });
         mount_get(&server, &status_path(endpoint, "r-1"), ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).await;
-        mount_get(&server, &result_path(endpoint, "r-1"), ResponseTemplate::new(200).set_body_json(json!({
-            "model_mesh": file("rigged.fbx"), "rigged_character_glb": file("rigged.glb"), "textures": [],
-        }))).await;
+        mount_get(
+            &server,
+            &result_path(endpoint, "r-1"),
+            ResponseTemplate::new(200).set_body_json(json!({
+                "model_mesh": file("rigged.fbx"), "rigged_character_glb": file("rigged.glb"), "textures": [],
+            })),
+        )
+        .await;
         mount_get(&server, "/cdn/rigged.fbx", ResponseTemplate::new(200).set_body_bytes(b"Kaydara FBX Binary  \0".to_vec())).await;
         let done = poll(&server, "fal/hyper3d-rig", endpoint, "r-1").await.unwrap();
         assert_eq!(done.status, GenerationStatus::Completed, "{:?}", done.error);
@@ -4175,7 +4161,11 @@ mod tests {
             // The other kind's fields are not this one's, and neither says which kind it is.
             ("fal/hi3d-split", Some(json!({ "part": "a", "model": "character" })), json!({ "model": "general", "export_format": "glb" })),
             ("fal/hi3d-character-split", None, json!({ "model": "character", "export_format": "glb" })),
-            ("fal/hi3d-character-split", Some(json!({ "part": "f", "joint": "none" })), json!({ "model": "character", "part": "f", "joint": "none", "export_format": "glb" })),
+            (
+                "fal/hi3d-character-split",
+                Some(json!({ "part": "f", "joint": "none" })),
+                json!({ "model": "character", "part": "f", "joint": "none", "export_format": "glb" }),
+            ),
         ] {
             // Whatever is asked for, a glb is what holds the parts apart.
             let (mut x, glb) = rig_extras(&["glb", "fbx"], None);

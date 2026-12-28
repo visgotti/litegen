@@ -5,7 +5,9 @@ mod tests {
     use crate::types::*;
 
     fn registry() -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/strict
     provider: t
@@ -41,7 +43,9 @@ models:
       roles:
         init: { required: false, min_count: 0, max_count: 1 }
         mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
-"#)]).unwrap()
+"#,
+        )])
+        .unwrap()
     }
 
     fn img(prompt: &str) -> ImageGenerationRequest {
@@ -57,15 +61,27 @@ models:
                 extra: None,
                 metadata: None,
             },
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
             response_format: "url".into(),
-            region: None, mask_grow_px: None, views: None,
-            output_format: None, background: None,
+            region: None,
+            mask_grow_px: None,
+            views: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -243,9 +259,7 @@ models:
         let r = registry();
         let m = r.get("t/strict").unwrap();
         let mut req = img("hi");
-        req.base.reference_images = vec![
-            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u.png".into(), role: Some("ghost".into()), time_s: None },
-        ];
+        req.base.reference_images = vec![ReferenceImage { kind: RefImageKind::Url, value: "https://x/u.png".into(), role: Some("ghost".into()), time_s: None }];
         let err = validate_image(m, req).unwrap_err();
         assert_eq!(err.code, "ref_role_unknown");
     }
@@ -256,9 +270,7 @@ models:
         let m = r.get("t/strict").unwrap();
         let mut req = img("hi");
         req.base.strict = false;
-        req.base.reference_images = vec![
-            ReferenceImage { kind: RefImageKind::Url, value: "https://x/u.png".into(), role: Some("ghost".into()), time_s: None },
-        ];
+        req.base.reference_images = vec![ReferenceImage { kind: RefImageKind::Url, value: "https://x/u.png".into(), role: Some("ghost".into()), time_s: None }];
         let out = validate_image(m, req).unwrap();
         assert!(out.request.base.reference_images.is_empty());
         assert!(out.dropped.contains(&"reference_images[ghost]".to_string()));
@@ -339,7 +351,9 @@ models:
     use axum::http::StatusCode;
 
     fn family_registry() -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("families.yaml", r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "families.yaml",
+            r#"
 models:
   - id: f/image
     provider: f
@@ -362,7 +376,9 @@ models:
     pricing: { base_cost_usd: 0.0 }
     capabilities: { text_to_3d: true }
     prompt: { required: true }
-"#)]).unwrap()
+"#,
+        )])
+        .unwrap()
     }
 
     #[test]
@@ -395,11 +411,7 @@ models:
     #[test]
     fn a_model_from_the_served_family_passes() {
         let r = family_registry();
-        for (served, model) in [
-            (MediaType::Image, "f/image"),
-            (MediaType::Video, "f/video"),
-            (MediaType::Model3d, "f/mesh"),
-        ] {
+        for (served, model) in [(MediaType::Image, "f/image"), (MediaType::Video, "f/video"), (MediaType::Model3d, "f/mesh")] {
             assert!(require_media_type(r.get(model).unwrap(), served).is_ok(), "{model} on {served:?}");
         }
     }
@@ -407,7 +419,9 @@ models:
     // ─── duration_seconds: omitted means the model's own default ─────────────
 
     fn video_registry() -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("v.yaml", r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "v.yaml",
+            r#"
 models:
   - id: v/six
     provider: v
@@ -453,13 +467,14 @@ models:
     prompt: { required: true, max_length: 100 }
     params:
       duration_seconds: { kind: int, max: 10 }
-"#)]).unwrap()
+"#,
+        )])
+        .unwrap()
     }
 
     /// A request body carrying no duration at all, as a caller would send it.
     fn vid_json(model: &str) -> VideoGenerationRequest {
-        serde_json::from_value(serde_json::json!({ "model": model, "prompt": "a cat" }))
-            .expect("video request without duration_seconds should deserialize")
+        serde_json::from_value(serde_json::json!({ "model": model, "prompt": "a cat" })).expect("video request without duration_seconds should deserialize")
     }
 
     /// A model whose minimum is above the legacy 5s fallback must still accept a
@@ -561,10 +576,7 @@ models:
         let mut req = vid_json("v/none");
         req.duration_seconds = Some(7.0);
         let out = validate_video(none, req);
-        assert!(
-            matches!(&out, Err(e) if e.code == "param_unsupported" && e.param.as_deref() == Some("duration_seconds")),
-            "strict: {out:?}"
-        );
+        assert!(matches!(&out, Err(e) if e.code == "param_unsupported" && e.param.as_deref() == Some("duration_seconds")), "strict: {out:?}");
         let mut req = vid_json("v/none");
         req.duration_seconds = Some(7.0);
         req.base.strict = false;
@@ -700,7 +712,9 @@ models:
     /// rides along (a mode that takes one), `f/always` even then, and
     /// `f/plain` never (the ratio always applies).
     fn framed_registry() -> CapabilityRegistry {
-        let row = |id: &str, shape: &str| format!(r#"
+        let row = |id: &str, shape: &str| {
+            format!(
+                r#"
   - id: {id}
     provider: f
     media_type: video
@@ -718,7 +732,9 @@ models:
         first_frame: {{ required: false, min_count: 0, max_count: 1 }}
         last_frame: {{ required: false, min_count: 0, max_count: 1 }}
         init: {{ required: false, min_count: 0, max_count: 1 }}
-        reference: {{ required: false, min_count: 0, max_count: 1 }}"#);
+        reference: {{ required: false, min_count: 0, max_count: 1 }}"#
+            )
+        };
         let yaml = format!(
             "models:{}{}{}\n",
             row("f/framed", ", frames_set_shape: without_references"),
@@ -763,10 +779,7 @@ models:
             ("f/always", vec![Some("first_frame"), Some("reference")]),
         ] {
             let out = run(model, &roles, true);
-            assert!(
-                matches!(&out, Err(e) if e.code == "param_unsupported" && e.param.as_deref() == Some("aspect_ratio")),
-                "{model} {roles:?} strict: {out:?}"
-            );
+            assert!(matches!(&out, Err(e) if e.code == "param_unsupported" && e.param.as_deref() == Some("aspect_ratio")), "{model} {roles:?} strict: {out:?}");
         }
         // Lax: dropped and named; the image still goes.
         let out = run("f/framed", &[Some("first_frame")], false).expect("lax drops the ratio");
@@ -847,7 +860,9 @@ models:
     /// together, still pass.
     #[test]
     fn a_role_is_never_sent_with_a_role_it_names_in_not_with() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("n.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "n.yaml",
+            r#"
 models:
   - id: n/apart
     provider: n
@@ -864,7 +879,9 @@ models:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         reference: { required: false, min_count: 0, max_count: 2, not_with: [first_frame, last_frame] }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let run = |roles: &[Option<&str>], strict: bool| {
             let refs: Vec<serde_json::Value> = roles
                 .iter()
@@ -912,7 +929,9 @@ models:
     /// reference alone on a row whose role doesn't set it.
     #[test]
     fn a_reference_that_needs_a_first_frame_is_refused_without_one() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("f.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "f.yaml",
+            r#"
 models:
   - id: f/o3
     provider: f
@@ -957,7 +976,9 @@ models:
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         reference: { required: false, min_count: 0, max_count: 2 }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let run = |model: &str, roles: &[Option<&str>], prompt: &str, strict: bool| {
             let refs: Vec<serde_json::Value> = roles
                 .iter()
@@ -1009,7 +1030,9 @@ models:
     /// `first_frame` it doesn't take.
     #[test]
     fn a_frame_rule_names_the_rows_own_start_role() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("s.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "s.yaml",
+            r#"
 models:
   - id: s/init
     provider: s
@@ -1026,7 +1049,9 @@ models:
         init: { required: false, min_count: 0, max_count: 1 }
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         reference: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         for role in ["last_frame", "reference"] {
             let req: VideoGenerationRequest = serde_json::from_value(serde_json::json!({
                 "model": "s/init", "prompt": "a fox", "reference_images": [{ "type": "url", "value": "https://x/0.png", "role": role }],
@@ -1045,7 +1070,9 @@ models:
     /// an init, and a layout doesn't count it as one.
     #[test]
     fn an_image_without_a_role_is_the_init_only_where_the_default_role_is_init() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("d.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "d.yaml",
+            r#"
 models:
   - id: d/styled
     provider: d
@@ -1082,11 +1109,14 @@ models:
       roles:
         init: { required: false, min_count: 0, max_count: 1 }
         mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let ask = |model: &str, role: Option<&str>, edit: &dyn Fn(&mut ImageGenerationRequest)| {
             let mut req = img("make it glow");
             req.base.model = model.into();
-            req.base.reference_images = vec![ReferenceImage { kind: RefImageKind::Url, value: "https://x/0.png".into(), role: role.map(str::to_string), time_s: None }];
+            req.base.reference_images =
+                vec![ReferenceImage { kind: RefImageKind::Url, value: "https://x/0.png".into(), role: role.map(str::to_string), time_s: None }];
             edit(&mut req);
             validate_image(r.get(model).unwrap(), req)
         };
@@ -1196,7 +1226,11 @@ models:
             ("w/image", serde_json::json!({ "aspect_ratio": "3:2" }), "'w/image' takes no aspect_ratio '3:2': it takes 1:1 or 16:9"),
             ("w/video", serde_json::json!({ "fps": 25 }), "'w/video' takes no fps 25: it takes 24 or 30"),
             ("w/image", serde_json::json!({ "size": "9x9" }), "'w/image' makes no 9x9 image: it makes 512x512 or 1024x768"),
-            ("w/image", serde_json::json!({ "size": "big" }), "size 'big' is no width and height in pixels, as in 1024x1024: 'w/image' makes 512x512 or 1024x768"),
+            (
+                "w/image",
+                serde_json::json!({ "size": "big" }),
+                "size 'big' is no width and height in pixels, as in 1024x1024: 'w/image' makes 512x512 or 1024x768",
+            ),
             // A size among many.
             ("w/free", serde_json::json!({ "size": "100x100" }), "'w/free' makes no 100x100 image: it makes 256 to 2048 pixels wide and 256 to 1024 high"),
             ("w/free", serde_json::json!({ "size": "1000x1000" }), "'w/free' makes no 1000x1000 image: both sides are a multiple of 16"),
@@ -1209,18 +1243,46 @@ models:
             ("w/image", serde_json::json!({ "prompt": "" }), "'w/image' needs a prompt: what to make, in words"),
             // What goes to the vendor as it is.
             ("w/image", serde_json::json!({ "extra": { "colour": 1 } }), "'w/image' takes no `colour` in `extra`: it takes moderation and safety_tolerance"),
-            ("w/image", serde_json::json!({ "extra": { "steps": 1 } }), "'w/image' takes no `steps` in `extra`: it is a param of this model: send it as `steps`"),
+            (
+                "w/image",
+                serde_json::json!({ "extra": { "steps": 1 } }),
+                "'w/image' takes no `steps` in `extra`: it is a param of this model: send it as `steps`",
+            ),
             ("w/free", serde_json::json!({ "extra": { "colour": 1 } }), "'w/free' takes no `colour` in `extra`: it takes nothing there"),
             // Images.
-            ("w/free", serde_json::json!({ "reference_images": [picture("init")] }), "'w/free' takes no reference images. GET /v1/models?supports=image_to_image lists the models that do"),
-            ("w/mesh", serde_json::json!({ "reference_images": [picture("init")] }), "'w/mesh' takes no reference images. GET /v1/models?supports=image_to_3d lists the models that do"),
+            (
+                "w/free",
+                serde_json::json!({ "reference_images": [picture("init")] }),
+                "'w/free' takes no reference images. GET /v1/models?supports=image_to_image lists the models that do",
+            ),
+            (
+                "w/mesh",
+                serde_json::json!({ "reference_images": [picture("init")] }),
+                "'w/mesh' takes no reference images. GET /v1/models?supports=image_to_3d lists the models that do",
+            ),
             ("w/image", serde_json::json!({ "reference_images": [picture("mask")] }), "a mask or region edits an init image; send one with role init"),
-            ("w/image", serde_json::json!({ "reference_images": [picture("init"), picture("mask")] }), "'w/image' takes no image as `mask`: it takes them as `init` or `reference`. GET /v1/models?supports=inpainting lists the models that do"),
-            ("w/image", serde_json::json!({ "reference_images": [picture("photo")] }), "'w/image' takes no image as `photo`: it takes them as `init` or `reference`"),
-            ("w/image", serde_json::json!({ "reference_images": [{ "type": "url", "value": "https://example.com/a.png" }] }), "each reference image says what it is for: 'w/image' takes them with the `role` `init` or `reference`"),
+            (
+                "w/image",
+                serde_json::json!({ "reference_images": [picture("init"), picture("mask")] }),
+                "'w/image' takes no image as `mask`: it takes them as `init` or `reference`. GET /v1/models?supports=inpainting lists the models that do",
+            ),
+            (
+                "w/image",
+                serde_json::json!({ "reference_images": [picture("photo")] }),
+                "'w/image' takes no image as `photo`: it takes them as `init` or `reference`",
+            ),
+            (
+                "w/image",
+                serde_json::json!({ "reference_images": [{ "type": "url", "value": "https://example.com/a.png" }] }),
+                "each reference image says what it is for: 'w/image' takes them with the `role` `init` or `reference`",
+            ),
             ("w/image", serde_json::json!({ "reference_images": [picture("init"), picture("init")] }), "2 images as `init`: 'w/image' takes at most 1"),
             ("w/image", serde_json::json!({ "reference_images": [picture("reference")] }), "1 image as `reference`: 'w/image' takes at least 2"),
-            ("w/video", serde_json::json!({ "reference_images": [picture("first_frame"), picture("first_frame")] }), "2 reference images: 'w/video' takes at most 1"),
+            (
+                "w/video",
+                serde_json::json!({ "reference_images": [picture("first_frame"), picture("first_frame")] }),
+                "2 reference images: 'w/video' takes at most 1",
+            ),
         ] {
             let m = r.get(model).unwrap();
             let mut request = serde_json::json!({ "model": model, "prompt": "a red cube" });
@@ -1251,7 +1313,10 @@ models:
             assert_eq!(e.code, "param_unsupported", "{}", e.message);
             e.message
         };
-        assert_eq!(refused("w/image", serde_json::json!({ "style": "anime" })), "'w/image' takes no `style`. Its params are aspect_ratio, guidance_scale, negative_prompt, quality, seed, size and steps");
+        assert_eq!(
+            refused("w/image", serde_json::json!({ "style": "anime" })),
+            "'w/image' takes no `style`. Its params are aspect_ratio, guidance_scale, negative_prompt, quality, seed, size and steps"
+        );
         assert_eq!(
             refused("w/free", serde_json::json!({ "background": "transparent" })),
             "'w/free' takes no `background`. Its only param is size. GET /v1/models?supports=transparent_background lists the models that take it"
@@ -1277,7 +1342,9 @@ models:
     // ─── Fields the request has no name for (E2) ─────────────────────────────
 
     fn allow_registry() -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("u.yaml", r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "u.yaml",
+            r#"
 models:
   - id: u/allow
     provider: u
@@ -1288,7 +1355,9 @@ models:
     prompt: { required: true }
     params: {}
     extra_allowlist: [user, moderation]
-"#)]).unwrap()
+"#,
+        )])
+        .unwrap()
     }
 
     fn unknown(
@@ -1314,10 +1383,7 @@ models:
         let out = unknown(m, img, vec![("colour", serde_json::json!("red"))], vec![], &mut None, true);
         assert!(matches!(&out, Err(e) if e.code == "param_unsupported" && e.param.as_deref() == Some("colour")), "strict, top level: {out:?}");
         let out = unknown(m, img, vec![], vec!["reference_images[0].weight"], &mut None, true);
-        assert!(
-            matches!(&out, Err(e) if e.code == "param_unsupported" && e.param.as_deref() == Some("reference_images[0].weight")),
-            "strict, nested: {out:?}"
-        );
+        assert!(matches!(&out, Err(e) if e.code == "param_unsupported" && e.param.as_deref() == Some("reference_images[0].weight")), "strict, nested: {out:?}");
         let out = unknown(m, img, vec![("colour", serde_json::json!("red"))], vec!["reference_images[0].weight"], &mut None, false);
         assert_eq!(out.ok(), Some(vec!["colour".to_string(), "reference_images[0].weight".to_string()]), "lax names both");
     }
@@ -1418,7 +1484,11 @@ models:
         // One with no home beside one that has: only then is leaving out the way.
         let two = vec![("num_images", serde_json::json!(1)), ("colour", serde_json::json!("red"))];
         let err = unknown(r.get("w/image").unwrap(), image, two, vec![], &mut None, true).unwrap_err();
-        assert!(err.message.contains("`num_images`: send it as `n`") && err.message.contains("`colour`") && err.message.contains("strict: false"), "{}", err.message);
+        assert!(
+            err.message.contains("`num_images`: send it as `n`") && err.message.contains("`colour`") && err.message.contains("strict: false"),
+            "{}",
+            err.message
+        );
         let both = vec![("height", serde_json::json!(512)), ("width", serde_json::json!(512))];
         let err = unknown(r.get("w/image").unwrap(), image, both, vec![], &mut None, true).unwrap_err();
         assert_eq!(err.message, "an image request has no fields `height`, `width`: send `size`, as in \"1024x1024\"");
@@ -1451,7 +1521,10 @@ models:
     // ─── Timed keyframes (3D doc §5) ─────────────────────────────────────────
 
     fn keyframe_model(timing: &str, step: &str, duration: &str) -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("k.yaml", format!(r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "k.yaml",
+            format!(
+                r#"
 models:
   - id: k/m
     provider: k
@@ -1467,7 +1540,11 @@ models:
       provider_format: {{ form: url }}
       roles:
         keyframe: {{ required: false, min_count: 0, max_count: 8, timing: {timing}{step} }}
-"#).as_str())]).unwrap()
+"#
+            )
+            .as_str(),
+        )])
+        .unwrap()
     }
 
     fn keyframed(times: &[Option<f64>]) -> VideoGenerationRequest {
@@ -1515,7 +1592,10 @@ models:
     // ─── Prompt and required-image rules shared by every family ─────────────
 
     fn edit_model(init_role: &str, prompt: &str) -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("x.yaml", format!(r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "x.yaml",
+            format!(
+                r#"
 models:
   - id: t/edit
     provider: t
@@ -1530,15 +1610,18 @@ models:
       provider_format: {{ form: url }}
       roles:
         init: {init_role}
-"#).as_str())]).unwrap()
+"#
+            )
+            .as_str(),
+        )])
+        .unwrap()
     }
 
     fn with_images(n: usize) -> ImageGenerationRequest {
         let mut r = img("hi");
         r.base.model = "t/edit".into();
-        r.base.reference_images = (0..n)
-            .map(|i| ReferenceImage { kind: RefImageKind::Url, value: format!("https://x/{i}.png"), role: Some("init".into()), time_s: None })
-            .collect();
+        r.base.reference_images =
+            (0..n).map(|i| ReferenceImage { kind: RefImageKind::Url, value: format!("https://x/{i}.png"), role: Some("init".into()), time_s: None }).collect();
         r
     }
 
@@ -1596,7 +1679,10 @@ models:
     // ─── Segmentation (PixelGenie L7) ─────────────────────────────────────────
 
     fn segmenter(types: &str) -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("t.yaml", &format!(r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            &format!(
+                r#"
 models:
   - id: t/seg
     provider: t
@@ -1608,7 +1694,10 @@ models:
     prompt: {{ required: false, max_length: 0 }}
     params:
       prompts: {{ kind: segmentation_prompts, types: {types}, max_items: 3, max_masks: 8 }}
-"#))]).unwrap()
+"#
+            ),
+        )])
+        .unwrap()
     }
 
     fn seg(prompts: serde_json::Value) -> ImageSegmentationRequest {
@@ -1621,12 +1710,20 @@ models:
         let visual = segmenter("[point, box]");
         let all = segmenter("[point, box, text]");
         let (visual, all) = (visual.get("t/seg").unwrap(), all.get("t/seg").unwrap());
-        assert!(validate_segmentation(visual, &seg(json!([{ "type": "box", "x": 0, "y": 0, "w": 4, "h": 4 }, { "type": "point", "x": 1, "y": 1, "label": 0 }]))).is_ok());
+        assert!(validate_segmentation(
+            visual,
+            &seg(json!([{ "type": "box", "x": 0, "y": 0, "w": 4, "h": 4 }, { "type": "point", "x": 1, "y": 1, "label": 0 }]))
+        )
+        .is_ok());
         assert!(validate_segmentation(all, &seg(json!([{ "type": "text", "text": "visor" }]))).is_ok());
         for (m, prompts, code) in [
             (visual, json!([]), "param_required"),
             (visual, json!([{ "type": "text", "text": "visor" }]), "capability_unsupported"),
-            (visual, json!([{ "type": "point", "x": 1, "y": 1 }, { "type": "point", "x": 2, "y": 1 }, { "type": "point", "x": 3, "y": 1 }, { "type": "point", "x": 4, "y": 1 }]), "param_out_of_range"),
+            (
+                visual,
+                json!([{ "type": "point", "x": 1, "y": 1 }, { "type": "point", "x": 2, "y": 1 }, { "type": "point", "x": 3, "y": 1 }, { "type": "point", "x": 4, "y": 1 }]),
+                "param_out_of_range",
+            ),
             (all, json!([{ "type": "text", "text": "visor" }, { "type": "box", "x": 0, "y": 0, "w": 4, "h": 4 }]), "param_conflict"),
             (all, json!([{ "type": "text", "text": "a" }, { "type": "text", "text": "b" }]), "param_out_of_range"),
             (all, json!([{ "type": "text", "text": "  " }]), "param_required"),
@@ -1658,7 +1755,8 @@ models:
     #[test]
     fn segmentation_prompts_must_fall_inside_the_image() {
         use serde_json::json;
-        let inside = seg(json!([{ "type": "box", "x": 6, "y": 0, "w": 4, "h": 10 }, { "type": "point", "x": 9, "y": 9 }, { "type": "text", "text": "x" }])).prompts;
+        let inside =
+            seg(json!([{ "type": "box", "x": 6, "y": 0, "w": 4, "h": 10 }, { "type": "point", "x": 9, "y": 9 }, { "type": "text", "text": "x" }])).prompts;
         assert!(check_segmentation_bounds(&inside, 10, 10).is_ok());
         for prompt in [json!({ "type": "box", "x": 7, "y": 0, "w": 4, "h": 10 }), json!({ "type": "point", "x": 0, "y": 10 })] {
             let err = check_segmentation_bounds(&seg(json!([prompt])).prompts, 10, 10).unwrap_err();
@@ -1681,7 +1779,9 @@ models:
 
     #[test]
     fn a_vendor_that_only_centres_takes_only_symmetric_expansions() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/centred
     provider: t
@@ -1698,7 +1798,9 @@ models:
       provider_format: { form: base64 }
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let m = r.get("t/centred").unwrap();
         let ask = |l: u32, t: u32, rt: u32, b: u32| {
             let mut req = with_images(1);
@@ -1718,7 +1820,9 @@ models:
     /// one, or on a row whose `expand` is optional, it passes.
     #[test]
     fn a_missing_expand_is_refused_where_the_row_requires_one() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/outpaint
     provider: t
@@ -1750,7 +1854,9 @@ models:
       provider_format: { form: base64 }
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let ask = |model: &str, expand: Option<Expand>, strict: bool| {
             let mut req = with_images(1);
             req.base.model = model.into();
@@ -1772,7 +1878,9 @@ models:
 
     #[test]
     fn a_mask_named_in_text_cannot_ride_with_a_drawn_one() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/both
     provider: t
@@ -1791,7 +1899,9 @@ models:
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
         mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let m = r.get("t/both").unwrap();
         let mut req = with_images(1);
         req.base.model = "t/both".into();
@@ -1814,7 +1924,9 @@ models:
     #[test]
     fn a_region_with_no_area_or_off_an_inline_init_is_refused_at_validation() {
         use base64::Engine;
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/region
     provider: t
@@ -1832,7 +1944,9 @@ models:
       roles:
         init: { required: true, min_count: 1, max_count: 1 }
         mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let m = r.get("t/region").unwrap();
         let mut png = Vec::new();
         image::RgbaImage::new(64, 48).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
@@ -1878,7 +1992,9 @@ models:
 
     #[test]
     fn a_window_off_a_whole_second_grid_is_refused_where_the_model_keeps_one() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/retake
     provider: t
@@ -1891,7 +2007,9 @@ models:
     params:
       source_video: { kind: source_video, formats: [mp4] }
       time_range: { kind: time_range, min_window_s: 2, max_window_s: 20, whole_seconds: true }
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let m = r.get("t/retake").unwrap();
         let ask = |start_s: f64, end_s: f64| {
             let req: VideoGenerationRequest = serde_json::from_value(serde_json::json!({
@@ -1919,7 +2037,9 @@ models:
     // ─── A `values` list is enforced on every number param ───────────────────
 
     fn listed_registry() -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("listed.yaml", r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "listed.yaml",
+            r#"
 models:
   - id: n/img
     provider: n
@@ -1952,7 +2072,9 @@ models:
       output_formats: { kind: string_array, enum_values: [glb], max_items: 1, default: [glb] }
       target_polycount: { kind: int, min: 1000, max: 100000, values: [5000, 10000] }
       fps: { kind: int, min: 24, max: 60, values: [24, 30] }
-"#)]).unwrap()
+"#,
+        )])
+        .unwrap()
     }
 
     #[test]
@@ -1962,7 +2084,11 @@ models:
             let req: ImageGenerationRequest = serde_json::from_value(serde_json::json!({ "model": "n/img", "prompt": "a cat", field: v })).unwrap();
             validate_image(r.get("n/img").unwrap(), req)
         };
-        for (field, bad, good) in [("steps", serde_json::json!(15), serde_json::json!(20)), ("guidance_scale", serde_json::json!(5.0), serde_json::json!(7.0)), ("strength", serde_json::json!(0.7), serde_json::json!(0.5))] {
+        for (field, bad, good) in [
+            ("steps", serde_json::json!(15), serde_json::json!(20)),
+            ("guidance_scale", serde_json::json!(5.0), serde_json::json!(7.0)),
+            ("strength", serde_json::json!(0.7), serde_json::json!(0.5)),
+        ] {
             let err = img(field, bad).unwrap_err();
             assert_eq!((err.code.as_str(), err.param.as_deref()), ("param_enum_mismatch", Some(field)), "{field}: {}", err.message);
             assert!(img(field, good).is_ok(), "{field}: a listed value passes");
@@ -2009,7 +2135,9 @@ models:
     #[test]
     fn a_string_must_match_its_pattern() {
         use serde_json::json;
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/pattern
     provider: t
@@ -2024,7 +2152,8 @@ models:
     extra_allowlist: [code]
     extra_params:
       code: { kind: string, pattern: "^[0-9a-f]{8}$" }
-"#)])
+"#,
+        )])
         .expect("load");
         let m = r.get("t/pattern").unwrap();
         for strict in [true, false] {
@@ -2122,13 +2251,21 @@ models:
             }
         };
         let file = "QUFB".repeat(20_000);
-        for (model, param) in [("mock/url-refs-image", "reference_images[0].value"), ("mock/extend-video", "source_video.value"), ("mock/rig-3d", "source_model.value")] {
+        for (model, param) in
+            [("mock/url-refs-image", "reference_images[0].value"), ("mock/extend-video", "source_video.value"), ("mock/rig-3d", "source_model.value")]
+        {
             for head in ["data:image/png;base64,", "data:model/gltf-binary;base64,", "data:;base64,"] {
                 let sent = format!("{head}{file}");
                 assert_eq!(checked(model, &sent).map_err(|e| e.1), Ok((json!("base64"), sent)), "{model}: {head}");
             }
-            assert_eq!(checked(model, &format!("DATA:image/PNG;Base64,{file}")).unwrap(), (json!("base64"), format!("data:image/png;base64,{file}")), "{model}");
-            for bad in ["data:image/svg+xml,<svg/>", "data:image/png;base64", "data:image/png;base64,", "data:image/png;base64,a picture", "data:image/png;base64,QUF"] {
+            assert_eq!(
+                checked(model, &format!("DATA:image/PNG;Base64,{file}")).unwrap(),
+                (json!("base64"), format!("data:image/png;base64,{file}")),
+                "{model}"
+            );
+            for bad in
+                ["data:image/svg+xml,<svg/>", "data:image/png;base64", "data:image/png;base64,", "data:image/png;base64,a picture", "data:image/png;base64,QUF"]
+            {
                 let (code, at, message) = checked(model, bad).unwrap_err();
                 assert_eq!((&*code, &*at), ("param_invalid", param), "{model}: {bad}");
                 assert!(message.contains("data:image/png;base64,") && message.len() < 400, "{model}: {bad}: {message}");
@@ -2149,9 +2286,15 @@ models:
             let row = mocks.get(model).unwrap();
             let file = |format: &str| json!({ "type": kind, "value": value, "format": format });
             match model {
-                "mock/extend-video" => validate_video(row, serde_json::from_value(json!({ "model": model, "prompt": "on", "source_video": file("gif") })).unwrap()).map(drop),
+                "mock/extend-video" => {
+                    validate_video(row, serde_json::from_value(json!({ "model": model, "prompt": "on", "source_video": file("gif") })).unwrap()).map(drop)
+                }
                 "mock/rig-3d" => validate_model3d(row, serde_json::from_value(json!({ "model": model, "source_model": file("glb") })).unwrap()).map(drop),
-                _ => validate_image(row, serde_json::from_value(json!({ "model": model, "prompt": "a fox", "reference_images": [{ "type": kind, "value": value }] })).unwrap()).map(drop),
+                _ => validate_image(
+                    row,
+                    serde_json::from_value(json!({ "model": model, "prompt": "a fox", "reference_images": [{ "type": kind, "value": value }] })).unwrap(),
+                )
+                .map(drop),
             }
         };
         for (model, param) in [
@@ -2185,7 +2328,9 @@ models:
     fn what_a_job_keeps_of_its_request_has_a_length() {
         use serde_json::{json, Value};
         let mocks = CapabilityRegistry::shipped();
-        let own = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let own = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/image
     provider: t
@@ -2203,11 +2348,13 @@ models:
     params:
       style: { kind: string }
     extra_allowlist: [controls]
-"#)])
+"#,
+        )])
         .expect("load");
         let refused = |model: &str, fields: Value| {
             // Neither a rig nor a clip takes a prompt.
-            let mut req = if ["mock/rig-3d", "mock/animate-3d"].contains(&model) { json!({ "model": model }) } else { json!({ "model": model, "prompt": "a cat" }) };
+            let mut req =
+                if ["mock/rig-3d", "mock/animate-3d"].contains(&model) { json!({ "model": model }) } else { json!({ "model": model, "prompt": "a cat" }) };
             req.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
             let row = own.get(model).or_else(|| mocks.get(model)).unwrap();
             let checked = match model {
@@ -2262,7 +2409,9 @@ models:
     #[test]
     fn a_strings_max_length_counts_characters() {
         use serde_json::json;
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/short
     provider: t
@@ -2283,7 +2432,8 @@ models:
     prompt: { required: true }
     params:
       negative_prompt: { kind: string, max_length: 3 }
-"#)])
+"#,
+        )])
         .expect("load");
         let m = r.get("t/short").unwrap();
         let image = |style: &str, negative: &str| {
@@ -2316,7 +2466,9 @@ models:
     #[test]
     fn an_int_extra_takes_an_integral_float_and_sends_the_integer() {
         use serde_json::json;
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/int-extra
     provider: t
@@ -2328,7 +2480,8 @@ models:
     extra_allowlist: [steps_x]
     extra_params:
       steps_x: { kind: int, min: 1, max: 50 }
-"#)])
+"#,
+        )])
         .expect("load");
         let m = r.get("t/int-extra").unwrap();
         let check = |value: serde_json::Value| {
@@ -2352,7 +2505,9 @@ models:
     #[test]
     fn a_typed_extra_is_checked_like_a_param() {
         use serde_json::json;
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: t/typed
     provider: t
@@ -2368,7 +2523,8 @@ models:
       steps_x: { kind: int, min: 1, max: 50 }
       strength_x: { kind: float, min: 0, max: 1 }
       styles: { kind: string_array, enum_values: [a, b], max_items: 1 }
-"#)])
+"#,
+        )])
         .expect("load");
         let m = r.get("t/typed").unwrap();
         let check = |extra: serde_json::Value, strict: bool| {

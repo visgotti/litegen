@@ -39,11 +39,7 @@ pub fn addr_of(url: &str) -> SocketAddr {
     let parsed = redis::parse_redis_url(url).expect("a Redis URL");
     let host = parsed.host_str().expect("a host in the Redis URL").to_string();
     let port = parsed.port().unwrap_or(6379);
-    (host.as_str(), port)
-        .to_socket_addrs()
-        .expect("the host resolves")
-        .next()
-        .expect("at least one address")
+    (host.as_str(), port).to_socket_addrs().expect("the host resolves").next().expect("at least one address")
 }
 
 /// The settings for `url`, for a test that is about something else than how
@@ -87,10 +83,7 @@ pub async fn dead_redis(fail_closed: bool) -> Arc<SharedRedis> {
 /// `SCRIPT FLUSH`: forget every loaded script, as a Redis restart or a
 /// failover does.
 pub async fn flush_scripts(shared: &SharedRedis) {
-    shared
-        .run(|mut c| async move { redis::cmd("SCRIPT").arg("FLUSH").query_async::<()>(&mut c).await })
-        .await
-        .expect("SCRIPT FLUSH");
+    shared.run(|mut c| async move { redis::cmd("SCRIPT").arg("FLUSH").query_async::<()>(&mut c).await }).await.expect("SCRIPT FLUSH");
 }
 
 /// Delete every key under this client's prefix.
@@ -100,14 +93,8 @@ pub async fn flush_keys(shared: &SharedRedis) {
         .run(|mut c| async move {
             let mut cursor = 0u64;
             loop {
-                let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
-                    .arg(cursor)
-                    .arg("MATCH")
-                    .arg(&pattern)
-                    .arg("COUNT")
-                    .arg(200)
-                    .query_async(&mut c)
-                    .await?;
+                let (next, keys): (u64, Vec<String>) =
+                    redis::cmd("SCAN").arg(cursor).arg("MATCH").arg(&pattern).arg("COUNT").arg(200).query_async(&mut c).await?;
                 if !keys.is_empty() {
                     redis::cmd("DEL").arg(keys).query_async::<()>(&mut c).await?;
                 }

@@ -203,7 +203,11 @@ pub async fn client_poll<T: Send + 'static>(poll: impl std::future::Future<Outpu
                 polled = &mut poll => return Some(polled),
                 _ = gone => {}
             }
-            if delivers.load(Ordering::SeqCst) { Some(poll.await) } else { None }
+            if delivers.load(Ordering::SeqCst) {
+                Some(poll.await)
+            } else {
+                None
+            }
         }
     };
     match tokio::spawn(crate::shutdown::cut_at_stop(polling.instrument(tracing::Span::current()))).await {
@@ -276,7 +280,14 @@ async fn lease(job: Delivery<'_>, observer: Observer, slot: Option<Share>) -> Op
 /// ([`DeliveryHold`]), and then give it back. One task does both, one after the
 /// other: a renewal still under way when the hold goes can't land after the
 /// release and take the lease for nobody.
-async fn keep_lease(db: Arc<dyn DatabaseStore>, id: String, holder: String, lease: chrono::Duration, until: Instant, let_go: tokio::sync::oneshot::Receiver<()>) {
+async fn keep_lease(
+    db: Arc<dyn DatabaseStore>,
+    id: String,
+    holder: String,
+    lease: chrono::Duration,
+    until: Instant,
+    let_go: tokio::sync::oneshot::Receiver<()>,
+) {
     let mut let_go = std::pin::pin!(let_go);
     let every = (lease / 3).to_std().unwrap_or_default().max(Duration::from_millis(1));
     let mut renewals = tokio::time::interval_at(Instant::now() + every, every);
@@ -600,7 +611,8 @@ mod tests {
         let db = jobs(&["g-lost"]).await;
         let observer = Observer::CLIENT.leasing(chrono::Duration::milliseconds(300), Duration::from_secs(60));
         let first = lease(job(&db, "g-lost"), observer, None).await.expect("claimed");
-        let theirs = serde_json::json!({ "leases": { DELIVERY_WORK: crate::db::lease_record("poller:other", chrono::Utc::now() + chrono::Duration::seconds(30)) } });
+        let theirs =
+            serde_json::json!({ "leases": { DELIVERY_WORK: crate::db::lease_record("poller:other", chrono::Utc::now() + chrono::Duration::seconds(30)) } });
         db.merge_generation_metadata_if_active("g-lost", &theirs).await.unwrap();
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(holder(&db, "g-lost").await.as_deref(), Some("poller:other"), "taken back");

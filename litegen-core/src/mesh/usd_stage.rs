@@ -268,7 +268,13 @@ impl<T> ListOp<T> {
     /// The same op with each item put through `f`, less those it drops.
     fn mapped<U>(&self, f: impl Fn(&T) -> Option<U>) -> ListOp<U> {
         let each = |items: &Vec<T>| items.iter().filter_map(&f).collect();
-        ListOp { explicit: self.explicit.as_ref().map(each), add: each(&self.add), prepend: each(&self.prepend), append: each(&self.append), delete: each(&self.delete) }
+        ListOp {
+            explicit: self.explicit.as_ref().map(each),
+            add: each(&self.add),
+            prepend: each(&self.prepend),
+            append: each(&self.append),
+            delete: each(&self.delete),
+        }
     }
 }
 
@@ -286,8 +292,7 @@ impl<T: ListItem> ListOp<T> {
         // there.
         let mut last: HashSet<_> = self.append.iter().map(T::key).collect();
         let kept = weaker.iter().copied().filter(|x| !deleted.contains(&x.key()));
-        let mut out: Vec<&T> =
-            self.prepend.iter().chain(kept).chain(&self.add).filter(|x| !last.contains(&x.key()) && listed.insert(x.key())).collect();
+        let mut out: Vec<&T> = self.prepend.iter().chain(kept).chain(&self.add).filter(|x| !last.contains(&x.key()) && listed.insert(x.key())).collect();
         out.extend(self.append.iter().filter(|x| last.remove(&x.key())));
         out
     }
@@ -596,18 +601,11 @@ impl PathMap {
         if prefix == "/" {
             return path.starts_with('/');
         }
-        path == prefix
-            || (path.len() > prefix.len()
-                && path.starts_with(prefix)
-                && matches!(path.as_bytes()[prefix.len()], b'/' | b'.' | b'{'))
+        path == prefix || (path.len() > prefix.len() && path.starts_with(prefix) && matches!(path.as_bytes()[prefix.len()], b'/' | b'.' | b'{'))
     }
 
     pub fn apply(&self, path: &str) -> Option<String> {
-        let (src, dst) = self
-            .rules
-            .iter()
-            .filter(|(s, _)| PathMap::prefix_matches(s, path))
-            .max_by_key(|(s, _)| s.len())?;
+        let (src, dst) = self.rules.iter().filter(|(s, _)| PathMap::prefix_matches(s, path)).max_by_key(|(s, _)| s.len())?;
         let rest = &path[src.len()..];
         Some(if &**src == "/" {
             if &**dst == "/" {
@@ -1281,11 +1279,7 @@ impl<'b> Stage<'b> {
         }
         for set in distinct(set_names) {
             let Some(sel) = selection.get(set) else {
-                self.warn(format!(
-                    "variant set {:?} on {} has no selection, so none of its variants applies",
-                    short(set),
-                    short(site)
-                ));
+                self.warn(format!("variant set {:?} on {} has no selection, so none of its variants applies", short(set), short(site)));
                 continue;
             };
             if sel.is_empty() {
@@ -1640,12 +1634,7 @@ mod tests {
     #[test]
     fn list_ops_follow_sdf_order() {
         let weak = ["a", "b", "c"].map(str::to_string);
-        let op = ListOp {
-            prepend: vec!["c".to_string(), "x".to_string()],
-            append: vec!["a".to_string()],
-            delete: vec!["b".to_string()],
-            ..Default::default()
-        };
+        let op = ListOp { prepend: vec!["c".to_string(), "x".to_string()], append: vec!["a".to_string()], delete: vec!["b".to_string()], ..Default::default() };
         let weak: Vec<&String> = weak.iter().collect();
         assert_eq!(op.apply(&weak), ["c", "x", "a"]);
         assert_eq!(ListOp::explicit(vec!["z".to_string(), "z".to_string()]).apply(&weak), ["z"]);

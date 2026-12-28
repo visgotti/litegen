@@ -146,8 +146,7 @@ use super::names::FreeNames;
 use super::package;
 use super::pose::{Moved, Trs};
 use super::scene::{
-    blender_energy, AlphaMode, AnimPath, Camera, Channel, Light, LightKind, Material, Primitive, Projection, Scene, TextureRef,
-    Topology, Transform, Wrap,
+    blender_energy, AlphaMode, AnimPath, Camera, Channel, Light, LightKind, Material, Primitive, Projection, Scene, TextureRef, Topology, Transform, Wrap,
 };
 use super::usda::{fmt_f32, fmt_f64, quote};
 use super::{LightUnits, MeshError, UsdClips};
@@ -197,11 +196,7 @@ impl Names {
 /// replaced, a leading digit prefixed. ASCII only, for older readers and
 /// three.js's `\w`-based parser.
 pub fn identifier(name: &str, fallback: &str) -> String {
-    let mut s: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-        .take(96)
-        .collect();
+    let mut s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).take(96).collect();
     if s.chars().all(|c| c == '_') {
         s = fallback.to_string();
     }
@@ -262,15 +257,7 @@ fn quat(q: [f32; 4]) -> String {
 
 /// glTF's column-major 16 values are USD's four rows, in order.
 fn matrix(m: &Mat4) -> String {
-    let row = |r: usize| {
-        format!(
-            "({}, {}, {}, {})",
-            fmt_f64(m[r * 4]),
-            fmt_f64(m[r * 4 + 1]),
-            fmt_f64(m[r * 4 + 2]),
-            fmt_f64(m[r * 4 + 3])
-        )
-    };
+    let row = |r: usize| format!("({}, {}, {}, {})", fmt_f64(m[r * 4]), fmt_f64(m[r * 4 + 1]), fmt_f64(m[r * 4 + 2]), fmt_f64(m[r * 4 + 3]));
     format!("( {}, {}, {}, {} )", row(0), row(1), row(2), row(3))
 }
 
@@ -547,7 +534,9 @@ fn skeleton_layouts(scene: &Scene, world: &[Mat4], names: &mut Names) -> Result<
             paths.push(path);
             rest.push(scene.nodes[n].transform.matrix());
             let b = match skin_index.get(&n).copied() {
-                Some(k) => math::invert(&skin.inverse_bind_matrices[k]).ok_or_else(|| malformed(format!("skin {} has a singular inverse bind matrix", set.skin)))?,
+                Some(k) => {
+                    math::invert(&skin.inverse_bind_matrices[k]).ok_or_else(|| malformed(format!("skin {} has a singular inverse bind matrix", set.skin)))?
+                }
                 None => math::invert(&anchor_world).map(|inv| math::mat_mul(&inv, &world[n])).unwrap_or(math::IDENTITY),
             };
             bind.push(b);
@@ -861,7 +850,18 @@ fn write_material(o: &mut Out, path: &str, name: &str, original: Option<&str>, m
         // glTF's normal scale s applies to x and y: n = (2t − 1)·(s, s, 1).
         let sc = m.normal_scale;
         let file = file_of(r).unwrap_or("");
-        write_texture_shader(o, path, "NormalTex", file, r, scene, true, Some([2.0 * sc, 2.0 * sc, 2.0, 1.0]), Some([-sc, -sc, -1.0, 0.0]), &[("float3", "rgb")]);
+        write_texture_shader(
+            o,
+            path,
+            "NormalTex",
+            file,
+            r,
+            scene,
+            true,
+            Some([2.0 * sc, 2.0 * sc, 2.0, 1.0]),
+            Some([-sc, -sc, -1.0, 0.0]),
+            &[("float3", "rgb")],
+        );
     }
     if let Some(r) = occ_tex {
         // 1 + strength·(occ − 1) = strength·occ + (1 − strength).
@@ -1197,9 +1197,7 @@ pub(super) fn deindex_scene(scene: &mut Scene) -> Result<(), MeshError> {
     let split = |p: &Primitive| p.topology != Topology::Triangles;
     let grows = scene.meshes.iter().flat_map(|m| &m.primitives).any(|p| split(p) && p.indices.len() > p.positions.len());
     if let Some(limit) = super::pose::past_by_corner(scene, |_, p| split(p)).filter(|_| grows) {
-        return Err(MeshError::Unsupported(format!(
-            "with each point and each end of a line a vertex of its own, as USD has them, the scene passes {limit}"
-        )));
+        return Err(MeshError::Unsupported(format!("with each point and each end of a line a vertex of its own, as USD has them, the scene passes {limit}")));
     }
     for p in scene.meshes.iter_mut().flat_map(|m| m.primitives.iter_mut()) {
         // One already a vertex to an index, in order (`prepare` ran, and the
@@ -1570,8 +1568,7 @@ fn write_layer_within(
                 let name = ctx.node_names[n].clone().unwrap_or_else(|| format!("node_{n}"));
                 let kids: Vec<usize> = node.children.iter().copied().filter(|c| needs[*c] && !skinned_mesh_node[*c]).collect();
                 let mesh = node.mesh.filter(|_| !is_part[n]);
-                let single = mesh
-                    .filter(|m| scene.meshes[*m].primitives.len() == 1 && kids.is_empty() && anchored[n].is_empty());
+                let single = mesh.filter(|m| scene.meshes[*m].primitives.len() == 1 && kids.is_empty() && anchored[n].is_empty());
                 match single {
                     Some(m) => {
                         ctx.write_mesh(&mut o, &name, &path, node.name.as_deref(), m, 0, Some(n), None, None)?;
@@ -1697,10 +1694,8 @@ impl Shapes {
         }
         let tokens: Vec<String> = sources.iter().flat_map(|(n, m)| shape_tokens(scene, *n, *m)).collect();
         let rest: Vec<f32> = sources.iter().flat_map(|(n, m)| mesh_weights(scene, *n, *m)).collect();
-        let lines = [
-            format!("uniform token[] blendShapes = {}", list(&tokens, |t| quote(t))),
-            format!("float[] blendShapeWeights = {}", list(&rest, |w| fmt_f32(*w))),
-        ];
+        let lines =
+            [format!("uniform token[] blendShapes = {}", list(&tokens, |t| quote(t))), format!("float[] blendShapeWeights = {}", list(&rest, |w| fmt_f32(*w)))];
         Some(Shapes { nodes: sources.into_iter().map(|(n, _)| n).collect(), count: rest.len(), lines })
     }
 }
@@ -1880,7 +1875,8 @@ impl<'a> Ctx<'a> {
                 // in glTF. A bound mesh stands under its skeleton's, and is
                 // turned to show the side it shows under its own node's.
                 let turned = bound.is_some_and(|b| self.layouts[b.layout].mirrored != (b.part.is_some() && self.mirrored[b.node]));
-                let indices = if turned { p.indices.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]).collect() } else { std::borrow::Cow::Borrowed(&p.indices[..]) };
+                let indices =
+                    if turned { p.indices.chunks_exact(3).flat_map(|t| [t[0], t[2], t[1]]).collect() } else { std::borrow::Cow::Borrowed(&p.indices[..]) };
                 o.line(&format!("int[] faceVertexIndices = {}", list(&indices, |i| i.to_string())));
             }
             Topology::Lines => {
@@ -2040,10 +2036,7 @@ impl<'a> Ctx<'a> {
         // Joint animation: the key times of every channel that moves a joint of
         // this skeleton, in each clip (one timeline: the one clip's).
         let clips: Vec<&Moved> = if self.plan.is_empty() { vec![self.moves] } else { self.plan.iter().map(|clip| &clip.moves).collect() };
-        let clip_times: Vec<Vec<f32>> = clips
-            .iter()
-            .map(|moves| channel_times(l.joints.iter().flat_map(|&j| moves.movers(j))))
-            .collect();
+        let clip_times: Vec<Vec<f32>> = clips.iter().map(|moves| channel_times(l.joints.iter().flat_map(|&j| moves.movers(j)))).collect();
         let bound = l.meshes.iter().map(|&node| Bound { layout: li, node, part: None });
         let bound: Vec<Bound> = bound.chain(l.parts.iter().map(|part| Bound { layout: li, node: part.node, part: Some(part) })).collect();
         // Blend shapes of the meshes bound here.
@@ -2175,10 +2168,7 @@ impl<'a> Ctx<'a> {
             // samples exist (`pose::MAX_RESAMPLED_VALUES`, ten values each).
             *sampled = sampled.saturating_add(times.len().saturating_mul(joints.len()).saturating_mul(10));
             if *sampled > super::pose::MAX_RESAMPLED_VALUES {
-                return Err(MeshError::Unsupported(format!(
-                    "the skeleton animation would sample more than {} values",
-                    super::pose::MAX_RESAMPLED_VALUES
-                )));
+                return Err(MeshError::Unsupported(format!("the skeleton animation would sample more than {} values", super::pose::MAX_RESAMPLED_VALUES)));
             }
             // A sheared joint has no such transform; it takes the nearest, as
             // the glTF and FBX writers give one (`usd::losses` names it).
@@ -2354,8 +2344,8 @@ fn continuous_quats(values: &[f32]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::usda::valid_prim_name;
+    use super::*;
 
     #[test]
     fn identifiers_are_valid_prim_names() {
@@ -2437,12 +2427,7 @@ mod tests {
     fn deindexing_refuses_the_scene_the_reader_would_refuse() {
         use super::super::scene::{Node, SceneMesh, Topology, MAX_SCENE_VERTICES};
         let scene_of = |indices: usize, uses: usize| -> Scene {
-            let prim = Primitive {
-                positions: vec![[0.0; 3]],
-                indices: vec![0; indices],
-                topology: Topology::Points,
-                ..Default::default()
-            };
+            let prim = Primitive { positions: vec![[0.0; 3]], indices: vec![0; indices], topology: Topology::Points, ..Default::default() };
             let mut s = Scene::default();
             s.meshes.push(SceneMesh { primitives: vec![prim], ..Default::default() });
             for _ in 0..uses {
@@ -2498,9 +2483,8 @@ mod tests {
         s.nodes.push(Node { mesh: Some(0), ..Default::default() });
         s.roots = vec![0];
         deindex_scene(&mut s).unwrap();
-        let places = |s: &Scene| -> Vec<(*const [f32; 3], usize)> {
-            s.meshes[0].primitives.iter().map(|p| (p.positions.as_ptr(), p.positions.len())).collect()
-        };
+        let places =
+            |s: &Scene| -> Vec<(*const [f32; 3], usize)> { s.meshes[0].primitives.iter().map(|p| (p.positions.as_ptr(), p.positions.len())).collect() };
         let (once, before) = (s.clone(), places(&s));
         deindex_scene(&mut s).unwrap();
         assert_eq!(s, once, "nothing changes");
@@ -2630,14 +2614,25 @@ mod tests {
     fn the_rows_of_blend_shape_weights_are_charged_before_they_are_made() {
         use super::super::scene::{Animation, Interpolation, MorphTarget, Node, SceneMesh};
         let target = MorphTarget { positions: vec![[0.0, 0.0, 1.0]; 3], normals: None };
-        let p = Primitive { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], targets: vec![target; 1024], ..Default::default() };
+        let p = Primitive {
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            targets: vec![target; 1024],
+            ..Default::default()
+        };
         let mut s = Scene { meshes: vec![SceneMesh { primitives: vec![p], ..Default::default() }], ..Default::default() };
         for _ in 0..10 {
             s.add_root(Node { mesh: Some(0), ..Default::default() });
         }
         let clip = |keys: usize| Animation {
             name: None,
-            channels: vec![Channel { node: 0, path: AnimPath::Weights, interpolation: Interpolation::Linear, times: (0..keys).map(|k| k as f32).collect(), values: vec![0.5; keys * 1024] }],
+            channels: vec![Channel {
+                node: 0,
+                path: AnimPath::Weights,
+                interpolation: Interpolation::Linear,
+                times: (0..keys).map(|k| k as f32).collect(),
+                values: vec![0.5; keys * 1024],
+            }],
         };
         s.animations = vec![clip(4_700)];
         let write = |s: &Scene| write_layer(s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::First).map(|(text, _)| text.len());
@@ -2670,7 +2665,13 @@ mod tests {
         for _ in 0..heads {
             s.add_root(Node { mesh: Some(1), ..Default::default() });
         }
-        let nods = Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0] };
+        let nods = Channel {
+            node: 0,
+            path: AnimPath::Translation,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        };
         s.animations = (0..clips).map(|k| Animation { name: Some(format!("{clip}{k}")), channels: vec![nods.clone()] }).collect();
         s
     }
@@ -2680,7 +2681,9 @@ mod tests {
         let budget = Budget::default();
         let (text, _) = write_layer_within(s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::All, &budget).unwrap();
         let spent = budget.spent(cost);
-        let e = write_layer_within(s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::All, &Budget::default().capped(cost, spent - 1)).map(|_| ()).unwrap_err();
+        let e = write_layer_within(s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::All, &Budget::default().capped(cost, spent - 1))
+            .map(|_| ())
+            .unwrap_err();
         assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(&format!("limit of {}", spent - 1))), "{e:?}");
         (text, spent)
     }
@@ -2748,7 +2751,9 @@ mod tests {
             .chain([ch(head, AnimPath::Weights, &[0.0, 0.5, 1.0], &[0.625]), ch(head, AnimPath::Weights, &[0.0, 1.0], &[0.375])])
             .collect();
         let (text, _) = write_layer(&s, TexturePlacement::None, 30.0, LightUnits::default(), UsdClips::First).unwrap();
-        for (what, first, last) in [("a joint", "[(7, 7, 7)]", "[(9, 9, 9)]"), ("a node", "(17, 17, 17)", "(19, 19, 19)"), ("a blend shape", "[0.625]", "[0.375]")] {
+        for (what, first, last) in
+            [("a joint", "[(7, 7, 7)]", "[(9, 9, 9)]"), ("a node", "(17, 17, 17)", "(19, 19, 19)"), ("a blend shape", "[0.625]", "[0.375]")]
+        {
             assert!(text.contains(&format!("0: {last},")) && !text.contains(first), "{what} is not where the last channel has it");
         }
         assert!(!text.lines().any(|l| l.trim_start().starts_with("15: ")), "a key at half a second, which no channel that counts has");

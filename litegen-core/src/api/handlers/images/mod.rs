@@ -110,7 +110,15 @@ pub async fn generate_image(
     // A partial edit is checked against its init image and turned into the
     // model's own form here, before anything is reserved or billed.
     let editing = async {
-        let edit = apply_image_edit(&validated.schema, &validated.request, &mut materialized, state.materializer.publisher(), &validated.ctx.room, validated.ctx.marks).await;
+        let edit = apply_image_edit(
+            &validated.schema,
+            &validated.request,
+            &mut materialized,
+            state.materializer.publisher(),
+            &validated.ctx.room,
+            validated.ctx.marks,
+        )
+        .await;
         edit.map_err(|refused| refused.answer(&state, &validated.schema.id).into_response())
     };
     extras.edit = match fetched((&validated.place, &validated.ctx.room), key_ctx.as_ref(), editing).await {
@@ -172,7 +180,14 @@ pub async fn generate_image(
         Some(p) if deliverable && late_wherever_taken(&state, &validated, &org_creds).await => Some(p),
         _ => None,
     };
-    let another = ForAnotherRow { state: &state, key_ctx: key_ctx.as_ref(), gate: &gate, sent: &validated.request.base.reference_images, ctx: &validated.ctx, place: &validated.place };
+    let another = ForAnotherRow {
+        state: &state,
+        key_ctx: key_ctx.as_ref(),
+        gate: &gate,
+        sent: &validated.request.base.reference_images,
+        ctx: &validated.ctx,
+        place: &validated.place,
+    };
     let call = crate::proxy::router::ImageCall {
         schema: &validated.schema,
         base: &validated.request.base,
@@ -364,7 +379,8 @@ pub async fn generate_image(
             }
             // What its key records of it, where it has one: the files, by the
             // generation that names them. Until that has its row, the whole answer.
-            let in_files = (recorded && headers.contains_key("idempotency-key")).then(|| crate::api::middleware::recorded::InFiles::of(&mut response, &kept)).flatten();
+            let in_files =
+                (recorded && headers.contains_key("idempotency-key")).then(|| crate::api::middleware::recorded::InFiles::of(&mut response, &kept)).flatten();
             let mut resp = (StatusCode::OK, Json(response)).into_response();
             resp.extensions_mut().insert(crate::api::middleware::idempotency::VendorAttempted);
             if let Some(in_files) = in_files {
@@ -403,17 +419,21 @@ pub async fn generate_image(
             // request is never billed.
             let price = charged_price(&state, validated.plan.chosen_usd());
             limits.settle(&state, charge_of_failure(&e, &org_creds, validated.plan.chosen_provider().unwrap_or(&validated.schema.provider), price)).await;
-            failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
-                what: "Image generation",
-                id_prefix: "litegen-img",
-                media_type: "image",
-                schema: &validated.schema,
-                latency_ms: start.elapsed().as_millis() as i64,
-                error: &e,
-                prompt: Some(&validated.request.base.prompt),
-                metadata: log_metadata.as_ref(),
-                attributed: &attributed,
-            })
+            failed_generation(
+                &state,
+                key_ctx.as_ref(),
+                FailedGeneration {
+                    what: "Image generation",
+                    id_prefix: "litegen-img",
+                    media_type: "image",
+                    schema: &validated.schema,
+                    latency_ms: start.elapsed().as_millis() as i64,
+                    error: &e,
+                    prompt: Some(&validated.request.base.prompt),
+                    metadata: log_metadata.as_ref(),
+                    attributed: &attributed,
+                },
+            )
             .await
         }
     }
@@ -603,17 +623,21 @@ pub async fn segment_image(
         }
         Err(e) => {
             limits.settle(&state, charge_of_failure(&e, &org_creds, &schema.provider, price)).await;
-            failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
-                what: "Image segmentation",
-                id_prefix: "litegen-seg",
-                media_type: "image",
-                schema,
-                latency_ms: latency,
-                error: &e,
-                prompt: None,
-                metadata: validated.metadata.as_ref(),
-                attributed: &attributed,
-            })
+            failed_generation(
+                &state,
+                key_ctx.as_ref(),
+                FailedGeneration {
+                    what: "Image segmentation",
+                    id_prefix: "litegen-seg",
+                    media_type: "image",
+                    schema,
+                    latency_ms: latency,
+                    error: &e,
+                    prompt: None,
+                    metadata: validated.metadata.as_ref(),
+                    attributed: &attributed,
+                },
+            )
             .await
         }
     }
@@ -663,8 +687,6 @@ pub async fn estimate_image_cost(
     };
     match state.router.quote_image(&validated.schema, &validated.request, &validated.plan, &org_creds).await {
         Ok(estimate) => with_dropped((StatusCode::OK, Json(estimate)).into_response(), &validated.plan.dropped(&validated.dropped)),
-        Err(e) => {
-            generation_error_response(state.mode, &e, None)
-        }
+        Err(e) => generation_error_response(state.mode, &e, None),
     }
 }

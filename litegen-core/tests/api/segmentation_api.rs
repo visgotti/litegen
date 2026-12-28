@@ -4,11 +4,11 @@
 //! litegen measured around it. A request the model cannot serve is refused
 //! before anything is billed.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use image::{GrayImage, ImageBuffer, Rgba, RgbaImage};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -27,11 +27,7 @@ fn photo() -> String {
 }
 
 async fn post(app: &axum::Router, at: &str, body: Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -149,7 +145,8 @@ async fn a_request_the_model_cannot_serve_is_refused_before_anything_is_billed()
 async fn an_unknown_segmentation_field_is_refused_or_named() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let body = |strict: Option<bool>| {
-        let mut b = json!({ "model": "mock/segment-image", "image": photo(), "prompts": [{ "type": "box", "x": 10, "y": 20, "w": 30, "h": 40 }], "prompt": "cat" });
+        let mut b =
+            json!({ "model": "mock/segment-image", "image": photo(), "prompts": [{ "type": "box", "x": 10, "y": 20, "w": 30, "h": 40 }], "prompt": "cat" });
         if let Some(s) = strict {
             b["strict"] = json!(s);
         }

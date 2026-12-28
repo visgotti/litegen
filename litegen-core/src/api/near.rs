@@ -75,7 +75,11 @@ fn near<'a>(asked: &str, ids: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 
 /// What follows "model '…' not found".
 fn instead(near: Vec<&str>) -> String {
-    if near.is_empty() { ". GET /v1/models lists those there are".to_string() } else { format!(". Did you mean {}?", listed(near, "or")) }
+    if near.is_empty() {
+        ". GET /v1/models lists those there are".to_string()
+    } else {
+        format!(". Did you mean {}?", listed(near, "or"))
+    }
 }
 
 /// The models that `asked` may mean, of those that `ctx`'s caller may generate with: the end of a sentence that says there

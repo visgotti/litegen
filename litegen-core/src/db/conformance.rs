@@ -38,7 +38,15 @@ pub(crate) async fn one_statement_reads_answer_as_the_lookups(db: &dyn DatabaseS
 
     // The keys: (name, maker), each in the default org and this run's app.
     let mut hashes = Vec::new();
-    for (name, maker) in [("none", None), ("admin", Some("admin")), ("viewer", Some("viewer")), ("inactive", Some("inactive")), ("removed", Some("removed")), ("nullorg", Some("admin")), ("revoked", Some("admin"))] {
+    for (name, maker) in [
+        ("none", None),
+        ("admin", Some("admin")),
+        ("viewer", Some("viewer")),
+        ("inactive", Some("inactive")),
+        ("removed", Some("removed")),
+        ("nullorg", Some("admin")),
+        ("revoked", Some("admin")),
+    ] {
         let hash = id(&format!("hash-{name}"));
         let key = db
             .create_api_key_scoped(ORG, &app.id, &id(&format!("pub-{name}")), name, &hash, "lg-x", None, None, "generate,read,admin", None, None)
@@ -74,12 +82,23 @@ pub(crate) async fn one_statement_reads_answer_as_the_lookups(db: &dyn DatabaseS
     assert!(db.lookup_api_key_with_owner(&id("no-such-hash"), Some(ORG)).await.unwrap().is_none());
 
     // A session and its user.
-    let session = Session { id: id("session"), user_id: id("admin"), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: id("csrf") };
+    let session = Session {
+        id: id("session"),
+        user_id: id("admin"),
+        created_at: now,
+        expires_at: now + chrono::Duration::days(7),
+        ip: None,
+        user_agent: None,
+        csrf_token: id("csrf"),
+    };
     db.create_session(&session).await.unwrap();
     let (got, user) = db.get_session_with_user(&session.id).await.unwrap().expect("the session");
     let looked = db.get_session(&crate::auth::tokens::token_hash(&session.id)).await.unwrap().expect("the session, by its stored id");
     let looked_user = db.get_user_by_id(&looked.user_id).await.unwrap();
-    assert_eq!((got.id, got.user_id, got.expires_at.timestamp(), got.csrf_token), (looked.id, looked.user_id, looked.expires_at.timestamp(), looked.csrf_token));
+    assert_eq!(
+        (got.id, got.user_id, got.expires_at.timestamp(), got.csrf_token),
+        (looked.id, looked.user_id, looked.expires_at.timestamp(), looked.csrf_token)
+    );
     let fields = |u: Option<User>| u.map(|u| (u.id, u.email, u.role, u.is_active, u.created_at.timestamp()));
     assert_eq!(fields(user), fields(looked_user));
     assert!(db.get_session_with_user(&id("no-such-session")).await.unwrap().is_none());
@@ -89,7 +108,9 @@ pub(crate) async fn one_statement_reads_answer_as_the_lookups(db: &dyn DatabaseS
         db.insert_generation(&id(gen), None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some(ORG), app_id).await.unwrap();
     }
     let access = |found: Option<super::FileAccess>| {
-        found.map(|f| (f.app_id, f.settings.map(|r| (r.app_id, r.mode, r.owner_scope, r.signed_url_ttl_seconds, r.keep_outputs, r.retention_days, r.signed_links))))
+        found.map(|f| {
+            (f.app_id, f.settings.map(|r| (r.app_id, r.mode, r.owner_scope, r.signed_url_ttl_seconds, r.keep_outputs, r.retention_days, r.signed_links)))
+        })
     };
     let lookups = async |gen: &str| -> Option<super::FileAccess> {
         let g = db.get_generation(gen).await.unwrap()?;
@@ -222,9 +243,25 @@ pub(crate) async fn a_persons_list_is_what_they_and_their_keys_made(db: &dyn Dat
     use std::collections::BTreeSet;
     let now = chrono::Utc::now();
     let id = |what: &str| format!("{what}-{tag}");
-    let org = Organization { id: id("makers"), name: id("makers"), slug: id("makers"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = Organization {
+        id: id("makers"),
+        name: id("makers"),
+        slug: id("makers"),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
-    let app = Application { id: id("made-in"), org_id: org.id.clone(), name: id("made-in"), slug: id("made-in"), status: "active".into(), created_at: now, updated_at: now };
+    let app = Application {
+        id: id("made-in"),
+        org_id: org.id.clone(),
+        name: id("made-in"),
+        slug: id("made-in"),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_application(&app).await.unwrap();
     let mut keys = Vec::new();
     for who in ["ann", "bo"] {
@@ -299,7 +336,14 @@ pub(crate) async fn a_persons_list_is_what_they_and_their_keys_made(db: &dyn Dat
     assert_eq!(everything, made.len() as u64, "with no person named, all of the app's");
     let mut paged = Vec::new();
     for page in 1..=2 {
-        paged.extend(db.list_generations_page(&org.id, None, &GenerationFilter { made_by: Some(&ann), ..Default::default() }, page, 2).await.unwrap().0.iter().map(|g| g.id().to_string()));
+        paged.extend(
+            db.list_generations_page(&org.id, None, &GenerationFilter { made_by: Some(&ann), ..Default::default() }, page, 2)
+                .await
+                .unwrap()
+                .0
+                .iter()
+                .map(|g| g.id().to_string()),
+        );
     }
     assert_eq!((paged.len(), paged.into_iter().collect()), (anns.len(), names(&anns)), "two pages of two");
 }
@@ -337,7 +381,17 @@ pub(crate) async fn a_request_is_found_by_whose_it_was(db: &dyn DatabaseStore, t
 
     let by_key = key.to_string();
     let asked: [(&str, &str, &str, Attribution); 3] = [
-        ("a", "image", "failed", Attribution { key_id: Some(by_key.clone()), user_id: Some(ann.clone()), end_user: Some("alice".into()), tags: vec!["web".into(), "spring sale".into()] }),
+        (
+            "a",
+            "image",
+            "failed",
+            Attribution {
+                key_id: Some(by_key.clone()),
+                user_id: Some(ann.clone()),
+                end_user: Some("alice".into()),
+                tags: vec!["web".into(), "spring sale".into()],
+            },
+        ),
         ("b", "video", "completed", Attribution { key_id: None, user_id: Some(eve.clone()), end_user: Some("alice".into()), tags: vec!["web".into()] }),
         ("c", "video", "pending", Attribution::default()),
     ];
@@ -384,7 +438,12 @@ pub(crate) async fn a_request_is_found_by_whose_it_was(db: &dyn DatabaseStore, t
                 let (.., whose) = asked.iter().find(|(name, ..)| id(name) == row.id).unwrap();
                 let mut tags = whose.tags.clone();
                 tags.sort();
-                assert_eq!((&row.key_id, &row.user_id, &row.end_user, &row.tags), (&whose.key_id, &whose.user_id, &whose.end_user, &tags), "{what}: {}", row.id);
+                assert_eq!(
+                    (&row.key_id, &row.user_id, &row.end_user, &row.tags),
+                    (&whose.key_id, &whose.user_id, &whose.end_user, &tags),
+                    "{what}: {}",
+                    row.id
+                );
             }
         }
         assert_eq!(db.get_request_logs_for_tenant_filtered(&other, None, &filter, 1, 50).await.unwrap().1, 0, "{what}, of another org's");
@@ -413,7 +472,17 @@ pub(crate) async fn a_request_is_found_by_whose_it_was(db: &dyn DatabaseStore, t
     }
 
     let store = db.management().unwrap();
-    let alice = EndUser { id: "alice".into(), org_id: org.clone(), alias: Some("Jane & Co".into()), blocked: false, metadata: None, created_at: now, updated_at: now, last_seen_at: None, left_out: vec![] };
+    let alice = EndUser {
+        id: "alice".into(),
+        org_id: org.clone(),
+        alias: Some("Jane & Co".into()),
+        blocked: false,
+        metadata: None,
+        created_at: now,
+        updated_at: now,
+        last_seen_at: None,
+        left_out: vec![],
+    };
     assert!(store.insert_end_user(&alice).await.unwrap());
     assert!(store.insert_end_user(&EndUser { id: "bob".into(), alias: None, ..alice }).await.unwrap());
     // More than one statement asks for, the one there is among the last.
@@ -562,11 +631,21 @@ pub(crate) async fn a_key_is_made_with_all_it_has(db: &dyn DatabaseStore, tag: &
         limits: Some((&limits, Some(ends))),
     };
     let key = db.make_api_key(&new).await.unwrap();
-    assert_eq!((key.owner_user_id.as_deref(), key.webhook_url.as_deref(), key.token_quota, key.rpm_limit, key.scopes.as_str()), (Some(owner.id.as_str()), None, Some(9.0), Some(7), "generate"));
+    assert_eq!(
+        (key.owner_user_id.as_deref(), key.webhook_url.as_deref(), key.token_quota, key.rpm_limit, key.scopes.as_str()),
+        (Some(owner.id.as_str()), None, Some(9.0), Some(7), "generate")
+    );
     let store = db.management().unwrap();
     let held = store.get_limits(EntityType::Key, &key.id.to_string()).await.unwrap().expect("its limits");
     assert_eq!(
-        (held.org_id.as_deref(), held.max_budget_usd, held.spend_usd, held.budget_reset_at.map(|at| at.timestamp()), held.max_parallel_requests, held.allowed_models),
+        (
+            held.org_id.as_deref(),
+            held.max_budget_usd,
+            held.spend_usd,
+            held.budget_reset_at.map(|at| at.timestamp()),
+            held.max_parallel_requests,
+            held.allowed_models
+        ),
         (Some(org.as_str()), Some(5.0), 0.0, Some(ends.timestamp()), Some(2), limits.allowed_models.clone())
     );
     // A second one with the same secret is no key.
@@ -587,7 +666,22 @@ pub(crate) async fn a_key_is_found_and_says_when_it_was_used(db: &dyn DatabaseSt
     let mut keys = std::collections::HashMap::new();
     for (name, expires_at) in [("iOS app", None), ("Nightly 100%", Some(now + hour)), ("Trial_1", Some(past)), ("Paused", None), ("Gone", Some(past))] {
         let slug = name.split([' ', '_']).next().unwrap().to_lowercase();
-        let key = db.create_api_key_scoped(&org, &app, &format!("pk_{slug}_{tag}"), name, &id(&format!("hash-{slug}")), &format!("sk_{slug}"), None, None, "generate", None, expires_at).await.unwrap();
+        let key = db
+            .create_api_key_scoped(
+                &org,
+                &app,
+                &format!("pk_{slug}_{tag}"),
+                name,
+                &id(&format!("hash-{slug}")),
+                &format!("sk_{slug}"),
+                None,
+                None,
+                "generate",
+                None,
+                expires_at,
+            )
+            .await
+            .unwrap();
         keys.insert(name, key.id);
     }
     db.switch_api_key(&keys["Paused"], false, "master-key", true).await.unwrap();
@@ -595,7 +689,18 @@ pub(crate) async fn a_key_is_found_and_says_when_it_was_used(db: &dyn DatabaseSt
     for (n, name) in ["iOS app", "iOS app", "Trial_1"].iter().enumerate() {
         let request = id(&format!("used-{n}"));
         let whose = Attribution { key_id: Some(keys[name].to_string()), ..Default::default() };
-        let request = crate::db::LoggedRequest { id: &request, model: "mock/v", provider: "mock", status: "completed", media_type: "video", latency_ms: 1, org_id: Some(&org), app_id: Some(&app), attributed: Some(&whose), ..Default::default() };
+        let request = crate::db::LoggedRequest {
+            id: &request,
+            model: "mock/v",
+            provider: "mock",
+            status: "completed",
+            media_type: "video",
+            latency_ms: 1,
+            org_id: Some(&org),
+            app_id: Some(&app),
+            attributed: Some(&whose),
+            ..Default::default()
+        };
         db.log(&request).await.unwrap();
     }
     let find = async |q: Option<&str>, status: Option<KeyStatus>| {
@@ -608,10 +713,17 @@ pub(crate) async fn a_key_is_found_and_says_when_it_was_used(db: &dyn DatabaseSt
     };
     let all = ["Gone", "Nightly 100%", "Paused", "Trial_1", "iOS app"];
     assert_eq!(find(None, None).await, all);
-    for (q, want) in [("IOS", &["iOS app"][..]), ("100%", &["Nightly 100%"]), ("pk_trial", &["Trial_1"]), ("SK_paus", &["Paused"]), ("_", &all), ("nobody", &[])] {
+    for (q, want) in
+        [("IOS", &["iOS app"][..]), ("100%", &["Nightly 100%"]), ("pk_trial", &["Trial_1"]), ("SK_paus", &["Paused"]), ("_", &all), ("nobody", &[])]
+    {
         assert_eq!(find(Some(q), None).await, want, "{q}");
     }
-    for (status, want) in [(KeyStatus::Active, &["Nightly 100%", "iOS app"][..]), (KeyStatus::Blocked, &["Paused"]), (KeyStatus::Expired, &["Trial_1"]), (KeyStatus::Revoked, &["Gone"])] {
+    for (status, want) in [
+        (KeyStatus::Active, &["Nightly 100%", "iOS app"][..]),
+        (KeyStatus::Blocked, &["Paused"]),
+        (KeyStatus::Expired, &["Trial_1"]),
+        (KeyStatus::Revoked, &["Gone"]),
+    ] {
         assert_eq!(find(None, Some(status)).await, want, "{status:?}");
         assert!(find(Some("nobody"), Some(status)).await.is_empty());
     }
@@ -636,18 +748,40 @@ pub(crate) async fn uploads_hold_room_until_they_are_deleted(db: &dyn DatabaseSt
     use super::traits::UploadReservation::{Full, Reserved, Used};
     let day = chrono::Duration::hours(24);
     let now = chrono::Utc::now();
-    let org = Organization { id: format!("org-up-{tag}"), name: "Up".into(), slug: format!("up-{tag}"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = Organization {
+        id: format!("org-up-{tag}"),
+        name: "Up".into(),
+        slug: format!("up-{tag}"),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
     let mut apps = Vec::new();
     for n in 0..2 {
-        let app = Application { id: format!("app-up-{tag}-{n}"), org_id: org.id.clone(), name: "a".into(), slug: format!("up-{tag}-{n}"), status: "active".into(), created_at: now, updated_at: now };
+        let app = Application {
+            id: format!("app-up-{tag}-{n}"),
+            org_id: org.id.clone(),
+            name: "a".into(),
+            slug: format!("up-{tag}-{n}"),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_application(&app).await.unwrap();
         apps.push(app.id);
     }
     let file = |id: &str| KeptFile { url: format!("http://h/{id}"), place: Some(Place { store: "local".into(), key: format!("litegen/uploads/{id}") }) };
     let reserve = async |app: &str, id: &str, size: i64| db.reserve_upload("app", app, id, &file(id), size, day, 100).await.unwrap();
     let due = async |scope: &str, id: &str| {
-        let mut got: Vec<_> = db.claim_tenant_file_deletions(Some((scope, id)), 100, chrono::Duration::seconds(60)).await.unwrap().into_iter().map(|d| (d.id, d.url, d.object_key.unwrap_or_default())).collect();
+        let mut got: Vec<_> = db
+            .claim_tenant_file_deletions(Some((scope, id)), 100, chrono::Duration::seconds(60))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.id, d.url, d.object_key.unwrap_or_default()))
+            .collect();
         got.sort_by(|a, b| a.1.cmp(&b.1));
         got
     };
@@ -682,14 +816,24 @@ pub(crate) async fn a_kept_file_is_known_by_its_place(db: &dyn DatabaseStore, ta
     use super::traits::JobEnd;
     let (org, app) = org_and_app(db, &format!("place-{tag}")).await;
     let ids = ["kept", "deleted", "half"].map(|n| format!("place-{n}-{tag}"));
-    let file = |id: &str| KeptFile { url: format!("https://old.example/{id}/model.glb"), place: Some(Place { store: "s3:ours".into(), key: format!("litegen/3d/{id}/model.glb") }) };
+    let file = |id: &str| KeptFile {
+        url: format!("https://old.example/{id}/model.glb"),
+        place: Some(Place { store: "s3:ours".into(), key: format!("litegen/3d/{id}/model.glb") }),
+    };
     let named = async |id: &str| db.generation_file_access(id).await.unwrap().expect("its row").files;
     for id in &ids {
         job_of(db, (&org, &app), None, id).await;
         let kept = file(id);
         let vendors = serde_json::json!({ "kind": "preview", "url": "https://cdn.vendor.example/p.png", "kept": false });
         let metadata = serde_json::json!({ "assets": [{ "kind": "mesh", "url": kept.url, "place": kept.place }, vendors] });
-        let end = JobEnd { status: GenerationStatus::Completed, progress: Some(100), result_url: Some(&kept.url), failure: None, metadata: Some(&metadata), yields_to: None };
+        let end = JobEnd {
+            status: GenerationStatus::Completed,
+            progress: Some(100),
+            result_url: Some(&kept.url),
+            failure: None,
+            metadata: Some(&metadata),
+            yields_to: None,
+        };
         db.end_job(id, &end).await.unwrap();
         assert_eq!(named(id).await, [kept]);
     }
@@ -701,7 +845,9 @@ pub(crate) async fn a_kept_file_is_known_by_its_place(db: &dyn DatabaseStore, ta
     }
 
     let hold = chrono::Duration::seconds(60);
-    let places = |queued: &[super::TenantFileDeletion]| queued.iter().map(|d| (d.generation_id.clone(), d.file(&crate::store::LocalModel3dStorage::new("no-such-folder", String::new())))).collect::<Vec<_>>();
+    let places = |queued: &[super::TenantFileDeletion]| {
+        queued.iter().map(|d| (d.generation_id.clone(), d.file(&crate::store::LocalModel3dStorage::new("no-such-folder", String::new())))).collect::<Vec<_>>()
+    };
     assert!(db.delete_application(&app).await.unwrap().is_some());
     let queued = db.claim_tenant_file_deletions(Some(("app", &app)), 10, hold).await.unwrap();
     assert_eq!(places(&queued), [(ids[0].clone(), file(&ids[0]))]);
@@ -709,7 +855,9 @@ pub(crate) async fn a_kept_file_is_known_by_its_place(db: &dyn DatabaseStore, ta
     let unplaced = KeptFile { url: "https://old.example/x".into(), place: None };
     let later = db.record_tenant_file_deletions("generation", &app, &ids[0], &[file(&ids[0]), unplaced.clone()], hold).await.unwrap();
     assert_eq!(places(&later), [(ids[0].clone(), file(&ids[0])), (ids[0].clone(), unplaced)]);
-    let due = async || db.claim_tenant_file_deletions(Some(("generation", &app)), 10, hold).await.unwrap().into_iter().map(|d| (d.id, d.attempts)).collect::<Vec<_>>();
+    let due = async || {
+        db.claim_tenant_file_deletions(Some(("generation", &app)), 10, hold).await.unwrap().into_iter().map(|d| (d.id, d.attempts)).collect::<Vec<_>>()
+    };
     assert!(due().await.is_empty(), "not for a minute");
     assert!(db.retry_tenant_file_deletion(later[1].id, later[1].attempts, -hold, "its minute is over").await.unwrap());
     assert_eq!(due().await, [(later[1].id, 1)]);
@@ -722,9 +870,25 @@ pub(crate) async fn a_kept_file_is_known_by_its_place(db: &dyn DatabaseStore, ta
 #[cfg(test)]
 async fn org_and_app(db: &dyn DatabaseStore, name: &str) -> (String, String) {
     let now = chrono::Utc::now();
-    let org = Organization { id: format!("org-{name}"), name: name.into(), slug: format!("org-{name}"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = Organization {
+        id: format!("org-{name}"),
+        name: name.into(),
+        slug: format!("org-{name}"),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
-    let app = Application { id: format!("app-{name}"), org_id: org.id.clone(), name: name.into(), slug: format!("app-{name}"), status: "active".into(), created_at: now, updated_at: now };
+    let app = Application {
+        id: format!("app-{name}"),
+        org_id: org.id.clone(),
+        name: name.into(),
+        slug: format!("app-{name}"),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_application(&app).await.unwrap();
     (org.id, app.id)
 }
@@ -732,7 +896,10 @@ async fn org_and_app(db: &dyn DatabaseStore, name: &str) -> (String, String) {
 /// A key of `app`, with `webhook` as its webhook_url.
 #[cfg(test)]
 async fn key_of(db: &dyn DatabaseStore, (org, app): (&str, &str), name: &str, webhook: Option<&str>) -> uuid::Uuid {
-    db.create_api_key_scoped(org, app, &format!("pk-{name}"), name, &format!("hash-{name}"), "lg-k", None, None, "generate,read", webhook, None).await.unwrap().id
+    db.create_api_key_scoped(org, app, &format!("pk-{name}"), name, &format!("hash-{name}"), "lg-k", None, None, "generate,read", webhook, None)
+        .await
+        .unwrap()
+        .id
 }
 
 /// A job of `key`'s in `app`, taken by its vendor.
@@ -816,7 +983,9 @@ pub(crate) async fn text_from_outside_is_stored_without_nul(db: &dyn DatabaseSto
     // A request: its log row, its prompt and what the caller tagged it with.
     let request = id("request");
     let tagged = serde_json::json!({ "shop": "a\u{0}b", "campaign": "spring" });
-    db.log_request(&request, "mock/x", "mock", "failed", "image", 0.0, 1, Some(said), Some(&tagged), Some(&org), Some(&app)).await.expect("the request is logged");
+    db.log_request(&request, "mock/x", "mock", "failed", "image", 0.0, 1, Some(said), Some(&tagged), Some(&org), Some(&app))
+        .await
+        .expect("the request is logged");
     db.update_request_log_status(&request, "failed", Some(said)).await.expect("and its outcome");
     let artifact = RequestArtifact {
         request_id: request.clone(),
@@ -840,7 +1009,9 @@ pub(crate) async fn text_from_outside_is_stored_without_nul(db: &dyn DatabaseSto
 
     // Its tag breaks nobody's filter.
     let plain = id("plain");
-    db.log_request(&plain, "mock/x", "mock", "completed", "image", 0.0, 1, None, Some(&serde_json::json!({ "shop": "b" })), Some(&org), Some(&app)).await.unwrap();
+    db.log_request(&plain, "mock/x", "mock", "completed", "image", 0.0, 1, None, Some(&serde_json::json!({ "shop": "b" })), Some(&org), Some(&app))
+        .await
+        .unwrap();
     let metadata = [("shop".to_string(), "b".to_string())];
     let filter = RequestLogFilter { metadata: &metadata, ..Default::default() };
     let (rows, total) = db.get_request_logs_for_tenant_filtered(&org, None, &filter, 1, 10).await.expect("the filter reads past it");
@@ -873,7 +1044,15 @@ pub(crate) async fn a_key_reads_back_any_limit_it_was_given(db: &dyn DatabaseSto
     }
     let listed = db.list_api_keys_for_app(&app, &Default::default(), 1, 100).await.expect("the app's keys are listed").0;
     assert_eq!(listed.len(), limits.len());
-    let raise = |to: u32| UpdateApiKeyRequest { rpm_limit: Some(Some(to)), name: None, token_quota: None, scopes: None, webhook_url: None, expires_at: None, is_active: None };
+    let raise = |to: u32| UpdateApiKeyRequest {
+        rpm_limit: Some(Some(to)),
+        name: None,
+        token_quota: None,
+        scopes: None,
+        webhook_url: None,
+        expires_at: None,
+        is_active: None,
+    };
     let changed = db.update_api_key(&listed[0].id, &raise(u32::MAX), crate::db::KeyWriter::MASTER).await.unwrap().expect("the key");
     assert_eq!(changed.rpm_limit, Some(u32::MAX));
 }
@@ -923,19 +1102,35 @@ pub(crate) async fn a_suspension_is_told_with_whoever_acts_there(db: &dyn Databa
     let now = chrono::Utc::now();
     let id = |what: &str| format!("{what}-{tag}");
     let org = |name: &str, age: i64| Organization {
-        id: id(name), name: "a".into(), slug: id(name), plan: "free".into(), status: "active".into(), created_at: now - chrono::Duration::hours(age), updated_at: now,
+        id: id(name),
+        name: "a".into(),
+        slug: id(name),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now - chrono::Duration::hours(age),
+        updated_at: now,
     };
     let (first, second) = (org("sus-first", 2), org("sus-second", 1));
     let user = User {
-        id: id("sus-ann"), email: format!("{}@example.com", id("sus-ann")), password_hash: None, role: Role::Member, oauth_github_id: None, oauth_google_id: None,
-        created_at: now, updated_at: now, last_login_at: None, is_active: true, sign_in_epoch: 0,
+        id: id("sus-ann"),
+        email: format!("{}@example.com", id("sus-ann")),
+        password_hash: None,
+        role: Role::Member,
+        oauth_github_id: None,
+        oauth_google_id: None,
+        created_at: now,
+        updated_at: now,
+        last_login_at: None,
+        is_active: true,
+        sign_in_epoch: 0,
     };
     db.create_user(&user).await.unwrap();
     for (org, role) in [(&first, Role::Admin), (&second, Role::Owner)] {
         db.create_organization(org).await.unwrap();
         db.add_org_member(&org.id, &user.id, role).await.unwrap();
     }
-    let app = Application { id: id("sus"), org_id: first.id.clone(), name: "a".into(), slug: id("sus"), status: "active".into(), created_at: now, updated_at: now };
+    let app =
+        Application { id: id("sus"), org_id: first.id.clone(), name: "a".into(), slug: id("sus"), status: "active".into(), created_at: now, updated_at: now };
     db.create_application(&app).await.unwrap();
     db.create_api_key_scoped(&first.id, &app.id, &id("pub-sus"), "k", &id("hash-sus"), "lg-x", None, None, "generate", None, None).await.unwrap();
     let of_the_key = async || {
@@ -957,7 +1152,10 @@ pub(crate) async fn a_suspension_is_told_with_whoever_acts_there(db: &dyn Databa
     let again = db.suspend_organization(&first.id, Some("an open invoice")).await.unwrap().unwrap();
     assert_eq!(again, Suspension { at: begun.at, reason: Some("an open invoice".into()) }, "it began when it began");
     let told = Some(again.clone());
-    assert_eq!((of_the_key().await, stands(None).await, stands(Some(&first.id)).await), (told.clone(), there(&first, Role::Admin, told.clone()), there(&first, Role::Admin, told.clone())));
+    assert_eq!(
+        (of_the_key().await, stands(None).await, stands(Some(&first.id)).await),
+        (told.clone(), there(&first, Role::Admin, told.clone()), there(&first, Role::Admin, told.clone()))
+    );
     assert_eq!(stands(Some(&second.id)).await, there(&second, Role::Owner, None), "the other goes on");
     let among = db.suspensions_of(&[first.id.clone(), second.id.clone(), "nobodys".into()]).await.unwrap();
     assert_eq!(among.into_iter().collect::<Vec<_>>(), [(first.id.clone(), again.clone())]);
@@ -985,11 +1183,30 @@ pub(crate) async fn a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt(db:
     let mut orgs = Vec::new();
     for which in ["going", "staying"] {
         let (org, first) = org_and_app(db, &format!("{which}-{tag}")).await;
-        let second = Application { id: format!("app-2-{which}-{tag}"), org_id: org.clone(), name: "2".into(), slug: format!("app-2-{which}-{tag}"), status: "active".into(), created_at: now, updated_at: now };
+        let second = Application {
+            id: format!("app-2-{which}-{tag}"),
+            org_id: org.clone(),
+            name: "2".into(),
+            slug: format!("app-2-{which}-{tag}"),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_application(&second).await.unwrap();
-        let keys = [key_of(db, (&org, &first), &format!("1-{which}-{tag}"), None).await, key_of(db, (&org, &second.id), &format!("2-{which}-{tag}"), None).await];
-        let of_org = [(EntityType::Org, org.clone()), (EntityType::OrgCap, org.clone()), (EntityType::Member, member_entity_id(&org, "ann")), (EntityType::EndUser, end_user_entity_id(&org, "ann@example.com"))];
-        let of_apps = [(EntityType::App, first.clone()), (EntityType::App, second.id.clone()), (EntityType::Key, keys[0].to_string()), (EntityType::Key, keys[1].to_string())];
+        let keys =
+            [key_of(db, (&org, &first), &format!("1-{which}-{tag}"), None).await, key_of(db, (&org, &second.id), &format!("2-{which}-{tag}"), None).await];
+        let of_org = [
+            (EntityType::Org, org.clone()),
+            (EntityType::OrgCap, org.clone()),
+            (EntityType::Member, member_entity_id(&org, "ann")),
+            (EntityType::EndUser, end_user_entity_id(&org, "ann@example.com")),
+        ];
+        let of_apps = [
+            (EntityType::App, first.clone()),
+            (EntityType::App, second.id.clone()),
+            (EntityType::Key, keys[0].to_string()),
+            (EntityType::Key, keys[1].to_string()),
+        ];
         for (entity_type, entity_id) in of_org.into_iter().chain(of_apps) {
             let limits = EntityLimits {
                 entity_type,
@@ -1024,7 +1241,8 @@ pub(crate) async fn a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt(db:
     let job = format!("job-{tag}");
     job_of(db, (&org, &apps[0]), Some(&keys[0]), &job).await;
     assert!(db.delete_application(&apps[0]).await.unwrap().is_some());
-    let mut others = vec![org.clone(), org.clone(), member_entity_id(&org, "ann"), end_user_entity_id(&org, "ann@example.com"), apps[1].clone(), keys[1].to_string()];
+    let mut others =
+        vec![org.clone(), org.clone(), member_entity_id(&org, "ann"), end_user_entity_id(&org, "ann@example.com"), apps[1].clone(), keys[1].to_string()];
     others.sort();
     assert_eq!(left(&org).await, others, "the app's budget and its key's are gone");
     // Refused, or nothing to record it for: either way it leaves no row.
@@ -1046,7 +1264,15 @@ pub(crate) async fn an_alert_waits_in_the_outbox(db: &dyn DatabaseStore, tag: &s
     use chrono::Duration;
     let now = chrono::Utc::now();
     let id = |what: &str| format!("{what}-{tag}");
-    let org = Organization { id: id("alerted"), name: id("alerted"), slug: id("alerted"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = Organization {
+        id: id("alerted"),
+        name: id("alerted"),
+        slug: id("alerted"),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
     let alert = OutboxAlert { event: "budget.soft_limit_reached".into(), payload_json: r#"{"spend_usd":5.0}"#.into() };
     let (first, second, hold) = (id("whd-1"), id("whd-2"), Duration::seconds(60));
@@ -1062,7 +1288,8 @@ pub(crate) async fn an_alert_waits_in_the_outbox(db: &dyn DatabaseStore, tag: &s
 
     let mine = db.claim_webhook_delivery_of(&first, &id("raiser"), hold).await.unwrap().expect("within its grace");
     assert_eq!((&mine.alert, mine.org_id.as_deref()), (&Some(alert), Some(org.id.as_str())));
-    let failed = OutboxAttempt { attempts: 1, outcome: OutboxOutcome::Retry { after: Duration::seconds(-1) }, status_code: Some(503), error: None, payload_json: None };
+    let failed =
+        OutboxAttempt { attempts: 1, outcome: OutboxOutcome::Retry { after: Duration::seconds(-1) }, status_code: Some(503), error: None, payload_json: None };
     assert!(db.finish_webhook_attempt(&first, &id("raiser"), &failed).await.unwrap());
     let again = db.claim_due_webhook_deliveries(&id("another"), 1000, 1000, hold).await.unwrap();
     assert!(again.iter().any(|d| d.id == first && d.attempts == 1 && d.alert == mine.alert), "{again:?}");
@@ -1085,7 +1312,8 @@ pub(crate) async fn a_deleted_generations_request_leaves_the_webhook_log(db: &dy
     for id in &ids {
         job_of(db, (&org, &app), Some(&key), id).await;
         db.update_generation_if_active(id, "completed", 100, None, None, Some(chrono::Utc::now()), None).await.unwrap();
-        let sent = serde_json::json!({ "id": id, "status": "completed", "metadata": { "request": { "prompt": "a secret garden" }, "customer": "ann" } }).to_string();
+        let sent =
+            serde_json::json!({ "id": id, "status": "completed", "metadata": { "request": { "prompt": "a secret garden" }, "customer": "ann" } }).to_string();
         let delivery = db.claim_webhook_delivery_of(id, "replica", chrono::Duration::seconds(30)).await.unwrap().expect("its end is to be delivered");
         let answered = OutboxAttempt { attempts: 1, outcome: OutboxOutcome::Delivered, status_code: Some(200), error: None, payload_json: Some(&sent) };
         assert!(db.finish_webhook_attempt(&delivery.id, "replica", &answered).await.unwrap());
@@ -1117,9 +1345,18 @@ pub(crate) async fn a_list_names_what_it_left_out(db: &dyn DatabaseStore, tag: &
     let text = |kib: usize| "x".repeat(kib * 1024);
     let long = "\u{e9}".repeat(300);
     let cut = format!("{}…", "\u{e9}".repeat(255));
-    let org = Organization { id: id("large"), name: long.clone(), slug: id("large"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org =
+        Organization { id: id("large"), name: long.clone(), slug: id("large"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
     db.create_organization(&org).await.unwrap();
-    let app = Application { id: id("large-app"), org_id: org.id.clone(), name: long.clone(), slug: id("large-app"), status: "active".into(), created_at: now, updated_at: now };
+    let app = Application {
+        id: id("large-app"),
+        org_id: org.id.clone(),
+        name: long.clone(),
+        slug: id("large-app"),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_application(&app).await.unwrap();
     let listed = db.list_apps_for_org(&org.id, 1, 100).await.unwrap().0.remove(0);
     assert_eq!((&listed.name, &*listed.left_out), (&cut, &["name".to_string()][..]), "a name is cut, and says so");
@@ -1172,7 +1409,9 @@ pub(crate) async fn a_list_names_what_it_left_out(db: &dyn DatabaseStore, tag: &
 
     let large = json!({ "note": text(20) }).to_string();
     db.log_request(&id("logged"), "mock/v", "mock", "failed", "video", 0.0, 1, Some(&large), None, Some(&org.id), Some(&app.id)).await.unwrap();
-    let logs = async |filter: RequestLogFilter<'_>| db.get_request_logs_for_tenant_filtered(&org.id, None, &filter, 1, 50).await.unwrap().0.into_iter().find(|row| row.id == id("logged")).unwrap();
+    let logs = async |filter: RequestLogFilter<'_>| {
+        db.get_request_logs_for_tenant_filtered(&org.id, None, &filter, 1, 50).await.unwrap().0.into_iter().find(|row| row.id == id("logged")).unwrap()
+    };
     let (listed, alone) = (logs(RequestLogFilter::default()).await, logs(RequestLogFilter { id: Some(&id("logged")), ..Default::default() }).await);
     assert_eq!((listed.error, listed.left_out), (None, vec!["error".to_string()]));
     assert_eq!((alone.error, alone.left_out), (Some(large.clone()), vec![]));
@@ -1192,14 +1431,28 @@ pub(crate) async fn a_list_names_what_it_left_out(db: &dyn DatabaseStore, tag: &
         left_out: vec![],
     };
     db.insert_audit_log(&entry).await.unwrap();
-    let audit = async |filter: TenantAuditFilter<'_>| db.list_audit_log_for_tenant_filtered(AuditLogOrg::Org(&org.id), &filter, 1, 50).await.unwrap().0.remove(0);
+    let audit =
+        async |filter: TenantAuditFilter<'_>| db.list_audit_log_for_tenant_filtered(AuditLogOrg::Org(&org.id), &filter, 1, 50).await.unwrap().0.remove(0);
     let (listed, alone) = (audit(TenantAuditFilter::default()).await, audit(TenantAuditFilter { id: Some(&entry.id), ..Default::default() }).await);
-    assert_eq!((listed.actor_label, listed.before_json, listed.after_json.as_deref(), listed.left_out), (cut.clone(), None, Some("{}"), vec!["actor_label".to_string(), "before_json".to_string()]));
+    assert_eq!(
+        (listed.actor_label, listed.before_json, listed.after_json.as_deref(), listed.left_out),
+        (cut.clone(), None, Some("{}"), vec!["actor_label".to_string(), "before_json".to_string()])
+    );
     assert_eq!((alone.actor_label, alone.before_json, alone.left_out), (long.clone(), Some(large.clone()), vec![]));
 
     let store = db.management().unwrap();
     let notes = crate::types::free_json::FreeJson::stored(large.clone());
-    let user = EndUser { id: "e".into(), org_id: org.id.clone(), alias: Some(long.clone()), blocked: false, metadata: notes.clone(), created_at: now, updated_at: now, last_seen_at: None, left_out: vec![] };
+    let user = EndUser {
+        id: "e".into(),
+        org_id: org.id.clone(),
+        alias: Some(long.clone()),
+        blocked: false,
+        metadata: notes.clone(),
+        created_at: now,
+        updated_at: now,
+        last_seen_at: None,
+        left_out: vec![],
+    };
     assert!(store.insert_end_user(&user).await.unwrap());
     let listed = store.list_end_users(&org.id, 1, 50).await.unwrap().0.remove(0);
     assert_eq!((listed.alias, listed.metadata, listed.left_out), (Some(cut), None, vec!["alias".to_string(), "metadata".to_string()]));
@@ -1213,7 +1466,11 @@ pub(crate) async fn a_list_names_what_it_left_out(db: &dyn DatabaseStore, tag: &
     assert!(store.insert_limits(&limits).await.unwrap());
     let rows = store.list_limits(Some(&org.id), Some(EntityType::App), &[], 1, 50).await.unwrap().0;
     for listed in rows.into_iter().chain(store.limits_of(EntityType::App, std::slice::from_ref(&app.id)).await.unwrap()) {
-        assert_eq!((listed.metadata, listed.allowed_models.map(|m| m.len()), listed.left_out), (None, Some(1000), vec!["metadata".to_string()]), "an allowlist has room for every model");
+        assert_eq!(
+            (listed.metadata, listed.allowed_models.map(|m| m.len()), listed.left_out),
+            (None, Some(1000), vec!["metadata".to_string()]),
+            "an allowlist has room for every model"
+        );
     }
     assert_eq!(store.get_limits(EntityType::App, &app.id).await.unwrap().unwrap().metadata, notes);
 }
@@ -1228,9 +1485,25 @@ pub(crate) async fn jobs_are_taken_without_what_was_asked_for(db: &dyn DatabaseS
     use serde_json::json;
     let now = chrono::Utc::now();
     let id = |what: &str| format!("{what}-{tag}");
-    let org = Organization { id: id("unasked"), name: "a".into(), slug: id("unasked"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = Organization {
+        id: id("unasked"),
+        name: "a".into(),
+        slug: id("unasked"),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
-    let app = Application { id: id("unasked"), org_id: org.id.clone(), name: "a".into(), slug: id("unasked"), status: "active".into(), created_at: now, updated_at: now };
+    let app = Application {
+        id: id("unasked"),
+        org_id: org.id.clone(),
+        name: "a".into(),
+        slug: id("unasked"),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_application(&app).await.unwrap();
     let needed = json!({
         "vendor_account": "platform", "vendor_model": "v/model", "keep_outputs": false, "requested_formats": ["glb"],
@@ -1300,7 +1573,8 @@ pub(crate) async fn a_sweep_is_told_the_files_of_each_job(db: &dyn DatabaseStore
     let id = |what: &str| format!("{what}-{tag}");
     let org = Organization { id: id("due"), name: "a".into(), slug: id("due"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
     db.create_organization(&org).await.unwrap();
-    let app = Application { id: id("due"), org_id: org.id.clone(), name: "a".into(), slug: id("due"), status: "active".into(), created_at: now, updated_at: now };
+    let app =
+        Application { id: id("due"), org_id: org.id.clone(), name: "a".into(), slug: id("due"), status: "active".into(), created_at: now, updated_at: now };
     db.create_application(&app).await.unwrap();
     let large = "x".repeat(40 * 1024);
     let two = json!([
@@ -1342,9 +1616,25 @@ pub(crate) async fn an_export_is_its_list_in_batches(db: &dyn DatabaseStore, tag
     use super::traits::{AuditLogOrg, ExportFrom, RequestLogFilter, TenantAuditFilter, EXPORT_BATCH_BYTES, EXPORT_BATCH_ROWS};
     let now = chrono::Utc::now();
     let id = |what: &str| format!("{what}-{tag}");
-    let org = Organization { id: id("exports"), name: "Exports".into(), slug: id("exports"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = Organization {
+        id: id("exports"),
+        name: "Exports".into(),
+        slug: id("exports"),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
-    let app = Application { id: id("exports"), org_id: org.id.clone(), name: "a".into(), slug: id("exports"), status: "active".into(), created_at: now, updated_at: now };
+    let app = Application {
+        id: id("exports"),
+        org_id: org.id.clone(),
+        name: "a".into(),
+        slug: id("exports"),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_application(&app).await.unwrap();
     let project = serde_json::json!({ "project": "castle" });
     let write = async |n: usize| {
@@ -1434,7 +1724,19 @@ pub(crate) async fn an_export_of_a_tag_is_its_list_in_batches(db: &dyn DatabaseS
     for n in 0..30 {
         let whose = Attribution { tags: if n % 3 == 0 { vec![few.clone(), "all".into()] } else { vec!["all".into()] }, ..Default::default() };
         let id = uuid::Uuid::new_v4().to_string();
-        db.log(&LoggedRequest { id: &id, model: "m", provider: "p", status: "completed", media_type: "image", org_id: Some(&org), app_id: Some(&app), attributed: Some(&whose), ..Default::default() }).await.unwrap();
+        db.log(&LoggedRequest {
+            id: &id,
+            model: "m",
+            provider: "p",
+            status: "completed",
+            media_type: "image",
+            org_id: Some(&org),
+            app_id: Some(&app),
+            attributed: Some(&whose),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     }
     for (narrowed, rows) in [(Some(few.as_str()), 10), (Some("all"), 30), (Some("nobodys"), 0)] {
         let filter = || RequestLogFilter { tag: narrowed, ..Default::default() };
@@ -1529,7 +1831,15 @@ pub(crate) async fn every_list_has_pages(db: &dyn DatabaseStore, tag: &str) {
     let mut apps = vec![app.clone()];
     for n in 1..=4 {
         let slug = ["web", "web-2", "webshop", "we"][n - 1];
-        let app = Application { id: id(&format!("zapp{n}")), org_id: org.clone(), name: "web".into(), slug: slug.into(), status: "active".into(), created_at: soon, updated_at: soon };
+        let app = Application {
+            id: id(&format!("zapp{n}")),
+            org_id: org.clone(),
+            name: "web".into(),
+            slug: slug.into(),
+            status: "active".into(),
+            created_at: soon,
+            updated_at: soon,
+        };
         db.create_application(&app).await.unwrap();
         apps.push(app.id);
     }
@@ -1568,7 +1878,17 @@ pub(crate) async fn every_list_has_pages(db: &dyn DatabaseStore, tag: &str) {
     let mut open = Vec::new();
     for (n, expires_at) in [soon, soon, soon, past].into_iter().enumerate() {
         let what = id(&format!("invited{n}"));
-        let invitation = Invitation { id: what.clone(), email: format!("{what}@example.com"), role: Role::Member, token: what.clone(), invited_by: None, org_id: org.clone(), expires_at, used_at: None, created_at: now };
+        let invitation = Invitation {
+            id: what.clone(),
+            email: format!("{what}@example.com"),
+            role: Role::Member,
+            token: what.clone(),
+            invited_by: None,
+            org_id: org.clone(),
+            expires_at,
+            used_at: None,
+            created_at: now,
+        };
         db.create_invitation(&invitation).await.unwrap();
         open.extend((expires_at > now).then_some(what));
     }
@@ -1577,7 +1897,17 @@ pub(crate) async fn every_list_has_pages(db: &dyn DatabaseStore, tag: &str) {
     let mut sessions = Vec::new();
     for (n, expires_at) in [soon, soon, soon, past].into_iter().enumerate() {
         let token = id(&format!("session{n}"));
-        db.create_session(&Session { id: token.clone(), user_id: ann.clone(), created_at: now, expires_at, ip: None, user_agent: None, csrf_token: "c".into() }).await.unwrap();
+        db.create_session(&Session {
+            id: token.clone(),
+            user_id: ann.clone(),
+            created_at: now,
+            expires_at,
+            ip: None,
+            user_agent: None,
+            csrf_token: "c".into(),
+        })
+        .await
+        .unwrap();
         sessions.extend((expires_at > now).then(|| crate::auth::tokens::token_hash(&token)));
     }
     assert_eq!(read!(list_user_sessions(&ann), |s| s.id), newest_first(&sessions));
@@ -1619,15 +1949,30 @@ pub(crate) async fn the_disks_sweeps_are_told_whose_a_file_is(db: &dyn DatabaseS
     use serde_json::json;
     let now = chrono::Utc::now();
     let id = |what: &str| format!("{what}-{tag}");
-    let org = Organization { id: id("disk"), name: "a".into(), slug: id("disk"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org =
+        Organization { id: id("disk"), name: "a".into(), slug: id("disk"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
     db.create_organization(&org).await.unwrap();
-    let app = |name: &str| Application { id: id(name), org_id: org.id.clone(), name: "a".into(), slug: id(name), status: "active".into(), created_at: now, updated_at: now };
+    let app = |name: &str| Application {
+        id: id(name),
+        org_id: org.id.clone(),
+        name: "a".into(),
+        slug: id(name),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     let (plain, set) = (app("disk-plain"), app("disk-set"));
     for app in [&plain, &set] {
         db.create_application(app).await.unwrap();
     }
     let sets = |days: Option<i64>| AppFileAccessUpsert {
-        app_id: set.id.clone(), mode: None, owner_scope: None, signed_url_ttl_seconds: None, keep_outputs: None, retention_days: days, signed_links: None,
+        app_id: set.id.clone(),
+        mode: None,
+        owner_scope: None,
+        signed_url_ttl_seconds: None,
+        keep_outputs: None,
+        retention_days: days,
+        signed_links: None,
     };
     db.put_app_file_access(&sets(Some(0))).await.unwrap();
     // Side by side in the order of the ids, whatever another run has left in the database.
@@ -1647,7 +1992,10 @@ pub(crate) async fn the_disks_sweeps_are_told_whose_a_file_is(db: &dyn DatabaseS
     let before = gen(0);
     assert_eq!(mine(&before, 2).await, [gen(1), gen(3)], "finished ones, of apps that set nothing, by their ids");
     assert_eq!(mine(&gen(3), 100_000).await, [gen(5)], "from where the last batch ended");
-    assert!(db.generations_without_a_retention(&before, now - chrono::Duration::days(1), 100_000).await.unwrap().iter().all(|r| !r.id.contains(tag)), "none that old");
+    assert!(
+        db.generations_without_a_retention(&before, now - chrono::Duration::days(1), 100_000).await.unwrap().iter().all(|r| !r.id.contains(tag)),
+        "none that old"
+    );
     db.put_app_file_access(&sets(None)).await.unwrap();
     assert!(mine(&before, 100_000).await.contains(&gen(2)), "a retention that was taken away holds nothing");
 
@@ -1661,7 +2009,11 @@ pub(crate) async fn the_disks_sweeps_are_told_whose_a_file_is(db: &dyn DatabaseS
     db.mark_files_deleted(&gen(1), later, "retention", 0).await.unwrap();
     assert!(!due().await.contains(&gen(1)));
     let row = db.get_generation(&gen(1)).await.unwrap().unwrap();
-    assert_eq!((row.files_deleted_reason.as_deref(), row.files_deleted_at.map(|at| at.timestamp())), (Some("retention"), Some(now.timestamp())), "they went when they went");
+    assert_eq!(
+        (row.files_deleted_reason.as_deref(), row.files_deleted_at.map(|at| at.timestamp())),
+        (Some("retention"), Some(now.timestamp())),
+        "they went when they went"
+    );
     db.mark_files_deleted(&gen(1), later, "deleted", 0).await.unwrap();
     assert_eq!(db.get_generation(&gen(1)).await.unwrap().unwrap().files_deleted_reason.as_deref(), Some("retention"), "said once");
 
@@ -1734,7 +2086,9 @@ pub(crate) async fn the_last_minutes_requests_are_counted_by_provider(db: &dyn D
     let (org, app) = org_and_app(db, &format!("recent-{tag}")).await;
     // The deployment's requests are counted, not one organization's: so a provider of this run's own.
     let provider = format!("vendor-{tag}");
-    for (n, (media, status)) in [("image", "completed"), ("image", "failed"), ("image", "completed"), ("video", "failed"), ("video", "pending")].into_iter().enumerate() {
+    for (n, (media, status)) in
+        [("image", "completed"), ("image", "failed"), ("image", "completed"), ("video", "failed"), ("video", "pending")].into_iter().enumerate()
+    {
         let request = super::LoggedRequest {
             id: &format!("recent-{n}-{tag}"),
             model: "m",

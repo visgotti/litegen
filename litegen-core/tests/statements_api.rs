@@ -109,7 +109,8 @@ async fn what_a_request_asks_of_the_database() {
     let (statements, _alone) = Statements::alone().await;
     let dir = tempfile::tempdir().unwrap();
     let (app, _db) = harness::app_with_hooks(dir.path(), Some(MASTER), Vec::new()).await;
-    let key = call(&app, "POST", "/v1/keys", MASTER, &[], Some(json!({ "name": "all day", "scopes": "generate,read" }))).await["key"].as_str().unwrap().to_string();
+    let key =
+        call(&app, "POST", "/v1/keys", MASTER, &[], Some(json!({ "name": "all day", "scopes": "generate,read" }))).await["key"].as_str().unwrap().to_string();
     let picture = json!({ "model": "mock/image-gen", "prompt": "a boat" });
     let clip = json!({ "model": "mock/video-gen", "prompt": "a wave" });
     let mut jobs = Vec::new();
@@ -257,11 +258,20 @@ async fn a_page_asks_once_for_what_its_rows_share() {
     let dir = tempfile::tempdir().unwrap();
     let (db, own) = in_a_file(&dir).await;
     let app = harness::app_over_with(db, dir.path(), |_| {}, Some(MASTER), litegen::config::Mode::SingleTenant).await;
-    let key = call(&app, "POST", "/v1/keys", MASTER, &[], Some(json!({ "name": "hooked", "scopes": "generate,read" }))).await["id"].as_str().unwrap().to_string();
+    let key =
+        call(&app, "POST", "/v1/keys", MASTER, &[], Some(json!({ "name": "hooked", "scopes": "generate,read" }))).await["id"].as_str().unwrap().to_string();
     for n in 0..12 {
         let job = format!("litegen-vid-{n}");
-        sqlx::query("INSERT INTO generations (id, key_id, model, provider, media_type, status, org_id, app_id) VALUES (?, ?, 'm', 'mock', 'video', 'completed', ?, ?)")
-            .bind(&job).bind(&key).bind(DEFAULT_ORG_ID).bind(DEFAULT_APP_ID).execute(&own).await.unwrap();
+        sqlx::query(
+            "INSERT INTO generations (id, key_id, model, provider, media_type, status, org_id, app_id) VALUES (?, ?, 'm', 'mock', 'video', 'completed', ?, ?)",
+        )
+        .bind(&job)
+        .bind(&key)
+        .bind(DEFAULT_ORG_ID)
+        .bind(DEFAULT_APP_ID)
+        .execute(&own)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO webhook_deliveries (id, key_id, generation_id, url, attempt_number, success, payload_json, org_id, app_id) VALUES (?, ?, ?, 'https://hooks.example/h', 1, 1, '{}', ?, ?)")
             .bind(format!("wh-{n}")).bind(&key).bind(&job).bind(DEFAULT_ORG_ID).bind(DEFAULT_APP_ID).execute(&own).await.unwrap();
     }
@@ -296,13 +306,26 @@ async fn a_delete_takes_as_many_at_once_as_they_are_small() {
     let now = chrono::Utc::now();
     // Of the links two batches, one that finds no more, and the last statement of the delete; of the pictures three, and that.
     for (kind, rows, most) in [("url", 1500, 4), ("b64", 250, 4)] {
-        let app = litegen::types::Application { id: kind.into(), org_id: DEFAULT_ORG_ID.into(), name: kind.into(), slug: kind.into(), status: "active".into(), created_at: now, updated_at: now };
+        let app = litegen::types::Application {
+            id: kind.into(),
+            org_id: DEFAULT_ORG_ID.into(),
+            name: kind.into(),
+            slug: kind.into(),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_application(&app).await.unwrap();
         sqlx::query(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
              INSERT INTO request_artifacts (request_id, media_type, output_kind, output_value, org_id, app_id) SELECT ?2 || i, 'image', ?2, 'x', ?3, ?2 FROM n",
         )
-        .bind(rows).bind(kind).bind(DEFAULT_ORG_ID).execute(&own).await.unwrap();
+        .bind(rows)
+        .bind(kind)
+        .bind(DEFAULT_ORG_ID)
+        .execute(&own)
+        .await
+        .unwrap();
         statements.take().await;
         assert!(db.delete_application(&app.id).await.unwrap().is_some());
         let deletes = statements.take().await.iter().filter(|sql| sql.starts_with("DELETE FROM request_artifacts")).count();

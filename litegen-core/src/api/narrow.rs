@@ -33,7 +33,8 @@ pub(crate) enum LoggedStatus {
 }
 
 /// The same, to read one by.
-pub(crate) const LOGGED: [GenerationStatus; 4] = [GenerationStatus::Pending, GenerationStatus::Completed, GenerationStatus::Failed, GenerationStatus::Cancelled];
+pub(crate) const LOGGED: [GenerationStatus; 4] =
+    [GenerationStatus::Pending, GenerationStatus::Completed, GenerationStatus::Failed, GenerationStatus::Cancelled];
 
 /// The statuses a generation has.
 pub(crate) const GENERATED: [GenerationStatus; 5] =
@@ -102,7 +103,9 @@ pub(crate) fn user_id(user_id: Option<&str>) -> Result<Option<String>, Response>
 
 /// The refusal of a model that litegen doesn't have, and that nothing in the list is of.
 pub(crate) fn no_such_model(id: &str) -> Response {
-    let message = format!("no model '{id}' is here, and nothing was made with one. An id begins with its provider, as in openai/gpt-image-2.6-flare: GET /v1/models lists them");
+    let message = format!(
+        "no model '{id}' is here, and nothing was made with one. An id begins with its provider, as in openai/gpt-image-2.6-flare: GET /v1/models lists them"
+    );
     refused("unknown_model", &message, "model")
 }
 

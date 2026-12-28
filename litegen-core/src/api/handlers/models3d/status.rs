@@ -154,23 +154,22 @@ async fn end_model3d_job(
 #[cfg(test)]
 mod model3d_completion_contract_tests {
     use super::*;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use axum::middleware;
-    use tower::ServiceExt;
     use crate::api::middleware::auth_middleware;
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::testing::TestStore;
+    use crate::providers::{
+        KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderError, ProviderInstanceConfig,
+    };
     use crate::proxy::cache::GenerationCache;
-    use crate::proxy::materializer::{Materializer, MaterializedRequest};
+    use crate::proxy::materializer::{MaterializedRequest, Materializer};
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::providers::{
-        KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult,
-        Model3dProvider, ProviderError, ProviderInstanceConfig,
-    };
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::middleware;
+    use tower::ServiceExt;
 
     /// Always reports `Completed` with zero files — the exact contract
     /// violation `get_3d_status` must convert to `failed`.
@@ -178,9 +177,13 @@ mod model3d_completion_contract_tests {
 
     #[async_trait::async_trait]
     impl Model3dProvider for NoMeshModel3dProvider {
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
 
         async fn generate(
             &self,
@@ -197,10 +200,7 @@ mod model3d_completion_contract_tests {
             })
         }
 
-        async fn poll_status(
-            &self,
-            _handle: &Model3dGenerationHandle,
-        ) -> Result<Model3dGenerationPollResult, ProviderError> {
+        async fn poll_status(&self, _handle: &Model3dGenerationHandle) -> Result<Model3dGenerationPollResult, ProviderError> {
             Ok(Model3dGenerationPollResult {
                 notes: Vec::new(),
                 status: GenerationStatus::Completed,
@@ -229,7 +229,11 @@ mod model3d_completion_contract_tests {
         let cap_registry = Arc::new(CapabilityRegistry::shipped());
 
         Arc::new(AppState {
-            router, db, master_key: None, registry: cap_registry, materializer,
+            router,
+            db,
+            master_key: None,
+            registry: cap_registry,
+            materializer,
             rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
             oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -261,29 +265,28 @@ mod model3d_completion_contract_tests {
         let state = build_state_with_no_mesh_provider().await;
         let app = build_3d_router(state);
 
-        let resp = app.clone().oneshot(
-            Request::post("/v1/models3d/generations")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
-                .unwrap(),
-        ).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/models3d/generations")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
         let submitted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let id = submitted["id"].as_str().unwrap().to_string();
 
-        let resp = app.oneshot(
-            Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-        ).await.unwrap();
+        let resp = app.oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
         let polled: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
         assert_eq!(polled["status"], "failed", "completed-without-mesh must be reported as failed: {polled}");
-        assert!(
-            polled["error"].as_str().is_some_and(|e| !e.is_empty()),
-            "failed response must carry a non-empty error: {polled}"
-        );
+        assert!(polled["error"].as_str().is_some_and(|e| !e.is_empty()), "failed response must carry a non-empty error: {polled}");
         assert!(polled.get("assets").is_none(), "a failed generation carries no assets: {polled}");
     }
 
@@ -303,14 +306,18 @@ mod model3d_completion_contract_tests {
             assert_eq!(resp.status(), StatusCode::OK);
             serde_json::from_slice::<serde_json::Value>(&axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap()).unwrap()
         };
-        let submit = Request::post("/v1/models3d/generations").header("content-type", "application/json").body(Body::from(r#"{"model":"mock/priced-3d","prompt":"a fox"}"#)).unwrap();
+        let submit = Request::post("/v1/models3d/generations")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"model":"mock/priced-3d","prompt":"a fox"}"#))
+            .unwrap();
         let submitted = read(app.clone().oneshot(submit).await.unwrap()).await;
         let spent = async || {
             let of = async |t| store.get_limits(t, ORG).await.unwrap().unwrap().spend_usd;
             (of(EntityType::Org).await, of(EntityType::OrgCap).await)
         };
         assert_eq!(spent().await, (0.10, 0.10), "{submitted}");
-        let polled = read(app.oneshot(Request::get(format!("/v1/models3d/{}", submitted["id"].as_str().unwrap())).body(Body::empty()).unwrap()).await.unwrap()).await;
+        let polled =
+            read(app.oneshot(Request::get(format!("/v1/models3d/{}", submitted["id"].as_str().unwrap())).body(Body::empty()).unwrap()).await.unwrap()).await;
         assert_eq!((polled["status"].as_str(), spent().await), (Some("failed"), (0.0, 0.10)), "{polled}");
     }
 
@@ -320,12 +327,16 @@ mod model3d_completion_contract_tests {
         let db = state.db.clone();
         let app = build_3d_router(state);
 
-        let resp = app.clone().oneshot(
-            Request::post("/v1/models3d/generations")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
-                .unwrap(),
-        ).await.unwrap();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/models3d/generations")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
         let submitted: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -339,9 +350,7 @@ mod model3d_completion_contract_tests {
         assert!(logs.iter().any(|l| l.id == id), "the pending log row is written before submit returns");
         assert!(db.get_generation(&id).await.unwrap().is_some(), "and so is the generation row");
 
-        let resp = app.oneshot(
-            Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-        ).await.unwrap();
+        let resp = app.oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
         let (logs, _) = db.get_request_logs(1, 100).await.unwrap();
@@ -449,7 +458,10 @@ mod model3d_webhook_observer_tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use axum::{middleware, routing::{get, post}};
+    use axum::{
+        middleware,
+        routing::{get, post},
+    };
     use tower::ServiceExt;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -519,37 +531,50 @@ mod model3d_webhook_observer_tests {
         let state = state().await;
         let app = app(state.clone());
 
-        let key = call(&app, Request::post("/v1/keys")
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {MASTER}"))
-            .body(Body::from(serde_json::json!({
-                "name": "wh", "scopes": "generate,read", "webhook_url": format!("{}/wh", receiver.uri()),
-            }).to_string()))
-            .unwrap()).await;
+        let key = call(
+            &app,
+            Request::post("/v1/keys")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {MASTER}"))
+                .body(Body::from(
+                    serde_json::json!({
+                        "name": "wh", "scopes": "generate,read", "webhook_url": format!("{}/wh", receiver.uri()),
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
         let bearer = format!("Bearer {}", key["key"].as_str().expect("secret"));
 
-        let submitted = call(&app, Request::post("/v1/models3d/generations")
-            .header("content-type", "application/json")
-            .header("authorization", &bearer)
-            .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
-            .unwrap()).await;
+        let submitted = call(
+            &app,
+            Request::post("/v1/models3d/generations")
+                .header("content-type", "application/json")
+                .header("authorization", &bearer)
+                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
+                .unwrap(),
+        )
+        .await;
         let id = submitted["id"].as_str().unwrap().to_string();
 
         let mut last = serde_json::Value::Null;
         for _ in 0..10 {
             last = call(&app, Request::get(format!("/v1/models3d/{id}")).header("authorization", &bearer).body(Body::empty()).unwrap()).await;
-            if last["status"] == "completed" { break; }
+            if last["status"] == "completed" {
+                break;
+            }
         }
         assert_eq!(last["status"], "completed", "{last}");
         // The poller's next tick must not deliver it a second time.
-        crate::proxy::poller::poll_once(
-            &state.db, &state.router.registry, None, crate::config::Mode::SingleTenant, &state.router.model3d_store,
-        ).await;
+        crate::proxy::poller::poll_once(&state.db, &state.router.registry, None, crate::config::Mode::SingleTenant, &state.router.model3d_store).await;
 
         // Deliveries are spawned off the response path; give the first one
         // time to land, then a little more for a duplicate to show up.
         for _ in 0..50 {
-            if !receiver.received_requests().await.unwrap().is_empty() { break; }
+            if !receiver.received_requests().await.unwrap().is_empty() {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;

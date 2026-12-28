@@ -63,10 +63,7 @@ pub async fn generate_video(
         Ok(h) => h,
         Err(e) => return keep_header_rejection(&e),
     };
-    let keep = crate::access::keeps_outputs(
-        &crate::access::policy_for(&state, key_ctx.as_ref().and_then(|c| c.app_id.as_deref())).await,
-        keep_header,
-    );
+    let keep = crate::access::keeps_outputs(&crate::access::policy_for(&state, key_ctx.as_ref().and_then(|c| c.app_id.as_deref())).await, keep_header);
 
     // The org's own credentials (BYO), first as for an image.
     let org_creds = match org_credentials_for(&state, &key_ctx, &validated.schema.provider, &validated.plan).await {
@@ -140,7 +137,14 @@ pub async fn generate_video(
     let attributed = limits.attribution();
 
     let segments = plan_segments(&validated.schema, &extras);
-    let another = ForAnotherRow { state: &state, key_ctx: key_ctx.as_ref(), gate: &gate, sent: &validated.request.base.reference_images, ctx: &validated.ctx, place: &validated.place };
+    let another = ForAnotherRow {
+        state: &state,
+        key_ctx: key_ctx.as_ref(),
+        gate: &gate,
+        sent: &validated.request.base.reference_images,
+        ctx: &validated.ctx,
+        place: &validated.place,
+    };
     let call = crate::proxy::router::VideoCall {
         schema: &validated.schema,
         base: &validated.request.base,
@@ -212,17 +216,21 @@ pub async fn generate_video(
             // Nothing was delivered — release the reservation.
             let price = charged_price(&state, validated.plan.chosen_usd());
             limits.settle(&state, charge_of_failure(&e, &org_creds, validated.plan.chosen_provider().unwrap_or(&validated.schema.provider), price)).await;
-            failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
-                what: "Video generation",
-                id_prefix: "litegen-vid",
-                media_type: "video",
-                schema: &validated.schema,
-                latency_ms: start.elapsed().as_millis() as i64,
-                error: &e,
-                prompt: Some(&validated.request.base.prompt),
-                metadata: validated.request.base.metadata.as_ref(),
-                attributed: &attributed,
-            })
+            failed_generation(
+                &state,
+                key_ctx.as_ref(),
+                FailedGeneration {
+                    what: "Video generation",
+                    id_prefix: "litegen-vid",
+                    media_type: "video",
+                    schema: &validated.schema,
+                    latency_ms: start.elapsed().as_millis() as i64,
+                    error: &e,
+                    prompt: Some(&validated.request.base.prompt),
+                    metadata: validated.request.base.metadata.as_ref(),
+                    attributed: &attributed,
+                },
+            )
             .await
         }
     }
@@ -330,7 +338,8 @@ async fn poll_video_job(
     let job = crate::proxy::delivery_lease::Delivery { db: &state.db, id: &gen.id, org_id: gen.org_id.as_deref() };
     // The claim, when this poll kept a finished video, is held until its end is
     // written: no other observer keeps it again in between.
-    let crate::proxy::router::PolledVideo { mut resp, assets, claim, failure } = state.router.get_video_status_claimed(job, app_store, app_prefix.as_deref(), keep).await?;
+    let crate::proxy::router::PolledVideo { mut resp, assets, claim, failure } =
+        state.router.get_video_status_claimed(job, app_store, app_prefix.as_deref(), keep).await?;
     // `created` is when the job was submitted, on every read: the row's; an
     // operation's segments are its plan, recorded at submit.
     resp.created = gen.created_at.timestamp();
@@ -480,7 +489,13 @@ pub async fn estimate_video_cost(
             Err(resp) => return resp,
         };
         let (own_key, gate) = (org_creds.has(&validated.schema.provider), FileGate::of(&chain, &headers));
-        let source = match fetched((&validated.place, &validated.ctx.room), key_ctx.as_ref(), resolve_source_video(&state, key_ctx.as_ref(), &validated, own_key, &gate)).await {
+        let source = match fetched(
+            (&validated.place, &validated.ctx.room),
+            key_ctx.as_ref(),
+            resolve_source_video(&state, key_ctx.as_ref(), &validated, own_key, &gate),
+        )
+        .await
+        {
             Ok(source) => source,
             Err(resp) => return resp,
         };
@@ -493,8 +508,6 @@ pub async fn estimate_video_cost(
     };
     match state.router.quote_video(&validated.schema, &validated.request, &validated.plan, &org_creds).await {
         Ok(estimate) => with_dropped((StatusCode::OK, Json(estimate)).into_response(), &validated.plan.dropped(&validated.dropped)),
-        Err(e) => {
-            generation_error_response(state.mode, &e, None)
-        }
+        Err(e) => generation_error_response(state.mode, &e, None),
     }
 }

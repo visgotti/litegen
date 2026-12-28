@@ -15,9 +15,8 @@ macro_rules! audit_store {
                     return Ok(0);
                 }
                 // The master key's entries: no key, and the label every writer gives it.
-                let mut qb = QueryBuilder::<$db>::new(
-                    "UPDATE audit_log SET org_id = NULL WHERE actor_key_id IS NULL AND actor_label = 'master-key' AND org_id = ",
-                );
+                let mut qb =
+                    QueryBuilder::<$db>::new("UPDATE audit_log SET org_id = NULL WHERE actor_key_id IS NULL AND actor_label = 'master-key' AND org_id = ");
                 qb.push_bind(org_id.to_string());
                 qb.push(" AND action IN (");
                 let mut listed = qb.separated(", ");

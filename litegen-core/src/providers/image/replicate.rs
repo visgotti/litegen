@@ -1,6 +1,6 @@
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
-use crate::providers::auth::AuthSpec;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use async_trait::async_trait;
 use reqwest::Client;
@@ -8,11 +8,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig};
 use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
-};
 
 /// Replicate's free question about a token: whose it is.
 /// @see <https://api.replicate.com/openapi.json> (2026-12-23) — `GET /account`: "Returns information about the user or
@@ -34,9 +31,29 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Replicate", "/account",
 /// What litegen itself sends in a prediction's `input`; `extra` cannot
 /// replace it.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "aspect_ratio", "width", "height", "seed", "negative_prompt", "guidance", "guidance_scale", "cfg",
-    "steps", "num_inference_steps", "prompt_strength", "image", "images", "resolution", "output_format",
-    "mask", "mode", "bounding_boxes", "input_image", "input_images", "image_prompt", "output_megapixels",
+    "prompt",
+    "aspect_ratio",
+    "width",
+    "height",
+    "seed",
+    "negative_prompt",
+    "guidance",
+    "guidance_scale",
+    "cfg",
+    "steps",
+    "num_inference_steps",
+    "prompt_strength",
+    "image",
+    "images",
+    "resolution",
+    "output_format",
+    "mask",
+    "mode",
+    "bounding_boxes",
+    "input_image",
+    "input_images",
+    "image_prompt",
+    "output_megapixels",
 ];
 
 /// FLUX 3.1 Image, which takes BFL's own request (`image/bfl.rs` holds what the
@@ -162,12 +179,9 @@ impl ReplicateProvider {
             "flux-3.1-image" => (FLUX_3_1_IMAGE.into(), None),
             // Official and versionless too, under BFL's own names.
             // @see <https://replicate.com/black-forest-labs> (2026-12-23)
-            "flux-2-pro" | "flux-2-max" | "flux-2-flex" | "flux-2-dev" | "flux-2-klein-9b" | "flux-2-klein-4b" | "flux-kontext-pro"
-            | "flux-kontext-max" | "flux-1.1-pro-ultra" | "flux-fill-pro" => (format!("black-forest-labs/{native}"), None),
-            "sdxl" => (
-                "stability-ai/sdxl".into(),
-                Some("39ed52f2a78e934b3ba6e2a89f5b1c712de7dfea535525255b1aa35c5565e08b".into()),
-            ),
+            "flux-2-pro" | "flux-2-max" | "flux-2-flex" | "flux-2-dev" | "flux-2-klein-9b" | "flux-2-klein-4b" | "flux-kontext-pro" | "flux-kontext-max"
+            | "flux-1.1-pro-ultra" | "flux-fill-pro" => (format!("black-forest-labs/{native}"), None),
+            "sdxl" => ("stability-ai/sdxl".into(), Some("39ed52f2a78e934b3ba6e2a89f5b1c712de7dfea535525255b1aa35c5565e08b".into())),
             "sd3" => ("stability-ai/stable-diffusion-3".into(), None),
             _ => (native.to_string(), None),
         }
@@ -176,7 +190,11 @@ impl ReplicateProvider {
     /// Where a prediction is created: an official model's at
     /// `models/{owner}/{name}/predictions`, one of a version at `predictions`.
     fn prediction_path(owner_name: &str, version: &Option<String>) -> String {
-        if version.is_some() { "predictions".into() } else { format!("models/{owner_name}/predictions") }
+        if version.is_some() {
+            "predictions".into()
+        } else {
+            format!("models/{owner_name}/predictions")
+        }
     }
 
     /// The `(guidance, steps)` input field names of a Replicate model. Models
@@ -242,10 +260,7 @@ impl ReplicateProvider {
     async fn finish(&self, prediction_id: &str, final_result: Value) -> Result<GenerationOutput, super::NoImage> {
         // Extract output URL — Replicate returns output as array of URLs or a single URL
         let image_url = match &final_result["output"] {
-            Value::Array(arr) => arr
-                .first()
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
+            Value::Array(arr) => arr.first().and_then(|v| v.as_str()).map(str::to_string),
             Value::String(s) => Some(s.clone()),
             _ => None,
         }
@@ -292,9 +307,7 @@ impl ImageProvider for ReplicateProvider {
             "black-forest-labs/flux-fill-pro" if !roles.contains(&"mask") => {
                 Err(ProviderError::InvalidRequest(format!("{}: send a mask, or a region to edit", model.id)))
             }
-            "black-forest-labs/flux-kontext-pro" | "black-forest-labs/flux-kontext-max" => {
-                check_safety_with_an_image(&model.id, extras.extra.as_ref(), roles)
-            }
+            "black-forest-labs/flux-kontext-pro" | "black-forest-labs/flux-kontext-max" => check_safety_with_an_image(&model.id, extras.extra.as_ref(), roles),
             _ => Ok(()),
         }
     }
@@ -455,10 +468,10 @@ impl ImageProvider for ReplicateProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
     use crate::proxy::materializer::MaterializedRefForm;
-    use wiremock::{MockServer, Mock, ResponseTemplate};
+    use crate::types::*;
     use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[cfg(test)]
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
@@ -468,9 +481,7 @@ mod tests {
 
     #[cfg(test)]
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn make_provider(api_base: &str) -> ReplicateProvider {
@@ -506,20 +517,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: None,
-            resolution: None, aspect_ratio: Some("1:1".to_string()),
+            resolution: None,
+            aspect_ratio: Some("1:1".to_string()),
             quality: None,
             style: None,
             steps: Some(28),
             guidance_scale: Some(3.5),
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -554,11 +571,7 @@ mod tests {
 
         // Mock GET to image URL
         Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_bytes(b"FAKEPNGDATA".to_vec())
-                    .insert_header("content-type", "image/png"),
-            )
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"FAKEPNGDATA".to_vec()).insert_header("content-type", "image/png"))
             .mount(&image_server)
             .await;
 
@@ -604,24 +617,9 @@ mod tests {
     #[tokio::test]
     async fn guidance_and_steps_use_each_models_own_input_names() {
         for (catalog_id, slug, guidance_key, steps_key) in [
-            (
-                "replicate/flux-dev",
-                "black-forest-labs/flux-dev",
-                "guidance",
-                "num_inference_steps",
-            ),
-            (
-                "replicate/flux-pro",
-                "black-forest-labs/flux-pro",
-                "guidance",
-                "steps",
-            ),
-            (
-                "replicate/sd3",
-                "stability-ai/stable-diffusion-3",
-                "cfg",
-                "steps",
-            ),
+            ("replicate/flux-dev", "black-forest-labs/flux-dev", "guidance", "num_inference_steps"),
+            ("replicate/flux-pro", "black-forest-labs/flux-pro", "guidance", "steps"),
+            ("replicate/sd3", "stability-ai/stable-diffusion-3", "cfg", "steps"),
         ] {
             let server = MockServer::start().await;
             // An already-succeeded prediction skips the 2s polling loop.
@@ -634,41 +632,22 @@ mod tests {
                 })))
                 .mount(&server)
                 .await;
-            Mock::given(method("GET"))
-                .and(path("/img.png"))
-                .respond_with(ResponseTemplate::new(200).set_body_bytes(b"PNG".to_vec()))
-                .mount(&server)
-                .await;
+            Mock::given(method("GET")).and(path("/img.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"PNG".to_vec())).mount(&server).await;
 
             let provider = make_provider(&format!("{}/v1", server.uri()));
             let schema = ref_schema(catalog_id);
             let base = make_base("a lighthouse at dusk", catalog_id);
-            provider
-                .generate(&schema, &base, &make_extras(), &empty_materialized())
-                .await
-                .expect("generate");
+            provider.generate(&schema, &base, &make_extras(), &empty_materialized()).await.expect("generate");
 
             let received = server.received_requests().await.unwrap();
-            let post = received
-                .iter()
-                .find(|r| r.method == wiremock::http::Method::POST)
-                .unwrap();
+            let post = received.iter().find(|r| r.method == wiremock::http::Method::POST).unwrap();
             let body: Value = serde_json::from_slice(&post.body).unwrap();
             let input = &body["input"];
-            assert_eq!(
-                input[guidance_key], 3.5,
-                "{catalog_id}: guidance belongs in `{guidance_key}`: {input}"
-            );
-            assert_eq!(
-                input[steps_key], 28,
-                "{catalog_id}: steps belong in `{steps_key}`: {input}"
-            );
+            assert_eq!(input[guidance_key], 3.5, "{catalog_id}: guidance belongs in `{guidance_key}`: {input}");
+            assert_eq!(input[steps_key], 28, "{catalog_id}: steps belong in `{steps_key}`: {input}");
             for generic in ["guidance_scale", "num_inference_steps"] {
                 if generic != guidance_key && generic != steps_key {
-                    assert!(
-                        input.get(generic).is_none(),
-                        "{catalog_id} declares no `{generic}` input: {input}"
-                    );
+                    assert!(input.get(generic).is_none(), "{catalog_id} declares no `{generic}` input: {input}");
                 }
             }
         }
@@ -682,17 +661,12 @@ mod tests {
     #[tokio::test]
     async fn flux_1_1_pro_posts_to_the_official_black_forest_labs_model() {
         let provider = ReplicateProvider::new();
-        assert_eq!(
-            provider.resolve_model_version("replicate/flux-1.1-pro"),
-            ("black-forest-labs/flux-1.1-pro".to_string(), None),
-        );
+        assert_eq!(provider.resolve_model_version("replicate/flux-1.1-pro"), ("black-forest-labs/flux-1.1-pro".to_string(), None),);
 
         let server = MockServer::start().await;
         // An already-succeeded prediction skips the 2s polling loop.
         Mock::given(method("POST"))
-            .and(path(
-                "/v1/models/black-forest-labs/flux-1.1-pro/predictions",
-            ))
+            .and(path("/v1/models/black-forest-labs/flux-1.1-pro/predictions"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
                 "id": "pred-1",
                 "status": "succeeded",
@@ -700,36 +674,18 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/img.webp"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"WEBP".to_vec()))
-            .mount(&server)
-            .await;
+        Mock::given(method("GET")).and(path("/img.webp")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"WEBP".to_vec())).mount(&server).await;
 
         let provider = make_provider(&format!("{}/v1", server.uri()));
         let schema = ref_schema("replicate/flux-1.1-pro");
         let base = make_base("a lighthouse at dusk", "replicate/flux-1.1-pro");
-        let extras = ImageExtras {
-            vendor_job: Default::default(),
-            steps: None,
-            guidance_scale: None,
-            ..make_extras()
-        };
-        provider
-            .generate(&schema, &base, &extras, &empty_materialized())
-            .await
-            .expect("generate");
+        let extras = ImageExtras { vendor_job: Default::default(), steps: None, guidance_scale: None, ..make_extras() };
+        provider.generate(&schema, &base, &extras, &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
-        let post = received
-            .iter()
-            .find(|r| r.method == wiremock::http::Method::POST)
-            .unwrap();
+        let post = received.iter().find(|r| r.method == wiremock::http::Method::POST).unwrap();
         let body: Value = serde_json::from_slice(&post.body).unwrap();
-        assert!(
-            body.get("version").is_none(),
-            "official models take no version: {body}"
-        );
+        assert!(body.get("version").is_none(), "official models take no version: {body}");
         assert_eq!(body["input"]["prompt"], "a lighthouse at dusk");
         assert_eq!(body["input"]["aspect_ratio"], "1:1");
     }
@@ -739,10 +695,7 @@ mod tests {
     /// Replicate answers every create with a 422, so only the outbound body matters.
     async fn refusing_server() -> MockServer {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" }))).mount(&server).await;
         server
     }
 
@@ -769,9 +722,7 @@ mod tests {
                 time_s: None,
             }],
         };
-        let _ = make_provider(&server.uri())
-            .generate(&ref_schema("replicate/flux-dev"), &make_base("a red kite", "replicate/flux-dev"), &extras, &refs)
-            .await;
+        let _ = make_provider(&server.uri()).generate(&ref_schema("replicate/flux-dev"), &make_base("a red kite", "replicate/flux-dev"), &extras, &refs).await;
         let input = sent_input(&server).await;
         assert_eq!(input["prompt_strength"], 0.6);
         assert!(input.get("strength").is_none(), "{input}");
@@ -813,10 +764,7 @@ mod tests {
     #[tokio::test]
     async fn an_aborted_prediction_is_an_ending() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p1", "status": "starting" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p1", "status": "starting" }))).mount(&server).await;
         Mock::given(method("GET"))
             .and(path("/predictions/p1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "p1", "status": "aborted" })))
@@ -900,7 +848,12 @@ mod tests {
             std::time::Duration::from_secs(8),
             crate::providers::with_deadline(
                 std::time::Instant::now() + std::time::Duration::from_secs(3),
-                make_provider(&server.uri()).generate(&ref_schema("replicate/flux-dev"), &make_base("x", "replicate/flux-dev"), &make_extras(), &empty_materialized()),
+                make_provider(&server.uri()).generate(
+                    &ref_schema("replicate/flux-dev"),
+                    &make_base("x", "replicate/flux-dev"),
+                    &make_extras(),
+                    &empty_materialized(),
+                ),
             ),
         )
         .await
@@ -1040,7 +993,8 @@ mod tests {
         assert_eq!(boxes, json!([{ "id": "object_1", "bbox": [0.1, 0.15, 0.6, 0.85], "desc": "a red fox" }]));
 
         let schema = ref_schema("replicate/flux-3.1-image");
-        let ask = |extras: &ImageExtras, roles: &[&str]| make_provider("https://api.replicate.com/v1").preflight(&schema, &make_base("x", &schema.id), extras, roles);
+        let ask =
+            |extras: &ImageExtras, roles: &[&str]| make_provider("https://api.replicate.com/v1").preflight(&schema, &make_base("x", &schema.id), extras, roles);
         let mut ten = vec!["init"; 10];
         assert!(ask(&bare_extras(), &ten).is_ok());
         ten.push("mask");
@@ -1054,10 +1008,9 @@ mod tests {
     /// @see <https://replicate.com/black-forest-labs/flux-3-image/api/schema> (2026-12-23)
     #[tokio::test]
     async fn an_unnamed_container_is_the_one_the_row_declares() {
-        for (id, slug, want) in [
-            ("replicate/flux-3-image", "black-forest-labs/flux-3-image", "png"),
-            ("replicate/flux-dev", "black-forest-labs/flux-dev", "webp"),
-        ] {
+        for (id, slug, want) in
+            [("replicate/flux-3-image", "black-forest-labs/flux-3-image", "png"), ("replicate/flux-dev", "black-forest-labs/flux-dev", "webp")]
+        {
             let input = input_sent_to(slug, id, &bare_extras(), &empty_materialized()).await;
             assert_eq!(input["output_format"], want, "{id}: {input}");
         }
@@ -1082,12 +1035,37 @@ mod tests {
         let u = |i: usize| format!("https://x/{i}.png");
         let two = &["init", "init"][..];
         for (name, roles, tier, fields) in [
-            ("flux-2-pro", two, Some("1.5K"), json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "2 MP", "output_format": "webp" })),
-            ("flux-2-max", two, Some("2K"), json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "4 MP", "output_format": "webp" })),
-            ("flux-2-flex", two, None, json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "1 MP", "output_format": "webp" })),
+            (
+                "flux-2-pro",
+                two,
+                Some("1.5K"),
+                json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "2 MP", "output_format": "webp" }),
+            ),
+            (
+                "flux-2-max",
+                two,
+                Some("2K"),
+                json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "4 MP", "output_format": "webp" }),
+            ),
+            (
+                "flux-2-flex",
+                two,
+                None,
+                json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "resolution": "1 MP", "output_format": "webp" }),
+            ),
             ("flux-2-dev", two, None, json!({ "input_images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_format": "webp" })),
-            ("flux-2-klein-9b", two, Some("1.5K"), json!({ "images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_megapixels": "2", "output_format": "jpg" })),
-            ("flux-2-klein-4b", two, None, json!({ "images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_megapixels": "1", "output_format": "jpg" })),
+            (
+                "flux-2-klein-9b",
+                two,
+                Some("1.5K"),
+                json!({ "images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_megapixels": "2", "output_format": "jpg" }),
+            ),
+            (
+                "flux-2-klein-4b",
+                two,
+                None,
+                json!({ "images": [u(0), u(1)], "aspect_ratio": "match_input_image", "output_megapixels": "1", "output_format": "jpg" }),
+            ),
             ("flux-kontext-pro", &["init"][..], None, json!({ "input_image": u(0), "output_format": "png" })),
             ("flux-kontext-max", &["init"][..], None, json!({ "input_image": u(0), "output_format": "png" })),
             ("flux-1.1-pro-ultra", &["redux"][..], None, json!({ "image_prompt": u(0), "output_format": "jpg" })),
@@ -1194,9 +1172,17 @@ mod tests {
             "GET /account",
             ("authorization", "Bearer the-key"),
             &[
-                (answer(200, json!({ "type": "organization", "username": "acme", "name": "Acme Corp, Inc.", "github_url": "https://github.com/acme" })), Accepted, ""),
+                (
+                    answer(200, json!({ "type": "organization", "username": "acme", "name": "Acme Corp, Inc.", "github_url": "https://github.com/acme" })),
+                    Accepted,
+                    "",
+                ),
                 // What a made-up token got on 2026-12-23; the docs don't say.
-                (answer(401, json!({ "title": "Unauthenticated", "detail": "You did not pass a valid authentication token", "status": 401 })), Refused, "You did not pass a valid authentication token"),
+                (
+                    answer(401, json!({ "title": "Unauthenticated", "detail": "You did not pass a valid authentication token", "status": 401 })),
+                    Refused,
+                    "You did not pass a valid authentication token",
+                ),
             ],
         )
         .await;

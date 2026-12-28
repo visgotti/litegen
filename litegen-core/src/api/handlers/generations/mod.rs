@@ -101,7 +101,12 @@ pub(super) fn may_know_by(ctx: &KeyContext, of: &FileOwner, scope: crate::access
 ///   their own, as [`listed_makers`]'s lists are;
 /// - 403 `not_file_owner` for a change by an API key outside the app's owner
 ///   scope, which keeps it from the files too.
-pub(super) async fn authorize_generation(state: &AppState, key_ctx: Option<&KeyContext>, of: &FileOwner, by: GenerationUse) -> Result<(), axum::response::Response> {
+pub(super) async fn authorize_generation(
+    state: &AppState,
+    key_ctx: Option<&KeyContext>,
+    of: &FileOwner,
+    by: GenerationUse,
+) -> Result<(), axum::response::Response> {
     let Some(ctx) = key_ctx.filter(|c| c.org_id.is_some()) else { return Err(no_active_org_response()) };
     if !may_know_of(state, ctx, of).await {
         return Err(generation_not_found());
@@ -121,7 +126,11 @@ pub(super) async fn authorize_generation(state: &AppState, key_ctx: Option<&KeyC
     if by != GenerationUse::Read && ctx.user.is_none() {
         let scope = crate::access::policy_for(state, of.app_id.as_deref()).await.owner_scope;
         if !crate::access::present::in_owner_scope(scope, key_ctx, of) {
-            return Err(error(StatusCode::FORBIDDEN, "not_file_owner", &format!("this generation belongs to another key than the app's owner scope ({}) allows", scope.as_str())));
+            return Err(error(
+                StatusCode::FORBIDDEN,
+                "not_file_owner",
+                &format!("this generation belongs to another key than the app's owner scope ({}) allows", scope.as_str()),
+            ));
         }
     }
     Ok(())
@@ -143,7 +152,12 @@ pub(super) async fn readable_owner(state: &AppState, key_ctx: Option<&KeyContext
 /// Generation `id`, which the caller may put to this use, for a route that does
 /// something with its job or its files: without what was asked for
 /// (`metadata.request`). Else the answer to send instead ([`authorize_generation`]).
-async fn generation_for(state: &AppState, key_ctx: Option<&KeyContext>, id: &str, by: GenerationUse) -> Result<crate::types::Generation, axum::response::Response> {
+async fn generation_for(
+    state: &AppState,
+    key_ctx: Option<&KeyContext>,
+    id: &str,
+    by: GenerationUse,
+) -> Result<crate::types::Generation, axum::response::Response> {
     if key_ctx.is_none_or(|c| c.org_id.is_none()) {
         return Err(no_active_org_response());
     }
@@ -266,7 +280,11 @@ pub async fn get_generation_asset(
             crate::access::OwnerScope::App => "another app",
             crate::access::OwnerScope::Org => "another org",
         };
-        return error(StatusCode::FORBIDDEN, "not_file_owner", &format!("this file belongs to {whose}; the app's owner scope is {}", policy.owner_scope.as_str()));
+        return error(
+            StatusCode::FORBIDDEN,
+            "not_file_owner",
+            &format!("this file belongs to {whose}; the app's owner scope is {}", policy.owner_scope.as_str()),
+        );
     }
     let Some(asset) = generation_assets(&gen).into_iter().nth(index) else {
         return error(StatusCode::NOT_FOUND, "asset_not_found", "Asset not found");
@@ -356,9 +374,7 @@ pub(super) async fn revocation_check(state: &AppState, app_id: Option<&str>, gen
             Err(error(StatusCode::FORBIDDEN, "link_revoked", "this link was revoked; read the generation again for a fresh one"))
         }
         Ok(_) => Ok(()),
-        Err(e) => {
-            Err(internal_error_response(&format!("could not check whether a link to {generation_id} was revoked"), &e))
-        }
+        Err(e) => Err(internal_error_response(&format!("could not check whether a link to {generation_id} was revoked"), &e)),
     }
 }
 

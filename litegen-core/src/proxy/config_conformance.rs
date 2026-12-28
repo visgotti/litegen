@@ -13,16 +13,13 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::capabilities::{MediaType, ModelSchema, ModelTask, ParamSpec, RefProviderFormat};
-use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
-use crate::proxy::registry::{
-    build_image_provider, build_model3d_provider, build_video_provider, IMAGE_PROVIDERS, MODEL3D_PROVIDERS,
-    VIDEO_PROVIDERS,
-};
 use crate::providers::Made;
 use crate::providers::{
-    AnimationClip, ImageExtras, Model3dExtras, ProviderCredentials, ProviderError, ProviderInstanceConfig, SegmentationInput,
-    SourceInput, VideoExtras, VideoSource,
+    AnimationClip, ImageExtras, Model3dExtras, ProviderCredentials, ProviderError, ProviderInstanceConfig, SegmentationInput, SourceInput, VideoExtras,
+    VideoSource,
 };
+use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
+use crate::proxy::registry::{build_image_provider, build_model3d_provider, build_video_provider, IMAGE_PROVIDERS, MODEL3D_PROVIDERS, VIDEO_PROVIDERS};
 use crate::types::BaseGenerationRequest;
 
 const HEADER: &str = "x-litegen-conformance";
@@ -34,10 +31,9 @@ const REF_PATH: &str = "/conformance/ref.png";
 const UPLOAD_PATH: &str = "/conformance/upload";
 /// The smallest valid PNG (1×1, transparent).
 const PNG: &[u8] = &[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
-    0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49,
-    0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e, 0xab, 0x3f, 0x00,
-    0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06,
+    0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01,
+    0x7a, 0x5e, 0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
 use crate::providers::NO_MODEL_ID;
@@ -87,8 +83,7 @@ fn refs_at(row: &ModelSchema, base: &str) -> MaterializedRequest {
             MediaType::Video => c.text_to_video,
             _ => c.text_to_3d,
         };
-        let mut roles: Vec<(&String, u32)> =
-            spec.roles.iter().filter(|(_, r)| r.required).map(|(k, r)| (k, r.min_count.max(1))).collect();
+        let mut roles: Vec<(&String, u32)> = spec.roles.iter().filter(|(_, r)| r.required).map(|(k, r)| (k, r.min_count.max(1))).collect();
         // A row with no text mode needs its start image even where the role
         // isn't required (it also takes other roles).
         if roles.is_empty() && !text_mode {
@@ -139,13 +134,27 @@ fn base(row: &ModelSchema) -> BaseGenerationRequest {
 fn image_extras(row: &ModelSchema) -> ImageExtras {
     ImageExtras {
         vendor_job: Default::default(),
-        size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
-        guidance_scale: None, strength: None, response_format: "b64_json".to_string(),
-        edit: None, views: Vec::new(), output_format: None, background: None,
+        size: None,
+        resolution: None,
+        aspect_ratio: None,
+        quality: None,
+        style: None,
+        steps: None,
+        guidance_scale: None,
+        strength: None,
+        response_format: "b64_json".to_string(),
+        edit: None,
+        views: Vec::new(),
+        output_format: None,
+        background: None,
         extra: row.id.starts_with("recraft/recraftv4_styles").then(|| json!({ "style_id": "conformance-style" })),
         expand: row.params.contains_key("expand").then_some(crate::types::Expand { left: 64, ..Default::default() }),
-        layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-        palette: None, directions: None,
+        layout: None,
+        mask_prompt: None,
+        preserve_unmasked: None,
+        feather_px: None,
+        palette: None,
+        directions: None,
     }
 }
 
@@ -157,11 +166,23 @@ fn video_extras(row: &ModelSchema) -> VideoExtras {
         Some(ParamSpec::AspectRatio(ratio)) if row.params.contains_key("source_video") => ratio.allowed.first().cloned(),
         _ => None,
     };
-    let clip = || VideoSource { bytes: b"MP4".to_vec().into(), content_type: "video/mp4".into(), duration_s: 5.0, fps: Some(24.0), width: Some(1280), height: Some(720) };
+    let clip = || VideoSource {
+        bytes: b"MP4".to_vec().into(),
+        content_type: "video/mp4".into(),
+        duration_s: 5.0,
+        fps: Some(24.0),
+        width: Some(1280),
+        height: Some(720),
+    };
     VideoExtras {
         duration_seconds: crate::api::middleware::validator::resolve_duration_seconds(row, None),
-        aspect_ratio: shape, resolution: None, fps: None, extra: None,
-        camera: None, audio: None, r#loop: None,
+        aspect_ratio: shape,
+        resolution: None,
+        fps: None,
+        extra: None,
+        camera: None,
+        audio: None,
+        r#loop: None,
         source: row.params.contains_key("source_video").then(clip),
         direction: row.string_default("direction").map(str::to_string),
         time_range: row.params.contains_key("time_range").then_some(crate::types::TimeRange { start_s: 1.0, end_s: 3.0 }),
@@ -312,11 +333,7 @@ async fn send_with(
         .mount(&server)
         .await;
     Mock::given(method("POST")).and(path(UPLOAD_PATH)).respond_with(ResponseTemplate::new(204)).mount(&server).await;
-    Mock::given(method("GET"))
-        .and(path("/uploads"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(alibabas_form(&server.uri())))
-        .mount(&server)
-        .await;
+    Mock::given(method("GET")).and(path("/uploads")).respond_with(ResponseTemplate::new(200).set_body_json(alibabas_form(&server.uri()))).mount(&server).await;
     // PixVerse names an image by the id its upload answers, Tripo an image or a
     // mesh by a token.
     Mock::given(method("POST"))
@@ -333,13 +350,7 @@ async fn send_with(
     let cfg = configured(&server.uri(), &row.id);
     let answered = tokio::time::timeout(Duration::from_secs(20), submit(row, &cfg, &refs(&server.uri()))).await;
     let outcome = format!("{:?}", answered.map(|r| r.err()));
-    let requests = server
-        .received_requests()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| r.url.path() != REF_PATH)
-        .collect();
+    let requests = server.received_requests().await.unwrap_or_default().into_iter().filter(|r| r.url.path() != REF_PATH).collect();
     Sent { row: row.id.clone(), provider: row.provider.clone(), media_type: row.media_type, requests, outcome }
 }
 
@@ -426,9 +437,7 @@ async fn every_adapter_sends_the_mapped_model_id() {
         if exempt.contains_key(s.provider.as_str()) || exempt.contains_key(s.row.as_str()) || s.requests.is_empty() {
             continue;
         }
-        let named = s.requests.iter().any(|r| {
-            r.url.as_str().contains(MAPPED) || String::from_utf8_lossy(&r.body).contains(MAPPED)
-        });
+        let named = s.requests.iter().any(|r| r.url.as_str().contains(MAPPED) || String::from_utf8_lossy(&r.body).contains(MAPPED));
         if !named {
             let first = &s.requests[0];
             problems.push(format!("{}: no request names {MAPPED} (first: {} {})", s.row, first.method, first.url));
@@ -462,7 +471,11 @@ fn writes_its_own_auth(source: &str) -> bool {
 
 #[test]
 fn an_auth_header_written_by_hand_is_found_in_any_layout() {
-    for by_hand in ["c.get(u).header(\"Authorization\", k)", "c.get(u)\n    .header(\n        \"Authorization\",\n        format!(\"Key {k}\"),\n    )", "c.get(u).bearer_auth(k)"] {
+    for by_hand in [
+        "c.get(u).header(\"Authorization\", k)",
+        "c.get(u)\n    .header(\n        \"Authorization\",\n        format!(\"Key {k}\"),\n    )",
+        "c.get(u).bearer_auth(k)",
+    ] {
         assert!(writes_its_own_auth(by_hand), "{by_hand}");
     }
     assert!(!writes_its_own_auth("c.get(u)\n    .header(\n        \"Accept\",\n        \"Authorization\",\n    )"));
@@ -592,9 +605,7 @@ fn result_downloads_never_use_the_api_client() {
     // extra_headers (and skip the public-address check) to a CDN.
     let offenders: Vec<String> = adapter_sources()
         .into_iter()
-        .filter(|(_, src)| {
-            src.contains("self.client.get(url).send()") || src.contains("self.client.get(u).send()")
-        })
+        .filter(|(_, src)| src.contains("self.client.get(url).send()") || src.contains("self.client.get(u).send()"))
         .map(|(name, _)| name)
         .collect();
     assert!(offenders.is_empty(), "result downloads through the API client: {offenders:?}");
@@ -607,9 +618,8 @@ fn result_downloads_never_use_the_api_client() {
 async fn every_submit_reads_a_429s_retry_after() {
     let mut problems = Vec::new();
     for row in rows() {
-        let answer = ResponseTemplate::new(429)
-            .insert_header("retry-after", "7")
-            .set_body_json(json!({ "error": { "message": "slow down" }, "detail": "slow down" }));
+        let answer =
+            ResponseTemplate::new(429).insert_header("retry-after", "7").set_body_json(json!({ "error": { "message": "slow down" }, "detail": "slow down" }));
         let sent = send_answering(&row, answer).await;
         if !(sent.outcome.contains("RateLimited") && sent.outcome.contains("retry_after_ms: 7000")) {
             problems.push(format!("{}: {}", sent.row, sent.outcome.chars().take(160).collect::<String>()));
@@ -775,8 +785,9 @@ fn pooled_at(base: &str, model_id: &str) -> ProviderInstanceConfig {
     let named = |which: char| format!("conformance-pool-{which}");
     cfg.api_keys = ['a', 'b'].map(|which| crate::types::ApiKeyEntry { key: named(which), weight: 1, label: None }).into();
     cfg.credentials.api_keys = cfg.api_keys.clone();
-    cfg.credentials.credential_sets =
-        ['a', 'b'].map(|which| crate::types::CredentialEntry { key_id: named(which), key_secret: "secret".into(), region: None, weight: 1, label: None }).into();
+    cfg.credentials.credential_sets = ['a', 'b']
+        .map(|which| crate::types::CredentialEntry { key_id: named(which), key_secret: "secret".into(), region: None, weight: 1, label: None })
+        .into();
     cfg.api_key.clear();
     (cfg.credentials.api_key, cfg.credentials.key_id, cfg.credentials.key_secret) = (None, None, None);
     cfg
@@ -872,10 +883,7 @@ async fn whatever_an_adapter_sends_for_one_job_goes_out_on_one_key() {
 #[tokio::test]
 async fn an_image_call_polls_its_job_on_the_key_that_submitted_it() {
     let mut seen = std::collections::BTreeSet::new();
-    let picked: Vec<ModelSchema> = image_rows()
-        .into_iter()
-        .filter(|r| image_job_flow(r, "").is_some() && seen.insert(poll_family(r)))
-        .collect();
+    let picked: Vec<ModelSchema> = image_rows().into_iter().filter(|r| image_job_flow(r, "").is_some() && seen.insert(poll_family(r))).collect();
     let outcomes = futures::future::join_all(picked.into_iter().map(|row| async move {
         let server = MockServer::start().await;
         let (submitted, finished) = image_job_flow(&row, &server.uri()).unwrap();
@@ -917,9 +925,7 @@ async fn losing_its_answers() -> (String, std::sync::Arc<std::sync::atomic::Atom
             // Leonardo's upload, in its two steps; Alibaba's, in as many;
             // PixVerse's; Tripo's.
             "/uploads" => json(alibabas_form(&format!("http://{own}"))),
-            "/init-image" => {
-                json(json!({ "uploadInitImage": { "id": "init-1", "url": format!("http://{own}{UPLOAD_PATH}"), "fields": "{\"key\":\"k\"}" } }))
-            }
+            "/init-image" => json(json!({ "uploadInitImage": { "id": "init-1", "url": format!("http://{own}{UPLOAD_PATH}"), "fields": "{\"key\":\"k\"}" } })),
             UPLOAD_PATH => raw_ok("text/plain", b""),
             "/openapi/v2/image/upload" => json(json!({ "ErrCode": 0, "Resp": { "img_id": 1 } })),
             "/files" => json(json!({ "code": 0, "data": { "file_token": "file-1" } })),
@@ -1034,7 +1040,11 @@ async fn every_late_image_is_asked_about_again_when_an_answer_says_nothing() {
 /// An undocumented state, as each vendor would spell one.
 fn unknown_state(row: &ModelSchema) -> serde_json::Value {
     // PixVerse's status is a number, direct and resold on TokenHub.
-    if row.provider == "pixverse" || row.id.starts_with("tokenhub/pixverse-") { json!(99) } else { json!("litegen_unknown_state") }
+    if row.provider == "pixverse" || row.id.starts_with("tokenhub/pixverse-") {
+        json!(99)
+    } else {
+        json!("litegen_unknown_state")
+    }
 }
 
 /// Whether a fal image row runs on fal's queue: the models other vendors make.
@@ -1075,7 +1085,9 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         (MediaType::Video, "kling") => (json!({ "code": 0, "data": [{ "id": "conformance-job", "status": state }] }), s(&["submitted", "processing"])),
         // Kling images on the current design: GET /tasks → data[], as Kling video.
         // @see https://kling.ai/document-api/api/image/4-0/image-generation.md (2026-12-23)
-        (MediaType::Image, "kling") if kling_image_on_tasks(row) => (json!({ "code": 0, "data": [{ "id": "t1", "status": state }] }), s(&["submitted", "processing"])),
+        (MediaType::Image, "kling") if kling_image_on_tasks(row) => {
+            (json!({ "code": 0, "data": [{ "id": "t1", "status": state }] }), s(&["submitted", "processing"]))
+        }
         // Kling image, legacy design: submitted | processing | succeed | failed.
         (_, "kling") => (json!({ "code": 0, "data": { "task_id": "t1", "task_status": state } }), s(&["submitted", "processing"])),
         // Leonardo job_status: PENDING | COMPLETE | FAILED.
@@ -1114,9 +1126,7 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         // Ideogram 4.5, 4.6, its vectors and its new backgrounds are jobs, polled as its videos are; the rest are
         // answered in the call.
         // @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json (2026-12-23) — GET /v2/generations/{generation_id}
-        (MediaType::Image, "ideogram") if ideogram_job(row) => {
-            (json!({ "generation_id": "gen_1", "status": state }), s(&["pending"]))
-        }
+        (MediaType::Image, "ideogram") if ideogram_job(row) => (json!({ "generation_id": "gen_1", "status": state }), s(&["pending"])),
         // TokenHub's resold Kling: Kling's own envelope, data[]: processing | succeeded | failed
         // (submit answers "submitted").
         // @see https://cloud.tencent.com/document/product/1823/135742 (2026-11-04)
@@ -1134,7 +1144,9 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         }
         // TokenHub's resold MAGI: status queued | processing | succeeded | failed | canceled.
         // @see https://cloud.tencent.com/document/product/1823/142075 (2026-12-23)
-        (MediaType::Video, "tokenhub") if row.id == "tokenhub/magi-video-v2" => (json!({ "id": "conformance-job", "status": state }), s(&["queued", "processing"])),
+        (MediaType::Video, "tokenhub") if row.id == "tokenhub/magi-video-v2" => {
+            (json!({ "id": "conformance-job", "status": state }), s(&["queued", "processing"]))
+        }
         // TokenHub's resold Vidu: state created | queueing | processing | success | failed.
         // @see https://cloud.tencent.com/document/product/1823/135756 (2026-11-04)
         (MediaType::Video, "tokenhub") if row.id.starts_with("tokenhub/vidu-video-") => {
@@ -1153,10 +1165,7 @@ fn state_answer(row: &ModelSchema, state: &serde_json::Value, uri: &str) -> Opti
         // @see https://developer.ideogram.ai/openapi/ideogram-api-v2.json — GET /v2/generations/{generation_id}: "pending", "completed", "failed"
         (MediaType::Video, "ideogram") => (json!({ "generation_id": "gen_1", "status": state }), s(&["pending"])),
         // Replicate: starting | processing | succeeded | failed | canceled | aborted.
-        (_, "replicate") => (
-            json!({ "id": "p1", "status": state, "urls": { "get": format!("{uri}/v1/predictions/p1") } }),
-            s(&["starting", "processing"]),
-        ),
+        (_, "replicate") => (json!({ "id": "p1", "status": state, "urls": { "get": format!("{uri}/v1/predictions/p1") } }), s(&["starting", "processing"])),
         // xAI: pending | done | failed | expired (its images are answered in the call).
         // @see https://docs.grok.com/developers/model-capabilities/video/generation.md (2026-12-23)
         (MediaType::Video, "xai") => (json!({ "request_id": "conformance-job", "status": state }), s(&["pending"])),
@@ -1224,11 +1233,7 @@ async fn every_video_and_3d_poll_fails_an_undocumented_state() {
     let mut checked = 0;
     // Every row, operations included: a poll reads the same states whatever
     // the job does.
-    let all: Vec<ModelSchema> = catalog()
-        .all()
-        .filter(|r| r.provider != "mock")
-        .cloned()
-        .collect();
+    let all: Vec<ModelSchema> = catalog().all().filter(|r| r.provider != "mock").cloned().collect();
     for row in all.into_iter().filter(|r| matches!(r.media_type, MediaType::Video | MediaType::Model3d)) {
         let unknown = unknown_state(&row);
         let Some((_, running)) = state_answer(&row, &unknown, "") else { continue };
@@ -1267,7 +1272,9 @@ async fn every_video_and_3d_poll_fails_an_undocumented_state() {
                 // What became of the job is anybody's guess, and its vendor's bill.
                 (true, Some(Failed), Some(e)) if e.contains(&shown) && error.as_ref().is_some_and(|e| e.made() == Made::Maybe) => {}
                 (false, Some(Pending | Processing), _) => {}
-                (want, got, e) => problems.push(format!("{} state {shown}: wanted {}, got {got:?} {e:?}", row.id, if want { "Failed naming it" } else { "in progress" })),
+                (want, got, e) => {
+                    problems.push(format!("{} state {shown}: wanted {}, got {got:?} {e:?}", row.id, if want { "Failed naming it" } else { "in progress" }))
+                }
             }
         }
     }
@@ -1314,7 +1321,11 @@ fn ends(row: &ModelSchema) -> (serde_json::Value, serde_json::Value) {
 /// @see <https://docs.platform.pixverse.ai/faq-2394993m0.md> (2026-12-26)
 /// @see <https://docs.platform.pixverse.ai/query-task-status-43051212e0.md> (2026-12-26)
 fn a_failed_job_of(row: &ModelSchema) -> Made {
-    if row.provider == "pixverse" { Made::Maybe } else { Made::Nothing }
+    if row.provider == "pixverse" {
+        Made::Maybe
+    } else {
+        Made::Nothing
+    }
 }
 
 /// How the adapter of `row`, a video's or a mesh's, reads `answer` to a poll:
@@ -1368,7 +1379,8 @@ async fn every_jobs_end_says_what_its_vendor_made() {
     // Every vendor of a clip or of a mesh.
     let held: std::collections::BTreeSet<_> = seen.iter().map(|(media, family)| (media.as_str(), family.split('/').next().unwrap_or_default())).collect();
     let vendors = |media: &'static str, names: &'static [&'static str]| names.iter().filter(|name| **name != "mock").map(move |name| (media, *name));
-    let all: std::collections::BTreeSet<_> = vendors("Video", crate::proxy::registry::VIDEO_PROVIDERS).chain(vendors("Model3d", crate::proxy::registry::MODEL3D_PROVIDERS)).collect();
+    let all: std::collections::BTreeSet<_> =
+        vendors("Video", crate::proxy::registry::VIDEO_PROVIDERS).chain(vendors("Model3d", crate::proxy::registry::MODEL3D_PROVIDERS)).collect();
     assert_eq!(held, all, "a vendor's end isn't read here");
 }
 
@@ -1484,10 +1496,9 @@ fn image_job_flow(row: &ModelSchema, uri: &str) -> Option<(serde_json::Value, se
     // (submit answer, finished poll answer)
     Some(match row.provider.as_str() {
         "bfl" => (json!({ "id": "t1", "polling_url": format!("{uri}/v1/get_result?id=t1") }), json!({ "status": "Ready", "result": { "sample": img } })),
-        "kling" if kling_image_on_tasks(row) => (
-            accepted_answer(row)?,
-            json!({ "code": 0, "data": [{ "id": "t1", "status": "succeeded", "outputs": [{ "type": "image", "url": img }] }] }),
-        ),
+        "kling" if kling_image_on_tasks(row) => {
+            (accepted_answer(row)?, json!({ "code": 0, "data": [{ "id": "t1", "status": "succeeded", "outputs": [{ "type": "image", "url": img }] }] }))
+        }
         "kling" => (
             json!({ "code": 0, "data": { "task_id": "t1", "task_status": "submitted" } }),
             json!({ "code": 0, "data": { "task_id": "t1", "task_status": "succeed", "task_result": { "images": [{ "index": 0, "url": img }] } } }),
@@ -1528,10 +1539,7 @@ fn tripo_views(img: &str) -> serde_json::Value {
 async fn every_image_poll_asks_again_after_a_passing_failure() {
     // One row per poll loop, all at once.
     let mut seen = std::collections::BTreeSet::new();
-    let picked: Vec<ModelSchema> = image_rows()
-        .into_iter()
-        .filter(|r| image_job_flow(r, "").is_some() && seen.insert(poll_family(r)))
-        .collect();
+    let picked: Vec<ModelSchema> = image_rows().into_iter().filter(|r| image_job_flow(r, "").is_some() && seen.insert(poll_family(r))).collect();
     let outcomes = futures::future::join_all(picked.into_iter().map(|row| async move {
         let server = MockServer::start().await;
         let (submitted, finished) = image_job_flow(&row, &server.uri()).unwrap();
@@ -1539,7 +1547,12 @@ async fn every_image_poll_asks_again_after_a_passing_failure() {
         let poll = || Mock::given(method("GET"));
         // Lower numbers win: the result file, then one failed poll, then the
         // finished answer, then the submit.
-        poll().respond_with(ResponseTemplate::new(503).set_body_string("<html>upstream unavailable</html>")).up_to_n_times(1).with_priority(2).mount(&server).await;
+        poll()
+            .respond_with(ResponseTemplate::new(503).set_body_string("<html>upstream unavailable</html>"))
+            .up_to_n_times(1)
+            .with_priority(2)
+            .mount(&server)
+            .await;
         poll().respond_with(ResponseTemplate::new(200).set_body_json(finished)).with_priority(3).mount(&server).await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(submitted)).with_priority(4).mount(&server).await;
         Mock::given(method("GET"))
@@ -1730,10 +1743,24 @@ async fn every_resumable_image_job_is_read_by_poll_job() {
     // The vendors whose image jobs litegen can ask about again, and each
     // TokenHub route that resells one (2026-11-04).
     let want = [
-        "alibaba", "bfl", "fal", "ideogram", "kling", "kling/current", "leonardo", "luma", "replicate", "runway",
-        "tokenhub/kling-image-o1", "tokenhub/kling-image-v3", "tokenhub/kling-image-v3-omni", "tokenhub/kling-image-v4",
-        "tokenhub/kling-image-v4-long", "tokenhub/vidu-image-q2",
-        "tripo", "vidu",
+        "alibaba",
+        "bfl",
+        "fal",
+        "ideogram",
+        "kling",
+        "kling/current",
+        "leonardo",
+        "luma",
+        "replicate",
+        "runway",
+        "tokenhub/kling-image-o1",
+        "tokenhub/kling-image-v3",
+        "tokenhub/kling-image-v3-omni",
+        "tokenhub/kling-image-v4",
+        "tokenhub/kling-image-v4-long",
+        "tokenhub/vidu-image-q2",
+        "tripo",
+        "vidu",
     ];
     assert_eq!(seen.iter().map(String::as_str).collect::<Vec<_>>(), want, "{seen:?}");
 }

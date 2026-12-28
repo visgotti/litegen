@@ -1,7 +1,7 @@
 use super::*;
+use crate::providers::{Failure, ImageJobPoll, KeyTrouble, ProviderCredentials, ProviderError};
 use crate::proxy::delivery_lease::{claim_file_delivery, in_time, Delivery, DeliveryClaim};
 use crate::proxy::router::ClaimedPoll;
-use crate::providers::{Failure, ImageJobPoll, KeyTrouble, ProviderCredentials, ProviderError};
 
 /// End a stuck generation `failed`, with its `failure`, so it leaves the active
 /// window: refunded, and its webhook sent, as for any other end. `claim` is
@@ -251,7 +251,11 @@ impl RowPoll<'_> {
     async fn video(&self, creds: Option<ProviderCredentials>) -> Result<Outcome, Polled> {
         let (poller, gen) = (self.poller, self.gen);
         let provider = self.adapter(poller.registry.video_provider_for_job(&gen.provider, creds).await).await?;
-        let handle = crate::providers::VideoGenerationHandle { provider_job_id: self.vendor_job().await?, provider: gen.provider.clone(), model: gen.vendor_model().to_string() };
+        let handle = crate::providers::VideoGenerationHandle {
+            provider_job_id: self.vendor_job().await?,
+            provider: gen.provider.clone(),
+            model: gen.vendor_model().to_string(),
+        };
         // Kept or not as the request decided at submit. A finished video that
         // is kept is claimed before any of it is downloaded: one observer
         // keeps it, and the others stand aside.
@@ -288,9 +292,10 @@ impl RowPoll<'_> {
             }),
             // Nothing litegen can keep: the generation has failed, and it ends
             // now as any vendor failure does (refund, webhook).
-            Err(crate::proxy::router::RehostError::Permanent(why)) => {
-                Ok(Outcome { claim, ..Outcome::plain(GenerationStatus::Failed, poll.progress, Some(format!("the video finished but could not be kept: {why}").into())) })
-            }
+            Err(crate::proxy::router::RehostError::Permanent(why)) => Ok(Outcome {
+                claim,
+                ..Outcome::plain(GenerationStatus::Failed, poll.progress, Some(format!("the video finished but could not be kept: {why}").into()))
+            }),
             Err(passing) => Err(self.wait(&format!("the video finished but could not be kept: {passing}"), claim).await),
         }
     }
@@ -322,7 +327,9 @@ impl RowPoll<'_> {
         let requested = plan.requested_formats.clone();
         let keep = !plan.keep_nothing;
         let draco = poller.presenting.as_ref().map_or_else(|| crate::config::DracoConfig::default().options(), |p| p.router.config.mesh.draco.options());
-        if let Err(late) = in_time(claim.as_ref(), crate::proxy::model3d_deliver::deliver_poll(&mut poll, plan, &gen.id, draco, claim.as_ref().map(DeliveryClaim::hold))).await {
+        if let Err(late) =
+            in_time(claim.as_ref(), crate::proxy::model3d_deliver::deliver_poll(&mut poll, plan, &gen.id, draco, claim.as_ref().map(DeliveryClaim::hold))).await
+        {
             return Err(self.wait(&format!("the 3d assets could not be delivered: {late}"), claim).await);
         }
         // A job without its mesh, or without a container it was promised, has
@@ -446,7 +453,10 @@ impl RowPoll<'_> {
         // Still running. Only while the row is in flight: a cancel or a client's
         // poll may have ended it since this round read it.
         let status = outcome.status.to_string();
-        match db.update_generation_if_active(&gen.id, &status, outcome.progress as i32, outcome.result_url.as_deref(), outcome.error.as_deref(), None, None).await {
+        match db
+            .update_generation_if_active(&gen.id, &status, outcome.progress as i32, outcome.result_url.as_deref(), outcome.error.as_deref(), None, None)
+            .await
+        {
             Ok(_) => info!(generation_id = %gen.id, status = %status, progress = %outcome.progress, "poller: updated generation status"),
             Err(e) => warn!(generation_id = %gen.id, error = %e, "poller: update_generation_if_active failed"),
         }

@@ -36,7 +36,9 @@ fn catalog_of(named: Option<&str>, here: &Path, built_in: Option<&[(&str, &str)]
                 let models = CapabilityRegistry::from_yaml_strs(files).map_err(|e| format!("the models litegen was built with can't be read: {e}"))?;
                 Ok((models, "those it was built with".to_string()))
             }
-            (None, None) => Err(format!("there is no folder {at}, where litegen looks for its models. Start it in the repository's root, or name the folder in LITEGEN_MODELS_DIR")),
+            (None, None) => Err(format!(
+                "there is no folder {at}, where litegen looks for its models. Start it in the repository's root, or name the folder in LITEGEN_MODELS_DIR"
+            )),
         };
     }
     let models = CapabilityRegistry::from_dir(&folder).map_err(|e| format!("the models in {at} can't be read: {e}"))?;
@@ -104,7 +106,9 @@ pub async fn listen(config: &AppConfig) -> Result<tokio::net::TcpListener, Strin
     let at = format!("{}:{}", config.server.host, config.server.port);
     tokio::net::TcpListener::bind(&at).await.map_err(|e| {
         let advice = match e.kind() {
-            std::io::ErrorKind::AddrInUse => "Another program has that port, or another litegen: stop it, or set LITEGEN__SERVER__PORT (server.port) to a free one",
+            std::io::ErrorKind::AddrInUse => {
+                "Another program has that port, or another litegen: stop it, or set LITEGEN__SERVER__PORT (server.port) to a free one"
+            }
             std::io::ErrorKind::PermissionDenied => "A port below 1024 takes special rights: set LITEGEN__SERVER__PORT (server.port) to a higher one",
             _ => "Set LITEGEN__SERVER__HOST (server.host) to an address of this computer, or to 0.0.0.0 for all of them",
         };
@@ -171,7 +175,11 @@ mod tests {
             let (models, from) = found(named, stands, Some(within)).unwrap();
             assert!(models.get(id).is_some(), "{named:?} in {stands:?}: {from}");
         }
-        for (named, built_in, says) in [(Some(&*nowhere), Some(within), "LITEGEN_MODELS_DIR names"), (Some(&*empty), None, "holds no models"), (None, None, "name the folder in LITEGEN_MODELS_DIR")] {
+        for (named, built_in, says) in [
+            (Some(&*nowhere), Some(within), "LITEGEN_MODELS_DIR names"),
+            (Some(&*empty), None, "holds no models"),
+            (None, None, "name the folder in LITEGEN_MODELS_DIR"),
+        ] {
             let why = found(named, &nowhere, built_in).err().unwrap();
             assert!(why.contains(says) && why.contains(&named.unwrap_or(&nowhere).display().to_string()), "{why}");
         }

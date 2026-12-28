@@ -535,23 +535,20 @@ fn field_value(cr: &Crate, rep: u64, unread: &mut BTreeSet<String>) -> Result<Op
 /// integerCoding.cpp#L21-L79) and LZ4 blocks.
 pub fn parse(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError> {
     if !looks_like_crate(bytes) {
-        return Err(MeshError::NotThisFormat {
-            expected: MeshFormat::Usda,
-            detail: "a USDC layer starts with `PXR-USDC`".into(),
-        });
+        return Err(MeshError::NotThisFormat { expected: MeshFormat::Usda, detail: "a USDC layer starts with `PXR-USDC`".into() });
     }
     if bytes.len() < BOOTSTRAP_LEN {
         return Err(malformed("the file is shorter than its header"));
     }
     let (major, minor) = (bytes[8], bytes[9]);
     if major != 0 || minor < 4 {
-        return Err(unsupported(format!(
-            "crate version {major}.{minor}.{}; versions 0.4.0 and later are read",
-            bytes[10]
-        )));
+        return Err(unsupported(format!("crate version {major}.{minor}.{}; versions 0.4.0 and later are read", bytes[10])));
     }
     let toc = Cursor::at(bytes, 16).u64()?;
-    let toc = usize::try_from(toc).ok().filter(|t| *t >= BOOTSTRAP_LEN && *t < bytes.len()).ok_or_else(|| malformed("the table of contents lies outside the file"))?;
+    let toc = usize::try_from(toc)
+        .ok()
+        .filter(|t| *t >= BOOTSTRAP_LEN && *t < bytes.len())
+        .ok_or_else(|| malformed("the table of contents lies outside the file"))?;
     let mut c = Cursor::at(bytes, toc);
     let n = c.u64()?;
     if n > MAX_SECTIONS {
@@ -571,11 +568,7 @@ pub fn parse(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError
         sections.push((name, start, size));
     }
     let section = |name: &str| -> Result<&[u8], MeshError> {
-        sections
-            .iter()
-            .find(|(n, _, _)| n == name)
-            .map(|(_, s, z)| &bytes[*s..*s + *z])
-            .ok_or_else(|| malformed(format!("no {name} section")))
+        sections.iter().find(|(n, _, _)| n == name).map(|(_, s, z)| &bytes[*s..*s + *z]).ok_or_else(|| malformed(format!("no {name} section")))
     };
 
     // `n` entries of one of the tables, of `each` bytes in memory.
@@ -632,7 +625,10 @@ pub fn parse(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError
         }
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
-            let t = u32::try_from(toks[i]).ok().filter(|t| (*t as usize) < cr.tokens.len()).ok_or_else(|| malformed("a field names a token that does not exist"))?;
+            let t = u32::try_from(toks[i])
+                .ok()
+                .filter(|t| (*t as usize) < cr.tokens.len())
+                .ok_or_else(|| malformed("a field names a token that does not exist"))?;
             let mut a = [0u8; 8];
             a.copy_from_slice(&reps[i * 8..i * 8 + 8]);
             out.push((t, u64::from_le_bytes(a)));
@@ -671,7 +667,8 @@ pub fn parse(bytes: &[u8], id: &str, budget: &Budget) -> Result<Layer, MeshError
         (0..n)
             .map(|i| {
                 let p = usize::try_from(pi[i]).ok().filter(|p| *p < cr.paths.count).ok_or_else(|| malformed("a spec names a path that does not exist"))?;
-                let f = usize::try_from(fs[i]).ok().filter(|f| *f < fieldsets.len()).ok_or_else(|| malformed("a spec names a field set that does not exist"))?;
+                let f =
+                    usize::try_from(fs[i]).ok().filter(|f| *f < fieldsets.len()).ok_or_else(|| malformed("a spec names a field set that does not exist"))?;
                 Ok((p, f, st[i]))
             })
             .collect::<Result<_, MeshError>>()?
@@ -1280,7 +1277,8 @@ impl<'a> Crate<'a> {
                 // A VtValue: [i64 offset][...][ValueRep at start + offset].
                 let start = c.pos;
                 let off = c.i64()?;
-                let at = (start as i64).checked_add(off).and_then(|p| usize::try_from(p).ok()).ok_or_else(|| malformed("a nested value offset is out of range"))?;
+                let at =
+                    (start as i64).checked_add(off).and_then(|p| usize::try_from(p).ok()).ok_or_else(|| malformed("a nested value offset is out of range"))?;
                 let mut c2 = Cursor::at(self.b, at);
                 let rep = c2.u64()?;
                 self.value(rep, depth + 1)?
@@ -1309,7 +1307,8 @@ impl<'a> Crate<'a> {
             // the next entry begins.
             let start = c.pos;
             let off = c.i64()?;
-            let at = (start as i64).checked_add(off).and_then(|p| usize::try_from(p).ok()).ok_or_else(|| malformed("a dictionary value offset is out of range"))?;
+            let at =
+                (start as i64).checked_add(off).and_then(|p| usize::try_from(p).ok()).ok_or_else(|| malformed("a dictionary value offset is out of range"))?;
             let mut rc = Cursor::at(self.b, at);
             let rep = rc.u64()?;
             let v = self.value(rep, depth + 1)?;
@@ -1399,7 +1398,8 @@ impl<'a> Crate<'a> {
         };
         let start = c.pos;
         let off = c.i64()?;
-        let values_at = (start as i64).checked_add(off).and_then(|p| usize::try_from(p).ok()).ok_or_else(|| malformed("time sample values point outside the file"))?;
+        let values_at =
+            (start as i64).checked_add(off).and_then(|p| usize::try_from(p).ok()).ok_or_else(|| malformed("time sample values point outside the file"))?;
         let mut c = Cursor::at(self.b, values_at);
         let n = c.count(8, "time sample values")?;
         if n != times.len() {
@@ -1426,9 +1426,7 @@ impl<'a> Crate<'a> {
         if self.minor < 5 {
             c.u32()?; // rank
         }
-        let n = if self.minor < 7 { c.u32()? as usize } else {
-            usize::try_from(c.u64()?).map_err(|_| malformed("an array count is absurd"))?
-        };
+        let n = if self.minor < 7 { c.u32()? as usize } else { usize::try_from(c.u64()?).map_err(|_| malformed("an array count is absurd"))? };
         if n > MAX_VALUES {
             return Err(unsupported(format!("an array of {n} elements")));
         }
@@ -1492,9 +1490,7 @@ fn empty_array(t: u8) -> Value {
         ty::STRING => Value::Strs(Vec::new()),
         ty::ASSET_PATH => Value::Assets(Vec::new()),
         ty::INT | ty::UINT | ty::INT64 | ty::UINT64 | ty::BOOL | ty::UCHAR => Value::Ints(Vec::new()),
-        ty::DOUBLE | ty::VEC2D | ty::VEC3D | ty::VEC4D | ty::MATRIX2D | ty::MATRIX3D | ty::MATRIX4D | ty::QUATD => {
-            Value::Doubles(Vec::new())
-        }
+        ty::DOUBLE | ty::VEC2D | ty::VEC3D | ty::VEC4D | ty::MATRIX2D | ty::MATRIX3D | ty::MATRIX4D | ty::QUATD => Value::Doubles(Vec::new()),
         _ => Value::Floats(Vec::new()),
     }
 }
@@ -2161,7 +2157,13 @@ impl Encoder {
         let inlined: Option<Vec<u8>> = if quat {
             None
         } else if matrix {
-            let n = if w == 4 { 2 } else if w == 9 { 3 } else { 4 };
+            let n = if w == 4 {
+                2
+            } else if w == 9 {
+                3
+            } else {
+                4
+            };
             let off_diagonal_zero = c.iter().enumerate().all(|(k, x)| k / n == k % n || *x == 0.0);
             off_diagonal_zero.then(|| (0..n).map(|i| int8_exact(c[i * n + i])).collect::<Option<Vec<u8>>>()).flatten()
         } else {
@@ -2545,8 +2547,11 @@ impl Encoder {
                     Variability::Varying => 0,
                     Variability::Uniform | Variability::Config => 1,
                 };
-                let mut f: Vec<(&str, u64)> =
-                    vec![("custom", inline(ty::BOOL, 0)), ("typeName", inline(ty::TOKEN, self.token(&a.type_name)?)), ("variability", inline(ty::VARIABILITY, variability))];
+                let mut f: Vec<(&str, u64)> = vec![
+                    ("custom", inline(ty::BOOL, 0)),
+                    ("typeName", inline(ty::TOKEN, self.token(&a.type_name)?)),
+                    ("variability", inline(ty::VARIABILITY, variability)),
+                ];
                 if let Some(v) = &a.default {
                     f.push(("default", self.typed(&a.type_name, t, array, v)?));
                 }
@@ -3460,8 +3465,30 @@ def Xform "P"
         // The enumeration must not shrink unnoticed: these are what the
         // writer's output is made of today.
         for t in [
-            "asset", "bool", "color3f", "color3f[]", "float", "float2", "float3", "float3[]", "float4", "float[]", "half3[]", "int", "int[]", "matrix4d", "matrix4d[]",
-            "normal3f[]", "point3f[]", "quatf", "quatf[]", "string", "texCoord2f[]", "token", "token[]", "vector3f[]",
+            "asset",
+            "bool",
+            "color3f",
+            "color3f[]",
+            "float",
+            "float2",
+            "float3",
+            "float3[]",
+            "float4",
+            "float[]",
+            "half3[]",
+            "int",
+            "int[]",
+            "matrix4d",
+            "matrix4d[]",
+            "normal3f[]",
+            "point3f[]",
+            "quatf",
+            "quatf[]",
+            "string",
+            "texCoord2f[]",
+            "token",
+            "token[]",
+            "vector3f[]",
         ] {
             assert!(types.contains_key(t), "no fixture's layer holds a {t} (the types held: {:?})", types.keys().collect::<Vec<_>>());
         }
@@ -3777,7 +3804,9 @@ def Xform "P"
     fn a_table_is_refused_by_the_count_it_declares() {
         let bytes = crated("#usda 1.0\ndef \"P\" {\n    float size = 2\n}\n");
         let many = 60_000_000u64.to_le_bytes();
-        for (section, counts, what) in [("TOKENS", 1, "tokens"), ("FIELDS", 1, "fields"), ("FIELDSETS", 1, "field sets"), ("PATHS", 2, "paths"), ("SPECS", 1, "specs")] {
+        for (section, counts, what) in
+            [("TOKENS", 1, "tokens"), ("FIELDS", 1, "fields"), ("FIELDSETS", 1, "field sets"), ("PATHS", 2, "paths"), ("SPECS", 1, "specs")]
+        {
             let mut b = bytes.clone();
             let at = section_start(&b, section);
             for k in 0..counts {
@@ -3822,7 +3851,8 @@ def Xform "P"
     #[test]
     fn a_field_name_that_specs_share_is_charged_to_each() {
         let name = "n".repeat(8_000);
-        let attributes = |n: usize| memory(&format!("#usda 1.0\ndef \"A\" {{\n{}}}\n", (0..n).map(|i| format!(" float x{i} = 1 (\n {name} = 1\n )\n")).collect::<String>()));
+        let attributes =
+            |n: usize| memory(&format!("#usda 1.0\ndef \"A\" {{\n{}}}\n", (0..n).map(|i| format!(" float x{i} = 1 (\n {name} = 1\n )\n")).collect::<String>()));
         let each = (attributes(20) - attributes(10)) / 10;
         assert!(each >= name.len(), "an attribute is charged {each}");
     }
@@ -3832,7 +3862,9 @@ def Xform "P"
     #[test]
     fn a_variant_set_name_that_prims_share_is_charged_to_each() {
         let name = "n".repeat(8_000);
-        let sets = |n: usize| memory(&format!("#usda 1.0\n{}", (0..n).map(|i| format!("def \"p{i}\" {{\n variantSet \"{name}\" = {{ \"v\" {{}} }}\n}}\n")).collect::<String>()));
+        let sets = |n: usize| {
+            memory(&format!("#usda 1.0\n{}", (0..n).map(|i| format!("def \"p{i}\" {{\n variantSet \"{name}\" = {{ \"v\" {{}} }}\n}}\n")).collect::<String>()))
+        };
         let each = (sets(20) - sets(10)) / 10;
         assert!(each >= 3 * name.len(), "a prim is charged {each}");
     }

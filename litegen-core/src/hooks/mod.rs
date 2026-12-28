@@ -92,9 +92,7 @@ impl HookSet {
             // wherever a stored file is read): on a file with neither, it
             // does nothing, and the operator should know.
             if config.routes.is_some() && !process.defines(HookFn::PreCall) && !process.defines(HookFn::PostCall) {
-                warnings.push(format!(
-                    "{entry}: routes has no effect: the file defines only file_access, and routes limits only pre_call and post_call"
-                ));
+                warnings.push(format!("{entry}: routes has no effect: the file defines only file_access, and routes limits only pre_call and post_call"));
             }
             hooks.push(Hook {
                 name: resolved.name.clone(),

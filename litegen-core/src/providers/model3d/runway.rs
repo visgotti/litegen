@@ -42,8 +42,8 @@ use crate::providers::image::runway::{cancel_task, made_of, runway_uri, submit_t
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
-    Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight,
+    ProviderError, ProviderInstanceConfig,
 };
 use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
@@ -93,8 +93,14 @@ struct Mesh {
 const TRIPO_VIEWS: &[(&str, &str)] = &[("front", "front"), ("left", "left"), ("back", "back"), ("right", "right")];
 
 const HUNYUAN_VIEWS: &[(&str, &str)] = &[
-    ("front", "front"), ("back", "back"), ("left", "left"), ("right", "right"),
-    ("top", "top"), ("bottom", "bottom"), ("front-left", "left_front"), ("front-right", "right_front"),
+    ("front", "front"),
+    ("back", "back"),
+    ("left", "left"),
+    ("right", "right"),
+    ("top", "top"),
+    ("bottom", "bottom"),
+    ("front-left", "left_front"),
+    ("front-right", "right_front"),
 ];
 
 /// Every mesh model litegen carries (models/runway.yaml). Not carried:
@@ -102,17 +108,51 @@ const HUNYUAN_VIEWS: &[(&str, &str)] = &[
 /// the pricing guide.
 /// @see <https://docs.dev.runwayml.com/openapi.json> (2026-12-23)
 const MESHES: &[Mesh] = &[
-    Mesh { wire: "trellis_2", text: false, images: Images::One, materials: Materials::Textured, faces: None, seed: Some("seed"), text_only: &[], images_only: &[] },
-    Mesh { wire: "tripo3d_h3_1", text: true, images: Images::Views(TRIPO_VIEWS), materials: Materials::Switches, faces: Some("faceLimit"), seed: Some("modelSeed"), text_only: &["imageSeed"], images_only: &["textureAlignment", "orientation"] },
-    Mesh { wire: "tripo3d_h3_5", text: true, images: Images::Views(TRIPO_VIEWS), materials: Materials::Switches, faces: Some("faceLimit"), seed: Some("modelSeed"), text_only: &["imageSeed"], images_only: &["textureAlignment", "orientation"] },
-    Mesh { wire: "hunyuan_3d_3_1_pro", text: true, images: Images::Views(HUNYUAN_VIEWS), materials: Materials::GenerateType, faces: Some("faceCount"), seed: None, text_only: &[], images_only: &[] },
+    Mesh {
+        wire: "trellis_2",
+        text: false,
+        images: Images::One,
+        materials: Materials::Textured,
+        faces: None,
+        seed: Some("seed"),
+        text_only: &[],
+        images_only: &[],
+    },
+    Mesh {
+        wire: "tripo3d_h3_1",
+        text: true,
+        images: Images::Views(TRIPO_VIEWS),
+        materials: Materials::Switches,
+        faces: Some("faceLimit"),
+        seed: Some("modelSeed"),
+        text_only: &["imageSeed"],
+        images_only: &["textureAlignment", "orientation"],
+    },
+    Mesh {
+        wire: "tripo3d_h3_5",
+        text: true,
+        images: Images::Views(TRIPO_VIEWS),
+        materials: Materials::Switches,
+        faces: Some("faceLimit"),
+        seed: Some("modelSeed"),
+        text_only: &["imageSeed"],
+        images_only: &["textureAlignment", "orientation"],
+    },
+    Mesh {
+        wire: "hunyuan_3d_3_1_pro",
+        text: true,
+        images: Images::Views(HUNYUAN_VIEWS),
+        materials: Materials::GenerateType,
+        faces: Some("faceCount"),
+        seed: None,
+        text_only: &[],
+        images_only: &[],
+    },
 ];
 
 /// Body fields litegen sets itself; `extra` cannot replace them.
-const OWNED_FIELDS: &[&str] = &[
-    "model", "promptText", "imageUri", "referenceImages", "texture", "pbr", "generateType", "enablePbr", "faceLimit", "faceCount", "seed",
-    "modelSeed",
-];
+const OWNED_FIELDS: &[&str] =
+    &["model", "promptText", "imageUri", "referenceImages", "texture", "pbr", "generateType", "enablePbr", "faceLimit", "faceCount", "seed", "modelSeed"];
 
 /// The most faces Tripo H3.1 makes with standard geometry: "Maximum face
 /// count: 1,500,000 with standard geometry or 2,000,000 with detailed
@@ -130,9 +170,7 @@ fn refusal(mesh: &Mesh, extras: &Model3dExtras) -> Option<String> {
         "hunyuan_3d_3_1_pro" if extras.texture == Some(false) && extras.pbr == Some(true) => {
             Some("makes PBR materials only on a textured mesh: leave out pbr, or texture: false".into())
         }
-        "tripo3d_h3_1"
-            if extras.target_polycount.is_some_and(|n| n > TRIPO_H3_1_STANDARD_FACES) && extra("geometryQuality") != Some("detailed") =>
-        {
+        "tripo3d_h3_1" if extras.target_polycount.is_some_and(|n| n > TRIPO_H3_1_STANDARD_FACES) && extra("geometryQuality") != Some("detailed") => {
             Some(format!("makes at most {TRIPO_H3_1_STANDARD_FACES} faces with standard geometry: send extra.geometryQuality \"detailed\" for more"))
         }
         _ => None,
@@ -158,10 +196,7 @@ impl Default for RunwayModel3dProvider {
 
 impl RunwayModel3dProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("runway", DEFAULT_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
-            files: ResultFiles::of("Runway"),
-        }
+        Self { api: VendorApi::new("runway", DEFAULT_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)), files: ResultFiles::of("Runway") }
     }
 
     fn request(&self, method: Method, path: &str) -> Result<RequestBuilder, ProviderError> {
@@ -273,9 +308,9 @@ impl RunwayModel3dProvider {
         if let Some((view, _)) = sent.iter().find(|(view, _)| !views.iter().any(|(ours, _)| ours == view)) {
             return Err(format!("takes no view-{view} image"));
         }
-        let in_order = views.iter().flat_map(|(ours, theirs)| {
-            sent.iter().filter(move |(view, _)| view == ours).map(move |(_, uri)| json!({ "uri": uri, "type": theirs }))
-        });
+        let in_order = views
+            .iter()
+            .flat_map(|(ours, theirs)| sent.iter().filter(move |(view, _)| view == ours).map(move |(_, uri)| json!({ "uri": uri, "type": theirs })));
         Ok(Value::Array(in_order.collect()))
     }
 }
@@ -310,8 +345,7 @@ impl Model3dProvider for RunwayModel3dProvider {
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
-        let mesh = Self::mesh(&model.id)
-            .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "runway".into() })?;
+        let mesh = Self::mesh(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "runway".into() })?;
         if let Some(why) = refusal(mesh, extras) {
             return Err(ProviderError::InvalidRequest(format!("{} {why}", model.id)));
         }
@@ -395,8 +429,15 @@ mod tests {
 
     fn base(model: &str, prompt: &str, seed: Option<i64>) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.into(), model: model.into(), n: 1, negative_prompt: None, seed,
-            reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.into(),
+            model: model.into(),
+            n: 1,
+            negative_prompt: None,
+            seed,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
@@ -466,15 +507,19 @@ mod tests {
     async fn trellis_sends_one_image_and_its_own_options() {
         let server = accepting_server().await;
         let id = "runway/trellis_2";
-        let x = extras(json!({ "resolution": 1536, "textureSize": 4096, "decimationTarget": 200000, "remesh": false, "model": "tripo3d_h3_1", "imageUri": "x" }));
+        let x =
+            extras(json!({ "resolution": 1536, "textureSize": 4096, "decimationTarget": 200000, "remesh": false, "model": "tripo3d_h3_1", "imageUri": "x" }));
         let h = provider(&server).generate(&schema(id), &base(id, "", Some(7)), &x, &images(&["init"])).await.unwrap();
         assert_eq!((h.provider_job_id.as_str(), h.provider.as_str(), h.model.as_str()), ("mesh-1", "runway", id));
         let (path, body) = last_sent(&server).await;
         assert_eq!(path, "/v1/image_to_mesh");
-        assert_eq!(body, json!({
-            "model": "trellis_2", "imageUri": "https://example.com/init.png", "seed": 7,
-            "resolution": 1536, "textureSize": 4096, "decimationTarget": 200000, "remesh": false,
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "model": "trellis_2", "imageUri": "https://example.com/init.png", "seed": 7,
+                "resolution": 1536, "textureSize": 4096, "decimationTarget": 200000, "remesh": false,
+            })
+        );
     }
 
     /// Tripo: text goes to text_to_mesh with its own fields; views go to
@@ -489,30 +534,38 @@ mod tests {
         let p = provider(&server);
         let id = "runway/tripo3d_h3_5";
         let x = Model3dExtras {
-            texture: Some(false), pbr: Some(false), target_polycount: Some(50_000),
+            texture: Some(false),
+            pbr: Some(false),
+            target_polycount: Some(50_000),
             ..extras(json!({ "imageSeed": 3, "geometryQuality": "detailed" }))
         };
         p.generate(&schema(id), &base(id, "a knight", Some(7)), &x, &images(&[])).await.unwrap();
         let (path, body) = last_sent(&server).await;
         assert_eq!(path, "/v1/text_to_mesh");
-        assert_eq!(body, json!({
-            "model": "tripo3d_h3_5", "promptText": "a knight", "texture": false, "pbr": false,
-            "faceLimit": 50000, "modelSeed": 7, "imageSeed": 3, "geometryQuality": "detailed",
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "model": "tripo3d_h3_5", "promptText": "a knight", "texture": false, "pbr": false,
+                "faceLimit": 50000, "modelSeed": 7, "imageSeed": 3, "geometryQuality": "detailed",
+            })
+        );
 
         let x = extras(json!({ "textureQuality": "extreme", "orientation": "align_image", "upscale": true }));
         p.generate(&schema(id), &base(id, "", None), &x, &images(&["view-back", "view-front", "view-left"])).await.unwrap();
         let (path, body) = last_sent(&server).await;
         assert_eq!(path, "/v1/image_to_mesh");
-        assert_eq!(body, json!({
-            "model": "tripo3d_h3_5",
-            "referenceImages": [
-                { "uri": "https://example.com/view-front.png", "type": "front" },
-                { "uri": "https://example.com/view-left.png", "type": "left" },
-                { "uri": "https://example.com/view-back.png", "type": "back" },
-            ],
-            "textureQuality": "extreme", "orientation": "align_image", "upscale": true, "faceLimit": 2_000_000,
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "model": "tripo3d_h3_5",
+                "referenceImages": [
+                    { "uri": "https://example.com/view-front.png", "type": "front" },
+                    { "uri": "https://example.com/view-left.png", "type": "left" },
+                    { "uri": "https://example.com/view-back.png", "type": "back" },
+                ],
+                "textureQuality": "extreme", "orientation": "align_image", "upscale": true, "faceLimit": 2_000_000,
+            })
+        );
 
         let id = "runway/tripo3d_h3_1";
         p.generate(&schema(id), &base(id, "", None), &extras(json!({})), &images(&["init"])).await.unwrap();
@@ -533,14 +586,17 @@ mod tests {
         p.generate(&schema(id), &base(id, "", None), &x, &images(&["view-front-right", "view-front", "view-front-left"])).await.unwrap();
         let (path, body) = last_sent(&server).await;
         assert_eq!(path, "/v1/image_to_mesh");
-        assert_eq!(body, json!({
-            "model": "hunyuan_3d_3_1_pro", "generateType": "Normal", "enablePbr": true, "faceCount": 40000,
-            "referenceImages": [
-                { "uri": "https://example.com/view-front.png", "type": "front" },
-                { "uri": "https://example.com/view-front-left.png", "type": "left_front" },
-                { "uri": "https://example.com/view-front-right.png", "type": "right_front" },
-            ],
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "model": "hunyuan_3d_3_1_pro", "generateType": "Normal", "enablePbr": true, "faceCount": 40000,
+                "referenceImages": [
+                    { "uri": "https://example.com/view-front.png", "type": "front" },
+                    { "uri": "https://example.com/view-front-left.png", "type": "left_front" },
+                    { "uri": "https://example.com/view-front-right.png", "type": "right_front" },
+                ],
+            })
+        );
         let x = Model3dExtras { texture: Some(false), ..extras(json!({})) };
         p.generate(&schema(id), &base(id, "a vase", None), &x, &images(&[])).await.unwrap();
         let (path, body) = last_sent(&server).await;
@@ -635,7 +691,12 @@ mod tests {
             (json!({ "status": "PENDING" }), GenerationStatus::Pending, 0, None),
             (json!({ "status": "RUNNING", "progress": 0.42 }), GenerationStatus::Processing, 42, None),
             (json!({ "status": "THROTTLED" }), GenerationStatus::Processing, 50, None),
-            (json!({ "status": "FAILED", "failure": "The image has no object", "failureCode": "ASSET.INVALID" }), GenerationStatus::Failed, 100, Some("The image has no object")),
+            (
+                json!({ "status": "FAILED", "failure": "The image has no object", "failureCode": "ASSET.INVALID" }),
+                GenerationStatus::Failed,
+                100,
+                Some("The image has no object"),
+            ),
             (json!({ "status": "CANCELLED" }), GenerationStatus::Failed, 100, Some("cancelled")),
             (json!({ "status": "SUCCEEDED", "output": [] }), GenerationStatus::Failed, 100, Some("no output")),
         ] {

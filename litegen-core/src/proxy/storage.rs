@@ -225,11 +225,8 @@ async fn put_watched(
     let progress = std::sync::Arc::new(UploadProgress { start: tokio::time::Instant::now(), last: Default::default() });
     let seen = progress.clone();
     let body = body.inspect(move |_| seen.moved());
-    let request = client
-        .put(url)
-        .header(reqwest::header::CONTENT_TYPE, content_type)
-        .header(reqwest::header::CONTENT_LENGTH, len)
-        .body(reqwest::Body::wrap_stream(body));
+    let request =
+        client.put(url).header(reqwest::header::CONTENT_TYPE, content_type).header(reqwest::header::CONTENT_LENGTH, len).body(reqwest::Body::wrap_stream(body));
     let resp = tokio::select! {
         resp = send_signed(bucket, request) => resp?,
         () = progress.stalled(idle) => {
@@ -400,12 +397,7 @@ fn s3_region(region: &str, endpoint_url: Option<&str>) -> Result<s3::Region, Ima
 
 /// The handle litegen reaches a bucket through: path-style on a custom
 /// endpoint, as S3-compatible stores expect.
-fn s3_bucket(
-    bucket_name: &str,
-    region: &str,
-    endpoint_url: Option<&str>,
-    credentials: s3::creds::Credentials,
-) -> Result<Box<s3::Bucket>, ImageStoreError> {
+fn s3_bucket(bucket_name: &str, region: &str, endpoint_url: Option<&str>, credentials: s3::creds::Credentials) -> Result<Box<s3::Bucket>, ImageStoreError> {
     let bucket = s3::Bucket::new(bucket_name, s3_region(region, endpoint_url)?, credentials)
         .map_err(|e| ImageStoreError::UploadFailed(format!("Failed to create bucket: {e}")))?;
     Ok(if endpoint_url.is_some() { bucket.with_path_style() } else { bucket })
@@ -442,25 +434,18 @@ pub fn s3_base_url(bucket_name: &str, region: &str, endpoint_url: Option<&str>) 
 ///   a region rust-s3 knows, because an unknown name becomes the host.
 /// - The resulting URL must be http(s) and carry no user name or password.
 pub fn tenant_bucket_base_url(bucket_name: &str, region: &str, endpoint_url: Option<&str>) -> Result<String, TenantBucketError> {
-    let plain = |s: &str, extra: &[u8], max: usize| {
-        !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
-    };
+    let plain = |s: &str, extra: &[u8], max: usize| !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_alphanumeric() || extra.contains(&b));
     if !plain(bucket_name, b".-_", 255) {
-        return Err(TenantBucketError::Bucket(format!(
-            "bucket_name {bucket_name:?} may hold only letters, digits, '.', '-' and '_'"
-        )));
+        return Err(TenantBucketError::Bucket(format!("bucket_name {bucket_name:?} may hold only letters, digits, '.', '-' and '_'")));
     }
     if !plain(region, b"-_", 64) {
         return Err(TenantBucketError::Region(format!("region {region:?} may hold only letters, digits, '-' and '_'")));
     }
     if endpoint_url.is_none() && matches!(region.parse::<s3::Region>(), Ok(s3::Region::Custom { .. })) {
-        return Err(TenantBucketError::Region(format!(
-            "region {region:?} is not a region litegen knows; set endpoint_url to the store's URL"
-        )));
+        return Err(TenantBucketError::Region(format!("region {region:?} is not a region litegen knows; set endpoint_url to the store's URL")));
     }
     let base = s3_base_url(bucket_name, region, endpoint_url).map_err(|e| TenantBucketError::Endpoint(e.to_string()))?;
-    let url = reqwest::Url::parse(&base)
-        .map_err(|e| TenantBucketError::Endpoint(format!("the bucket's URL {base:?} is not valid: {e}")))?;
+    let url = reqwest::Url::parse(&base).map_err(|e| TenantBucketError::Endpoint(format!("the bucket's URL {base:?} is not valid: {e}")))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(TenantBucketError::Endpoint(format!("endpoint_url must be http or https, not {}", url.scheme())));
     }
@@ -520,11 +505,9 @@ pub struct S3Storage {
 impl S3Storage {
     pub fn from_config(config: &ImageStorageConfig) -> Result<Self, ImageStoreError> {
         let s3_cfg = config.s3.as_ref().ok_or(ImageStoreError::NotConfigured)?;
-        let credentials = s3::creds::Credentials::new(
-            s3_cfg.access_key_id.as_deref(),
-            s3_cfg.secret_access_key.as_deref(),
-            None, s3_cfg.session_token.as_deref(), None,
-        ).map_err(|e| ImageStoreError::UploadFailed(format!("Invalid credentials: {e}")))?;
+        let credentials =
+            s3::creds::Credentials::new(s3_cfg.access_key_id.as_deref(), s3_cfg.secret_access_key.as_deref(), None, s3_cfg.session_token.as_deref(), None)
+                .map_err(|e| ImageStoreError::UploadFailed(format!("Invalid credentials: {e}")))?;
         // The same builder `s3_base_url` uses, so the URL a tenant's bucket is
         // checked at is the one its requests go to.
         let bucket = s3_bucket(&s3_cfg.bucket_name, &s3_cfg.region, s3_cfg.endpoint_url.as_deref(), credentials)?;
@@ -593,8 +576,7 @@ impl ImageStorage for S3Storage {
         if let Some(client) = &self.guard {
             return guarded_delete(client, &self.bucket, key).await;
         }
-        let response = self.bucket.delete_object(key).await
-            .map_err(|e| ImageStoreError::UploadFailed(format!("S3 DELETE failed: {e}")))?;
+        let response = self.bucket.delete_object(key).await.map_err(|e| ImageStoreError::UploadFailed(format!("S3 DELETE failed: {e}")))?;
         // rust-s3 is built without `fail-on-err`, so a refusal comes back as
         // a response.
         deleted(&self.bucket, response.status_code(), response.bytes())
@@ -603,16 +585,11 @@ impl ImageStorage for S3Storage {
         if let Some(client) = &self.guard {
             return guarded_get(client, &self.bucket, key).await;
         }
-        let response = self.bucket.get_object(key).await
-            .map_err(|e| ImageStoreError::UploadFailed(format!("S3 GET failed: {e}")))?;
+        let response = self.bucket.get_object(key).await.map_err(|e| ImageStoreError::UploadFailed(format!("S3 GET failed: {e}")))?;
         match response.status_code() {
             200 => {
                 let ext = key.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-                let ct = response
-                    .headers()
-                    .get("content-type")
-                    .cloned()
-                    .unwrap_or_else(|| model3d_content_type(ext, "application/octet-stream").to_string());
+                let ct = response.headers().get("content-type").cloned().unwrap_or_else(|| model3d_content_type(ext, "application/octet-stream").to_string());
                 Ok(Some((bytes::Bytes::copy_from_slice(response.bytes()), ct)))
             }
             404 => Ok(None),
@@ -972,7 +949,8 @@ mod model3d_storage_tests {
                     drop((operator_bucket_client(), guarded_client(), crate::proxy::router::vendor_download_client()));
                 }
                 let a_vendors = ClientKey::PublicOnlyDownload { timeout: std::time::Duration::from_secs(600), idle };
-                let built = [ClientKey::NoRedirectDownload { timeout, idle }, ClientKey::PublicOnlyDownload { timeout, idle }, a_vendors].map(|key| builds(&key));
+                let built =
+                    [ClientKey::NoRedirectDownload { timeout, idle }, ClientKey::PublicOnlyDownload { timeout, idle }, a_vendors].map(|key| builds(&key));
                 assert_eq!(built, [1, 1, 1]);
             });
         }
@@ -1000,14 +978,8 @@ mod model3d_storage_tests {
     #[test]
     fn an_s3_compatible_endpoint_mints_absolute_object_urls() {
         let key = "litegen/3d/litegen-3d-abc/model.glb";
-        assert_eq!(
-            s3(Some("https://s3.fr-par.scw.cloud"), None).object_url(key),
-            "https://s3.fr-par.scw.cloud/litegen/litegen/3d/litegen-3d-abc/model.glb",
-        );
-        assert_eq!(
-            s3(Some("http://minio:9000"), None).object_url(key),
-            "http://minio:9000/litegen/litegen/3d/litegen-3d-abc/model.glb",
-        );
+        assert_eq!(s3(Some("https://s3.fr-par.scw.cloud"), None).object_url(key), "https://s3.fr-par.scw.cloud/litegen/litegen/3d/litegen-3d-abc/model.glb",);
+        assert_eq!(s3(Some("http://minio:9000"), None).object_url(key), "http://minio:9000/litegen/litegen/3d/litegen-3d-abc/model.glb",);
         // A custom public URL still wins.
         assert_eq!(
             s3(Some("http://minio:9000"), Some("https://cdn.example.com/")).object_url(key),
@@ -1127,11 +1099,7 @@ mod model3d_storage_tests {
 
     #[test]
     fn a_buckets_url_is_absolute_and_leads_back_to_its_key() {
-        for (endpoint, public) in [
-            (Some("http://minio:9000"), None),
-            (None, None),
-            (Some("https://s3.fr-par.scw.cloud"), Some("https://cdn.example.com/")),
-        ] {
+        for (endpoint, public) in [(Some("http://minio:9000"), None), (None, None), (Some("https://s3.fr-par.scw.cloud"), Some("https://cdn.example.com/"))] {
             let config = ImageStorageConfig {
                 backend: "s3".into(),
                 s3: Some(crate::config::S3StorageConfig {
@@ -1176,10 +1144,7 @@ mod model3d_storage_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:8080".into());
         let key = "litegen/3d/litegen-3d-local/model.glb";
-        let url = store
-            .put(key, &bytes::Bytes::from_static(b"glTF\x02\x00\x00\x00"), "model/gltf-binary")
-            .await
-            .unwrap();
+        let url = store.put(key, &bytes::Bytes::from_static(b"glTF\x02\x00\x00\x00"), "model/gltf-binary").await.unwrap();
 
         assert_eq!(url, "http://127.0.0.1:8080/v1/models3d/assets/litegen/3d/litegen-3d-local/model.glb");
         assert!(url.starts_with("http://") || url.starts_with("https://"), "must be absolute");
@@ -1194,10 +1159,7 @@ mod model3d_storage_tests {
     async fn local_store_trims_a_trailing_slash_on_the_base_url() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalModel3dStorage::new(dir.path(), "https://litegen.example.com/".into());
-        let url = store
-            .put("litegen/3d/x/model.glb", &bytes::Bytes::from_static(b"x"), "model/gltf-binary")
-            .await
-            .unwrap();
+        let url = store.put("litegen/3d/x/model.glb", &bytes::Bytes::from_static(b"x"), "model/gltf-binary").await.unwrap();
         assert_eq!(url, "https://litegen.example.com/v1/models3d/assets/litegen/3d/x/model.glb");
     }
 
@@ -1248,7 +1210,10 @@ mod model3d_storage_tests {
         let bytes: Vec<u8> = (0..3 * STREAM_CHUNK + 5).map(|i| (i % 251) as u8).collect();
         store.put("litegen/3d/g/model.glb", &bytes::Bytes::from(bytes.clone()), "model/gltf-binary").await.unwrap();
         let file = store.open("litegen/3d/g/model.glb", None).await.unwrap().expect("found");
-        assert_eq!((file.content_type.as_str(), file.len, file.served, file.accepts_ranges), ("model/gltf-binary", Some(bytes.len() as u64), Served::Whole, true));
+        assert_eq!(
+            (file.content_type.as_str(), file.len, file.served, file.accepts_ranges),
+            ("model/gltf-binary", Some(bytes.len() as u64), Served::Whole, true)
+        );
         let (got, chunks) = read_all(file).await;
         assert_eq!(got, bytes);
         assert!(chunks >= 4, "read {STREAM_CHUNK} bytes at a time, not whole: {chunks} chunk(s)");
@@ -1364,16 +1329,11 @@ mod model3d_storage_tests {
         // takes the `_ =>` arm instead and never executes it, so this test used
         // to pass while that arm returned anything at all.
         let cfg = crate::config::ImageStorageConfig { backend: "s3".into(), path_prefix: None, s3: None, ..Default::default() };
-        assert!(
-            matches!(S3Storage::from_config(&cfg), Err(ImageStoreError::NotConfigured)),
-            "precondition: this config must drive the S3 error arm",
-        );
+        assert!(matches!(S3Storage::from_config(&cfg), Err(ImageStoreError::NotConfigured)), "precondition: this config must drive the S3 error arm",);
 
         let store = build_model3d_store(&cfg, "http://localhost:8080");
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let url = rt
-            .block_on(store.put("litegen/3d/y/model.glb", &bytes::Bytes::from_static(b"y"), "model/gltf-binary"))
-            .unwrap();
+        let url = rt.block_on(store.put("litegen/3d/y/model.glb", &bytes::Bytes::from_static(b"y"), "model/gltf-binary")).unwrap();
         assert!(url.starts_with("http://localhost:8080/"), "must be absolute, got {url}");
         assert!(!url.starts_with("local://"), "a local:// url is unfetchable by a client: {url}");
     }
@@ -1383,9 +1343,7 @@ mod model3d_storage_tests {
         let cfg = crate::config::ImageStorageConfig { backend: "local".into(), path_prefix: None, s3: None, ..Default::default() };
         let store = build_model3d_store(&cfg, "http://localhost:8080");
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let url = rt
-            .block_on(store.put("litegen/3d/z/model.glb", &bytes::Bytes::from_static(b"z"), "model/gltf-binary"))
-            .unwrap();
+        let url = rt.block_on(store.put("litegen/3d/z/model.glb", &bytes::Bytes::from_static(b"z"), "model/gltf-binary")).unwrap();
         assert_eq!(url, "http://localhost:8080/v1/models3d/assets/litegen/3d/z/model.glb");
     }
 }
@@ -1453,30 +1411,18 @@ mod tenant_bucket_tests {
     #[test]
     fn a_tenant_bucket_field_that_could_move_the_host_is_refused() {
         for bucket in ["", "x@169.254.169.254#", "a/b", "a?b", "a#b", "a:b", "a\\b", "a b", "a%2fb", "a\tb"] {
-            assert!(
-                matches!(tenant_bucket_base_url(bucket, "us-east-1", None), Err(TenantBucketError::Bucket(_))),
-                "bucket {bucket:?}"
-            );
+            assert!(matches!(tenant_bucket_base_url(bucket, "us-east-1", None), Err(TenantBucketError::Bucket(_))), "bucket {bucket:?}");
         }
         // No endpoint: an unknown region would become the host.
         for region in ["169.254.169.254", "localhost", "10.0.0.5:9000", "metadata.google.internal"] {
-            assert!(
-                matches!(tenant_bucket_base_url("b", region, None), Err(TenantBucketError::Region(_))),
-                "region {region:?}"
-            );
+            assert!(matches!(tenant_bucket_base_url("b", region, None), Err(TenantBucketError::Region(_))), "region {region:?}");
         }
         // With an endpoint the region only signs, but stray characters still go.
         for region in ["", "us-east-1\r\nx", "a/b", "a b"] {
-            assert!(
-                matches!(tenant_bucket_base_url("b", region, Some("https://93.184.216.34")), Err(TenantBucketError::Region(_))),
-                "region {region:?}"
-            );
+            assert!(matches!(tenant_bucket_base_url("b", region, Some("https://93.184.216.34")), Err(TenantBucketError::Region(_))), "region {region:?}");
         }
         for endpoint in ["file:///etc/passwd", "ftp://93.184.216.34", "gopher://93.184.216.34", "not a url", "https://user:pw@93.184.216.34"] {
-            assert!(
-                matches!(tenant_bucket_base_url("b", "us-east-1", Some(endpoint)), Err(TenantBucketError::Endpoint(_))),
-                "endpoint {endpoint:?}"
-            );
+            assert!(matches!(tenant_bucket_base_url("b", "us-east-1", Some(endpoint)), Err(TenantBucketError::Endpoint(_))), "endpoint {endpoint:?}");
         }
     }
 
@@ -1487,14 +1433,11 @@ mod tenant_bucket_tests {
             "http://169.254.169.254",
             "http://[::1]:9000",
             "http://10.0.0.5",
-            "http://0x7f.1",          // WHATWG reads this as 127.0.0.1
+            "http://0x7f.1", // WHATWG reads this as 127.0.0.1
             "http://[::ffff:10.0.0.1]",
             "http://0.0.0.0:9000",
         ] {
-            assert!(
-                matches!(check_tenant_bucket("b", "us-east-1", Some(endpoint)).await, Err(TenantBucketError::Endpoint(_))),
-                "endpoint {endpoint:?}"
-            );
+            assert!(matches!(check_tenant_bucket("b", "us-east-1", Some(endpoint)).await, Err(TenantBucketError::Endpoint(_))), "endpoint {endpoint:?}");
         }
         // A field refusal comes first, before any lookup.
         assert!(matches!(check_tenant_bucket("b", "169.254.169.254", None).await, Err(TenantBucketError::Region(_))));
@@ -1524,10 +1467,7 @@ mod tenant_bucket_tests {
         // A name that resolves inside (localhost), a scheme-less endpoint
         // (rust-s3 reads it as https) and an uppercase scheme.
         for endpoint in ["http://localhost:9000", "10.0.0.5:9000", "HTTP://10.0.0.5", "127.0.0.1"] {
-            assert!(
-                matches!(check_tenant_bucket("b", "us-east-1", Some(endpoint)).await, Err(TenantBucketError::Endpoint(_))),
-                "endpoint {endpoint:?}"
-            );
+            assert!(matches!(check_tenant_bucket("b", "us-east-1", Some(endpoint)).await, Err(TenantBucketError::Endpoint(_))), "endpoint {endpoint:?}");
         }
         // A host that doesn't resolve now is a lookup failure, not a verdict.
         assert!(matches!(check_tenant_bucket("b", "us-east-1", Some("https://litegen-bucket-test.invalid")).await, Err(TenantBucketError::Lookup(_))));
@@ -1535,10 +1475,7 @@ mod tenant_bucket_tests {
 
     #[test]
     fn a_scheme_less_public_endpoint_is_read_as_https() {
-        assert_eq!(
-            tenant_bucket_base_url("b", "us-west-004", Some("s3.us-west-004.backblazeb2.com")).unwrap(),
-            "https://s3.us-west-004.backblazeb2.com/b"
-        );
+        assert_eq!(tenant_bucket_base_url("b", "us-west-004", Some("s3.us-west-004.backblazeb2.com")).unwrap(), "https://s3.us-west-004.backblazeb2.com/b");
     }
 
     #[tokio::test]
@@ -1583,10 +1520,7 @@ mod guarded_bucket_tests {
     async fn s3_mock() -> MockServer {
         let server = MockServer::start().await;
         Mock::given(method("PUT")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_raw(b"mesh".to_vec(), "model/gltf-binary"))
-            .mount(&server)
-            .await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_raw(b"mesh".to_vec(), "model/gltf-binary")).mount(&server).await;
         Mock::given(method("DELETE")).respond_with(ResponseTemplate::new(204)).mount(&server).await;
         server
     }
@@ -1597,7 +1531,8 @@ mod guarded_bucket_tests {
     async fn a_refusal_says_what_s3_calls_it() {
         let server = MockServer::start().await;
         for (verb, status, code) in [("PUT", 404, "NoSuchBucket"), ("GET", 403, "SignatureDoesNotMatch"), ("DELETE", 403, "AccessDenied")] {
-            let xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>the bucket b at {}</Message></Error>", server.uri());
+            let xml =
+                format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code><Message>the bucket b at {}</Message></Error>", server.uri());
             Mock::given(method(verb)).respond_with(ResponseTemplate::new(status).set_body_raw(xml, "application/xml")).mount(&server).await;
         }
         let own = S3Storage::from_config(&config(&server.uri())).unwrap();
@@ -1687,11 +1622,7 @@ mod guarded_bucket_tests {
             .respond_with(ResponseTemplate::new(416).insert_header("content-range", "bytes */10"))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(header("range", "bytes=-0"))
-            .respond_with(ResponseTemplate::new(416))
-            .mount(&server)
-            .await;
+        Mock::given(method("GET")).and(header("range", "bytes=-0")).respond_with(ResponseTemplate::new(416)).mount(&server).await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
         let native = S3Storage::from_config(&config(&server.uri())).unwrap();
         let guarded = S3Storage::from_config(&config(&server.uri())).unwrap().guarded();
@@ -1791,11 +1722,7 @@ mod guarded_bucket_tests {
                 }
             };
             let lines = String::from_utf8_lossy(&head[..body_at]).to_ascii_lowercase();
-            let len: u64 = lines
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length:"))
-                .and_then(|v| v.trim().parse().ok())
-                .expect("a PUT with its length");
+            let len: u64 = lines.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).expect("a PUT with its length");
             let mut got = (head.len() - body_at) as u64;
             counter.store(got, SeqCst);
             let start = tokio::time::Instant::now();
@@ -2005,9 +1932,7 @@ mod guarded_bucket_tests {
         let name = format!("litegen-guard-{}", uuid::Uuid::new_v4().simple());
         let region = s3::Region::Custom { region: "us-east-1".into(), endpoint: endpoint.clone() };
         let creds = s3::creds::Credentials::new(Some(&key), Some(&secret), None, None, None).unwrap();
-        let created = s3::Bucket::create_with_path_style(&name, region, creds, s3::BucketConfiguration::default())
-            .await
-            .expect("create the test bucket");
+        let created = s3::Bucket::create_with_path_style(&name, region, creds, s3::BucketConfiguration::default()).await.expect("create the test bucket");
         assert!(created.success(), "create bucket: {}", created.response_text);
         let mut cfg = config(&endpoint);
         if let Some(s3) = cfg.s3.as_mut() {

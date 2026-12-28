@@ -19,8 +19,8 @@ mod tests {
     use crate::api::middleware::{auth_middleware, AppState};
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
-    use crate::db::DatabaseStore;
     use crate::db::prelude::*;
+    use crate::db::DatabaseStore;
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
@@ -34,76 +34,111 @@ mod tests {
     #[async_trait::async_trait]
     impl GenerationStore for NoopDb {
         async fn insert_generation(
-            &self, _id: &str, _key_id: Option<&uuid::Uuid>, _model: &str, _provider: &str,
-            _media_type: &str, _provider_job_id: Option<&str>, _cost_usd: f64,
-            _org_id: Option<&str>, _app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _key_id: Option<&uuid::Uuid>,
+            _model: &str,
+            _provider: &str,
+            _media_type: &str,
+            _provider_job_id: Option<&str>,
+            _cost_usd: f64,
+            _org_id: Option<&str>,
+            _app_id: Option<&str>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
         async fn update_generation_status(
-            &self, _id: &str, _status: &str, _progress: i32, _result_url: Option<&str>,
-            _error: Option<&str>, _completed_at: Option<chrono::DateTime<chrono::Utc>>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _status: &str,
+            _progress: i32,
+            _result_url: Option<&str>,
+            _error: Option<&str>,
+            _completed_at: Option<chrono::DateTime<chrono::Utc>>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
+        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
+            Ok(vec![])
+        }
     }
 
     #[async_trait::async_trait]
-    impl IdempotencyStore for NoopDb {
-    }
+    impl IdempotencyStore for NoopDb {}
 
     #[async_trait::async_trait]
     impl RequestLogStore for NoopDb {
-        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
     }
 
     #[async_trait::async_trait]
-    impl StatsStore for NoopDb {
-    }
+    impl StatsStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl AuditStore for NoopDb {
-    }
+    impl AuditStore for NoopDb {}
 
     #[async_trait::async_trait]
     impl ApiKeyStore for NoopDb {
-        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest, _by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> { Ok(None) }
+        async fn update_api_key(
+            &self,
+            _id: &Uuid,
+            _req: &crate::types::UpdateApiKeyRequest,
+            _by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+            Ok(None)
+        }
 
-        async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
+        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> {
+            Ok(0.0)
+        }
 
-        async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> { Ok(vec![]) }
+        async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
+            Ok(vec![])
+        }
 
-        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> { Ok(false) }
+        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> {
+            Ok(false)
+        }
     }
 
     #[async_trait::async_trait]
-    impl WebhookStore for NoopDb {
-    }
+    impl WebhookStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl AccountStore for NoopDb {
-    }
+    impl AccountStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl OrgStore for NoopDb {
-    }
+    impl OrgStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl FileStore for NoopDb {
-    }
+    impl FileStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl DatabaseStore for NoopDb {
-    }
+    impl DatabaseStore for NoopDb {}
 
     // ─── Build a minimal AppState with a given master_key ────────────────────
 
@@ -111,18 +146,11 @@ mod tests {
         build_state_mode(master_key, crate::config::Mode::SingleTenant).await
     }
 
-    async fn build_state_mode(
-        master_key: Option<&str>,
-        mode: crate::config::Mode,
-    ) -> Arc<AppState> {
+    async fn build_state_mode(master_key: Option<&str>, mode: crate::config::Mode) -> Arc<AppState> {
         build_state_over(Arc::new(NoopDb), master_key, mode).await
     }
 
-    async fn build_state_over(
-        db: Arc<dyn DatabaseStore>,
-        master_key: Option<&str>,
-        mode: crate::config::Mode,
-    ) -> Arc<AppState> {
+    async fn build_state_over(db: Arc<dyn DatabaseStore>, master_key: Option<&str>, mode: crate::config::Mode) -> Arc<AppState> {
         let registry = Arc::new(ProviderRegistry::new());
         let config = Arc::new(AppConfig::default());
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
@@ -130,9 +158,7 @@ mod tests {
 
         let materializer = Arc::new(Materializer::new());
 
-        let cap_registry = Arc::new(
-            CapabilityRegistry::shipped()
-        );
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
 
         Arc::new(AppState {
             router,
@@ -159,15 +185,13 @@ mod tests {
         }
 
         let state_for_mw = state.clone();
-        Router::new()
-            .route("/test", get(noop_handler))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
-                let state = state_for_mw.clone();
-                async move {
-                    let headers = req.headers().clone();
-                    auth_middleware(headers, state, req, next).await
-                }
-            }))
+        Router::new().route("/test", get(noop_handler)).layer(middleware::from_fn(move |req: Request, next: Next| {
+            let state = state_for_mw.clone();
+            async move {
+                let headers = req.headers().clone();
+                auth_middleware(headers, state, req, next).await
+            }
+        }))
     }
 
     // ─── Test: no master key → all requests allowed ───────────────────────────
@@ -177,11 +201,7 @@ mod tests {
         let state = build_state(None).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "No master key should allow unauthenticated requests");
@@ -194,11 +214,7 @@ mod tests {
         let state = build_state(Some("secret-master-key")).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Missing auth should be 401");
@@ -211,12 +227,7 @@ mod tests {
         let state = build_state(Some("correct-key")).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("authorization", "Bearer wrong-key")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer wrong-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Wrong key should be 401");
@@ -229,12 +240,7 @@ mod tests {
         let state = build_state(Some("correct-key")).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("authorization", "Bearer correct-key")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer correct-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "Correct key should be 200");
@@ -269,47 +275,79 @@ mod tests {
     #[async_trait::async_trait]
     impl GenerationStore for ValidKeyDb {
         async fn insert_generation(
-            &self, _id: &str, _key_id: Option<&uuid::Uuid>, _model: &str, _provider: &str,
-            _media_type: &str, _provider_job_id: Option<&str>, _cost_usd: f64,
-            _org_id: Option<&str>, _app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _key_id: Option<&uuid::Uuid>,
+            _model: &str,
+            _provider: &str,
+            _media_type: &str,
+            _provider_job_id: Option<&str>,
+            _cost_usd: f64,
+            _org_id: Option<&str>,
+            _app_id: Option<&str>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
         async fn update_generation_status(
-            &self, _id: &str, _status: &str, _progress: i32, _result_url: Option<&str>,
-            _error: Option<&str>, _completed_at: Option<chrono::DateTime<chrono::Utc>>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _status: &str,
+            _progress: i32,
+            _result_url: Option<&str>,
+            _error: Option<&str>,
+            _completed_at: Option<chrono::DateTime<chrono::Utc>>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
+        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
+            Ok(vec![])
+        }
     }
 
     #[async_trait::async_trait]
-    impl IdempotencyStore for ValidKeyDb {
-    }
+    impl IdempotencyStore for ValidKeyDb {}
 
     #[async_trait::async_trait]
     impl RequestLogStore for ValidKeyDb {
-        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
     }
 
     #[async_trait::async_trait]
-    impl StatsStore for ValidKeyDb {
-    }
+    impl StatsStore for ValidKeyDb {}
 
     #[async_trait::async_trait]
-    impl AuditStore for ValidKeyDb {
-    }
+    impl AuditStore for ValidKeyDb {}
 
     #[async_trait::async_trait]
     impl ApiKeyStore for ValidKeyDb {
-        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest, _by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> { Ok(None) }
+        async fn update_api_key(
+            &self,
+            _id: &Uuid,
+            _req: &crate::types::UpdateApiKeyRequest,
+            _by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+            Ok(None)
+        }
 
         async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
             if key_hash == self.key_hash && self.is_active {
@@ -329,39 +367,41 @@ mod tests {
                     owner_user_id: None,
                     org_id: None,
                     app_id: None,
-                    public_id: None, revoked_at: None,
+                    public_id: None,
+                    revoked_at: None,
                 }))
             } else {
                 Ok(None)
             }
         }
 
-        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
+        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> {
+            Ok(0.0)
+        }
 
-        async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> { Ok(vec![]) }
+        async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
+            Ok(vec![])
+        }
 
-        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> { Ok(false) }
+        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> {
+            Ok(false)
+        }
     }
 
     #[async_trait::async_trait]
-    impl WebhookStore for ValidKeyDb {
-    }
+    impl WebhookStore for ValidKeyDb {}
 
     #[async_trait::async_trait]
-    impl AccountStore for ValidKeyDb {
-    }
+    impl AccountStore for ValidKeyDb {}
 
     #[async_trait::async_trait]
-    impl OrgStore for ValidKeyDb {
-    }
+    impl OrgStore for ValidKeyDb {}
 
     #[async_trait::async_trait]
-    impl FileStore for ValidKeyDb {
-    }
+    impl FileStore for ValidKeyDb {}
 
     #[async_trait::async_trait]
-    impl DatabaseStore for ValidKeyDb {
-    }
+    impl DatabaseStore for ValidKeyDb {}
 
     /// Hash a plaintext key to SHA-256 hex.
     fn sha256_hex(s: &str) -> String {
@@ -380,9 +420,11 @@ mod tests {
         let materializer = Arc::new(Materializer::new());
         let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
-            router, db: Arc::new(db),
+            router,
+            db: Arc::new(db),
             master_key: Some("master".to_string()),
-            registry: cap_registry, materializer,
+            registry: cap_registry,
+            materializer,
             rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
 
@@ -403,10 +445,7 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer test-api-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer test-api-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "Valid DB key should pass auth");
@@ -424,10 +463,7 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer expiring-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer expiring-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Expired key should return 401");
@@ -445,10 +481,7 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer inactive-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer inactive-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Inactive key should return 401");
@@ -468,10 +501,7 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer quota-exceeded-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer quota-exceeded-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "it reads what it paid for");
@@ -488,25 +518,13 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer rpm-test-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer rpm-test-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(
-            resp.headers().contains_key("x-ratelimit-limit"),
-            "x-ratelimit-limit header should be present for rate-limited key"
-        );
-        assert!(
-            resp.headers().contains_key("x-ratelimit-remaining"),
-            "x-ratelimit-remaining header should be present"
-        );
-        assert!(
-            resp.headers().contains_key("x-ratelimit-reset"),
-            "x-ratelimit-reset header should be present"
-        );
+        assert!(resp.headers().contains_key("x-ratelimit-limit"), "x-ratelimit-limit header should be present for rate-limited key");
+        assert!(resp.headers().contains_key("x-ratelimit-remaining"), "x-ratelimit-remaining header should be present");
+        assert!(resp.headers().contains_key("x-ratelimit-reset"), "x-ratelimit-reset header should be present");
         let limit = resp.headers().get("x-ratelimit-limit").unwrap().to_str().unwrap();
         assert_eq!(limit, "10", "x-ratelimit-limit should match rpm_limit");
     }
@@ -520,20 +538,16 @@ mod tests {
         let app = build_auth_router(state);
 
         let req = Request::builder()
-            .method("GET").uri("/test")
+            .method("GET")
+            .uri("/test")
             .header("authorization", "Bearer master") // the master key set in build_state_with_db
-            .body(Body::empty()).unwrap();
+            .body(Body::empty())
+            .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert!(
-            !resp.headers().contains_key("x-ratelimit-limit"),
-            "master key should NOT have x-ratelimit-limit header"
-        );
-        assert!(
-            !resp.headers().contains_key("x-ratelimit-remaining"),
-            "master key should NOT have x-ratelimit-remaining header"
-        );
+        assert!(!resp.headers().contains_key("x-ratelimit-limit"), "master key should NOT have x-ratelimit-limit header");
+        assert!(!resp.headers().contains_key("x-ratelimit-remaining"), "master key should NOT have x-ratelimit-remaining header");
     }
 
     // ─── Test: exhausted bucket returns 429 with X-RateLimit headers ──────────
@@ -548,30 +562,18 @@ mod tests {
         let app = build_auth_router(state);
 
         // First request — should succeed (bucket has 1 token)
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer exhausted-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer exhausted-key").body(Body::empty()).unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "First request should succeed");
 
         // Second request — should be rate-limited
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer exhausted-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer exhausted-key").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS, "Second request should be 429");
-        assert!(
-            resp.headers().contains_key("x-ratelimit-remaining"),
-            "429 should have x-ratelimit-remaining"
-        );
+        assert!(resp.headers().contains_key("x-ratelimit-remaining"), "429 should have x-ratelimit-remaining");
         let remaining = resp.headers().get("x-ratelimit-remaining").unwrap().to_str().unwrap();
         assert_eq!(remaining, "0", "remaining should be 0 on exhausted bucket");
-        assert!(
-            resp.headers().contains_key("retry-after"),
-            "429 should have Retry-After header"
-        );
+        assert!(resp.headers().contains_key("retry-after"), "429 should have Retry-After header");
     }
 
     // ─── Redis down: the key's limit falls back, or refuses when fail-closed ──
@@ -579,18 +581,13 @@ mod tests {
     /// A state whose limiter uses a Redis that is not there.
     async fn state_with_dead_redis(db: ValidKeyDb, fail_closed: bool) -> Arc<AppState> {
         let mut state = build_state_with_db(db).await;
-        let limiter = crate::api::middleware::rate_limit::RateLimiter::with_shared(
-            crate::shared::testing::dead_redis(fail_closed).await,
-        );
+        let limiter = crate::api::middleware::rate_limit::RateLimiter::with_shared(crate::shared::testing::dead_redis(fail_closed).await);
         Arc::get_mut(&mut state).expect("the only handle to the new state").rate_limiter = Arc::new(limiter);
         state
     }
 
     fn get_test_with(key: &str) -> Request {
-        Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", format!("Bearer {key}"))
-            .body(Body::empty()).unwrap()
+        Request::builder().method("GET").uri("/test").header("authorization", format!("Bearer {key}")).body(Body::empty()).unwrap()
     }
 
     /// The headers on a served request report the bucket the request's own
@@ -634,13 +631,16 @@ mod tests {
         let cutting = proxy.clone();
         let state_for_mw = state.clone();
         let app = Router::new()
-            .route("/test", get(move || {
-                let proxy = cutting.clone();
-                async move {
-                    proxy.cut();
-                    StatusCode::OK
-                }
-            }))
+            .route(
+                "/test",
+                get(move || {
+                    let proxy = cutting.clone();
+                    async move {
+                        proxy.cut();
+                        StatusCode::OK
+                    }
+                }),
+            )
             .layer(middleware::from_fn(move |req: Request, next: Next| {
                 let state = state_for_mw.clone();
                 async move {
@@ -651,11 +651,7 @@ mod tests {
 
         let resp = app.oneshot(get_test_with("one-round-trip-key")).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers().get("x-ratelimit-remaining").unwrap(),
-            "9",
-            "ten a minute, one taken; a second look at the bucket would say 10"
-        );
+        assert_eq!(resp.headers().get("x-ratelimit-remaining").unwrap(), "9", "ten a minute, one taken; a second look at the bucket would say 10");
     }
 
     #[tokio::test]
@@ -708,62 +704,45 @@ mod tests {
         let state = build_state_mode(None, crate::config::Mode::Hosted).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::UNAUTHORIZED,
-            "Hosted mode with no master key + no auth must be 401 (dev bypass disabled)"
-        );
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Hosted mode with no master key + no auth must be 401 (dev bypass disabled)");
     }
 
     // ─── single_tenant master key still admin + scoped to default org ────────
 
     #[tokio::test]
     async fn single_tenant_master_key_still_admin() {
-        use crate::api::middleware::{KeyContext, DEFAULT_ORG_ID, DEFAULT_APP_ID};
+        use crate::api::middleware::{KeyContext, DEFAULT_APP_ID, DEFAULT_ORG_ID};
 
         let state = build_state_mode(Some("k"), crate::config::Mode::SingleTenant).await;
 
         // Handler asserts the injected ctx has all scopes + default org/app.
-        async fn ctx_handler(
-            axum::extract::Extension(ctx): axum::extract::Extension<KeyContext>,
-        ) -> impl IntoResponse {
+        async fn ctx_handler(axum::extract::Extension(ctx): axum::extract::Extension<KeyContext>) -> impl IntoResponse {
             let ok = ctx.scopes.contains(&crate::api::middleware::Scope::Admin)
                 && ctx.org_id.as_deref() == Some(DEFAULT_ORG_ID)
                 && ctx.app_id.as_deref() == Some(DEFAULT_APP_ID);
-            if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST }
+            if ok {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_REQUEST
+            }
         }
 
         let state_for_mw = state.clone();
-        let app = Router::new()
-            .route("/test", get(ctx_handler))
-            .layer(middleware::from_fn(move |req: Request, next: Next| {
-                let s = state_for_mw.clone();
-                async move {
-                    let headers = req.headers().clone();
-                    auth_middleware(headers, s, req, next).await
-                }
-            }));
+        let app = Router::new().route("/test", get(ctx_handler)).layer(middleware::from_fn(move |req: Request, next: Next| {
+            let s = state_for_mw.clone();
+            async move {
+                let headers = req.headers().clone();
+                auth_middleware(headers, s, req, next).await
+            }
+        }));
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/test")
-            .header("authorization", "Bearer k")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer k").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "single_tenant master key should be admin + scoped to the default org/app"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "single_tenant master key should be admin + scoped to the default org/app");
     }
 
     // ─── Test: a key whose rpm_limit is 0 waits a minute, not forever ─────────
@@ -777,10 +756,7 @@ mod tests {
         let state = build_state_with_db(db).await;
         let app = build_auth_router(state);
 
-        let req = Request::builder()
-            .method("GET").uri("/test")
-            .header("authorization", "Bearer rpm-zero-key")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/test").header("authorization", "Bearer rpm-zero-key").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);

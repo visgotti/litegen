@@ -2,7 +2,7 @@
 //! counts, bounds, materials, skin and clips a viewer or a caller shows.
 
 use litegen_mesh::scene::TextureSlot;
-use litegen_mesh::{inspect, Scene};
+use litegen_mesh::{Scene, inspect};
 
 use crate::Error;
 
@@ -306,8 +306,7 @@ fn humanoid((table, map): (&'static str, Vec<(String, String)>)) -> Option<Human
 /// The facts of `scene`. Measuring places every instance (mesh's
 /// `inspect`), so it fails for a scene past mesh's merged-mesh cap.
 pub(crate) fn of(scene: &Scene) -> Result<ModelInfo, Error> {
-    let inspect::SceneFacts { bounds, vertex_count, triangle_count, uv_sets, vertex_colors, materials: _, skin, animations } =
-        inspect::inspect(scene)?;
+    let inspect::SceneFacts { bounds, vertex_count, triangle_count, uv_sets, vertex_colors, materials: _, skin, animations } = inspect::inspect(scene)?;
     Ok(ModelInfo {
         triangles: count(triangle_count),
         vertices: count(vertex_count),

@@ -85,7 +85,17 @@ struct Logged<'a> {
     at: &'a str,
 }
 
-const LOGGED: Logged = Logged { model: "mock/image-gen", status: "completed", media_type: "image", error: None, key: None, person: None, end_user: None, tags: &[], at: "2026-10-01 10:00:00" };
+const LOGGED: Logged = Logged {
+    model: "mock/image-gen",
+    status: "completed",
+    media_type: "image",
+    error: None,
+    key: None,
+    person: None,
+    end_user: None,
+    tags: &[],
+    at: "2026-10-01 10:00:00",
+};
 
 struct Server {
     app: Router,
@@ -156,8 +166,30 @@ impl Server {
     async fn org(&self, name: &str) -> Org {
         let now = chrono::Utc::now();
         let (id, app) = (format!("org-{name}"), format!("app-{name}"));
-        self.db.create_organization(&Organization { id: id.clone(), name: name.into(), slug: id.clone(), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now }).await.unwrap();
-        self.db.create_application(&Application { id: app.clone(), org_id: id.clone(), name: format!("{name} app"), slug: app.clone(), status: "active".into(), created_at: now, updated_at: now }).await.unwrap();
+        self.db
+            .create_organization(&Organization {
+                id: id.clone(),
+                name: name.into(),
+                slug: id.clone(),
+                plan: "free".into(),
+                status: "active".into(),
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        self.db
+            .create_application(&Application {
+                id: app.clone(),
+                org_id: id.clone(),
+                name: format!("{name} app"),
+                slug: app.clone(),
+                status: "active".into(),
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
         Org { id, app }
     }
 
@@ -181,7 +213,15 @@ impl Server {
         self.db.create_user(&user).await.unwrap();
         self.db.add_org_member(&org.id, &id, role).await.unwrap();
         self.db
-            .create_session(&Session { id: token.clone(), user_id: id.clone(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: format!("csrf-{token}") })
+            .create_session(&Session {
+                id: token.clone(),
+                user_id: id.clone(),
+                created_at: now,
+                expires_at: now + chrono::Duration::days(7),
+                ip: None,
+                user_agent: None,
+                csrf_token: format!("csrf-{token}"),
+            })
             .await
             .unwrap();
         Person { id, by: By::Session(token) }
@@ -189,7 +229,11 @@ impl Server {
 
     async fn key(&self, org: &Org, name: &str, scopes: &str, owner: Option<&Person>) -> Key {
         let pair = litegen::auth::secrets::generate_key_pair();
-        let key = self.db.create_api_key_scoped(&org.id, &org.app, &pair.public_id, name, &pair.secret_hash, &pair.prefix, None, None, scopes, None, None).await.unwrap();
+        let key = self
+            .db
+            .create_api_key_scoped(&org.id, &org.app, &pair.public_id, name, &pair.secret_hash, &pair.prefix, None, None, scopes, None, None)
+            .await
+            .unwrap();
         if let Some(owner) = owner {
             self.db.set_api_key_owner(&key.id, &owner.id).await.unwrap();
         }
@@ -263,7 +307,9 @@ async fn a_logged_request_says_whose_it_was() {
         assert_eq!(made.status, 200, "{}", made.text);
     }
     let log = s.list(&master(), "/v1/logs").await;
-    let said = |row: &Value| ["key_id", "key_name", "user_id", "user_email", "end_user", "tags"].map(|f| row.get(f).unwrap_or_else(|| panic!("no {f}: {row}")).clone());
+    let said = |row: &Value| {
+        ["key_id", "key_name", "user_id", "user_email", "end_user", "tags"].map(|f| row.get(f).unwrap_or_else(|| panic!("no {f}: {row}")).clone())
+    };
     let mut whose: Vec<[Value; 6]> = log.rows().iter().map(said).collect();
     whose.sort_by_key(|w| std::cmp::Reverse(w.iter().filter(|v| !v.is_null()).count()));
     let (id, email, none) = (json!(ann.id), json!("ann@example.com"), Value::Null);
@@ -277,7 +323,11 @@ async fn a_logged_request_says_whose_it_was() {
 
     let csv = s.get(&master(), "/v1/logs?format=csv&end_user=alice").await;
     let lines: Vec<&str> = csv.text.lines().collect();
-    assert!(lines[0].ends_with(",created_at,error,left_out,key_id,key_name,user_id,user_email,end_user,tags,cache_hit"), "the new columns come last: {}", lines[0]);
+    assert!(
+        lines[0].ends_with(",created_at,error,left_out,key_id,key_name,user_id,user_email,end_user,tags,cache_hit"),
+        "the new columns come last: {}",
+        lines[0]
+    );
     assert_eq!(lines.len(), 2, "{}", csv.text);
     assert!(lines[1].ends_with(&format!(",{},iOS app,{},ann@example.com,alice,\"spring sale,web\",false", key.id, ann.id)), "{}", lines[1]);
 }
@@ -291,7 +341,8 @@ async fn the_log_is_narrowed_to_whose_request_it_was() {
     let bo = s.person(&org, "bo", Role::Admin).await;
     let (ios, batch) = (s.key(&org, "iOS app", "generate", Some(&ann)).await, s.key(&org, "Batch", "generate", None).await);
     s.logged(&org, "r1", Logged { key: Some(&ios), person: Some(&ann), end_user: Some("alice"), tags: &["web", "spring"], status: "failed", ..LOGGED }).await;
-    s.logged(&org, "r2", Logged { key: Some(&batch), end_user: Some("alice"), tags: &["spring"], media_type: "video", model: "mock/video-gen", ..LOGGED }).await;
+    s.logged(&org, "r2", Logged { key: Some(&batch), end_user: Some("alice"), tags: &["spring"], media_type: "video", model: "mock/video-gen", ..LOGGED })
+        .await;
     s.logged(&org, "r3", Logged { person: Some(&bo), at: "2026-10-01 11:30:00", ..LOGGED }).await;
     s.logged(&org, "r4", Logged { key: Some(&ios), person: Some(&ann), end_user: Some("bob"), ..LOGGED }).await;
     for (filter, want) in [
@@ -488,20 +539,38 @@ async fn a_limit_names_whom_it_holds() {
     assert_eq!(r.status, 200, "{}", r.text);
     let names = async |by: &By| {
         let list = s.list(by, "/v1/limits").await;
-        let mut names: Vec<(String, Option<String>)> = list
-            .rows()
-            .iter()
-            .map(|row| (row["entity_type"].as_str().unwrap().to_string(), row["entity_name"].as_str().map(str::to_string)))
-            .collect();
+        let mut names: Vec<(String, Option<String>)> =
+            list.rows().iter().map(|row| (row["entity_type"].as_str().unwrap().to_string(), row["entity_name"].as_str().map(str::to_string))).collect();
         names.sort();
         names
     };
     let said = |rows: &[(&str, Option<&str>)]| rows.iter().map(|(t, n)| (t.to_string(), n.map(str::to_string))).collect::<Vec<_>>();
     let shared = [("end_user", Some("Jane & Co")), ("end_user", Some("cust-2"))];
-    assert_eq!(names(&olga.by).await, said(&[&[("app", Some("Acme app"))][..], &shared, &[("key", Some("Batch")), ("key", Some("iOS app")), ("member", Some("mia@example.com")), ("org", Some("Acme")), ("org_cap", Some("Acme"))]].concat()));
-    assert_eq!(names(&mia.by).await, said(&[&[("app", Some("Acme app"))][..], &shared, &[("key", None), ("key", Some("iOS app")), ("member", Some("mia@example.com")), ("org", Some("Acme")), ("org_cap", Some("Acme"))]].concat()));
+    assert_eq!(
+        names(&olga.by).await,
+        said(
+            &[
+                &[("app", Some("Acme app"))][..],
+                &shared,
+                &[("key", Some("Batch")), ("key", Some("iOS app")), ("member", Some("mia@example.com")), ("org", Some("Acme")), ("org_cap", Some("Acme"))]
+            ]
+            .concat()
+        )
+    );
+    assert_eq!(
+        names(&mia.by).await,
+        said(
+            &[
+                &[("app", Some("Acme app"))][..],
+                &shared,
+                &[("key", None), ("key", Some("iOS app")), ("member", Some("mia@example.com")), ("org", Some("Acme")), ("org_cap", Some("Acme"))]
+            ]
+            .concat()
+        )
+    );
     let mine = s.list(&ios.by, "/v1/limits/me").await;
-    let of = |kind: &str| mine.rows().iter().find(|row| row["entity_type"] == kind).unwrap_or_else(|| panic!("no {kind}: {}", mine.text))["entity_name"].clone();
+    let of =
+        |kind: &str| mine.rows().iter().find(|row| row["entity_type"] == kind).unwrap_or_else(|| panic!("no {kind}: {}", mine.text))["entity_name"].clone();
     assert_eq!([of("key"), of("app"), of("org")], ["iOS app", "Acme app", "Acme"], "what holds a key, by name: {}", mine.text);
 }
 
@@ -520,7 +589,13 @@ async fn the_spend_log_says_why_a_request_failed_to_whoever_may_read_it() {
     s.logged(&org, "hers", Logged { key: Some(&ios), status: "failed", error: Some("no foxes today"), ..LOGGED }).await;
     s.logged(&org, "theirs", Logged { person: Some(&olga), status: "failed", error: Some(&long), ..LOGGED }).await;
     s.logged(&org, "fine", LOGGED).await;
-    for (who, by, theirs) in [("the Owner", &olga.by, true), ("a Member", &mia.by, false), ("a Member's key", &hers.by, false), ("a key that reads", &reader.by, true), ("the operator", &master(), true)] {
+    for (who, by, theirs) in [
+        ("the Owner", &olga.by, true),
+        ("a Member", &mia.by, false),
+        ("a Member's key", &hers.by, false),
+        ("a key that reads", &reader.by, true),
+        ("the operator", &master(), true),
+    ] {
         let log = s.list(by, &format!("/v1/spend/logs?org_id={}", org.id)).await;
         let error = |id: &str| log.row(id).get("error").unwrap_or_else(|| panic!("no error: {}", log.text)).clone();
         assert_eq!((error("hers"), error("fine")), (json!("no foxes today"), Value::Null), "{who}");
@@ -546,14 +621,22 @@ async fn the_operator_reads_a_customers_rows_and_not_their_requests() {
     let olga = s.person(&org, "olga", Role::Owner).await;
     let ios = s.key(&org, "iOS app", "generate,read,admin", Some(&olga)).await;
     let long = "x".repeat(5000);
-    s.generated(&org, "g1", Logged { key: Some(&ios), person: Some(&olga), end_user: Some("alice"), tags: &["web"], status: "failed", error: Some(&long), ..LOGGED }).await;
+    s.generated(
+        &org,
+        "g1",
+        Logged { key: Some(&ios), person: Some(&olga), end_user: Some("alice"), tags: &["web"], status: "failed", error: Some(&long), ..LOGGED },
+    )
+    .await;
     s.generated(&org, "g2", Logged { key: Some(&ios), at: "2026-10-02 10:00:00", ..LOGGED }).await;
     let of = format!("org_id={}", org.id);
     let private = ["castle", "secret", "a secret garden"];
 
     let log = s.list(&master(), &format!("/v1/logs?{of}")).await;
     let row = log.row("g1");
-    assert_eq!((&row["key_name"], &row["user_email"], &row["end_user"], &row["tags"]), (&json!("iOS app"), &json!("olga@example.com"), &json!("alice"), &json!(["web"])));
+    assert_eq!(
+        (&row["key_name"], &row["user_email"], &row["end_user"], &row["tags"]),
+        (&json!("iOS app"), &json!("olga@example.com"), &json!("alice"), &json!(["web"]))
+    );
     let one = s.get(&master(), &format!("/v1/logs/g1?{of}")).await;
     for (what, row) in [("in the list", row), ("by itself", &one.body)] {
         assert_eq!((row["status"].as_str(), row.get("metadata")), (Some("failed"), None), "{what}: {row}");
@@ -564,7 +647,10 @@ async fn the_operator_reads_a_customers_rows_and_not_their_requests() {
 
     let generations = s.list(&master(), &format!("/v1/generations?{of}&status=failed")).await;
     let row = generations.row("g1");
-    assert_eq!((row["model"].as_str(), &row["metadata"], &row["result_url"], &row["key_id"]), (Some("mock/image-gen"), &Value::Null, &Value::Null, &json!(ios.id)));
+    assert_eq!(
+        (row["model"].as_str(), &row["metadata"], &row["result_url"], &row["key_id"]),
+        (Some("mock/image-gen"), &Value::Null, &Value::Null, &json!(ios.id))
+    );
     assert!(row["error_message"].as_str().is_some_and(|e| e.len() <= 2048), "{row}");
     for (what, answer) in [("the log", &log), ("one of it", &one), ("its export", &csv), ("the generations", &generations)] {
         assert!(!private.iter().any(|p| answer.text.contains(p)), "{what} repeats a customer's request: {}", answer.text);
@@ -604,7 +690,8 @@ async fn a_filter_tells_nobody_what_the_rows_withhold() {
     let olga = s.person(&org, "olga", Role::Owner).await;
     let mia = s.person(&org, "mia", Role::Member).await;
     let vic = s.person(&org, "vic", Role::Viewer).await;
-    let (hers, reader, manager) = (s.key(&org, "Hers", "read", Some(&mia)).await, s.key(&org, "Reader", "read", None).await, s.key(&org, "Manager", "admin", None).await);
+    let (hers, reader, manager) =
+        (s.key(&org, "Hers", "read", Some(&mia)).await, s.key(&org, "Reader", "read", None).await, s.key(&org, "Manager", "admin", None).await);
     s.logged(&org, "olgas", Logged { person: Some(&olga), ..LOGGED }).await;
     s.logged(&org, "mias", Logged { person: Some(&mia), ..LOGGED }).await;
     s.logged(&org, "moat", Logged { person: Some(&mia), ..LOGGED }).await;
@@ -646,7 +733,8 @@ async fn generations_are_narrowed_to_what_somebody_looks_for() {
     let ann = s.person(&org, "ann", Role::Member).await;
     let ios = s.key(&org, "iOS app", "generate", Some(&ann)).await;
     s.generated(&org, "g1", Logged { key: Some(&ios), person: Some(&ann), end_user: Some("alice"), tags: &["web", "spring"], ..LOGGED }).await;
-    s.generated(&org, "g2", Logged { status: "failed", error: Some("no"), end_user: Some("alice"), tags: &["spring"], at: "2026-10-02 09:00:00", ..LOGGED }).await;
+    s.generated(&org, "g2", Logged { status: "failed", error: Some("no"), end_user: Some("alice"), tags: &["spring"], at: "2026-10-02 09:00:00", ..LOGGED })
+        .await;
     s.generated(&org, "g3", Logged { model: "mock/video-gen", media_type: "video", status: "processing", at: "2026-10-03 09:00:00", ..LOGGED }).await;
     for (filter, want) in [
         ("".to_string(), vec!["g1", "g2", "g3"]),
@@ -789,7 +877,12 @@ async fn a_key_is_not_given_a_webhook_or_an_expiry_that_cannot_work() {
     s.sql(&format!("UPDATE api_keys SET webhook_url = 'example.com/hook', expires_at = '2020-01-01T00:00:00+00:00' WHERE id = '{}'", key.id)).await;
     let same = json!({ "name": "iPad app", "webhook_url": "example.com/hook", "expires_at": "2020-01-01T00:00:00Z" });
     let changed = s.send(&ann.by, "PATCH", &path, &[], Some(same)).await;
-    assert_eq!((changed.status, &changed.body["name"], &changed.body["webhook_url"]), (200, &json!("iPad app"), &json!("example.com/hook")), "{}", changed.text);
+    assert_eq!(
+        (changed.status, &changed.body["name"], &changed.body["webhook_url"]),
+        (200, &json!("iPad app"), &json!("example.com/hook")),
+        "{}",
+        changed.text
+    );
 }
 
 /// A key said nothing of itself: whoever was handed one found out by being refused.
@@ -803,19 +896,49 @@ async fn a_key_is_told_who_it_is() {
     let has = |r: &Reply, permission: &str| r.body["permissions"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().any(|p| p == permission);
     // Its name, what it was made with, what it holds, and what it may and may not do.
     for (key, scopes, may, may_not) in [
-        (s.key(&org, "AI", "generate", Some(&mia)).await, json!(["generate"]), vec!["generation:create", "generation:read:own"], vec!["generation:read:any", "org:read", "key:read:any", "audit:read", "system:config"]),
-        (s.key(&org, "Reader", "read", None).await, json!(["read"]), vec!["generation:read:any", "org:read"], vec!["generation:create", "key:read:any", "org:write"]),
-        (s.key(&org, "Manager", "generate,read,admin", None).await, json!(["generate", "read", "admin"]), vec!["generation:create", "org:write", "key:write:any", "audit:read"], vec!["system:config", "cache:clear", "user:read:any", "member:read"]),
+        (
+            s.key(&org, "AI", "generate", Some(&mia)).await,
+            json!(["generate"]),
+            vec!["generation:create", "generation:read:own"],
+            vec!["generation:read:any", "org:read", "key:read:any", "audit:read", "system:config"],
+        ),
+        (
+            s.key(&org, "Reader", "read", None).await,
+            json!(["read"]),
+            vec!["generation:read:any", "org:read"],
+            vec!["generation:create", "key:read:any", "org:write"],
+        ),
+        (
+            s.key(&org, "Manager", "generate,read,admin", None).await,
+            json!(["generate", "read", "admin"]),
+            vec!["generation:create", "org:write", "key:write:any", "audit:read"],
+            vec!["system:config", "cache:clear", "user:read:any", "member:read"],
+        ),
         // As far as whoever it belongs to may hold them.
-        (s.key(&org, "Viewer's", "generate,read,admin", Some(&vic)).await, json!(["read"]), vec!["org:read", "generation:read:own"], vec!["generation:create", "generation:read:any", "key:write:any"]),
+        (
+            s.key(&org, "Viewer's", "generate,read,admin", Some(&vic)).await,
+            json!(["read"]),
+            vec!["org:read", "generation:read:own"],
+            vec!["generation:create", "generation:read:any", "key:write:any"],
+        ),
     ] {
         let said = s.get(&key.by, "/v1/auth/key").await;
         assert_eq!(said.status, 200, "{}", said.text);
-        assert_eq!((&said.body["id"], &said.body["scopes"], &said.body["org"], &said.body["app"], &said.body["operator"]), (&json!(key.id), &scopes, &org_said, &app_said, &json!(false)), "{}", said.text);
+        assert_eq!(
+            (&said.body["id"], &said.body["scopes"], &said.body["org"], &said.body["app"], &said.body["operator"]),
+            (&json!(key.id), &scopes, &org_said, &app_said, &json!(false)),
+            "{}",
+            said.text
+        );
         assert!(may.iter().all(|p| has(&said, p)) && !may_not.iter().any(|p| has(&said, p)), "{}", said.text);
     }
     let operator = s.get(&master(), "/v1/auth/key").await;
-    assert_eq!((&operator.body["id"], &operator.body["name"], &operator.body["org"], &operator.body["app"], &operator.body["operator"]), (&Value::Null, &Value::Null, &Value::Null, &Value::Null, &json!(true)), "{}", operator.text);
+    assert_eq!(
+        (&operator.body["id"], &operator.body["name"], &operator.body["org"], &operator.body["app"], &operator.body["operator"]),
+        (&Value::Null, &Value::Null, &Value::Null, &Value::Null, &json!(true)),
+        "{}",
+        operator.text
+    );
     assert!(has(&operator, "system:config") && has(&operator, "user:read:any") && !has(&operator, "generation:create"), "{}", operator.text);
     let person = s.get(&mia.by, "/v1/auth/key").await;
     assert_eq!(person.refusal(), (403, "key_required"), "{}", person.text);

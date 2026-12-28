@@ -193,12 +193,7 @@ impl Drop for ParallelSlot {
 
 /// How many requests a principal currently has in flight.
 pub fn in_flight(entity_type: EntityType, entity_id: &str) -> u32 {
-    IN_FLIGHT
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(&(entity_type, entity_id.to_string()))
-        .copied()
-        .unwrap_or(0)
+    IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner()).get(&(entity_type, entity_id.to_string())).copied().unwrap_or(0)
 }
 
 // The slot machinery (`SlotGuard`, `SharedSlot`, `acquire_slot`) lives in `slots`;
@@ -413,7 +408,12 @@ pub async fn load_current(state: &AppState, store: &dyn ManagementStore, whose: 
 
 /// [`load_current`], for the row as it was `read`: what [`in_force`] says that
 /// the row doesn't is written on it.
-async fn bring_current(state: &AppState, store: &dyn ManagementStore, whose: Whose<'_>, read: Option<EntityLimits>) -> Result<Option<EntityLimits>, sqlx::Error> {
+async fn bring_current(
+    state: &AppState,
+    store: &dyn ManagementStore,
+    whose: Whose<'_>,
+    read: Option<EntityLimits>,
+) -> Result<Option<EntityLimits>, sqlx::Error> {
     let now = Utc::now();
     let Some(current) = in_force(state, whose, read.clone(), now) else { return Ok(None) };
     if read.as_ref() == Some(&current) {
@@ -470,7 +470,11 @@ impl Charge {
 
     /// What of it counts against `t`.
     fn on(self, t: EntityType) -> f64 {
-        if t == EntityType::OrgCap { self.to_the_gateway } else { self.usd }
+        if t == EntityType::OrgCap {
+            self.to_the_gateway
+        } else {
+            self.usd
+        }
     }
 }
 
@@ -533,7 +537,10 @@ impl Drop for LimitGuard {
             }
         };
         if crate::shutdown::try_spawn_tracked(release).is_none() {
-            tracing::warn!(reserved = reserved.usd, "a dropped request's reservations could not be given back outside a runtime; a sweep gives them back once their leases lapse");
+            tracing::warn!(
+                reserved = reserved.usd,
+                "a dropped request's reservations could not be given back outside a runtime; a sweep gives them back once their leases lapse"
+            );
         }
     }
 }
@@ -550,7 +557,15 @@ impl LimitGuard {
     /// A guard holding nothing yet, which gives back to `db` what it comes to
     /// hold if it is dropped unsettled.
     fn new(db: Arc<dyn crate::db::DatabaseStore>, attribution: Attribution) -> Self {
-        LimitGuard { reserved: Charge::NOTHING, key: None, charged: Vec::new(), own_keys_only: false, attribution, _slots: Vec::new(), release_to: ReleaseTo(Some(db)) }
+        LimitGuard {
+            reserved: Charge::NOTHING,
+            key: None,
+            charged: Vec::new(),
+            own_keys_only: false,
+            attribution,
+            _slots: Vec::new(),
+            release_to: ReleaseTo(Some(db)),
+        }
     }
 
     /// Who the request is attributed to, for its request-log row.
@@ -580,7 +595,8 @@ impl LimitGuard {
     /// an entry of a kind it doesn't know would cost the job its whole refund,
     /// while servers are upgraded one after the other.
     pub fn billing(&self, charge: Charge) -> serde_json::Value {
-        let (caps, others): (Vec<&EntityLimits>, Vec<&EntityLimits>) = self.charged.iter().map(|c| &c.limits).partition(|l| l.entity_type == EntityType::OrgCap);
+        let (caps, others): (Vec<&EntityLimits>, Vec<&EntityLimits>) =
+            self.charged.iter().map(|c| &c.limits).partition(|l| l.entity_type == EntityType::OrgCap);
         let limits: Vec<ChargedLimit> = others.into_iter().map(|l| ChargedLimit { entity_type: l.entity_type, entity_id: l.entity_id.clone() }).collect();
         let mut billing = serde_json::json!({ "limits": limits });
         if let Some(cap) = caps.first().filter(|_| charge.to_the_gateway > 0.0) {
@@ -693,7 +709,12 @@ pub(crate) fn owed_back(metadata: Option<&serde_json::Value>, made: Made) -> Vec
 /// what the gateway's operator lets the org `org_id` use. The operator asks why
 /// a budget is used up, and every report reads $0 for it.
 fn say_undelivered(org_id: &str, usd: f64, id: Option<&str>) {
-    tracing::info!(org_id, usd, generation_id = id, "nobody got what this request asked for, but its vendor may bill it: it counts against what the gateway lets this organization use");
+    tracing::info!(
+        org_id,
+        usd,
+        generation_id = id,
+        "nobody got what this request asked for, but its vendor may bill it: it counts against what the gateway lets this organization use"
+    );
 }
 
 /// [`say_undelivered`] of the job `id`, by its `metadata`, once it has come to
@@ -892,7 +913,11 @@ fn budget_refusal(limits: &EntityLimits, needs: Option<f64>) -> String {
         Some(usd) => format!("this request needs {}, and {whose} of {} has {} left{again}", dollars(usd), dollars(max), dollars(max - limits.spend_usd)),
         None => format!("{whose} of {} is used up{again}", dollars(max)),
     };
-    if limits.entity_type == EntityType::OrgCap { format!("{why}. Meanwhile {own}") } else { why }
+    if limits.entity_type == EntityType::OrgCap {
+        format!("{why}. Meanwhile {own}")
+    } else {
+        why
+    }
 }
 
 /// The 402 for a request that `needs` more than is left of the quota of `key`,
@@ -907,7 +932,9 @@ async fn over_quota(state: &AppState, key: Option<uuid::Uuid>, needs: Option<f64
         Some(usd) => format!("this request needs {}, and the API key has {} left of its quota of {}", dollars(usd), dollars(quota - used), dollars(quota)),
         None => format!("the API key's quota of {} is used up", dollars(quota)),
     };
-    let why = row.and_then(|key| Some(of(key.token_quota?, key.tokens_used))).unwrap_or_else(|| "the API key's quota has too little left for this request".to_string());
+    let why = row
+        .and_then(|key| Some(of(key.token_quota?, key.tokens_used)))
+        .unwrap_or_else(|| "the API key's quota has too little left for this request".to_string());
     let message = format!("{why}. A quota is for the key's whole life and doesn't start again: for so much a month, set a budget");
     error(StatusCode::PAYMENT_REQUIRED, "quota_exceeded", &message)
 }
@@ -1144,11 +1171,7 @@ mod tests {
         use crate::config::{AppConfig, CacheGlobalConfig};
         let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
         let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&CacheGlobalConfig::default()));
-        let router = Arc::new(crate::proxy::router::ProxyRouter::new(
-            registry,
-            cache,
-            Arc::new(AppConfig::default()),
-        ));
+        let router = Arc::new(crate::proxy::router::ProxyRouter::new(registry, cache, Arc::new(AppConfig::default())));
         let materializer = Arc::new(crate::proxy::materializer::Materializer::new());
         AppState {
             router,
@@ -1222,7 +1245,10 @@ mod tests {
 
     /// Both steps at once, for a price known from the start.
     async fn begin(state: &AppState, ctx: Option<&KeyContext>, req: &RequestAttribution, model_id: &str, price: f64) -> Result<LimitGuard, Response> {
-        admit(state, ctx, req, Asked { model_id, costs: Some(price > 0.0), keys: Keys::Gateways }).await?.reserve(state, Dearest::on(Keys::Gateways, price)).await
+        admit(state, ctx, req, Asked { model_id, costs: Some(price > 0.0), keys: Keys::Gateways })
+            .await?
+            .reserve(state, Dearest::on(Keys::Gateways, price))
+            .await
     }
 
     #[tokio::test]
@@ -1291,7 +1317,8 @@ mod tests {
         state.db.management().unwrap().save_limits(EntityType::OrgCap, DEFAULT_ORG_ID, Some(DEFAULT_ORG_ID), &budget, None, Utc::now(), None).await.unwrap();
         for (keys, on_its_own_only) in [(Keys::Own, true), (Keys::Either, false), (Keys::Gateways, false)] {
             let asked = Asked { model_id: "mock/image-gen", costs: Some(true), keys };
-            let mut guard = admit(&state, Some(&ctx), &RequestAttribution::default(), asked).await.unwrap().reserve(&state, Dearest::on(keys, 0.5)).await.unwrap();
+            let mut guard =
+                admit(&state, Some(&ctx), &RequestAttribution::default(), asked).await.unwrap().reserve(&state, Dearest::on(keys, 0.5)).await.unwrap();
             assert_eq!(guard.own_keys_only(), on_its_own_only, "{keys:?}");
             guard.settle(&state, Charge::NOTHING).await;
         }
@@ -1342,7 +1369,12 @@ mod tests {
             let ctx = KeyContext { org_id: Some(DEFAULT_ORG_ID.to_string()), ..capped_key(&db).await };
             let mut guard = begin(&state, Some(&ctx), &RequestAttribution::default(), "mock/image-gen", 0.25).await.unwrap();
             let lines = crate::util::test_logs::log_lines_of(async { guard.settle(&state, came_to).await }).await;
-            let named = lines.iter().filter(|line| line.contains("counts against what the gateway lets this organization use") && line.contains("0.25") && line.contains(DEFAULT_ORG_ID)).count();
+            let named = lines
+                .iter()
+                .filter(|line| {
+                    line.contains("counts against what the gateway lets this organization use") && line.contains("0.25") && line.contains(DEFAULT_ORG_ID)
+                })
+                .count();
             assert_eq!(named, said, "{came_to:?}: {lines:#?}");
         }
     }
@@ -1367,9 +1399,14 @@ mod tests {
             entity_id: String,
         }
         let row = |t, id: &str| {
-            let limits = EntityLimits { entity_type: t, entity_id: id.to_string(), ..serde_json::from_value(serde_json::json!({
-                "entity_type": "key", "entity_id": "", "spend_usd": 0.0, "created_at": Utc::now(), "updated_at": Utc::now(),
-            })).unwrap() };
+            let limits = EntityLimits {
+                entity_type: t,
+                entity_id: id.to_string(),
+                ..serde_json::from_value(serde_json::json!({
+                    "entity_type": "key", "entity_id": "", "spend_usd": 0.0, "created_at": Utc::now(), "updated_at": Utc::now(),
+                }))
+                .unwrap()
+            };
             Charged { limits, record: None }
         };
         let db = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
@@ -1382,7 +1419,13 @@ mod tests {
             want.extend(gateways_key.then_some((EntityType::OrgCap, "o")));
             assert_eq!(billed(Some(&metadata)).iter().map(|l| (l.entity_type, l.entity_id.as_str())).collect::<Vec<_>>(), want, "{metadata}");
             let before: Vec<ChargedBefore> = serde_json::from_value(billing["limits"].clone()).expect("the version before reads the list whole");
-            assert_eq!(before, [ChargedBefore { entity_type: KindBefore::Key, entity_id: "k".into() }, ChargedBefore { entity_type: KindBefore::EndUser, entity_id: "o:ann".into() }]);
+            assert_eq!(
+                before,
+                [
+                    ChargedBefore { entity_type: KindBefore::Key, entity_id: "k".into() },
+                    ChargedBefore { entity_type: KindBefore::EndUser, entity_id: "o:ann".into() }
+                ]
+            );
         }
         let of_before = serde_json::json!({ "billing": { "limits": [{ "entity_type": "org", "entity_id": "o" }] } });
         assert_eq!(billed(Some(&of_before)), [ChargedLimit { entity_type: EntityType::Org, entity_id: "o".into() }]);

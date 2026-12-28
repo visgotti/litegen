@@ -252,7 +252,11 @@ mod tests {
 
     /// The tasks that hand answers on have had their turn.
     async fn settled(unread: &Unread, held: u64) {
-        let there = async { while unread.in_all() != held { tokio::task::yield_now().await } };
+        let there = async {
+            while unread.in_all() != held {
+                tokio::task::yield_now().await
+            }
+        };
         tokio::time::timeout(Duration::from_secs(5), there).await.unwrap_or_else(|_| panic!("{} bytes are held, not {held}", unread.in_all()));
     }
 

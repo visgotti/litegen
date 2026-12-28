@@ -79,19 +79,9 @@ pub fn orient(scene: &mut Scene, up: Axis, front: Axis) -> Result<bool, MeshErro
     }
     // Rows map the vendor's frame onto glTF's: u → +Y, f → +Z, u×f → +X.
     let x = cross(u, f);
-    let r: Mat4 = [
-        x[0], u[0], f[0], 0.0,
-        x[1], u[1], f[1], 0.0,
-        x[2], u[2], f[2], 0.0,
-        0.0, 0.0, 0.0, 1.0,
-    ];
+    let r: Mat4 = [x[0], u[0], f[0], 0.0, x[1], u[1], f[1], 0.0, x[2], u[2], f[2], 0.0, 0.0, 0.0, 0.0, 1.0];
     let children = std::mem::take(&mut scene.roots);
-    scene.add_root(Node {
-        name: Some("litegen_orientation".into()),
-        transform: Transform::from_matrix(r),
-        children,
-        ..Default::default()
-    });
+    scene.add_root(Node { name: Some("litegen_orientation".into()), transform: Transform::from_matrix(r), children, ..Default::default() });
     Ok(true)
 }
 
@@ -677,9 +667,7 @@ fn rekey_plan(scene: &Scene, now: RekeyedSize, anim: usize, fps: u32) -> Result<
 fn regrid(scene: &Scene, anim: usize, fps: u32) -> Result<Option<(usize, impl Iterator<Item = f32>)>, RekeyLimit> {
     let Some((lo, hi)) = rekey_span(scene, anim, fps) else { return Ok(None) };
     let (keys, times) = rekey_times(lo, hi, fps).ok_or(RekeyLimit::Grid)?;
-    let on_grid = scene.animations[anim].channels.iter().all(|c| {
-        c.times.len() == keys && c.times.iter().zip(times.clone()).all(|(x, y)| (x - y).abs() < 1e-4)
-    });
+    let on_grid = scene.animations[anim].channels.iter().all(|c| c.times.len() == keys && c.times.iter().zip(times.clone()).all(|(x, y)| (x - y).abs() < 1e-4));
     Ok((!on_grid).then_some((keys, times)))
 }
 
@@ -699,10 +687,7 @@ fn size_after(scene: &Scene, now: RekeyedSize, anim: usize, grid_keys: usize) ->
 
 /// Sizes added up, saturating.
 fn total(sizes: impl Iterator<Item = RekeyedSize>) -> RekeyedSize {
-    sizes.fold(RekeyedSize { keys: 0, values: 0 }, |a, b| RekeyedSize {
-        keys: a.keys.saturating_add(b.keys),
-        values: a.values.saturating_add(b.values),
-    })
+    sizes.fold(RekeyedSize { keys: 0, values: 0 }, |a, b| RekeyedSize { keys: a.keys.saturating_add(b.keys), values: a.values.saturating_add(b.values) })
 }
 
 /// Channel `c`'s keys and values as they stand: [`stride_in`] values per
@@ -958,19 +943,15 @@ pub(super) fn plain_png(side: u32, rgba: [u8; 4]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::fixtures;
-    use super::super::scene::{Animation, AnimPath, Channel, Interpolation, MorphTarget, Node, Primitive, Scene, SceneMesh};
+    use super::super::scene::{AnimPath, Animation, Channel, Interpolation, MorphTarget, Node, Primitive, Scene, SceneMesh};
+    use super::*;
 
     /// One triangle near +X, so where +X ends up is visible.
     fn marker() -> Scene {
         let mut s = Scene::default();
         s.meshes.push(SceneMesh {
-            primitives: vec![Primitive {
-                positions: vec![[1.0, 0.0, 0.0], [1.0, 0.1, 0.0], [1.0, 0.0, 0.1]],
-                indices: vec![0, 1, 2],
-                ..Default::default()
-            }],
+            primitives: vec![Primitive { positions: vec![[1.0, 0.0, 0.0], [1.0, 0.1, 0.0], [1.0, 0.0, 0.1]], indices: vec![0, 1, 2], ..Default::default() }],
             ..Default::default()
         });
         s.nodes.push(Node { name: Some("marker".into()), mesh: Some(0), ..Default::default() });
@@ -1106,7 +1087,13 @@ mod tests {
         s.animations.push(Animation {
             name: Some("blink".into()),
             channels: (0..nodes)
-                .map(|node| Channel { node, path: AnimPath::Weights, interpolation: Interpolation::Linear, times: vec![0.0, end], values: vec![0.0; 2 * targets] })
+                .map(|node| Channel {
+                    node,
+                    path: AnimPath::Weights,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, end],
+                    values: vec![0.0; 2 * targets],
+                })
                 .collect(),
         });
         s
@@ -1237,7 +1224,13 @@ mod tests {
         let on_grid: Vec<f32> = (0..=10).map(|k| (k as f64 * 0.1) as f32).collect();
         s.animations.push(Animation {
             name: Some("sway".into()),
-            channels: vec![Channel { node: 0, path: AnimPath::Rotation, interpolation: Interpolation::CubicSpline, values: held.repeat(on_grid.len()), times: on_grid }],
+            channels: vec![Channel {
+                node: 0,
+                path: AnimPath::Rotation,
+                interpolation: Interpolation::CubicSpline,
+                values: held.repeat(on_grid.len()),
+                times: on_grid,
+            }],
         });
         let mut size = animation_size(&s);
         let mut keyed = Vec::new();
@@ -1264,7 +1257,13 @@ mod tests {
         });
         s.animations.push(Animation {
             name: Some("keyed".into()),
-            channels: vec![Channel { node: 1, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0, 0.25, 0.5, 0.75, 1.0], values: vec![0.0; 15] }],
+            channels: vec![Channel {
+                node: 1,
+                path: AnimPath::Translation,
+                interpolation: Interpolation::Linear,
+                times: vec![0.0, 0.25, 0.5, 0.75, 1.0],
+                values: vec![0.0; 15],
+            }],
         });
         let over = RekeyedSize { keys: 0, values: MAX_RESAMPLED_VALUES + 1 };
         for (anim, fps) in [(9, 4), (1, 4), (2, 4), (0, 0), (3, 4)] {
@@ -1312,9 +1311,7 @@ mod tests {
         let png = s.images[0].data.clone();
         let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
         let mut webp = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
-            .encode(img.as_bytes(), img.width(), img.height(), img.color().into())
-            .unwrap();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp).encode(img.as_bytes(), img.width(), img.height(), img.color().into()).unwrap();
         s.images[0].format = super::super::scene::ImageFormat::Webp;
         s.images[0].data = webp;
         let report = transcode_textures(&mut s);
@@ -1370,13 +1367,12 @@ mod tests {
         let mut s = fixtures::textured();
         let img = image::load_from_memory_with_format(&s.images[0].data, image::ImageFormat::Png).unwrap();
         let mut webp = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
-            .encode(img.as_bytes(), img.width(), img.height(), img.color().into())
-            .unwrap();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp).encode(img.as_bytes(), img.width(), img.height(), img.color().into()).unwrap();
         s.images.push(Image { name: Some("sheen".into()), format: ImageFormat::Webp, data: webp });
         s.textures.push(Texture { name: None, image: s.images.len() - 1, sampler: Default::default() });
         let texture = s.textures.len() - 1;
-        let sheen = Sheen { color: [0.9, 0.6, 0.8], color_texture: Some(TextureRef { texture, uv_set: 0, transform: None }), roughness: 0.4, roughness_texture: None };
+        let sheen =
+            Sheen { color: [0.9, 0.6, 0.8], color_texture: Some(TextureRef { texture, uv_set: 0, transform: None }), roughness: 0.4, roughness_texture: None };
         s.materials[1].sheen = Some(sheen.clone());
         let report = transcode_textures(&mut s);
         assert!(report.changed && report.dropped.is_empty(), "{:?}", report.dropped);
@@ -1494,8 +1490,7 @@ mod tests {
 
         // The corners of a box 2 wide, 4 high and 2 deep, off to one side.
         let mut cloud = Scene::default();
-        let corners: Vec<[f32; 3]> =
-            (0..8).map(|i| [10.0 + 2.0 * (i & 1) as f32, 5.0 + 4.0 * ((i >> 1) & 1) as f32, -3.0 + 2.0 * (i >> 2) as f32]).collect();
+        let corners: Vec<[f32; 3]> = (0..8).map(|i| [10.0 + 2.0 * (i & 1) as f32, 5.0 + 4.0 * ((i >> 1) & 1) as f32, -3.0 + 2.0 * (i >> 2) as f32]).collect();
         cloud.meshes.push(SceneMesh {
             primitives: vec![Primitive { positions: corners, indices: (0..8).collect(), topology: Topology::Points, ..Default::default() }],
             ..Default::default()
@@ -1655,7 +1650,10 @@ mod tests {
             let report = transcode_within(&mut s, true, &Budget::default().capped(cost, cap));
             let notes = report.notes();
             assert_eq!(notes.len(), 1, "{notes:?}");
-            assert!(notes[0].starts_with("texture large (WebP) could not be decoded and was left out: ") && notes[0].contains(&format!("limit of {cap} {unit}")), "{notes:?}");
+            assert!(
+                notes[0].starts_with("texture large (WebP) could not be decoded and was left out: ") && notes[0].contains(&format!("limit of {cap} {unit}")),
+                "{notes:?}"
+            );
             assert_eq!(s.images.iter().map(|i| i.name.as_deref()).collect::<Vec<_>>(), [Some("small")]);
             assert!(s.materials[1].base_color_texture.is_some() && s.materials[1].emissive_texture.is_none());
             s.validate().unwrap();

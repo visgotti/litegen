@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub(crate) use crate::api::audit::audit;
-use crate::api::errors::{missing_permission, missing_scope};
 pub(crate) use crate::api::errors::{error as err, forbidden, internal};
+use crate::api::errors::{missing_permission, missing_scope};
 use crate::api::middleware::{acts_in_default_org, is_platform_admin, no_active_org_response, AppState, KeyContext, Scope};
 use crate::auth::permissions::{role_has, Permission};
 use crate::management::store::ManagementStore;
@@ -52,9 +52,7 @@ pub(crate) fn unauthenticated() -> Response {
 
 /// The management store, or 501 when the database backend has none.
 pub(crate) fn store(state: &AppState) -> Result<&dyn ManagementStore, Response> {
-    state.db.management().ok_or_else(|| {
-        err(StatusCode::NOT_IMPLEMENTED, "not_implemented", "this database backend does not support the management API")
-    })
+    state.db.management().ok_or_else(|| err(StatusCode::NOT_IMPLEMENTED, "not_implemented", "this database backend does not support the management API"))
 }
 
 pub(crate) fn ctx_of(ctx: Option<axum::Extension<KeyContext>>) -> Result<KeyContext, Response> {
@@ -102,13 +100,7 @@ pub(crate) enum Access {
 
 /// Gate for an org-scoped resource. `perm` is the membership permission a
 /// session user needs for this access level.
-pub(crate) async fn require_org(
-    state: &AppState,
-    ctx: &KeyContext,
-    org_id: &str,
-    access: Access,
-    perm: Permission,
-) -> Result<(), Response> {
+pub(crate) async fn require_org(state: &AppState, ctx: &KeyContext, org_id: &str, access: Access, perm: Permission) -> Result<(), Response> {
     if is_platform_admin(ctx) {
         return Ok(());
     }
@@ -151,22 +143,16 @@ pub(crate) fn active_org(ctx: &KeyContext, explicit: Option<&str>) -> Result<Str
 /// Every management route. Merged into the authenticated router, so the auth
 /// middleware has already put a `KeyContext` on each request.
 pub fn routes(state: Arc<AppState>) -> axum::Router<Arc<AppState>> {
-    use axum::routing::{get, post};
     use crate::api::middleware::csrf_middleware;
+    use axum::routing::{get, post};
 
     let documents = axum::Router::new()
         .route("/v1/admin/models", get(admin::list_models).post(admin::create_model))
-        .route(
-            "/v1/admin/models/{*id}",
-            get(admin::get_model).put(admin::replace_model).patch(admin::patch_model).delete(admin::delete_model),
-        )
+        .route("/v1/admin/models/{*id}", get(admin::get_model).put(admin::replace_model).patch(admin::patch_model).delete(admin::delete_model))
         .route("/v1/admin/providers", get(admin::list_providers))
         .route("/v1/admin/providers/import-keys", post(admin::import_provider_keys))
         .route("/v1/admin/providers/{name}/check", post(admin::check_provider))
-        .route(
-            "/v1/admin/providers/{name}",
-            get(admin::get_provider).put(admin::put_provider).patch(admin::patch_provider).delete(admin::delete_provider),
-        )
+        .route("/v1/admin/providers/{name}", get(admin::get_provider).put(admin::put_provider).patch(admin::patch_provider).delete(admin::delete_provider))
         .route("/v1/admin/routes", get(admin::get_routes).put(admin::put_routes).delete(admin::delete_routes))
         .route("/v1/admin/settings", get(admin::get_settings).put(admin::put_settings))
         .route_layer(axum::Extension(crate::api::extract::MostBytes::OF_A_DOCUMENT));
@@ -175,41 +161,24 @@ pub fn routes(state: Arc<AppState>) -> axum::Router<Arc<AppState>> {
         .route("/v1/admin/alerts/test", post(admin::test_alert))
         .route("/v1/limits", get(limits::list_limits))
         .route("/v1/limits/me", get(limits::my_limits))
-        .route(
-            "/v1/keys/{id}/limits",
-            get(limits::get_key_limits).put(limits::put_key_limits).delete(limits::delete_key_limits),
-        )
+        .route("/v1/keys/{id}/limits", get(limits::get_key_limits).put(limits::put_key_limits).delete(limits::delete_key_limits))
         .route("/v1/keys/{id}/limits/reset", post(limits::reset_key_limits))
         .route("/v1/keys/{id}/block", post(limits::block_key))
         .route("/v1/keys/{id}/unblock", post(limits::unblock_key))
-        .route(
-            "/v1/orgs/{id}/limits",
-            get(limits::get_org_limits).put(limits::put_org_limits).delete(limits::delete_org_limits),
-        )
+        .route("/v1/orgs/{id}/limits", get(limits::get_org_limits).put(limits::put_org_limits).delete(limits::delete_org_limits))
         .route("/v1/orgs/{id}/limits/reset", post(limits::reset_org_limits))
-        .route(
-            "/v1/orgs/{id}/members/{user_id}/limits",
-            get(limits::get_member_limits).put(limits::put_member_limits).delete(limits::delete_member_limits),
-        )
+        .route("/v1/orgs/{id}/members/{user_id}/limits", get(limits::get_member_limits).put(limits::put_member_limits).delete(limits::delete_member_limits))
         .route("/v1/orgs/{id}/members/{user_id}/limits/reset", post(limits::reset_member_limits))
-        .route(
-            "/v1/apps/{app_id}/limits",
-            get(limits::get_app_limits).put(limits::put_app_limits).delete(limits::delete_app_limits),
-        )
+        .route("/v1/apps/{app_id}/limits", get(limits::get_app_limits).put(limits::put_app_limits).delete(limits::delete_app_limits))
         .route("/v1/apps/{app_id}/limits/reset", post(limits::reset_app_limits))
         // End users
         .route("/v1/end-users", get(end_users::list_end_users).post(end_users::create_end_user))
-        .route(
-            "/v1/end-users/{end_user_id}",
-            get(end_users::get_end_user).patch(end_users::update_end_user).delete(end_users::delete_end_user),
-        )
+        .route("/v1/end-users/{end_user_id}", get(end_users::get_end_user).patch(end_users::update_end_user).delete(end_users::delete_end_user))
         .route("/v1/end-users/{end_user_id}/block", post(end_users::block_end_user))
         .route("/v1/end-users/{end_user_id}/unblock", post(end_users::unblock_end_user))
         .route(
             "/v1/end-users/{end_user_id}/limits",
-            get(end_users::get_end_user_limits)
-                .put(end_users::put_end_user_limits)
-                .delete(end_users::delete_end_user_limits),
+            get(end_users::get_end_user_limits).put(end_users::put_end_user_limits).delete(end_users::delete_end_user_limits),
         )
         .route("/v1/end-users/{end_user_id}/limits/reset", post(end_users::reset_end_user_limits))
         // Spend
@@ -218,10 +187,7 @@ pub fn routes(state: Arc<AppState>) -> axum::Router<Arc<AppState>> {
         // Gateway admin
         .merge(documents)
         .route("/v1/admin/orgs/limits", get(org_caps::list_org_caps))
-        .route(
-            "/v1/admin/orgs/{id}/limits",
-            get(org_caps::get_org_cap).put(org_caps::put_org_cap).delete(org_caps::delete_org_cap),
-        )
+        .route("/v1/admin/orgs/{id}/limits", get(org_caps::get_org_cap).put(org_caps::put_org_cap).delete(org_caps::delete_org_cap))
         .route("/v1/admin/orgs/{id}/limits/reset", post(org_caps::reset_org_cap))
         .route("/v1/admin/orgs/{id}/suspend", post(suspension::suspend_org))
         .route("/v1/admin/orgs/{id}/resume", post(suspension::resume_org))

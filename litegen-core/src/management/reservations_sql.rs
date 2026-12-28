@@ -63,12 +63,8 @@ pub(crate) struct Gone {
 /// limits rows its submit recorded.
 pub(crate) fn charged_to(key_id: Option<&Uuid>, limits: &[super::enforce::ChargedLimit], amount: f64) -> Vec<Gone> {
     let key = key_id.map(|k| Gone { target: ON_KEY.into(), entity_type: None, entity_id: k.to_string(), amount });
-    let limits = limits.iter().map(|l| Gone {
-        target: ON_LIMITS.into(),
-        entity_type: Some(l.entity_type.as_str().into()),
-        entity_id: l.entity_id.clone(),
-        amount,
-    });
+    let limits =
+        limits.iter().map(|l| Gone { target: ON_LIMITS.into(), entity_type: Some(l.entity_type.as_str().into()), entity_id: l.entity_id.clone(), amount });
     key.into_iter().chain(limits).collect()
 }
 
@@ -90,11 +86,7 @@ pub(crate) async fn give_back_sqlite(tx: &mut sqlx::SqliteConnection, gone: &[Go
     for ((target, entity_type, entity_id), amount) in by_row(gone) {
         match target {
             ON_KEY => {
-                sqlx::query("UPDATE api_keys SET tokens_used = MAX(tokens_used - ?, 0) WHERE id = ?")
-                    .bind(amount)
-                    .bind(entity_id)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query("UPDATE api_keys SET tokens_used = MAX(tokens_used - ?, 0) WHERE id = ?").bind(amount).bind(entity_id).execute(&mut *tx).await?;
             }
             ON_LIMITS => {
                 sqlx::query("UPDATE entity_limits SET spend_usd = MAX(spend_usd - ?, 0) WHERE entity_type = ? AND entity_id = ?")
@@ -104,7 +96,11 @@ pub(crate) async fn give_back_sqlite(tx: &mut sqlx::SqliteConnection, gone: &[Go
                     .execute(&mut *tx)
                     .await?;
             }
-            other => tracing::warn!(held_on = other, entity = entity_id, "a reservation record names a target litegen doesn't know; its record is deleted, nothing given back"),
+            other => tracing::warn!(
+                held_on = other,
+                entity = entity_id,
+                "a reservation record names a target litegen doesn't know; its record is deleted, nothing given back"
+            ),
         }
     }
     Ok(())
@@ -131,7 +127,11 @@ pub(crate) async fn give_back_pg(tx: &mut crate::db::Held<sqlx::Postgres>, gone:
                     .execute(&mut *tx)
                     .await?;
             }
-            other => tracing::warn!(held_on = other, entity = entity_id, "a reservation record names a target litegen doesn't know; its record is deleted, nothing given back"),
+            other => tracing::warn!(
+                held_on = other,
+                entity = entity_id,
+                "a reservation record names a target litegen doesn't know; its record is deleted, nothing given back"
+            ),
         }
     }
     Ok(())
@@ -197,11 +197,7 @@ impl ReservationStore for SqliteDatabase {
         }
         let delta = actual - held.unwrap_or(0.0);
         if delta.abs() > f64::EPSILON {
-            sqlx::query("UPDATE api_keys SET tokens_used = MAX(tokens_used + ?, 0) WHERE id = ?")
-                .bind(delta)
-                .bind(&key)
-                .execute(&mut *tx)
-                .await?;
+            sqlx::query("UPDATE api_keys SET tokens_used = MAX(tokens_used + ?, 0) WHERE id = ?").bind(delta).bind(&key).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         Ok(held.is_some())
@@ -209,26 +205,24 @@ impl ReservationStore for SqliteDatabase {
 
     async fn settle_limits(&self, id: &str, entity_type: EntityType, entity_id: &str, actual: f64, if_gone: IfGone) -> Result<Option<f64>, sqlx::Error> {
         let mut tx = self.pool().begin().await?;
-        let held: Option<f64> = sqlx::query_scalar(
-            "DELETE FROM reservations WHERE id = ? AND target = ? AND entity_type = ? AND entity_id = ? RETURNING amount",
-        )
-        .bind(id)
-        .bind(ON_LIMITS)
-        .bind(entity_type.as_str())
-        .bind(entity_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let held: Option<f64> =
+            sqlx::query_scalar("DELETE FROM reservations WHERE id = ? AND target = ? AND entity_type = ? AND entity_id = ? RETURNING amount")
+                .bind(id)
+                .bind(ON_LIMITS)
+                .bind(entity_type.as_str())
+                .bind(entity_id)
+                .fetch_optional(&mut *tx)
+                .await?;
         if held.is_none() && if_gone == IfGone::DoNothing {
             return Ok(None);
         }
-        let spend: Option<f64> = sqlx::query_scalar(
-            "UPDATE entity_limits SET spend_usd = MAX(spend_usd + ?, 0) WHERE entity_type = ? AND entity_id = ? RETURNING spend_usd",
-        )
-        .bind(actual - held.unwrap_or(0.0))
-        .bind(entity_type.as_str())
-        .bind(entity_id)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let spend: Option<f64> =
+            sqlx::query_scalar("UPDATE entity_limits SET spend_usd = MAX(spend_usd + ?, 0) WHERE entity_type = ? AND entity_id = ? RETURNING spend_usd")
+                .bind(actual - held.unwrap_or(0.0))
+                .bind(entity_type.as_str())
+                .bind(entity_id)
+                .fetch_optional(&mut *tx)
+                .await?;
         tx.commit().await?;
         Ok(spend)
     }
@@ -239,10 +233,8 @@ impl ReservationStore for SqliteDatabase {
 
     async fn release(&self, id: &str) -> Result<bool, sqlx::Error> {
         let mut tx = self.pool().begin().await?;
-        let gone: Option<Gone> = sqlx::query_as("DELETE FROM reservations WHERE id = ? RETURNING target, entity_type, entity_id, amount")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let gone: Option<Gone> =
+            sqlx::query_as("DELETE FROM reservations WHERE id = ? RETURNING target, entity_type, entity_id, amount").bind(id).fetch_optional(&mut *tx).await?;
         if let Some(g) = &gone {
             give_back_sqlite(&mut tx, std::slice::from_ref(g)).await?;
         }
@@ -298,9 +290,8 @@ impl ReservationStore for SqliteDatabase {
     }
 
     async fn takes_reservations(&self) -> Result<bool, sqlx::Error> {
-        let triggers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'reservations_take'")
-            .fetch_one(self.pool())
-            .await?;
+        let triggers: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'reservations_take'").fetch_one(self.pool()).await?;
         Ok(triggers > 0)
     }
 }

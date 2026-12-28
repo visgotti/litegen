@@ -186,7 +186,10 @@ pub async fn create_api_key(
     ApiJson(request): ApiJson<CreateApiKeyRequest>,
 ) -> Response {
     // Session-auth users need KeyWriteOwn or KeyWriteAny; Bearer/master key passes through
-    if key_ctx.as_ref().is_some_and(|c| c.user.is_some() && !c.permissions.contains(&Permission::KeyWriteOwn) && !c.permissions.contains(&Permission::KeyWriteAny)) {
+    if key_ctx
+        .as_ref()
+        .is_some_and(|c| c.user.is_some() && !c.permissions.contains(&Permission::KeyWriteOwn) && !c.permissions.contains(&Permission::KeyWriteAny))
+    {
         return missing_permission("key:write:own");
     }
 
@@ -390,11 +393,7 @@ pub async fn list_api_keys(
     ),
     tag = "Admin"
 )]
-pub async fn revoke_api_key(
-    State(state): State<Arc<AppState>>,
-    OptionalKeyContext(key_ctx): OptionalKeyContext,
-    ApiPath(id): ApiPath<Uuid>,
-) -> Response {
+pub async fn revoke_api_key(State(state): State<Arc<AppState>>, OptionalKeyContext(key_ctx): OptionalKeyContext, ApiPath(id): ApiPath<Uuid>) -> Response {
     // Whoever runs the gateway ends a stolen key in any org, as they may block it there.
     let found = match key_ctx.as_ref() {
         Some(ctx) if is_platform_admin(ctx) => match state.db.get_api_key(&id).await {
@@ -433,11 +432,7 @@ pub async fn revoke_api_key(
     ),
     tag = "Admin"
 )]
-pub async fn get_api_key_handler(
-    State(state): State<Arc<AppState>>,
-    OptionalKeyContext(key_ctx): OptionalKeyContext,
-    ApiPath(id): ApiPath<Uuid>,
-) -> Response {
+pub async fn get_api_key_handler(State(state): State<Arc<AppState>>, OptionalKeyContext(key_ctx): OptionalKeyContext, ApiPath(id): ApiPath<Uuid>) -> Response {
     let key = match key_of_callers_org(&state, key_ctx.as_ref(), &id).await {
         Ok(key) => key,
         Err(resp) => return resp,
@@ -538,7 +533,9 @@ pub async fn patch_api_key_handler(
         }
     }
     let refused = refuse_zero_rpm_limit("rpm_limit", req.rpm_limit.flatten()).and_then(|()| refuse_bad_amount("token_quota", req.token_quota.flatten()));
-    if let Err(resp) = refused.and_then(|()| refuse_past_expiry(req.expires_at.flatten().filter(|at| existing.expires_at.is_none_or(|was| !crate::types::is_same_moment(*at, was))))) {
+    if let Err(resp) = refused
+        .and_then(|()| refuse_past_expiry(req.expires_at.flatten().filter(|at| existing.expires_at.is_none_or(|was| !crate::types::is_same_moment(*at, was)))))
+    {
         return resp;
     }
     let by = match Writer::of(&state, key_ctx.as_ref()).await {
@@ -612,7 +609,11 @@ pub(crate) async fn switch_key(state: &AppState, ctx: Option<&KeyContext>, id: &
 }
 
 fn blocked_by_another() -> Response {
-    error(StatusCode::FORBIDDEN, "blocked_by_another", "Somebody else blocked your key, so you can't unblock it yourself: ask the Owner or an Admin of its organization")
+    error(
+        StatusCode::FORBIDDEN,
+        "blocked_by_another",
+        "Somebody else blocked your key, so you can't unblock it yourself: ask the Owner or an Admin of its organization",
+    )
 }
 
 fn key_revoked() -> Response {
@@ -634,11 +635,7 @@ fn key_revoked() -> Response {
     ),
     tag = "Admin"
 )]
-pub async fn rotate_api_key(
-    State(state): State<Arc<AppState>>,
-    OptionalKeyContext(key_ctx): OptionalKeyContext,
-    ApiPath(id): ApiPath<Uuid>,
-) -> Response {
+pub async fn rotate_api_key(State(state): State<Arc<AppState>>, OptionalKeyContext(key_ctx): OptionalKeyContext, ApiPath(id): ApiPath<Uuid>) -> Response {
     let existing = match key_of_callers_org(&state, key_ctx.as_ref(), &id).await {
         Ok(key) => key,
         Err(resp) => return resp,
@@ -722,17 +719,17 @@ pub(super) fn authorize_key_for_session(
 #[cfg(test)]
 mod key_endpoint_tests {
     use super::*;
+    use crate::api::middleware::rate_limit::RateLimiter;
+    use crate::capabilities::CapabilityRegistry;
+    use crate::config::{AppConfig, CacheGlobalConfig};
+    use crate::db::sqlite::SqliteDatabase;
+    use crate::proxy::cache::GenerationCache;
+    use crate::proxy::materializer::Materializer;
+    use crate::proxy::registry::ProviderRegistry;
+    use crate::proxy::router::ProxyRouter;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
-    use crate::db::sqlite::SqliteDatabase;
-    use crate::capabilities::CapabilityRegistry;
-    use crate::config::{AppConfig, CacheGlobalConfig};
-    use crate::proxy::cache::GenerationCache;
-    use crate::proxy::registry::ProviderRegistry;
-    use crate::proxy::router::ProxyRouter;
-    use crate::proxy::materializer::Materializer;
-    use crate::api::middleware::rate_limit::RateLimiter;
 
     async fn build_test_state() -> Arc<AppState> {
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
@@ -741,11 +738,13 @@ mod key_endpoint_tests {
         let cache = Arc::new(GenerationCache::new(&CacheGlobalConfig::default()));
         let router = Arc::new(ProxyRouter::new(registry, cache, config));
         let materializer = Arc::new(Materializer::new());
-        let cap_registry = Arc::new(
-            CapabilityRegistry::shipped()
-        );
+        let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
-            router, db, master_key: None, registry: cap_registry, materializer,
+            router,
+            db,
+            master_key: None,
+            registry: cap_registry,
+            materializer,
             rate_limiter: Arc::new(RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
 
@@ -761,9 +760,9 @@ mod key_endpoint_tests {
     /// single-tenant default org/app is set in the KeyContext (required by the
     /// tenant-scoped key endpoints); master_key = None → all scopes allowed.
     fn build_keys_router(state: Arc<AppState>) -> axum::Router {
-        use axum::routing::{delete, get, patch, post};
-        use axum::middleware;
         use crate::api::middleware::auth_middleware;
+        use axum::middleware;
+        use axum::routing::{delete, get, patch, post};
         let auth_state = state.clone();
         axum::Router::new()
             .route("/v1/keys", post(create_api_key))
@@ -792,12 +791,10 @@ mod key_endpoint_tests {
             "token_quota": 5.0,
             "rpm_limit": 10,
             "scopes": "generate"
-        })).unwrap();
+        }))
+        .unwrap();
 
-        let req = Request::builder()
-            .method("POST").uri("/v1/keys")
-            .header("content-type", "application/json")
-            .body(Body::from(body)).unwrap();
+        let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED, "POST /v1/keys should return 201");
@@ -809,18 +806,14 @@ mod key_endpoint_tests {
         assert_eq!(created["scopes"], "generate", "scopes should be 'generate'");
 
         // GET /v1/keys to extract the ID
-        let req = Request::builder()
-            .method("GET").uri("/v1/keys")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/v1/keys").body(Body::empty()).unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let list: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let id = list["data"][0]["id"].as_str().unwrap().to_string();
 
         // GET /v1/keys/{id}
-        let req = Request::builder()
-            .method("GET").uri(format!("/v1/keys/{}", id))
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri(format!("/v1/keys/{}", id)).body(Body::empty()).unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "GET /v1/keys/{{id}} should return 200");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -836,8 +829,7 @@ mod key_endpoint_tests {
 
         // Create key
         let body = serde_json::to_vec(&serde_json::json!({"name": "patch-test"})).unwrap();
-        let req = Request::builder().method("POST").uri("/v1/keys")
-            .header("content-type", "application/json").body(Body::from(body)).unwrap();
+        let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(body)).unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::CREATED);
 
@@ -850,8 +842,8 @@ mod key_endpoint_tests {
 
         // PATCH quota
         let patch_body = serde_json::to_vec(&serde_json::json!({"token_quota": 20.0})).unwrap();
-        let req = Request::builder().method("PATCH").uri(format!("/v1/keys/{}", id))
-            .header("content-type", "application/json").body(Body::from(patch_body)).unwrap();
+        let req =
+            Request::builder().method("PATCH").uri(format!("/v1/keys/{}", id)).header("content-type", "application/json").body(Body::from(patch_body)).unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "PATCH should return 200");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -864,10 +856,7 @@ mod key_endpoint_tests {
         let state = build_test_state().await;
         let app = build_keys_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/keys/00000000-0000-0000-0000-000000000000")
-            .body(Body::empty()).unwrap();
+        let req = Request::builder().method("GET").uri("/v1/keys/00000000-0000-0000-0000-000000000000").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "GET nonexistent key should return 404");

@@ -50,13 +50,13 @@ use std::time::Duration;
 
 use super::download::{Part, ResultFile, ResultFiles};
 use crate::capabilities::ModelSchema;
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, passing, send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
-    Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig, SourceDelivery,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
+    ProviderInstanceConfig, SourceDelivery,
 };
 use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
@@ -146,9 +146,30 @@ const VIEWS: [&str; 10] = ["front", "front-left", "left", "back-left", "back", "
 /// that renamed the model or asked for a second one would be billed at a
 /// price litegen did not quote.
 const RESERVED: &[&str] = &[
-    "ai_model", "model_type", "texture_model", "mode", "preview_task_id", "input_task_id", "model_url", "prompt", "image_url", "image_urls",
-    "texture_prompt", "texture_image_url", "texture_image_urls", "multiview_image_urls", "should_texture", "enable_pbr", "texture_resolution",
-    "should_remesh", "topology", "target_polycount", "decimation_mode", "target_formats", "uv_mode", "add_low_poly",
+    "ai_model",
+    "model_type",
+    "texture_model",
+    "mode",
+    "preview_task_id",
+    "input_task_id",
+    "model_url",
+    "prompt",
+    "image_url",
+    "image_urls",
+    "texture_prompt",
+    "texture_image_url",
+    "texture_image_urls",
+    "multiview_image_urls",
+    "should_texture",
+    "enable_pbr",
+    "texture_resolution",
+    "should_remesh",
+    "topology",
+    "target_polycount",
+    "decimation_mode",
+    "target_formats",
+    "uv_mode",
+    "add_low_poly",
 ];
 
 /// Meshy's word for a texture size: `2k`, `4k` or `8k`.
@@ -198,10 +219,7 @@ impl Default for MeshyModel3dProvider {
 
 impl MeshyModel3dProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("meshy", DEFAULT_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
-            files: ResultFiles::of("Meshy"),
-        }
+        Self { api: VendorApi::new("meshy", DEFAULT_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)), files: ResultFiles::of("Meshy") }
     }
 
     /// `POST /v2/{endpoint}`, which makes a task: v2 answers with the task
@@ -239,7 +257,12 @@ impl MeshyModel3dProvider {
     /// `POST /v2/{endpoint}` with the source in `body`: by Meshy's own task id
     /// when it made it, else inline as a glb `data:` URI, which also goes
     /// when Meshy no longer has the task.
-    async fn create_from(&self, endpoint: &str, source: &crate::providers::SourceInput, mut body: serde_json::Map<String, Value>) -> Result<Value, ProviderError> {
+    async fn create_from(
+        &self,
+        endpoint: &str,
+        source: &crate::providers::SourceInput,
+        mut body: serde_json::Map<String, Value>,
+    ) -> Result<Value, ProviderError> {
         if let Some(id) = &source.vendor_task_id {
             body.insert("input_task_id".into(), json!(id));
             match self.create(endpoint, body.clone()).await {
@@ -265,10 +288,7 @@ impl MeshyModel3dProvider {
 
     /// `POST /v2/rigging`.
     async fn submit_rig(&self, model: &ModelSchema, extras: &Model3dExtras) -> Result<Model3dGenerationHandle, ProviderError> {
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
         let mut body = serde_json::Map::new();
         match extras.skeleton.as_deref().unwrap_or("humanoid") {
             "humanoid" => {
@@ -346,7 +366,10 @@ impl MeshyModel3dProvider {
             if textured {
                 body.insert("texture_prompt".into(), json!(prompt));
             } else if base.strict {
-                return refuse(format!("'{}' reads a prompt beside an image as guidance for the texture, and this mesh has none; leave the prompt out", model.id));
+                return refuse(format!(
+                    "'{}' reads a prompt beside an image as guidance for the texture, and this mesh has none; leave the prompt out",
+                    model.id
+                ));
             } else {
                 tracing::warn!(model = %model.id, "meshy: dropping a texture prompt for an untextured mesh");
             }
@@ -392,10 +415,7 @@ impl MeshyModel3dProvider {
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
         let refuse = |why: String| Err(ProviderError::InvalidRequest(why));
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
         let refs = image_urls(materialized);
         let styles: Vec<&str> = refs.iter().filter(|(role, _)| *role == "style").map(|(_, u)| u.as_str()).collect();
         let prompt = Some(base.prompt.as_str()).filter(|p| !p.trim().is_empty());
@@ -447,10 +467,7 @@ impl MeshyModel3dProvider {
     /// files store triangles only": "To keep the quads, add `obj` or `fbx`", so
     /// an obj of quads that is asked for is Meshy's own, not made from the glb.
     async fn submit_remesh(&self, model: &ModelSchema, extras: &Model3dExtras) -> Result<Model3dGenerationHandle, ProviderError> {
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
         let topology = extras.topology.as_deref().or(model.string_default("topology"));
         let mut body = serde_json::Map::new();
         if let Some(topology) = topology {
@@ -485,23 +502,17 @@ impl MeshyModel3dProvider {
 
     /// `POST /v2/animations` on the Meshy rig the source is.
     async fn submit_animation(&self, model: &ModelSchema, extras: &Model3dExtras) -> Result<Model3dGenerationHandle, ProviderError> {
-        let source = extras
-            .source
-            .as_ref()
-            .ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
-        let rig = source.vendor_task_id.clone().ok_or_else(|| {
-            ProviderError::InvalidRequest("Meshy animates only a rig it made on this account; rig with meshy/rig first".into())
-        })?;
+        let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("'{}' needs a source_model", model.id)))?;
+        let rig = source
+            .vendor_task_id
+            .clone()
+            .ok_or_else(|| ProviderError::InvalidRequest("Meshy animates only a rig it made on this account; rig with meshy/rig first".into()))?;
         let mut ids: Vec<i64> = Vec::new();
         for c in &extras.animations {
             let preset = c.preset.as_deref().ok_or_else(|| ProviderError::InvalidRequest(format!("clip '{}': Meshy animates library actions only", c.name)))?;
-            let id: i64 = preset
-                .parse()
-                .map_err(|_| ProviderError::InvalidRequest(format!("clip '{}': '{preset}' is not a Meshy action id", c.name)))?;
+            let id: i64 = preset.parse().map_err(|_| ProviderError::InvalidRequest(format!("clip '{}': '{preset}' is not a Meshy action id", c.name)))?;
             if ids.contains(&id) {
-                return Err(ProviderError::InvalidRequest(format!(
-                    "Meshy takes each action once per request; action {id} is asked twice"
-                )));
+                return Err(ProviderError::InvalidRequest(format!("Meshy takes each action once per request; action {id} is asked twice")));
             }
             ids.push(id);
         }
@@ -692,8 +703,15 @@ mod tests {
 
     fn base(model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: String::new(), model: model.into(), n: 1, negative_prompt: None, seed: None,
-            reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: String::new(),
+            model: model.into(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
@@ -714,11 +732,34 @@ mod tests {
     fn extras(formats: &[&str], src: SourceInput) -> Model3dExtras {
         Model3dExtras {
             output_formats: formats.iter().map(|f| f.to_string()).collect(),
-            texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
-            skeleton: None, joint_naming: None, height_m: None, animations: Vec::new(), fps: None,
-            extra: None, source: Some(src), preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source:None, output_packages: None, ktx2_textures: None,
-            texture_resolution: None, keep_uvs: None,
-            ground: None, center: None,
+            texture: None,
+            pbr: None,
+            target_polycount: None,
+            symmetry: None,
+            topology: None,
+            rig: None,
+            skeleton: None,
+            joint_naming: None,
+            height_m: None,
+            animations: Vec::new(),
+            fps: None,
+            extra: None,
+            source: Some(src),
+            preflight: None,
+            fbx_color_space: None,
+            fbx_light_units: None,
+            fbx_encoding: None,
+            usd_light_units: None,
+            dae_morphs: None,
+            usdz_root: None,
+            usd_clips: None,
+            format_source: None,
+            output_packages: None,
+            ktx2_textures: None,
+            texture_resolution: None,
+            keep_uvs: None,
+            ground: None,
+            center: None,
         }
     }
 
@@ -729,11 +770,34 @@ mod tests {
     fn format_source_glb_downloads_only_the_glb() {
         let x = |source| Model3dExtras {
             output_formats: vec!["glb".into(), "fbx".into()],
-            texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
-            skeleton: None, joint_naming: None, height_m: None, animations: Vec::new(), fps: None,
-            extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source:source, output_packages: None, ktx2_textures: None,
-            texture_resolution: None, keep_uvs: None,
-            ground: None, center: None,
+            texture: None,
+            pbr: None,
+            target_polycount: None,
+            symmetry: None,
+            topology: None,
+            rig: None,
+            skeleton: None,
+            joint_naming: None,
+            height_m: None,
+            animations: Vec::new(),
+            fps: None,
+            extra: None,
+            source: None,
+            preflight: None,
+            fbx_color_space: None,
+            fbx_light_units: None,
+            fbx_encoding: None,
+            usd_light_units: None,
+            dae_morphs: None,
+            usdz_root: None,
+            usd_clips: None,
+            format_source: source,
+            output_packages: None,
+            ktx2_textures: None,
+            texture_resolution: None,
+            keep_uvs: None,
+            ground: None,
+            center: None,
         };
         assert_eq!(MeshyModel3dProvider::want(&x(None)), ["glb", "fbx"]);
         assert_eq!(MeshyModel3dProvider::want(&x(Some(crate::types::Model3dFormatSource::Native))), ["glb", "fbx"]);
@@ -828,11 +892,14 @@ mod tests {
         mount_create(&server, "/openapi/v2/animations", "anim-1").await;
         let x = animate(Some("rig-9"), &["0", "30"], Some(60), &["glb", "fbx"]);
         let h = provider(&server).generate(&ref_schema("meshy/animate"), &base("meshy/animate"), &x, &no_refs()).await.unwrap();
-        assert_eq!(body_of(&server, "/openapi/v2/animations").await, json!({
-            "rig_task_id": "rig-9",
-            "action_ids": [0, 30],
-            "post_process": { "operation_type": "change_fps", "fps": 60 },
-        }));
+        assert_eq!(
+            body_of(&server, "/openapi/v2/animations").await,
+            json!({
+                "rig_task_id": "rig-9",
+                "action_ids": [0, 30],
+                "post_process": { "operation_type": "change_fps", "fps": 60 },
+            })
+        );
         let ctx = h.stage_context.unwrap();
         assert_eq!((ctx["kind"].as_str(), ctx["fps_fbx"].as_bool()), (Some("animations"), Some(true)));
         assert_eq!(ctx["want"], json!(["glb", "fbx"]));
@@ -877,10 +944,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "message": "Insufficient funds" })))
                 .mount(&server)
                 .await;
-            let err = provider(&server)
-                .generate(&ref_schema("meshy/rig"), &base("meshy/rig"), &extras(&["glb"], source(None)), &no_refs())
-                .await
-                .unwrap_err();
+            let err = provider(&server).generate(&ref_schema("meshy/rig"), &base("meshy/rig"), &extras(&["glb"], source(None)), &no_refs()).await.unwrap_err();
             assert_eq!(err.is_retryable(), retryable, "{status}: {err:?}");
             assert!(err.to_string().contains("Insufficient funds"), "{err}");
         }
@@ -976,9 +1040,7 @@ mod tests {
         let rig = crate::providers::model3d::glb::generate_cube_glb("a rig");
         Mock::given(method("GET")).and(path("/cdn/old.glb")).respond_with(ResponseTemplate::new(403)).mount(&server).await;
         Mock::given(method("GET")).and(path("/cdn/new.glb")).respond_with(ResponseTemplate::new(200).set_body_bytes(rig.clone())).mount(&server).await;
-        let task = |at: &str| {
-            json!({ "id": "t-1", "status": "SUCCEEDED", "progress": 100, "output": { "rigged_character_glb_url": format!("{}{at}", server.uri()) } })
-        };
+        let task = |at: &str| json!({ "id": "t-1", "status": "SUCCEEDED", "progress": 100, "output": { "rigged_character_glb_url": format!("{}{at}", server.uri()) } });
         Mock::given(method("GET"))
             .and(path("/openapi/v2/tasks/t-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(task("/cdn/old.glb")))
@@ -1115,9 +1177,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET")).and(path("/cdn/old.glb")).respond_with(ResponseTemplate::new(403)).mount(&server).await;
         mount_range(&server, "/cdn/new.glb", 2_048).await;
-        let task = |at: &str| {
-            json!({ "id": "t-1", "status": "SUCCEEDED", "progress": 100, "output": { "rigged_character_glb_url": format!("{}{at}", server.uri()) } })
-        };
+        let task = |at: &str| json!({ "id": "t-1", "status": "SUCCEEDED", "progress": 100, "output": { "rigged_character_glb_url": format!("{}{at}", server.uri()) } });
         Mock::given(method("GET"))
             .and(path("/openapi/v2/tasks/t-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(task("/cdn/old.glb")))
@@ -1160,10 +1220,7 @@ mod tests {
         assert_eq!(done.files.iter().map(|f| f.format.as_str()).collect::<Vec<_>>(), ["glb", "fbx"]);
         assert_eq!(done.files[0].bytes, glb);
         assert_eq!(done.files[1].bytes, b"rate-changed", "Meshy's own fbx at the asked rate");
-        assert!(
-            done.files.iter().all(|f| f.source_url.as_deref().is_some_and(|u| u.starts_with(&server.uri()))),
-            "each file names the URL it came from"
-        );
+        assert!(done.files.iter().all(|f| f.source_url.as_deref().is_some_and(|u| u.starts_with(&server.uri()))), "each file names the URL it came from");
     }
 
     /// A source Meshy made is rigged from Meshy's own copy of it. When
@@ -1199,7 +1256,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": "model_too_many_faces", "message": "too many triangles" })))
             .mount(&server)
             .await;
-        let err = provider(&server).generate(&ref_schema("meshy/rig"), &base("meshy/rig"), &extras(&["glb"], source(Some("gen-9"))), &no_refs()).await.unwrap_err();
+        let err =
+            provider(&server).generate(&ref_schema("meshy/rig"), &base("meshy/rig"), &extras(&["glb"], source(Some("gen-9"))), &no_refs()).await.unwrap_err();
         assert!(err.to_string().contains("too many triangles") && err.to_string().contains("model_too_many_faces"), "{err}");
         assert_eq!(sent(&server, "/openapi/v2/rigging").await.len(), 1);
     }
@@ -1216,7 +1274,10 @@ mod tests {
 
     fn refs(list: &[(&str, &str)]) -> MaterializedRequest {
         MaterializedRequest {
-            refs: list.iter().map(|(role, url)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None }).collect(),
+            refs: list
+                .iter()
+                .map(|(role, url)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None })
+                .collect(),
         }
     }
 
@@ -1251,7 +1312,10 @@ mod tests {
 
         // An image, with a prompt to guide its texture, and Meshy's own fbx.
         let x = Model3dExtras {
-            pbr: Some(true), texture_resolution: Some(8192), topology: Some("quad".into()), target_polycount: Some(9_000),
+            pbr: Some(true),
+            texture_resolution: Some(8192),
+            topology: Some("quad".into()),
+            target_polycount: Some(9_000),
             extra: Some(json!({ "geometry_resolution": "2k", "ai_model": "meshy-6" })),
             ..Model3dExtras::for_formats(&["glb", "fbx"])
         };
@@ -1329,7 +1393,12 @@ mod tests {
     async fn a_finished_model_downloads_what_was_wanted_and_its_preview() {
         let server = MockServer::start().await;
         let glb = crate::providers::model3d::glb::generate_cube_glb("an owl");
-        for (at, bytes) in [("/cdn/model.glb", glb.clone()), ("/cdn/model.fbx", b"meshy fbx".to_vec()), ("/cdn/model.obj", b"f 1 2 3 4".to_vec()), ("/cdn/preview.png", b"\x89PNG".to_vec())] {
+        for (at, bytes) in [
+            ("/cdn/model.glb", glb.clone()),
+            ("/cdn/model.fbx", b"meshy fbx".to_vec()),
+            ("/cdn/model.obj", b"f 1 2 3 4".to_vec()),
+            ("/cdn/preview.png", b"\x89PNG".to_vec()),
+        ] {
             Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_bytes(bytes)).mount(&server).await;
         }
         Mock::given(method("GET"))
@@ -1502,8 +1571,16 @@ mod tests {
                 (answer(200, balance(1000)), Accepted, ""),
                 (answer(200, balance(0)), Accepted, "no credit"),
                 // What a made-up key got on 2026-12-23 (its links cut).
-                (answer(401, error("authentication_error", "api_key_invalid", "Invalid API key. Check the key, or create a new one")), Refused, "Invalid API key"),
-                (answer(403, error("permission_denied", "scope_not_granted", "This credential lacks the permissions the request needs")), Accepted, "may not read the balance"),
+                (
+                    answer(401, error("authentication_error", "api_key_invalid", "Invalid API key. Check the key, or create a new one")),
+                    Refused,
+                    "Invalid API key",
+                ),
+                (
+                    answer(403, error("permission_denied", "scope_not_granted", "This credential lacks the permissions the request needs")),
+                    Accepted,
+                    "may not read the balance",
+                ),
                 (answer(403, error("permission_denied", "ip_not_authorized", "The request came from 203.0.113.9")), Refused, "203.0.113.9"),
             ],
         )

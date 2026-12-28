@@ -21,8 +21,11 @@ fn read_toml(rel: &str) -> toml::Table {
 fn mesh_depends_on_the_crates_its_own_rule_allows() {
     let source = std::fs::read_to_string(repo().join("litegen-core/src/mesh/isolation_tests.rs")).unwrap();
     let block = &source[source.find("const ALLOWED").expect("isolation_tests.rs has ALLOWED")..];
-    let allowed: BTreeSet<String> =
-        block[..block.find("];").unwrap()].lines().filter_map(|l| l.trim().strip_prefix("(\"")?.split('"').next()).map(|c| c.trim_end_matches("::").to_string()).collect();
+    let allowed: BTreeSet<String> = block[..block.find("];").unwrap()]
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("(\"")?.split('"').next())
+        .map(|c| c.trim_end_matches("::").to_string())
+        .collect();
     let mesh = read_toml("packages/3d-converter/mesh/Cargo.toml");
     let used: BTreeSet<String> = mesh["dependencies"].as_table().unwrap().keys().map(|k| k.replace('-', "_")).collect();
     assert_eq!(used, allowed);
@@ -70,12 +73,8 @@ fn closure(lock: &toml::Table, root: &str) -> BTreeSet<(String, String)> {
 fn mesh_lock_versions_match_litegen_core() {
     let ours = read_toml("packages/3d-converter/Cargo.lock");
     let theirs = read_toml("litegen-core/Cargo.lock");
-    let theirs: BTreeSet<(String, String)> = theirs["package"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| (p["name"].as_str().unwrap().to_string(), p["version"].as_str().unwrap().to_string()))
-        .collect();
+    let theirs: BTreeSet<(String, String)> =
+        theirs["package"].as_array().unwrap().iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["version"].as_str().unwrap().to_string())).collect();
     let mesh = closure(&ours, "litegen-mesh");
     assert!(mesh.iter().any(|(n, _)| n == "image"), "the closure reaches mesh's dependencies");
     let drifted: Vec<String> = mesh.iter().filter(|p| !theirs.contains(*p)).map(|(n, v)| format!("{n} {v}")).collect();
@@ -91,7 +90,7 @@ fn the_mesh_crate_round_trips_a_model() {
     // The crate compiled from mesh/ reads and writes: a glTF of the cube
     // fixture (one mesh, one node), converted to OBJ and read back, keeps
     // every triangle.
-    use litegen_mesh::{fixtures, inspect, read_scene, write_scene, MeshFormat, NoSidecars, WriteOptions};
+    use litegen_mesh::{MeshFormat, NoSidecars, WriteOptions, fixtures, inspect, read_scene, write_scene};
     let scene = fixtures::cube();
     let glb = write_scene(&scene, MeshFormat::Glb, WriteOptions::default()).unwrap().package.files.remove(0).bytes;
     let obj = litegen_mesh::convert(&glb, MeshFormat::Glb, MeshFormat::Obj).unwrap();

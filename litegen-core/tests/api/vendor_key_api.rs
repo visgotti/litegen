@@ -170,15 +170,7 @@ async fn post(app: &axum::Router, path: &str, body: Value) -> (StatusCode, Value
 
 /// One tick of the background poller.
 async fn tick(state: &State) {
-    litegen::proxy::poller::poll_once_presenting(
-        &state.db,
-        &state.router.registry,
-        state.secrets_key,
-        state.mode,
-        &state.router.model3d_store,
-        None,
-    )
-    .await;
+    litegen::proxy::poller::poll_once_presenting(&state.db, &state.router.registry, state.secrets_key, state.mode, &state.router.model3d_store, None).await;
 }
 
 async fn row(app: &axum::Router, id: &str) -> Value {
@@ -316,7 +308,8 @@ async fn a_refused_key_that_is_listed_twice_is_asked_once() {
             let (ciphertext, nonce) = litegen::auth::secrets::encrypt(&secret, own.to_string().as_bytes()).unwrap();
             db.upsert_org_provider_credential(DEFAULT_ORG_ID, "fal", &ciphertext, &nonce, None).await.unwrap();
         }
-        let (app, _state) = litegen_with(&db, &server, "fal", keys, |cfg| cfg.secrets_key = Some(base64::engine::general_purpose::STANDARD.encode(secret))).await;
+        let (app, _state) =
+            litegen_with(&db, &server, "fal", keys, |cfg| cfg.secrets_key = Some(base64::engine::general_purpose::STANDARD.encode(secret))).await;
         let answer = tokio::time::timeout(std::time::Duration::from_secs(2), post(&app, "/v1/videos/generations", video())).await;
         let submits = vendor.submits();
         let (status, body) = answer.unwrap_or_else(|_| panic!("no end after {} calls", submits.len()));
@@ -394,18 +387,14 @@ async fn a_key_added_beside_an_orgs_only_one_leaves_its_jobs_where_they_are() {
 #[tokio::test]
 async fn an_unrecorded_job_is_stopped_on_the_key_that_took_it() {
     let mesh = json!({ "model": "fal/meshy-v7.5", "prompt": "a crate" });
-    for (path, request, keys) in [
-        ("/v1/videos/generations", video(), "stray-account-a,stray-account-b"),
-        ("/v1/models3d/generations", mesh, "stray-account-c,stray-account-d"),
-    ] {
+    for (path, request, keys) in
+        [("/v1/videos/generations", video(), "stray-account-a,stray-account-b"), ("/v1/models3d/generations", mesh, "stray-account-c,stray-account-d")]
+    {
         let dir = tempfile::tempdir().unwrap();
         let file = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
         let db = Arc::new(litegen::db::SqliteDatabase::connect(&file).await.unwrap());
         let raw = sqlx::SqlitePool::connect(&file).await.unwrap();
-        sqlx::query("CREATE TRIGGER refuse_generations BEFORE INSERT ON generations BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
-            .execute(&raw)
-            .await
-            .unwrap();
+        sqlx::query("CREATE TRIGGER refuse_generations BEFORE INSERT ON generations BEGIN SELECT RAISE(ABORT, 'disk full'); END;").execute(&raw).await.unwrap();
         let vendor = Accounts::default();
         let server = vendor.start().await;
         let (app, _state) = litegen(&db, &server, "fal", keys).await;
@@ -436,12 +425,9 @@ async fn an_image_is_uploaded_and_used_on_one_key() {
     let server = vendor.start().await;
     let keys = "mesh-account-a,mesh-account-b";
     let (app, _state) = litegen(&db, &server, "tripo", keys).await;
-    let (status, body) = post(
-        &app,
-        "/v1/models3d/generations",
-        json!({ "model": "tripo/h3.1", "reference_images": [{ "type": "base64", "value": png(), "role": "init" }] }),
-    )
-    .await;
+    let (status, body) =
+        post(&app, "/v1/models3d/generations", json!({ "model": "tripo/h3.1", "reference_images": [{ "type": "base64", "value": png(), "role": "init" }] }))
+            .await;
     vendor.each_stayed_on_its_account();
     assert_eq!(status, StatusCode::OK, "{body}");
 
@@ -461,12 +447,8 @@ async fn a_rig_is_checked_and_made_on_one_key() {
     let server = vendor.start().await;
     let (app, _state) = litegen(&db, &server, "tripo", "rig-account-a,rig-account-b").await;
     let obj = base64::engine::general_purpose::STANDARD.encode("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
-    let (status, body) = post(
-        &app,
-        "/v1/models3d/generations",
-        json!({ "model": "tripo/rig", "source_model": { "type": "base64", "value": obj, "format": "obj" } }),
-    )
-    .await;
+    let (status, body) =
+        post(&app, "/v1/models3d/generations", json!({ "model": "tripo/rig", "source_model": { "type": "base64", "value": obj, "format": "obj" } })).await;
     vendor.each_stayed_on_its_account();
     assert_eq!(status, StatusCode::OK, "{body}");
     let made: Vec<String> = vendor.calls().into_iter().map(|(call, _)| call).filter(|c| c.starts_with("POST")).collect();

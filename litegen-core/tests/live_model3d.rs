@@ -31,8 +31,7 @@ use litegen::types::{BaseGenerationRequest, GenerationStatus, Model3dAssetKind};
 
 /// fal's own example input for TRELLIS, from `TrellisInput.image_url.examples`
 /// in <https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/trellis>.
-const TRELLIS_EXAMPLE_IMAGE: &str =
-    "https://storage.googleapis.com/falserverless/web-examples/rodin3d/warriorwoman.png";
+const TRELLIS_EXAMPLE_IMAGE: &str = "https://storage.googleapis.com/falserverless/web-examples/rodin3d/warriorwoman.png";
 
 fn key(var: &str) -> Option<String> {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -131,7 +130,17 @@ async fn live_a_remeshed_or_split_mesh_lies_as_its_source_does() {
             delivered: Default::default(),
         };
         let extras = Model3dExtras { output_formats: vec!["glb".into()], source: Some(sent), ..no_extras() };
-        let base = BaseGenerationRequest { prompt: String::new(), model: id.into(), n: 1, negative_prompt: None, seed: None, reference_images: vec![], strict: true, extra: None, metadata: None };
+        let base = BaseGenerationRequest {
+            prompt: String::new(),
+            model: id.into(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
+        };
         let handle = provider.generate(&schema(id), &base, &extras, &MaterializedRequest::default()).await.expect("the vendor accepted the submit");
         let done = finished(provider.as_ref(), &handle).await;
         let mesh = done.files.iter().find(|f| f.kind == Model3dAssetKind::Mesh).expect("a mesh");
@@ -166,13 +175,34 @@ async fn finished(provider: &dyn Model3dProvider, handle: &Model3dGenerationHand
 fn no_extras() -> Model3dExtras {
     Model3dExtras {
         output_formats: Vec::new(),
-        texture: None, pbr: None, target_polycount: None,
-        symmetry: None, topology: None, rig: None, extra: None,
+        texture: None,
+        pbr: None,
+        target_polycount: None,
+        symmetry: None,
+        topology: None,
+        rig: None,
+        extra: None,
         source: None,
-        animations: Vec::new(), fps: None,
-        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-        texture_resolution: None, keep_uvs: None,
-        ground: None, center: None,
+        animations: Vec::new(),
+        fps: None,
+        skeleton: None,
+        joint_naming: None,
+        height_m: None,
+        preflight: None,
+        fbx_color_space: None,
+        fbx_light_units: None,
+        fbx_encoding: None,
+        usd_light_units: None,
+        dae_morphs: None,
+        usdz_root: None,
+        usd_clips: None,
+        format_source: None,
+        output_packages: None,
+        ktx2_textures: None,
+        texture_resolution: None,
+        keep_uvs: None,
+        ground: None,
+        center: None,
     }
 }
 
@@ -215,11 +245,7 @@ async fn delivers_four_containers_from_one_glb(mut provider: impl Model3dProvide
     let delivered = deliver_with(done.files.clone(), &DeliveryPlan { requested_formats: requested.clone(), ..Default::default() }, draco);
     assert!(delivered.fatal.is_none() && delivered.failures.is_empty(), "{:?} {:?}", delivered.fatal, delivered.failures);
     for f in &requested {
-        let m = delivered
-            .files
-            .iter()
-            .find(|x| x.kind == Model3dAssetKind::Mesh && &x.format == f)
-            .unwrap_or_else(|| panic!("{f} was not delivered"));
+        let m = delivered.files.iter().find(|x| x.kind == Model3dAssetKind::Mesh && &x.format == f).unwrap_or_else(|| panic!("{f} was not delivered"));
         assert!(m.manifest.is_some(), "{f} did not read back");
     }
 }

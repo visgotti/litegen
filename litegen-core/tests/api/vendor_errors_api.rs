@@ -3,10 +3,10 @@
 //! message}`; a 5xx is a 502 that says whether to retry; every error `code`
 //! is a string.
 
-use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::prelude::*;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use wiremock::matchers::{method, path};
@@ -23,11 +23,7 @@ async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
 
 async fn fal_answering(status: u16, body: Value) -> (axum::Router, MockServer) {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/fal-ai/flux/dev"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).and(path("/fal-ai/flux/dev")).respond_with(ResponseTemplate::new(status).set_body_json(body)).mount(&server).await;
     let dir = tempfile::tempdir().unwrap().keep();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
@@ -74,10 +70,7 @@ async fn a_vendors_5xx_is_a_502_that_says_to_retry() {
 #[tokio::test]
 async fn a_video_vendors_5xx_is_the_502_the_route_documents() {
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "detail": "upstream overloaded" })))
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_json(json!({ "detail": "upstream overloaded" }))).mount(&server).await;
     let dir = tempfile::tempdir().unwrap().keep();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
@@ -191,7 +184,11 @@ async fn a_failed_video_submit_is_in_the_request_log() {
     let rows = logged(&db, 1).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = &rows[0];
-    assert_eq!((row.status, row.media_type, row.model.as_str(), row.provider.as_str()), (litegen::types::GenerationStatus::Failed, litegen::types::MediaType::Video, "fal/ltx-2.3", "fal"), "{row:?}");
+    assert_eq!(
+        (row.status, row.media_type, row.model.as_str(), row.provider.as_str()),
+        (litegen::types::GenerationStatus::Failed, litegen::types::MediaType::Video, "fal/ltx-2.3", "fal"),
+        "{row:?}"
+    );
     assert!(row.error.as_deref().unwrap_or_default().contains("refused"), "{row:?}");
     assert_eq!(db.get_stats_for_tenant(litegen::api::middleware::DEFAULT_ORG_ID, None, None, &[], 30).await.unwrap().failed_requests, 1);
 }
@@ -217,7 +214,11 @@ async fn a_failed_3d_submit_is_in_the_request_log() {
     let rows = logged(&db, 1).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     let row = &rows[0];
-    assert_eq!((row.status, row.media_type, row.provider.as_str()), (litegen::types::GenerationStatus::Failed, litegen::types::MediaType::Model3d, "fal"), "{row:?}");
+    assert_eq!(
+        (row.status, row.media_type, row.provider.as_str()),
+        (litegen::types::GenerationStatus::Failed, litegen::types::MediaType::Model3d, "fal"),
+        "{row:?}"
+    );
 }
 
 /// E7: a failed image's row names its provider. It said "unknown".

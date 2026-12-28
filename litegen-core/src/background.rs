@@ -157,8 +157,12 @@ impl Background {
         // wire. As with the poll claims, a failure only costs that wait.
         match timeout(GIVE_BACK_LIMIT, webhook::outbox().release_claims(&self.state.db)).await {
             Ok(Ok(released)) => info!(freed = released.freed, kept = released.kept, "released this replica's webhook delivery claims"),
-            Ok(Err(e)) => warn!(error = %e, "could not release this replica's webhook delivery claims; other replicas send those deliveries once the claims lapse (60 s)"),
-            Err(_) => warn!("releasing this replica's webhook delivery claims took more than 5 s; other replicas send those deliveries once the claims lapse (60 s)"),
+            Ok(Err(e)) => {
+                warn!(error = %e, "could not release this replica's webhook delivery claims; other replicas send those deliveries once the claims lapse (60 s)")
+            }
+            Err(_) => {
+                warn!("releasing this replica's webhook delivery claims took more than 5 s; other replicas send those deliveries once the claims lapse (60 s)")
+            }
         }
         if !still_sending.is_empty() {
             warn!(

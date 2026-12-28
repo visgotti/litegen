@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use std::sync::Arc;
 use tracing::{info, warn};
 
 use crate::db::DatabaseStore;
@@ -119,9 +119,7 @@ impl WebhookDeliveries {
             let mut orgs = locked(&self.orgs);
             let bucket = orgs
                 .entry(org.to_string())
-                .or_insert_with(|| {
-                    Arc::new(OrgDeliveries { slots: Arc::new(tokio::sync::Semaphore::new(self.per_org)), count: Default::default() })
-                })
+                .or_insert_with(|| Arc::new(OrgDeliveries { slots: Arc::new(tokio::sync::Semaphore::new(self.per_org)), count: Default::default() }))
                 .clone();
             let count = bucket.count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             if count.is_multiple_of(ORG_BACKLOG_WARNING) {
@@ -136,11 +134,7 @@ impl WebhookDeliveries {
             let Ok(org_slot) = ticket.bucket.slots.clone().acquire_owned().await else { return };
             let Ok(slot) = ticket.owner.all.clone().acquire_owned().await else { return };
             // Held while the delivery sends, given back while it waits for a retry.
-            let held = HeldSlots {
-                org: ticket.bucket.slots.clone(),
-                all: ticket.owner.all.clone(),
-                permits: std::sync::Mutex::new(Some((org_slot, slot))),
-            };
+            let held = HeldSlots { org: ticket.bucket.slots.clone(), all: ticket.owner.all.clone(), permits: std::sync::Mutex::new(Some((org_slot, slot))) };
             HELD.scope(held, delivery).await;
         });
     }
@@ -231,14 +225,8 @@ pub const WEBHOOK_RETRY_DELAYS: [std::time::Duration; 12] = [
 /// The waits of a delivery sent from memory ([`deliver`]): where no outbox
 /// delivery was recorded. The outbox's first six, 7 attempts over about 19
 /// minutes, as before the outbox: a day would be too long to wait in memory.
-const MEMORY_RETRY_DELAYS: [std::time::Duration; 6] = [
-    WEBHOOK_RETRY_DELAYS[0],
-    WEBHOOK_RETRY_DELAYS[1],
-    WEBHOOK_RETRY_DELAYS[2],
-    WEBHOOK_RETRY_DELAYS[3],
-    WEBHOOK_RETRY_DELAYS[4],
-    WEBHOOK_RETRY_DELAYS[5],
-];
+const MEMORY_RETRY_DELAYS: [std::time::Duration; 6] =
+    [WEBHOOK_RETRY_DELAYS[0], WEBHOOK_RETRY_DELAYS[1], WEBHOOK_RETRY_DELAYS[2], WEBHOOK_RETRY_DELAYS[3], WEBHOOK_RETRY_DELAYS[4], WEBHOOK_RETRY_DELAYS[5]];
 
 /// The header that names a delivery, `whd-` and a UUID: the same on every
 /// attempt of one delivery and new for each delivery, so a receiver can drop
@@ -1008,8 +996,12 @@ impl Outbox {
     async fn finish(&self, db: &Arc<dyn DatabaseStore>, d: &crate::db::OutboxDelivery, attempt: &crate::db::OutboxAttempt<'_>) {
         match db.finish_webhook_attempt(&d.id, &self.claimant, attempt).await {
             Ok(true) => {}
-            Ok(false) => info!(generation_id = %d.generation_id, delivery_id = %d.id, "another dispatcher took this webhook delivery after this one's claim lapsed; its attempt decides"),
-            Err(e) => warn!(generation_id = %d.generation_id, delivery_id = %d.id, error = %e, "could not record a webhook attempt's outcome; the delivery is tried again once its claim lapses"),
+            Ok(false) => {
+                info!(generation_id = %d.generation_id, delivery_id = %d.id, "another dispatcher took this webhook delivery after this one's claim lapsed; its attempt decides")
+            }
+            Err(e) => {
+                warn!(generation_id = %d.generation_id, delivery_id = %d.id, error = %e, "could not record a webhook attempt's outcome; the delivery is tried again once its claim lapses")
+            }
         }
     }
 }
@@ -1096,7 +1088,12 @@ pub(crate) fn alert_url(router: &crate::proxy::router::ProxyRouter) -> Option<St
 /// With an id of its own (`once`), an alert that is recorded already is not
 /// raised a second time, by this replica or another. Boxed, since a delivery
 /// that is given up raises one too, and no future can hold itself.
-pub fn raise_alert(presenting: crate::access::present::Presenting, org_id: Option<&str>, alert: crate::db::OutboxAlert, once: Option<String>) -> futures::future::BoxFuture<'static, ()> {
+pub fn raise_alert(
+    presenting: crate::access::present::Presenting,
+    org_id: Option<&str>,
+    alert: crate::db::OutboxAlert,
+    once: Option<String>,
+) -> futures::future::BoxFuture<'static, ()> {
     let org_id = org_id.map(str::to_string);
     Box::pin(async move {
         if alert_url(&presenting.router).is_none() {
@@ -1294,8 +1291,7 @@ fn drop_a_cut_character(bytes: &mut Vec<u8>) {
 }
 
 fn compute_signature(secret: &str, body: &str) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes())
-        .expect("HMAC can take key of any size");
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC can take key of any size");
     mac.update(body.as_bytes());
     hex::encode(mac.finalize().into_bytes())
 }
@@ -1303,10 +1299,10 @@ fn compute_signature(secret: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::test_logs::log_lines_of;
     use crate::db::prelude::*;
-    use crate::util::ssrf::refused_by_the_guard;
     use crate::types::{Generation, GenerationStatus};
+    use crate::util::ssrf::refused_by_the_guard;
+    use crate::util::test_logs::log_lines_of;
     use wiremock::matchers::{header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1362,17 +1358,8 @@ mod tests {
         // Use up_to(2) + priority ordering to simulate 2x 503 then 200.
         // wiremock processes highest-priority last, so put the 503 last to avoid
         // it consuming the third request. Use up_to to bound the 503 mock.
-        Mock::given(method("POST"))
-            .and(path("/retry-hook"))
-            .respond_with(ResponseTemplate::new(503))
-            .up_to_n_times(2)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/retry-hook"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).and(path("/retry-hook")).respond_with(ResponseTemplate::new(503)).up_to_n_times(2).mount(&server).await;
+        Mock::given(method("POST")).and(path("/retry-hook")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
 
         let client = reqwest::Client::new();
         let gen = make_generation("litegen-vid-retry-test");
@@ -1436,11 +1423,8 @@ mod tests {
                     req.extend_from_slice(&buf[..read]);
                     let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
                     if let Some(end) = text.find("\r\n\r\n") {
-                        let length = text[..end]
-                            .lines()
-                            .find_map(|l| l.strip_prefix("content-length:"))
-                            .and_then(|v| v.trim().parse::<usize>().ok())
-                            .unwrap_or(0);
+                        let length =
+                            text[..end].lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
                         if req.len() >= end + 4 + length {
                             break;
                         }
@@ -1497,10 +1481,7 @@ mod tests {
     /// order ("" for one without it).
     async fn delivery_ids(server: &MockServer) -> Vec<String> {
         let requests = server.received_requests().await.unwrap_or_default();
-        requests
-            .iter()
-            .map(|r| r.headers.get("x-litegen-delivery-id").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string())
-            .collect()
+        requests.iter().map(|r| r.headers.get("x-litegen-delivery-id").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string()).collect()
     }
 
     /// Every attempt of one delivery carries the same delivery id, so a
@@ -1573,7 +1554,9 @@ mod tests {
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(503)).up_to_n_times(1).mount(&server).await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(410)).mount(&server).await;
         let secret_at = |base: &str| format!("{base}/services/T0/s3cret-path?token=s3cret-query");
-        for (what, url) in [("delivered", secret_at(&server.uri())), ("503, then gone", secret_at(&server.uri())), ("no one there", secret_at("http://127.0.0.1:1"))] {
+        for (what, url) in
+            [("delivered", secret_at(&server.uri())), ("503, then gone", secret_at(&server.uri())), ("no one there", secret_at("http://127.0.0.1:1"))]
+        {
             let mut ended = Ok(());
             let lines = log_lines_of(async {
                 ended = deliver(&reqwest::Client::new(), &url, None, &make_generation("litegen-vid-secret-url"), None, at_once).await;
@@ -1676,12 +1659,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_logged_records_successful_delivery() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/logged-hook"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).and(path("/logged-hook")).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
 
         let (db, key) = database_with_a_key().await;
         let client = reqwest::Client::new();
@@ -1693,10 +1671,7 @@ mod tests {
         server.verify().await;
 
         // Assert 1 row inserted with success=true
-        let (deliveries, total) = db
-            .list_webhook_deliveries(&key, 1, 50)
-            .await
-            .unwrap();
+        let (deliveries, total) = db.list_webhook_deliveries(&key, 1, 50).await.unwrap();
         assert_eq!(total, 1, "expected 1 delivery row");
         assert!(deliveries[0].success, "delivery should be marked successful");
         assert_eq!(deliveries[0].status_code, Some(200));
@@ -1707,17 +1682,8 @@ mod tests {
     async fn dispatch_logged_records_retry_attempts() {
         let server = MockServer::start().await;
         // 3 failures then 1 success
-        Mock::given(method("POST"))
-            .and(path("/logged-retry"))
-            .respond_with(ResponseTemplate::new(503))
-            .up_to_n_times(2)
-            .mount(&server)
-            .await;
-        Mock::given(method("POST"))
-            .and(path("/logged-retry"))
-            .respond_with(ResponseTemplate::new(200))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).and(path("/logged-retry")).respond_with(ResponseTemplate::new(503)).up_to_n_times(2).mount(&server).await;
+        Mock::given(method("POST")).and(path("/logged-retry")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
 
         let (db, key) = database_with_a_key().await;
         let client = reqwest::Client::new();
@@ -1729,10 +1695,7 @@ mod tests {
         assert!(result.is_ok(), "expected Ok after 3 attempts: {:?}", result);
 
         // Assert 3 rows: 2 with success=false status_code=503, 1 with success=true status_code=200
-        let (deliveries, total) = db
-            .list_webhook_deliveries(&key, 1, 50)
-            .await
-            .unwrap();
+        let (deliveries, total) = db.list_webhook_deliveries(&key, 1, 50).await.unwrap();
         assert_eq!(total, 3, "expected 3 delivery rows (2 failures + 1 success)");
 
         // Sort by attempt number (list returns DESC by created_at, so reverse)
@@ -1762,11 +1725,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_logged_keeps_only_the_start_of_a_large_reply() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/big-reply"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(1 << 20)))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).and(path("/big-reply")).respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(1 << 20))).mount(&server).await;
         let (result, rows) = deliver_logged(&reqwest::Client::new(), &format!("{}/big-reply", server.uri())).await;
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(rows.len(), 1);
@@ -1824,11 +1783,7 @@ mod tests {
         // rather than replaced by U+FFFD (which would push past 16 KiB).
         let sent = "€".repeat(100_000);
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/euro-reply"))
-            .respond_with(ResponseTemplate::new(200).set_body_string(sent.clone()))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).and(path("/euro-reply")).respond_with(ResponseTemplate::new(200).set_body_string(sent.clone())).mount(&server).await;
         let (_, rows) = deliver_logged(&reqwest::Client::new(), &format!("{}/euro-reply", server.uri())).await;
         let kept = rows[0].response_body.as_deref().expect("kept");
         assert!(kept.len() <= 16 * 1024, "at most 16 KiB, kept {} bytes", kept.len());
@@ -1868,9 +1823,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(10), wait)
-            .await
-            .unwrap_or_else(|_| panic!("{n} requests never arrived at {at}"));
+        tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("{n} requests never arrived at {at}"));
     }
 
     /// A stop waits for a webhook in its back-off: the receiver's 503 is
@@ -1905,10 +1858,7 @@ mod tests {
     #[tokio::test]
     async fn one_orgs_slow_receiver_holds_at_most_its_share_open() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3)))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3))).mount(&server).await;
         let deliveries = Arc::new(WebhookDeliveries::new(3, 2));
         let client = reqwest::Client::new();
         let send = |org: &'static str, i: usize| {
@@ -2142,14 +2092,27 @@ mod tests {
     #[async_trait::async_trait]
     impl GenerationStore for CountingStore {
         async fn insert_generation(
-            &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
-            provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
+            &self,
+            id: &str,
+            key_id: Option<&uuid::Uuid>,
+            model: &str,
+            provider: &str,
+            media_type: &str,
+            provider_job_id: Option<&str>,
+            cost_usd: f64,
+            org_id: Option<&str>,
+            app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
 
         async fn update_generation_status(
-            &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
+            &self,
+            id: &str,
+            status: &str,
+            progress: i32,
+            result_url: Option<&str>,
+            error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
@@ -2169,8 +2132,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl IdempotencyStore for CountingStore {
-    }
+    impl IdempotencyStore for CountingStore {}
 
     #[async_trait::async_trait]
     impl RequestLogStore for CountingStore {
@@ -2184,12 +2146,10 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl StatsStore for CountingStore {
-    }
+    impl StatsStore for CountingStore {}
 
     #[async_trait::async_trait]
-    impl AuditStore for CountingStore {
-    }
+    impl AuditStore for CountingStore {}
 
     #[async_trait::async_trait]
     impl ApiKeyStore for CountingStore {
@@ -2199,7 +2159,12 @@ mod tests {
             key
         }
 
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<crate::types::ApiKey>, crate::db::KeyRefusal> {
+        async fn update_api_key(
+            &self,
+            id: &uuid::Uuid,
+            req: &crate::types::UpdateApiKeyRequest,
+            by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<crate::types::ApiKey>, crate::db::KeyRefusal> {
             self.inner.update_api_key(id, req, by).await
         }
 
@@ -2235,14 +2200,21 @@ mod tests {
         }
 
         async fn claim_webhook_delivery_of(
-            &self, generation_id: &str, claimant: &str, hold: chrono::Duration,
+            &self,
+            generation_id: &str,
+            claimant: &str,
+            hold: chrono::Duration,
         ) -> Result<Option<crate::db::OutboxDelivery>, sqlx::Error> {
             self.claims_of.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.claim_webhook_delivery_of(generation_id, claimant, hold).await
         }
 
         async fn claim_due_webhook_deliveries(
-            &self, claimant: &str, limit: u32, per_org: u32, hold: chrono::Duration,
+            &self,
+            claimant: &str,
+            limit: u32,
+            per_org: u32,
+            hold: chrono::Duration,
         ) -> Result<Vec<crate::db::OutboxDelivery>, sqlx::Error> {
             self.claims_due.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.inner.claim_due_webhook_deliveries(claimant, limit, per_org, hold).await
@@ -2266,20 +2238,16 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl AccountStore for CountingStore {
-    }
+    impl AccountStore for CountingStore {}
 
     #[async_trait::async_trait]
-    impl OrgStore for CountingStore {
-    }
+    impl OrgStore for CountingStore {}
 
     #[async_trait::async_trait]
-    impl FileStore for CountingStore {
-    }
+    impl FileStore for CountingStore {}
 
     #[async_trait::async_trait]
-    impl DatabaseStore for CountingStore {
-    }
+    impl DatabaseStore for CountingStore {}
 
     /// An idle dispatcher writes nothing (review 2026-11-15 round 2, finding
     /// 6): each tick looks for a due delivery first, with a read, and claims
@@ -2326,11 +2294,16 @@ mod tests {
     #[tokio::test]
     async fn an_attempt_that_never_ends_is_let_go() {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(20))).up_to_n_times(1).mount(&server).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(20)))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
         let (db, sqlite) = outbox_db().await;
         finished_job(&sqlite, "g-hung", &format!("{}/hook", server.uri())).await;
-        let hung = Outbox { attempt_limit: std::time::Duration::from_millis(200), ..Outbox::new("replica-hung", Arc::new(WebhookDeliveries::new(1, 1)), Vec::new()) };
+        let hung =
+            Outbox { attempt_limit: std::time::Duration::from_millis(200), ..Outbox::new("replica-hung", Arc::new(WebhookDeliveries::new(1, 1)), Vec::new()) };
         let hung = Arc::new(hung);
         assert_eq!(tick_and_wait(&hung, &db, &plain_context()).await, 1);
         assert!(locked(&hung.in_hand).is_empty());
@@ -2358,7 +2331,11 @@ mod tests {
         assert_eq!(received.len(), 1, "one attempt");
         assert_eq!(header_of(&received[0], "x-litegen-delivery-id"), delivery.id, "sent under the delivery's id");
         let body = std::str::from_utf8(&received[0].body).unwrap();
-        assert_eq!(header_of(&received[0], "x-litegen-signature"), format!("sha256={}", compute_signature(&key.key_hash, body)), "signed with the key's secret");
+        assert_eq!(
+            header_of(&received[0], "x-litegen-signature"),
+            format!("sha256={}", compute_signature(&key.key_hash, body)),
+            "signed with the key's secret"
+        );
         let sent: Generation = serde_json::from_str(body).unwrap();
         assert_eq!((sent.id.as_str(), sent.status), ("g-due", GenerationStatus::Completed));
         let (rows, total) = db.list_webhook_deliveries(&key.id.to_string(), 1, 50).await.unwrap();
@@ -2570,10 +2547,7 @@ mod tests {
     #[tokio::test]
     async fn two_dispatchers_never_send_the_same_delivery_at_once() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(500)))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(500))).mount(&server).await;
         let (db, sqlite) = outbox_db().await;
         finished_job(&sqlite, "g-once", &format!("{}/hook", server.uri())).await;
         let (a, b, ctx) = (an_outbox("replica-a", &[10]), an_outbox("replica-b", &[10]), plain_context());
@@ -2705,11 +2679,19 @@ mod tests {
         let (rows, total) = db.list_webhook_deliveries(&key.id.to_string(), 1, 50).await.unwrap();
         assert_eq!(total, 1, "the refusal is in the key's list");
         let row = &rows[0];
-        assert_eq!((row.delivery_id.as_deref(), row.status_code, row.success, row.url.as_str()), (Some(delivery.id.as_str()), None, false, url.as_str()), "{row:?}");
+        assert_eq!(
+            (row.delivery_id.as_deref(), row.status_code, row.success, row.url.as_str()),
+            (Some(delivery.id.as_str()), None, false, url.as_str()),
+            "{row:?}"
+        );
         assert!(row.error_message.as_deref().is_some_and(|e| e.contains("not allowed")), "it says why: {row:?}");
 
         // The cause is fixed: the key's owner is an Admin of the deployment's org now.
-        sqlite.change_member_role(crate::api::middleware::DEFAULT_ORG_ID, &member, crate::types::Role::Member, crate::types::Role::Admin).await.unwrap().unwrap();
+        sqlite
+            .change_member_role(crate::api::middleware::DEFAULT_ORG_ID, &member, crate::types::Role::Member, crate::types::Role::Admin)
+            .await
+            .unwrap()
+            .unwrap();
         let asked = db.redeliver_webhook_delivery(&key.id.to_string(), &delivery.id, chrono::Duration::seconds(60)).await.unwrap();
         assert!(matches!(asked, crate::db::Redelivery::Redelivered(_)), "{asked:?}");
         assert_eq!(tick_and_wait(&outbox, &db, &ctx).await, 1, "due at once");
@@ -2776,7 +2758,9 @@ mod tests {
         };
         db.put_app_file_access(&signed).await.unwrap();
         let key = db.create_api_key("k-signed", "hash-signed", "lg-k", None, None, "generate,read", Some(&format!("{}/hook", server.uri()))).await.unwrap();
-        db.insert_generation("g-signed", Some(&key.id), "mock/video-gen", "mock", "video", Some("job"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
+        db.insert_generation("g-signed", Some(&key.id), "mock/video-gen", "mock", "video", Some("job"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
+            .await
+            .unwrap();
         // A file no store of the app's can sign (the vendor's own): litegen signs its link.
         let file = "https://vendor.example/v.mp4";
         let assets = serde_json::json!({ "assets": [{ "index": 0, "kind": "video", "format": "mp4", "url": file }] });
@@ -2818,10 +2802,13 @@ mod tests {
         let (db, sqlite) = outbox_db().await;
         let id = "g-deleted-first";
         let deletes = db.clone();
-        let receiver = axum::Router::new().route("/hook", axum::routing::post(move || {
-            let db = deletes.clone();
-            async move { db.redact_generation_request(id).await.map_err(|e| e.to_string()) }
-        }));
+        let receiver = axum::Router::new().route(
+            "/hook",
+            axum::routing::post(move || {
+                let db = deletes.clone();
+                async move { db.redact_generation_request(id).await.map_err(|e| e.to_string()) }
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/hook", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, receiver).await.unwrap() });
@@ -2838,7 +2825,8 @@ mod tests {
 
         // One sent from memory keeps its payload with each attempt.
         dispatch_webhook_logged(&reqwest::Client::new(), &url, None, &finished, db.clone(), &key.id.to_string()).await.unwrap();
-        let sent: Vec<String> = sqlx::query_scalar("SELECT payload_json FROM webhook_deliveries WHERE payload_json <> ''").fetch_all(sqlite.pool()).await.unwrap();
+        let sent: Vec<String> =
+            sqlx::query_scalar("SELECT payload_json FROM webhook_deliveries WHERE payload_json <> ''").fetch_all(sqlite.pool()).await.unwrap();
         assert!(sent.len() == 1 && sent[0].contains("completed") && !sent[0].contains("a secret garden"), "the attempt: {sent:?}");
     }
 
@@ -2921,10 +2909,7 @@ mod tests {
     async fn a_stopping_dispatcher_finishes_what_is_sending_and_starts_nothing_new() {
         let server = MockServer::start().await;
         // Long enough that the stop comes while the first attempt sends.
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(2)))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(2))).mount(&server).await;
         let (db, sqlite) = outbox_db().await;
         let url = format!("{}/hook", server.uri());
         finished_job(&sqlite, "g-first", &url).await;
@@ -2967,11 +2952,8 @@ mod tests {
                         req.extend_from_slice(&buf[..read]);
                         let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
                         if let Some(end) = text.find("\r\n\r\n") {
-                            let length = text[..end]
-                                .lines()
-                                .find_map(|l| l.strip_prefix("content-length:"))
-                                .and_then(|v| v.trim().parse::<usize>().ok())
-                                .unwrap_or(0);
+                            let length =
+                                text[..end].lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
                             if req.len() >= end + 4 + length {
                                 break;
                             }

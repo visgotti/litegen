@@ -187,9 +187,7 @@ fn build(max_items: u64, max_bytes: u64) -> Cache<String, Cached> {
     let unit = max_bytes.div_ceil(max_items.max(1)).clamp(1, u64::from(u32::MAX));
     Cache::builder()
         .max_capacity(max_items.saturating_mul(unit))
-        .weigher(move |key: &String, value: &Cached| -> u32 {
-            estimated_bytes(key, value).clamp(unit, u64::from(u32::MAX)) as u32
-        })
+        .weigher(move |key: &String, value: &Cached| -> u32 { estimated_bytes(key, value).clamp(unit, u64::from(u32::MAX)) as u32 })
         .expire_after(PerEntryTtl)
         .build()
 }
@@ -549,14 +547,7 @@ impl GenerationCache {
 
     /// Invalidate a specific cache entry, in both tiers. Other replicas keep
     /// their own copy of it until it expires or the cache is cleared.
-    pub async fn invalidate(
-        &self,
-        tenant: Option<&str>,
-        model: &str,
-        base: &BaseGenerationRequest,
-        extras: &ImageExtras,
-        materialized: &MaterializedRequest,
-    ) {
+    pub async fn invalidate(&self, tenant: Option<&str>, model: &str, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) {
         self.drop_key(&image_cache_key(tenant, model, base, extras, materialized, &Default::default())).await;
     }
 
@@ -670,11 +661,27 @@ mod tests {
     fn extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
-            guidance_scale: None, strength: None, response_format: "url".to_string(),
-            edit: None, views: Vec::new(), extra: None, output_format: None, background: None,
-            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            edit: None,
+            views: Vec::new(),
+            extra: None,
+            output_format: None,
+            background: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -690,9 +697,7 @@ mod tests {
     }
 
     fn masked(png: &str) -> MaterializedRequest {
-        MaterializedRequest {
-            refs: vec![MaterializedRef { role: "mask".into(), form: MaterializedRefForm::Base64(png.into()), time_s: None }],
-        }
+        MaterializedRequest { refs: vec![MaterializedRef { role: "mask".into(), form: MaterializedRefForm::Base64(png.into()), time_s: None }] }
     }
 
     /// Two requests that make different images never share a cache entry:
@@ -708,7 +713,15 @@ mod tests {
         let window = crate::types::Region { x: 0, y: 0, w: 256, h: 256 };
         let variants = vec![
             ("expand", ImageExtras { expand: Some(crate::types::Expand { left: 64, ..Default::default() }), ..extras() }),
-            ("layout", ImageExtras { layout: Some(serde_json::from_value(json!([{ "box": { "x": 0, "y": 0, "w": 10, "h": 10 }, "kind": "object", "prompt": "a hat" }])).unwrap()), ..extras() }),
+            (
+                "layout",
+                ImageExtras {
+                    layout: Some(
+                        serde_json::from_value(json!([{ "box": { "x": 0, "y": 0, "w": 10, "h": 10 }, "kind": "object", "prompt": "a hat" }])).unwrap(),
+                    ),
+                    ..extras()
+                },
+            ),
             ("mask_prompt", ImageExtras { mask_prompt: Some("the sky".into()), ..extras() }),
             ("preserve_unmasked", ImageExtras { preserve_unmasked: Some(true), ..extras() }),
             ("feather_px", ImageExtras { feather_px: Some(4), ..extras() }),
@@ -732,7 +745,8 @@ mod tests {
     #[test]
     fn another_photo_under_the_same_part_name_is_another_key() {
         let base: BaseGenerationRequest =
-            serde_json::from_value(json!({ "prompt": "a cat", "model": "m", "reference_images": [{ "type": "blob", "value": "photo", "role": "init" }] })).unwrap();
+            serde_json::from_value(json!({ "prompt": "a cat", "model": "m", "reference_images": [{ "type": "blob", "value": "photo", "role": "init" }] }))
+                .unwrap();
         let key = |photo: &'static [u8]| {
             let parts = BlobParts::from([("photo".to_string(), (bytes::Bytes::from_static(photo), "image/png".to_string()))]);
             image_cache_key(None, "m", &base, &extras(), &MaterializedRequest::default(), &parts)
@@ -764,8 +778,7 @@ mod tests {
     /// bound alone let 10,000 answers of a few MB take tens of GiB.
     #[tokio::test]
     async fn the_cache_holds_no_more_bytes_than_max_bytes() {
-        let cfg: CacheGlobalConfig =
-            serde_json::from_value(json!({ "enabled": true, "max_items": 10000, "max_bytes": 4_194_304 })).unwrap();
+        let cfg: CacheGlobalConfig = serde_json::from_value(json!({ "enabled": true, "max_items": 10000, "max_bytes": 4_194_304 })).unwrap();
         let cache = GenerationCache::new(&cfg);
         put_answers(&cache, 16, 1 << 20).await;
         let n = cache.entry_count().await;

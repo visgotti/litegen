@@ -89,10 +89,7 @@ impl<T> Csv<T> {
         let file = Body::from_stream(futures::stream::once(std::future::ready(Ok(begins))).chain(rest));
         let answer = (
             StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
-                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\"")),
-            ],
+            [(header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\""))],
             super::paced::as_it_comes(file, ()),
         )
             .into_response();

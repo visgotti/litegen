@@ -33,10 +33,7 @@ pub async fn secured_app(mode: Mode) -> (Router, Arc<SqliteDatabase>, tempfile::
     secured_app_with(mode, |_| {}).await
 }
 
-pub async fn secured_app_with(
-    mode: Mode,
-    tweak: impl FnOnce(&mut AppConfig),
-) -> (Router, Arc<SqliteDatabase>, tempfile::TempDir) {
+pub async fn secured_app_with(mode: Mode, tweak: impl FnOnce(&mut AppConfig)) -> (Router, Arc<SqliteDatabase>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let app = harness::app_over_with(db.clone(), dir.path(), tweak, Some(MASTER_KEY), mode).await;
@@ -174,15 +171,9 @@ impl<'a> Mcp<'a> {
 
 /// Read a JSON or SSE response body into its response and notifications.
 fn parse(status: StatusCode, headers: HeaderMap, body: String) -> Rpc {
-    let is_sse = headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.starts_with("text/event-stream"));
+    let is_sse = headers.get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|ct| ct.starts_with("text/event-stream"));
     let messages: Vec<Value> = if is_sse {
-        body.lines()
-            .filter_map(|line| line.strip_prefix("data:"))
-            .filter_map(|data| serde_json::from_str(data.trim()).ok())
-            .collect()
+        body.lines().filter_map(|line| line.strip_prefix("data:")).filter_map(|data| serde_json::from_str(data.trim()).ok()).collect()
     } else {
         serde_json::from_str(&body).map(|v| vec![v]).unwrap_or_default()
     };
@@ -203,12 +194,7 @@ fn parse(status: StatusCode, headers: HeaderMap, body: String) -> Rpc {
 pub async fn signup_cookie(app: &Router) -> String {
     let email = format!("user-{}@example.com", uuid::Uuid::new_v4());
     let body = json!({ "email": email, "password": "a-long-test-password-1", "org_name": "MCP Org" });
-    let req = Request::builder()
-        .method("POST")
-        .uri("/v1/auth/signup")
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+    let req = Request::builder().method("POST").uri("/v1/auth/signup").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "signup failed");
     resp.headers()
@@ -267,12 +253,7 @@ pub async fn create_key(app: &Router, scopes: &str) -> String {
 
 /// GET an API path with a bearer token; returns the JSON body (asserting 200).
 pub async fn http_get(app: &Router, path: &str, bearer: &str) -> Value {
-    let req = Request::builder()
-        .method("GET")
-        .uri(path)
-        .header("authorization", format!("Bearer {bearer}"))
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().method("GET").uri(path).header("authorization", format!("Bearer {bearer}")).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024).await.unwrap();

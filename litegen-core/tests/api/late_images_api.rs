@@ -38,15 +38,7 @@ async fn generation(app: &axum::Router, id: &str) -> Value {
 
 /// One tick of the background poller.
 async fn tick(state: &Arc<litegen::api::middleware::AppState>) {
-    litegen::proxy::poller::poll_once_presenting(
-        &state.db,
-        &state.router.registry,
-        state.secrets_key,
-        state.mode,
-        &state.router.model3d_store,
-        None,
-    )
-    .await;
+    litegen::proxy::poller::poll_once_presenting(&state.db, &state.router.registry, state.secrets_key, state.mode, &state.router.model3d_store, None).await;
 }
 
 async fn app() -> (axum::Router, Arc<litegen::api::middleware::AppState>) {
@@ -60,7 +52,11 @@ async fn respond_async_answers_202_and_the_poller_delivers_the_image() {
     let (app, state) = app().await;
     let (status, headers, body) = call(&app, image("a lighthouse job_ms=3000", Some("respond-async"))).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!((body["object"].as_str(), body["status"].as_str(), body["model"].as_str()), (Some("image.generation"), Some("processing"), Some(MODEL)), "{body}");
+    assert_eq!(
+        (body["object"].as_str(), body["status"].as_str(), body["model"].as_str()),
+        (Some("image.generation"), Some("processing"), Some(MODEL)),
+        "{body}"
+    );
     let id = body["id"].as_str().unwrap().to_string();
     // Relative to the request's own URL, so it holds under any prefix the
     // gateway is served at.
@@ -108,7 +104,11 @@ async fn an_image_is_read_by_its_id_as_its_call_answers() {
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     tick(&state).await;
     let (_, _, done) = read(&made).await;
-    assert_eq!((&done["status"], &done["progress"], &done["provider"], &done["metadata"]), (&json!("completed"), &json!(100), &json!("mock"), &json!({ "project": "castle" })), "{done}");
+    assert_eq!(
+        (&done["status"], &done["progress"], &done["provider"], &done["metadata"]),
+        (&json!("completed"), &json!(100), &json!("mock"), &json!({ "project": "castle" })),
+        "{done}"
+    );
     let picture = &done["data"][0];
     assert_eq!((&picture["index"], &picture["content_type"]), (&json!(0), &json!("image/png")), "{done}");
     assert_eq!(picture["url"], generation(&app, &made).await["result_url"], "the file litegen kept");
@@ -122,12 +122,19 @@ async fn an_image_is_read_by_its_id_as_its_call_answers() {
     // One that was answered at once is read the same way.
     let (_, _, at_once) = call(&app, image("a harbour", None)).await;
     let (status, _, again) = read(at_once["id"].as_str().unwrap()).await;
-    assert_eq!((status, &again["status"], &again["model"], &again["usage"]), (StatusCode::OK, &json!("completed"), &at_once["model"], &at_once["usage"]), "{again}");
+    assert_eq!(
+        (status, &again["status"], &again["model"], &again["usage"]),
+        (StatusCode::OK, &json!("completed"), &at_once["model"], &at_once["usage"]),
+        "{again}"
+    );
     assert_eq!((&again["data"][0]["width"], again["data"].as_array().unwrap().len()), (&at_once["data"][0]["width"], 1));
 
     let (status, _, body) = read("litegen-img-nobodys").await;
     assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("generation_not_found")), "{body}");
-    let clip = Request::post("/v1/videos/generations").header("content-type", "application/json").body(Body::from(json!({ "model": "mock/video-gen", "prompt": "a wave" }).to_string())).unwrap();
+    let clip = Request::post("/v1/videos/generations")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "model": "mock/video-gen", "prompt": "a wave" }).to_string()))
+        .unwrap();
     let (_, _, clip) = call(&app, clip).await;
     let (status, _, body) = read(clip["id"].as_str().unwrap()).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
@@ -232,7 +239,14 @@ async fn routed_app(own: &str, model: &str) -> (axum::Router, Arc<litegen::api::
         cfg.providers.insert(own.to_string(), serde_json::from_value(own_config).unwrap());
         cfg.model_routes = vec![litegen::config::ModelRouteConfig {
             model: model.into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "mock".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 0, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig {
+                provider: "mock".into(),
+                model: None,
+                weight: 1,
+                max_retries: 0,
+                timeout_seconds: 0,
+                rpm_limit: 0,
+            }],
             strategy: None,
             cache: None,
         }];
@@ -274,10 +288,7 @@ async fn a_late_routed_image_is_delivered_from_the_deployment_that_took_it() {
     assert_eq!(done["metadata"]["assets"][0]["kind"], "image", "{done}");
     assert!((done["cost_usd"].as_f64().unwrap() - 0.003).abs() < 1e-9, "billed once: {done}");
     assert_eq!(done["provider"], "mock", "the row names the deployment that took the job: {done}");
-    assert!(
-        replicate.received_requests().await.unwrap_or_default().is_empty(),
-        "the model's own vendor, which never had the job, was asked about it"
-    );
+    assert!(replicate.received_requests().await.unwrap_or_default().is_empty(), "the model's own vendor, which never had the job, was asked about it");
 }
 
 #[tokio::test]
@@ -411,8 +422,12 @@ async fn an_answer_has_nothing_of_how_its_job_goes_on() {
     let proxy = MockServer::start().await;
     // As fal answers, whatever stands before it: with addresses of its own.
     let (fals, at) = ("https://queue.fal.run/google/nano-banana-3/requests/r1", "/google/nano-banana-3/requests/r1");
-    Mock::given(method("POST")).respond_with(says(json!({ "request_id": "r1", "status_url": format!("{fals}/status"), "response_url": fals }))).mount(&proxy).await;
-    let running = Mock::given(method("GET")).and(path(format!("{at}/status"))).respond_with(says(json!({ "status": "IN_PROGRESS" }))).mount_as_scoped(&proxy).await;
+    Mock::given(method("POST"))
+        .respond_with(says(json!({ "request_id": "r1", "status_url": format!("{fals}/status"), "response_url": fals })))
+        .mount(&proxy)
+        .await;
+    let running =
+        Mock::given(method("GET")).and(path(format!("{at}/status"))).respond_with(says(json!({ "status": "IN_PROGRESS" }))).mount_as_scoped(&proxy).await;
 
     let dir = tempfile::tempdir().unwrap().keep();
     let db = Arc::new(litegen::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap());

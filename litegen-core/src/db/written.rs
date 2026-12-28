@@ -28,7 +28,12 @@ pub(crate) enum SoFar {
 ///
 /// `told` hears how it stands: as soon as that is decided, or by when the next try would come later than `for_so_long` after the
 /// first. `not_yet` hears of the first try that failed for now, and of no other: while the database is away thousands may wait.
-pub(crate) async fn until_it_stands<W>(for_so_long: Duration, told: impl FnOnce(SoFar), not_yet: impl FnOnce(&sqlx::Error), mut write: impl FnMut() -> W) -> Result<(), sqlx::Error>
+pub(crate) async fn until_it_stands<W>(
+    for_so_long: Duration,
+    told: impl FnOnce(SoFar),
+    not_yet: impl FnOnce(&sqlx::Error),
+    mut write: impl FnMut() -> W,
+) -> Result<(), sqlx::Error>
 where
     W: Future<Output = Result<(), sqlx::Error>>,
 {
@@ -78,7 +83,8 @@ mod tests {
     #[tokio::test]
     async fn a_write_whose_answer_was_lost_is_found_to_stand() {
         let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
-        let request = crate::db::LoggedRequest { id: "made", model: "m", provider: "p", status: "completed", media_type: "image", cost_usd: 0.1, ..Default::default() };
+        let request =
+            crate::db::LoggedRequest { id: "made", model: "m", provider: "p", status: "completed", media_type: "image", cost_usd: 0.1, ..Default::default() };
         let (tries, heard) = (Cell::new(0), RefCell::new(Vec::new()));
         let write = || {
             tries.set(tries.get() + 1);
@@ -114,7 +120,11 @@ mod tests {
             let written = until_it_stands(Duration::from_secs(for_so_long), tell, |_| warned.set(warned.get() + 1), write).await;
             // In an hour without a database each of thousands would say it at every try.
             assert_eq!(warned.get(), usize::from(fails > 0), "it is said once that it can't be written yet: {fails} tries");
-            assert_eq!((written.is_ok(), tries.get(), heard.into_inner()), (then.is_ok(), fails + 1, vec![(says, after)]), "{for_so_long} s, {fails} failures, then {then:?}");
+            assert_eq!(
+                (written.is_ok(), tries.get(), heard.into_inner()),
+                (then.is_ok(), fails + 1, vec![(says, after)]),
+                "{for_so_long} s, {fails} failures, then {then:?}"
+            );
         }
     }
 }

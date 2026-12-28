@@ -46,7 +46,9 @@ impl VendorCall for ImageCall<'_> {
         let (extras, roles) = (image_extras(row, request), image_roles(row, request));
         match registry.image_provider_for(provider).await {
             Some(p) => p.preflight(row, &request.base, &extras, &roles),
-            None => crate::proxy::registry::build_image_provider(provider, &Default::default()).map_or(Ok(()), |p| p.preflight(row, &request.base, &extras, &roles)),
+            None => {
+                crate::proxy::registry::build_image_provider(provider, &Default::default()).map_or(Ok(()), |p| p.preflight(row, &request.base, &extras, &roles))
+            }
         }
     }
 
@@ -280,12 +282,23 @@ impl ProxyRouter {
     }
 
     /// What an image request costs ([`Self::quote`]).
-    pub async fn quote_image(&self, schema: &ModelSchema, request: &ImageGenerationRequest, plan: &Plan<ImageGenerationRequest>, creds: &OrgCredentials) -> Result<CostEstimate, ProxyError> {
+    pub async fn quote_image(
+        &self,
+        schema: &ModelSchema,
+        request: &ImageGenerationRequest,
+        plan: &Plan<ImageGenerationRequest>,
+        creds: &OrgCredentials,
+    ) -> Result<CostEstimate, ProxyError> {
         self.quote::<ImageCall<'_>>(schema, request, plan, creds).await
     }
 
     /// The adapters' own refusals of an image request ([`Self::preflight`]).
-    pub async fn image_preflight(&self, schema: &ModelSchema, request: &ImageGenerationRequest, plan: &Plan<ImageGenerationRequest>) -> Result<(), ProviderError> {
+    pub async fn image_preflight(
+        &self,
+        schema: &ModelSchema,
+        request: &ImageGenerationRequest,
+        plan: &Plan<ImageGenerationRequest>,
+    ) -> Result<(), ProviderError> {
         self.preflight::<ImageCall<'_>>(schema, request, plan).await
     }
 }
@@ -369,7 +382,12 @@ fn image_results(mut output: GenerationOutput) -> (Vec<ImageResult>, Vec<bytes::
 
 /// Every image of a call with the init pasted back outside the edit area (3D
 /// doc §4); an image litegen cannot read fails the call as the vendor's.
-async fn preserve_output(mut output: GenerationOutput, p: Arc<crate::proxy::preserve::Preserve>, model: &str, provider: &str) -> Result<GenerationOutput, ProxyError> {
+async fn preserve_output(
+    mut output: GenerationOutput,
+    p: Arc<crate::proxy::preserve::Preserve>,
+    model: &str,
+    provider: &str,
+) -> Result<GenerationOutput, ProxyError> {
     let content_type = if p.webp { "image/webp" } else { "image/png" };
     let made = std::iter::once(&output).chain(&output.more).map(|image| &image.data[..]);
     let memory = picture_memory(made).max(memory_for(p.width, p.height));

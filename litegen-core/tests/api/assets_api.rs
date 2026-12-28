@@ -4,10 +4,10 @@
 //! `GET /v1/generations/{id}/assets` lists every stored file with its hash,
 //! each one streamable with only a litegen key.
 
-use litegen::db::prelude::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::prelude::*;
 use serde_json::{json, Value};
 use sha2::Digest;
 use tower::ServiceExt;
@@ -127,11 +127,20 @@ async fn an_image_result_gets_a_completed_row_and_its_bytes_are_kept() {
 #[tokio::test]
 async fn another_orgs_assets_are_not_found() {
     let (app, db) = harness::app_with_mock_3d().await;
-    db.insert_generation("litegen-3d-elsewhere", None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some("another-org"), Some("another-app")).await.unwrap();
+    db.insert_generation("litegen-3d-elsewhere", None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some("another-org"), Some("another-app"))
+        .await
+        .unwrap();
     db.update_generation_if_active(
-        "litegen-3d-elsewhere", "completed", 100, Some("https://x/model.glb"), None, Some(chrono::Utc::now()),
+        "litegen-3d-elsewhere",
+        "completed",
+        100,
+        Some("https://x/model.glb"),
+        None,
+        Some(chrono::Utc::now()),
         Some(&json!({ "assets": [{ "kind": "mesh", "url": "https://x/model.glb", "format": "glb" }] })),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     for path in ["/v1/generations/litegen-3d-elsewhere/assets", "/v1/generations/litegen-3d-elsewhere/assets/0"] {
         let (s, _) = get_json(&app, path).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
@@ -143,13 +152,9 @@ async fn another_orgs_assets_are_not_found() {
 /// A finished generation row in the default app whose one mesh is at `url`.
 async fn completed_mesh_row(db: &litegen::db::sqlite::SqliteDatabase, id: &str, url: &str) {
     use litegen::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
-    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
-        .await
-        .unwrap();
+    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some("j"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
     let metadata = json!({ "assets": [{ "kind": "mesh", "format": "glb", "url": url }] });
-    db.update_generation_if_active(id, "completed", 100, Some(url), None, Some(chrono::Utc::now()), Some(&metadata))
-        .await
-        .unwrap();
+    db.update_generation_if_active(id, "completed", 100, Some(url), None, Some(chrono::Utc::now()), Some(&metadata)).await.unwrap();
 }
 
 /// An S3 "bucket" on 127.0.0.1 that answers any request with a 4 MiB glb it

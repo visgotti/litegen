@@ -30,8 +30,8 @@ use harness::ReplicaOptions;
 use litegen::api::middleware::{AppState, DEFAULT_APP_ID};
 use litegen::config::connections::RedisSettings;
 use litegen::config::{AppConfig, Mode};
-use litegen::db::DatabaseStore;
 use litegen::db::testing::TestStore;
+use litegen::db::DatabaseStore;
 use litegen::shared::testing::{addr_of, flush_keys, settings_for, test_prefix, test_url, CutProxy};
 use litegen::shared::SharedRedis;
 use serde_json::{json, Value};
@@ -448,7 +448,8 @@ async fn each_active_job_is_polled_by_one_replica_per_tick() {
     // way per poll (33, then 66), and the third poll finishes it.
     let mut jobs = Vec::new();
     for n in 0..4 {
-        let submitted = a.call("POST", "/v1/models3d/generations", Some(MASTER), Some(json!({ "model": "mock/mesh-3d", "prompt": format!("a teapot {n}") }))).await;
+        let submitted =
+            a.call("POST", "/v1/models3d/generations", Some(MASTER), Some(json!({ "model": "mock/mesh-3d", "prompt": format!("a teapot {n}") }))).await;
         assert!(submitted.status.is_success(), "{}", submitted.body);
         jobs.push(submitted.body["id"].as_str().unwrap().to_string());
     }
@@ -543,11 +544,12 @@ async fn with_redis_cut_requests_succeed_on_local_limits_and_fail_closed_refuses
     // reach Redis through the proxy, and try it again after one second.
     let recovery = |s: &mut RedisSettings| s.breaker_recovery = Duration::from_secs(1);
     let redis_a = world.redis_via(&proxy.url(), recovery).await;
-    let redis_b = world.redis_via(&proxy.url(), |s| {
-        recovery(s);
-        s.fail_closed = true;
-    })
-    .await;
+    let redis_b = world
+        .redis_via(&proxy.url(), |s| {
+            recovery(s);
+            s.fail_closed = true;
+        })
+        .await;
     let master = |c: &mut AppConfig| c.master_key = Some(MASTER.to_string());
     let a = world.replica(Some(redis_a.clone()), ReplicaOptions { subscribe: false }, master).await;
     let b = world.replica(Some(redis_b.clone()), ReplicaOptions { subscribe: false }, master).await;
@@ -650,7 +652,10 @@ async fn a_provider_that_keeps_failing_stays_cut_off_on_both_replicas() {
     assert_eq!(ask(&a).await.status, StatusCode::BAD_GATEWAY, "A's first call reaches the failing vendor");
     assert_eq!(ask(&b).await.status, StatusCode::BAD_GATEWAY, "B's first call reaches it too");
     assert_eq!(hits().await, 2);
-    assert!(a.state.router.let_be("fal", "fal/flux-dev", true).await.is_some() && b.state.router.let_be("fal", "fal/flux-dev", true).await.is_some(), "two failures between them opened the breaker on both");
+    assert!(
+        a.state.router.let_be("fal", "fal/flux-dev", true).await.is_some() && b.state.router.let_be("fal", "fal/flux-dev", true).await.is_some(),
+        "two failures between them opened the breaker on both"
+    );
     // A skipped call (handlers review #5): 503 `circuit_open`, retryable,
     // with `Retry-After` the shared window's time left (at most its 3 s).
     fn cooling_down(name: &str, skipped: &Reply) {
@@ -738,7 +743,11 @@ async fn a_deleted_generations_answer_is_dropped_from_both_tiers() {
     let (rows, _) = a.state.db.get_request_logs(1, 100).await.unwrap();
     let hit_row = rows.iter().find(|r| r.cache_hit).expect("the hit's own log row");
     let artifact = a.state.db.get_request_artifact(&hit_row.id).await.unwrap().expect("the hit's artifact");
-    assert_eq!((artifact.output_kind.as_str(), artifact.output_value.as_deref()), ("generation", Some(id.as_str())), "a hit's artifact names its generation: {artifact:?}");
+    assert_eq!(
+        (artifact.output_kind.as_str(), artifact.output_value.as_deref()),
+        ("generation", Some(id.as_str())),
+        "a hit's artifact names its generation: {artifact:?}"
+    );
 
     let deleted = a.call("DELETE", &format!("/v1/generations/{id}"), Some(MASTER), None).await;
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);

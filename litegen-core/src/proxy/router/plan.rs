@@ -73,7 +73,8 @@ pub struct Deployment<R> {
 /// route names for it, not by the row that runs: one that names none runs
 /// another row for each model of its route, on one key of its vendor's.
 fn limit_of<R>(plan: &Plan<R>, deployment: &Deployment<R>) -> uuid::Uuid {
-    let name = format!("deployment\n{}\n{}\n{}", plan.route.as_deref().unwrap_or_default(), deployment.provider, deployment.names.as_deref().unwrap_or_default());
+    let name =
+        format!("deployment\n{}\n{}\n{}", plan.route.as_deref().unwrap_or_default(), deployment.provider, deployment.names.as_deref().unwrap_or_default());
     crate::util::uuid_of(&name)
 }
 
@@ -257,7 +258,11 @@ fn read_video(asked: &ModelSchema, row: Arc<ModelSchema>, request: &VideoGenerat
 
 /// What `read` makes of the row `id` for a request: `None` when litegen has no
 /// such row. One that is turned off, or past its retirement, runs nothing.
-fn read_row<R>(catalog: &CapabilityRegistry, id: &str, read: impl FnOnce(Arc<ModelSchema>) -> Result<Reading<R>, String>) -> Option<Result<Reading<R>, String>> {
+fn read_row<R>(
+    catalog: &CapabilityRegistry,
+    id: &str,
+    read: impl FnOnce(Arc<ModelSchema>) -> Result<Reading<R>, String>,
+) -> Option<Result<Reading<R>, String>> {
     match catalog.resolve(id) {
         Some(row) => Some(read(row)),
         None if catalog.is_disabled(id) || catalog.retired(id).is_some() => Some(Err(format!("'{id}' is out of service"))),
@@ -358,7 +363,16 @@ impl ProxyRouter {
     /// retries and the time the gateway's settings give it.
     pub(super) fn direct<R>(&self, schema: &ModelSchema, price_usd: f64) -> Plan<R> {
         let settings = self.settings();
-        let own = Deployment { provider: schema.provider.clone(), row: None, weight: 1, max_retries: settings.retries.max_retries, timeout: settings.vendor_timeout, rpm_limit: 0, names: None, key: Some(Keys::Gateways) };
+        let own = Deployment {
+            provider: schema.provider.clone(),
+            row: None,
+            weight: 1,
+            max_retries: settings.retries.max_retries,
+            timeout: settings.vendor_timeout,
+            rpm_limit: 0,
+            names: None,
+            key: Some(Keys::Gateways),
+        };
         Plan { deployments: vec![own], price_usd, route: None, strategy: Strategy::Fallback, cache: None, chosen: AtomicUsize::new(usize::MAX) }
     }
 
@@ -441,7 +455,8 @@ impl ProxyRouter {
         let row = |id: &str| live.iter().copied().find(|m| m.id == id);
         let named: Vec<&ModelSchema> = live.iter().copied().filter(|m| route_matches(&route.model, &m.id)).collect();
         if named.is_empty() {
-            let mut meant: Vec<&str> = live.iter().map(|m| m.id.as_str()).filter(|id| id.split_once('/').is_some_and(|(_, name)| name.eq_ignore_ascii_case(&route.model))).collect();
+            let mut meant: Vec<&str> =
+                live.iter().map(|m| m.id.as_str()).filter(|id| id.split_once('/').is_some_and(|(_, name)| name.eq_ignore_ascii_case(&route.model))).collect();
             meant.sort_unstable();
             let meant = if meant.is_empty() { String::new() } else { format!(", as in {}", meant.join(", ")) };
             return Some(format!("it names no model litegen has: an id starts with its provider{meant}"));

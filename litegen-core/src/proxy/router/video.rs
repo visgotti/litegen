@@ -61,7 +61,9 @@ impl VendorCall for VideoCall<'_> {
         let extras = video_extras(row, request, None);
         match registry.video_provider_for(provider).await {
             Some(p) => p.preflight(row, &request.base, &extras, &roles),
-            None => crate::proxy::registry::build_video_provider(provider, &Default::default()).map_or(Ok(()), |p| p.preflight(row, &request.base, &extras, &roles)),
+            None => {
+                crate::proxy::registry::build_video_provider(provider, &Default::default()).map_or(Ok(()), |p| p.preflight(row, &request.base, &extras, &roles))
+            }
         }
     }
 
@@ -76,7 +78,11 @@ impl VendorCall for VideoCall<'_> {
         self.ready.make_ready(reading).await
     }
 
-    async fn send(&self, adapter: &dyn VideoProvider, own: Option<&(&Reading<VideoGenerationRequest>, ReadyVideo)>) -> Result<VideoGenerationHandle, ProviderError> {
+    async fn send(
+        &self,
+        adapter: &dyn VideoProvider,
+        own: Option<&(&Reading<VideoGenerationRequest>, ReadyVideo)>,
+    ) -> Result<VideoGenerationHandle, ProviderError> {
         match own {
             None => adapter.generate(self.schema, self.base, self.extras, self.materialized).await,
             Some((reading, ready)) => adapter.generate(&reading.schema, &reading.request.base, &ready.extras, &ready.materialized).await,
@@ -192,14 +198,11 @@ impl ProxyRouter {
     ) -> Result<PolledVideo, ProxyError> {
         let id = job.id;
         let tracked = self.video_jobs.read().await.get(id).cloned();
-        let VideoJob { handle, model, usage, provider, key, .. } =
-            tracked.ok_or_else(|| ProxyError::NotFound(format!("video job '{}' not found", id)))?;
+        let VideoJob { handle, model, usage, provider, key, .. } = tracked.ok_or_else(|| ProxyError::NotFound(format!("video job '{}' not found", id)))?;
 
         let asking = crate::proxy::poller::Asking::by_client();
-        let ClaimedPoll { mut poll, claim, .. } = key
-            .scope(poll_video_claimed(&provider, &handle, keep, job, Observer::CLIENT, &asking))
-            .await
-            .map_err(|(e, _claim)| ProxyError::ProviderError {
+        let ClaimedPoll { mut poll, claim, .. } =
+            key.scope(poll_video_claimed(&provider, &handle, keep, job, Observer::CLIENT, &asking)).await.map_err(|(e, _claim)| ProxyError::ProviderError {
                 provider: handle.provider.clone(),
                 error: e.to_string(),
                 retryable: e.is_retryable(),
@@ -241,10 +244,7 @@ impl ProxyRouter {
         };
         let media = assets.as_ref().and_then(crate::types::VideoMedia::from_assets);
 
-        if matches!(
-            poll.status,
-            GenerationStatus::Completed | GenerationStatus::Failed | GenerationStatus::Cancelled
-        ) {
+        if matches!(poll.status, GenerationStatus::Completed | GenerationStatus::Failed | GenerationStatus::Cancelled) {
             self.video_jobs.write().await.remove(id);
         }
 
@@ -287,7 +287,13 @@ impl ProxyRouter {
     }
 
     /// What a video request costs ([`Self::quote`]).
-    pub async fn quote_video(&self, schema: &ModelSchema, request: &VideoGenerationRequest, plan: &Plan<VideoGenerationRequest>, creds: &OrgCredentials) -> Result<CostEstimate, ProxyError> {
+    pub async fn quote_video(
+        &self,
+        schema: &ModelSchema,
+        request: &VideoGenerationRequest,
+        plan: &Plan<VideoGenerationRequest>,
+        creds: &OrgCredentials,
+    ) -> Result<CostEstimate, ProxyError> {
         self.quote::<VideoCall<'_>>(schema, request, plan, creds).await
     }
 
@@ -322,7 +328,12 @@ impl ProxyRouter {
     }
 
     /// The adapters' own refusals of a video request ([`Self::preflight`]).
-    pub async fn video_preflight(&self, schema: &ModelSchema, request: &VideoGenerationRequest, plan: &Plan<VideoGenerationRequest>) -> Result<(), ProviderError> {
+    pub async fn video_preflight(
+        &self,
+        schema: &ModelSchema,
+        request: &VideoGenerationRequest,
+        plan: &Plan<VideoGenerationRequest>,
+    ) -> Result<(), ProviderError> {
         self.preflight::<VideoCall<'_>>(schema, request, plan).await
     }
 }

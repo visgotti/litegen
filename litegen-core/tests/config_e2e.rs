@@ -275,9 +275,7 @@ async fn blank_s3_keys_in_the_file_leave_the_aws_chain_to_sign() {
         let dir = site(&[("litegen.yaml", &yaml)]);
         let server = start(dir.path(), |port| {
             let mut cmd = served(dir.path(), port);
-            cmd.env("LITEGEN__PROVIDERS__MOCK__API_KEY", "")
-                .env("AWS_ACCESS_KEY_ID", "AKIAE2ECHAIN")
-                .env("AWS_SECRET_ACCESS_KEY", "e2e-chain-secret");
+            cmd.env("LITEGEN__PROVIDERS__MOCK__API_KEY", "").env("AWS_ACCESS_KEY_ID", "AKIAE2ECHAIN").env("AWS_SECRET_ACCESS_KEY", "e2e-chain-secret");
             cmd
         })
         .await
@@ -316,15 +314,8 @@ async fn an_empty_vendor_variable_does_not_blank_a_configured_key() {
     })
     .await
     .up("an empty OPENAI_API_KEY");
-    let models: Value = reqwest::Client::new()
-        .get(format!("{}/v1/models?media_type=image", server.base))
-        .bearer_auth(MASTER)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let models: Value =
+        reqwest::Client::new().get(format!("{}/v1/models?media_type=image", server.base)).bearer_auth(MASTER).send().await.unwrap().json().await.unwrap();
     let openai: Vec<&Value> = models["data"].as_array().unwrap().iter().filter(|m| m["provider"] == "openai").collect();
     assert!(!openai.is_empty(), "{models}");
     assert!(openai.iter().all(|m| m["is_available"] == true), "the file's key must still configure OpenAI: {openai:?}");
@@ -387,7 +378,10 @@ async fn a_start_names_the_dot_env_file_it_read() {
 #[tokio::test]
 async fn a_start_names_the_origins_that_let_no_page_in() {
     let dir = site(&[]);
-    let (none, good) = (["shop.example.com", "https://app.example.com/start", "https://*.example.org"], "https://good.example,HTTPS://Good.Example.org/,capacitor://localhost,null");
+    let (none, good) = (
+        ["shop.example.com", "https://app.example.com/start", "https://*.example.org"],
+        "https://good.example,HTTPS://Good.Example.org/,capacitor://localhost,null",
+    );
     let server = start(dir.path(), |port| {
         let mut cmd = served(dir.path(), port);
         cmd.env("LITEGEN_CORS_ORIGINS", format!("{good},{}", none.join(",")));
@@ -486,8 +480,7 @@ async fn a_database_url_for_another_database_refuses_to_start_naming_only_its_sc
     let dir = site(&[]);
     let (status, out) = start(dir.path(), |port| {
         let mut cmd = served(dir.path(), port);
-        cmd.env_remove("LITEGEN__DATABASE_URL")
-            .env("LITEGEN_DATABASE_URL", "postgresql+psycopg://u:s3cret-pw@db.example:5432/litegen?mode=rwc");
+        cmd.env_remove("LITEGEN__DATABASE_URL").env("LITEGEN_DATABASE_URL", "postgresql+psycopg://u:s3cret-pw@db.example:5432/litegen?mode=rwc");
         cmd
     })
     .await
@@ -646,7 +639,9 @@ async fn a_printed_master_key_refuses_to_start_where_others_can_reach_it() {
     let dir = site(&[]);
     let (status, out) = start(dir.path(), |port| {
         let mut cmd = on_port(dir.path(), port);
-        cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1").env("LITEGEN__SERVER__PUBLIC_BASE_URL", "https://app.example.com").env("LITEGEN__MASTER_KEY", "sk-change-me");
+        cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1")
+            .env("LITEGEN__SERVER__PUBLIC_BASE_URL", "https://app.example.com")
+            .env("LITEGEN__MASTER_KEY", "sk-change-me");
         cmd
     })
     .await
@@ -798,7 +793,9 @@ async fn a_debug_log_holds_no_requests_url() {
     })
     .await
     .up("RUST_LOG=debug");
-    for path in ["/v1/models3d/assets/litegen/3d/g/model.glb?signature=s3cret-signature", "/v1/auth/invitations/s3cret-token", "/no/such/s3cret-path?code=s3cret-code"] {
+    for path in
+        ["/v1/models3d/assets/litegen/3d/g/model.glb?signature=s3cret-signature", "/v1/auth/invitations/s3cret-token", "/no/such/s3cret-path?code=s3cret-code"]
+    {
         reqwest::get(format!("{}{path}", server.base)).await.unwrap();
     }
     let log = server.log();
@@ -821,9 +818,17 @@ const SECRETS_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
 /// for one that was refused read in the log that it was the one in force.
 #[tokio::test]
 async fn a_start_names_what_was_saved_in_place_of_the_files_and_the_variables() {
-    let dir = site(&[("litegen.yaml", "cache:\n  max_items: 50\nretries:\n  max_retries: 1\nmodel_routes:\n  - model: mock/image-gen\n    deployments:\n      - provider: mock\n")]);
+    let dir = site(&[(
+        "litegen.yaml",
+        "cache:\n  max_items: 50\nretries:\n  max_retries: 1\nmodel_routes:\n  - model: mock/image-gen\n    deployments:\n      - provider: mock\n",
+    )]);
     let db = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
-    let variables = [("LITEGEN__COST_MARKUP_PERCENT", "20"), ("OPENAI_API_KEY", "sk-in-the-variable"), ("OPENAI_API_BASE", "https://proxy.example/v1"), ("FAL_KEY", "fal-1")];
+    let variables = [
+        ("LITEGEN__COST_MARKUP_PERCENT", "20"),
+        ("OPENAI_API_KEY", "sk-in-the-variable"),
+        ("OPENAI_API_BASE", "https://proxy.example/v1"),
+        ("FAL_KEY", "fal-1"),
+    ];
     let on_db = |port: u16| {
         let mut cmd = served(dir.path(), port);
         cmd.env("LITEGEN__DATABASE_URL", &db).env("LITEGEN__SECRETS_KEY", SECRETS_KEY).envs(variables);
@@ -850,7 +855,12 @@ async fn a_start_names_what_was_saved_in_place_of_the_files_and_the_variables() 
     let said = in_force_instead(&server);
     let [line] = &said[..] else { panic!("one line: {said:?}\n{}", server.log()) };
     assert!(line.contains("WARN"), "{line}");
-    for named in ["cost_markup_percent (LITEGEN__COST_MARKUP_PERCENT)", "cache.max_items (litegen.yaml)", "model_routes (litegen.yaml)", "providers.openai.api_key (OPENAI_API_KEY)"] {
+    for named in [
+        "cost_markup_percent (LITEGEN__COST_MARKUP_PERCENT)",
+        "cache.max_items (litegen.yaml)",
+        "model_routes (litegen.yaml)",
+        "providers.openai.api_key (OPENAI_API_KEY)",
+    ] {
         assert!(line.contains(named), "{named}: {line}");
     }
     let (_, words) = line.split_once("WARN").unwrap();
@@ -875,7 +885,8 @@ async fn a_start_names_the_vendor_keys_that_are_saved_under_providers_in_front_o
             cmd
         }
     };
-    const KEYS: [(&str, &str); 4] = [("OPENAI_API_KEY", "sk-in-the-variable"), ("FAL_KEY", "fal-1"), ("BEDROCK_ACCESS_KEY_ID", "AKIAINTHEVARIABLE"), ("BEDROCK_SECRET_ACCESS_KEY", "hush")];
+    const KEYS: [(&str, &str); 4] =
+        [("OPENAI_API_KEY", "sk-in-the-variable"), ("FAL_KEY", "fal-1"), ("BEDROCK_ACCESS_KEY_ID", "AKIAINTHEVARIABLE"), ("BEDROCK_SECRET_ACCESS_KEY", "hush")];
     let in_force_instead = |server: &Server| server.log().lines().filter(|line| line.contains("in force instead")).map(str::to_string).collect::<Vec<_>>();
 
     let server = start(dir.path(), with(&KEYS)).await.up("nothing saved yet");
@@ -929,7 +940,8 @@ async fn a_start_says_whose_stored_vendor_keys_it_cannot_open() {
     let server = start(dir.path(), with(SECRETS_KEY)).await.up("a secrets key");
     let org = litegen::api::middleware::DEFAULT_ORG_ID;
     for provider in ["openai", "fal"] {
-        ask(&server, "POST", &format!("/v1/orgs/{org}/provider-credentials"), json!({ "provider": provider, "credentials": { "api_key": "theirs-0001" } })).await;
+        ask(&server, "POST", &format!("/v1/orgs/{org}/provider-credentials"), json!({ "provider": provider, "credentials": { "api_key": "theirs-0001" } }))
+            .await;
     }
     drop(server);
     assert_eq!(said(&start(dir.path(), with(SECRETS_KEY)).await.up("the same key")), Vec::<String>::new());
@@ -949,7 +961,8 @@ async fn a_start_says_whose_stored_vendor_keys_it_cannot_open() {
 #[tokio::test]
 async fn a_start_asks_the_bucket_once_and_warns_if_it_refuses() {
     let xml = |code: &str| format!("<?xml version=\"1.0\"?><Error><Code>{code}</Code><Message>No.</Message></Error>");
-    for (status, code, trouble) in [(404, "NoSuchBucket", true), (403, "SignatureDoesNotMatch", true), (404, "NoSuchKey", false), (403, "AccessDenied", false)] {
+    for (status, code, trouble) in [(404, "NoSuchBucket", true), (403, "SignatureDoesNotMatch", true), (404, "NoSuchKey", false), (403, "AccessDenied", false)]
+    {
         let bucket = MockServer::start().await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(status).set_body_raw(xml(code), "application/xml")).mount(&bucket).await;
         let dir = site(&[]);

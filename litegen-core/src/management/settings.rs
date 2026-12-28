@@ -88,7 +88,6 @@ impl From<BreakerSettings> for EffectiveBreaker {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,7 +105,10 @@ mod tests {
         config.circuit_breaker.threshold = 3;
 
         let yaml_only = effective(&config, &GatewaySettings::default());
-        assert_eq!(yaml_only.cache, CacheSettings { enabled: true, ttl: Duration::from_secs(600), max_items: 10_000, max_bytes: 268_435_456, charge_hits: true });
+        assert_eq!(
+            yaml_only.cache,
+            CacheSettings { enabled: true, ttl: Duration::from_secs(600), max_items: 10_000, max_bytes: 268_435_456, charge_hits: true }
+        );
         assert_eq!(yaml_only.retries, RetrySettings { max_retries: 2, backoff: Duration::from_millis(250), max_backoff: Duration::from_secs(10) });
         assert_eq!(yaml_only.vendor_timeout, Duration::from_secs(60));
         assert_eq!(yaml_only.breaker, BreakerSettings { threshold: 3, open_for: Duration::from_secs(30) });

@@ -25,20 +25,23 @@ use crate::management::stored_keys;
     ),
     tag = "System"
 )]
-pub async fn health_check(
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+pub async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let router = &state.router;
     let recent = tokio::time::timeout(PING_WAIT, state.db.recent_requests(RECENT_MINUTES));
     let asked = async {
         let saved = tokio::time::timeout(PING_WAIT, stored_keys::of_the_operator(&state)).await.unwrap_or(Err(sqlx::Error::PoolTimedOut));
-        router.health(saved.unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "the vendor keys saved under Providers could not be read for the health report");
-            Vec::new()
-        })).await
+        router
+            .health(saved.unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "the vendor keys saved under Providers could not be read for the health report");
+                Vec::new()
+            }))
+            .await
     };
     let (mut providers, circuits, recent) = tokio::join!(asked, router.open_circuits(), recent);
-    let recent = recent.unwrap_or(Err(sqlx::Error::PoolTimedOut)).map_err(|e| tracing::warn!(error = %e, "the request log could not be read for the health report")).ok();
+    let recent = recent
+        .unwrap_or(Err(sqlx::Error::PoolTimedOut))
+        .map_err(|e| tracing::warn!(error = %e, "the request log could not be read for the health report"))
+        .ok();
     for provider in &mut providers {
         provider.recent = recent.as_ref().map(|recent| {
             let its_own = recent.iter().find(|of| of.provider == provider.provider && of.media_type == provider.modality.as_str());
@@ -52,10 +55,7 @@ pub async fn health_check(
         providers,
         circuits,
         version: VersionInfo { version: crate::version::VERSION.to_string(), commit: crate::version::COMMIT.to_string() },
-        cache: CacheStatus {
-            enabled: router.settings().cache.enabled,
-            entries: router.cache.entry_count().await,
-        },
+        cache: CacheStatus { enabled: router.settings().cache.enabled, entries: router.cache.entry_count().await },
     };
     (if healthy { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, Json(body))
 }
@@ -98,9 +98,7 @@ const PING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
     ),
     tag = "System"
 )]
-pub async fn readiness(
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
+pub async fn readiness(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     // A probe waits some seconds, and the pool half a minute: whoever is told
     // nothing in time doesn't know that it is the database.
     let db_ok = tokio::time::timeout(PING_WAIT, state.db.ping()).await.is_ok_and(|answer| answer.is_ok());
@@ -118,17 +116,10 @@ pub async fn readiness(
     };
     let body = ReadinessResponse {
         status: status.to_string(),
-        checks: ReadinessChecks {
-            db: db_ok,
-            providers: state.router.registry.configured_provider_names().await,
-        },
+        checks: ReadinessChecks { db: db_ok, providers: state.router.registry.configured_provider_names().await },
     };
 
-    let status_code = if status == "ready" {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
+    let status_code = if status == "ready" { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
 
     (status_code, Json(body))
 }
@@ -160,10 +151,7 @@ pub(crate) fn may_clear_cache(ctx: &crate::api::middleware::KeyContext, mode: cr
     ),
     tag = "Admin"
 )]
-pub async fn clear_cache(
-    State(state): State<Arc<AppState>>,
-    OptionalKeyContext(key_ctx): OptionalKeyContext,
-) -> impl IntoResponse {
+pub async fn clear_cache(State(state): State<Arc<AppState>>, OptionalKeyContext(key_ctx): OptionalKeyContext) -> impl IntoResponse {
     if key_ctx.as_ref().is_some_and(|ctx| !may_clear_cache(ctx, state.mode)) {
         return crate::api::handlers::management::not_the_operator(state.mode, crate::auth::permissions::Permission::CacheClear);
     }
@@ -212,17 +200,17 @@ pub async fn openapi_spec(headers: axum::http::HeaderMap) -> impl IntoResponse {
 #[cfg(test)]
 mod health_tests {
     use super::*;
+    use crate::api::middleware::rate_limit::RateLimiter;
+    use crate::capabilities::CapabilityRegistry;
+    use crate::config::{AppConfig, CacheGlobalConfig};
+    use crate::db::sqlite::SqliteDatabase;
+    use crate::proxy::cache::GenerationCache;
+    use crate::proxy::materializer::Materializer;
+    use crate::proxy::registry::ProviderRegistry;
+    use crate::proxy::router::ProxyRouter;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
-    use crate::db::sqlite::SqliteDatabase;
-    use crate::capabilities::CapabilityRegistry;
-    use crate::config::{AppConfig, CacheGlobalConfig};
-    use crate::proxy::cache::GenerationCache;
-    use crate::proxy::registry::ProviderRegistry;
-    use crate::proxy::router::ProxyRouter;
-    use crate::proxy::materializer::Materializer;
-    use crate::api::middleware::rate_limit::RateLimiter;
 
     async fn build_state_with_real_db() -> Arc<AppState> {
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
@@ -233,7 +221,11 @@ mod health_tests {
         let materializer = Arc::new(Materializer::new());
         let cap_registry = Arc::new(CapabilityRegistry::shipped());
         Arc::new(AppState {
-            router, db, master_key: None, registry: cap_registry, materializer,
+            router,
+            db,
+            master_key: None,
+            registry: cap_registry,
+            materializer,
             rate_limiter: Arc::new(RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
 
@@ -247,10 +239,7 @@ mod health_tests {
 
     fn build_health_router(state: Arc<AppState>) -> axum::Router {
         use axum::routing::get;
-        axum::Router::new()
-            .route("/health/live", get(liveness))
-            .route("/health/ready", get(readiness))
-            .with_state(state)
+        axum::Router::new().route("/health/live", get(liveness)).route("/health/ready", get(readiness)).with_state(state)
     }
 
     #[tokio::test]
@@ -258,11 +247,7 @@ mod health_tests {
         let state = build_state_with_real_db().await;
         let app = build_health_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/health/live")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/health/live").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "/health/live must always return 200");
@@ -279,18 +264,10 @@ mod health_tests {
         let state = build_state_with_real_db().await;
         let app = build_health_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/health/ready")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/health/ready").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "/health/ready should be 200 when DB is up, even with no global providers"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "/health/ready should be 200 when DB is up, even with no global providers");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["status"], "ready");
@@ -346,8 +323,12 @@ mod health_tests {
         let mut mp = MockProvider::new();
         mp.configure(ProviderInstanceConfig {
             credentials: Default::default(),
-            api_key: String::new(), api_keys: vec![], api_base: None,
-            model_mapping: HashMap::new(), extra_headers: HashMap::new(), options: None,
+            api_key: String::new(),
+            api_keys: vec![],
+            api_base: None,
+            model_mapping: HashMap::new(),
+            extra_headers: HashMap::new(),
+            options: None,
         });
         provider_registry.register_mock_image(Arc::new(mp)).await;
 
@@ -358,7 +339,11 @@ mod health_tests {
         let cap_registry = Arc::new(CapabilityRegistry::shipped());
 
         let state = Arc::new(AppState {
-            router, db, master_key: None, registry: cap_registry, materializer,
+            router,
+            db,
+            master_key: None,
+            registry: cap_registry,
+            materializer,
             rate_limiter: Arc::new(RateLimiter::new()),
             in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
 
@@ -370,18 +355,10 @@ mod health_tests {
         });
 
         let app = build_health_router(state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/health/ready")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/health/ready").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "/health/ready should return 200 when DB ok + mock provider healthy"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "/health/ready should return 200 when DB ok + mock provider healthy");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["status"], "ready");

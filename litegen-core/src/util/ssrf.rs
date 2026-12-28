@@ -62,12 +62,7 @@ pub fn is_disallowed_ip(ip: IpAddr) -> bool {
             // must be evaluated as 10.0.0.1. `to_ipv4`/`to_ipv4_mapped` do NOT
             // cover this prefix, so decode it explicitly.
             let o = v6.octets();
-            if o[0] == 0x00
-                && o[1] == 0x64
-                && o[2] == 0xff
-                && o[3] == 0x9b
-                && o[4..12].iter().all(|&b| b == 0)
-            {
+            if o[0] == 0x00 && o[1] == 0x64 && o[2] == 0xff && o[3] == 0x9b && o[4..12].iter().all(|&b| b == 0) {
                 let v4 = Ipv4Addr::new(o[12], o[13], o[14], o[15]);
                 return is_disallowed_ip(IpAddr::V4(v4));
             }
@@ -133,10 +128,8 @@ pub async fn validate_public_url(url: &str) -> Result<(), String> {
 pub async fn check_public_url(url: &str) -> Result<(), UrlCheckError> {
     let Some((host, port)) = check_url_itself(url)? else { return Ok(()) };
     // A hostname: resolve it and check every address it maps to.
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| UrlCheckError::Lookup(format!("dns resolution failed: {e}")))?
-        .collect();
+    let addrs: Vec<std::net::SocketAddr> =
+        tokio::net::lookup_host((host, port)).await.map_err(|e| UrlCheckError::Lookup(format!("dns resolution failed: {e}")))?.collect();
     if addrs.iter().any(|addr| is_disallowed_ip(addr.ip())) {
         return Err(UrlCheckError::Refused("url resolves to a disallowed (private/loopback/link-local) address".to_string()));
     }
@@ -164,10 +157,7 @@ pub fn check_url_itself(url: &str) -> Result<Option<(String, u16)>, UrlCheckErro
     // keeps brackets for IPv6 literals (e.g. "[::1]"), which `lookup_host`
     // rejects — so strip them and parse here, ensuring `[::1]`/`[fc00::1]` are
     // evaluated by `is_disallowed_ip` rather than merely failing to resolve.
-    let host_unbracketed = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
+    let host_unbracketed = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
         if is_disallowed_ip(ip) {
             return Err(UrlCheckError::Refused("url targets a disallowed (private/loopback/link-local) address".to_string()));
@@ -239,10 +229,7 @@ fn public_answers(addrs: impl IntoIterator<Item = std::net::SocketAddr>) -> Vec<
 
 /// A builder for every client below: no redirects, bounded time.
 fn no_redirect_builder(timeout: std::time::Duration) -> reqwest::ClientBuilder {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
-        .connect_timeout(CONNECT_TIMEOUT)
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(timeout).connect_timeout(CONNECT_TIMEOUT)
 }
 
 /// [`no_redirect_builder`] for a URL a caller or vendor names: no proxy, and
@@ -271,9 +258,7 @@ pub fn public_only_client() -> reqwest::Client {
 /// shares one per timeout and runtime ([`super::http_clients`], P8), as it
 /// does the two download clients below.
 pub fn public_only_client_with_timeout(timeout: std::time::Duration) -> reqwest::Client {
-    super::http_clients::shared(super::http_clients::ClientKey::PublicOnly { timeout }, || {
-        build_public_only(public_only_builder(timeout))
-    })
+    super::http_clients::shared(super::http_clients::ClientKey::PublicOnly { timeout }, || build_public_only(public_only_builder(timeout)))
 }
 
 /// [`no_redirect_download_client`] that connects only to public addresses.
@@ -294,9 +279,7 @@ pub fn no_redirect_download_client(timeout: std::time::Duration, idle: std::time
 
 /// [`no_redirect_upload_client`] that connects only to public addresses.
 pub fn public_only_upload_client(timeout: std::time::Duration) -> reqwest::Client {
-    super::http_clients::shared(super::http_clients::ClientKey::PublicOnlyUpload { timeout }, || {
-        build_public_only(public_only_builder(timeout))
-    })
+    super::http_clients::shared(super::http_clients::ClientKey::PublicOnlyUpload { timeout }, || build_public_only(public_only_builder(timeout)))
 }
 
 /// [`no_redirect_client_with_timeout`] for large uploads: the total
@@ -581,12 +564,12 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         Mock::given(method("GET")).and(path("/gone")).respond_with(ResponseTemplate::new(404)).mount(&server).await;
-        Mock::given(method("GET")).and(path("/moved"))
+        Mock::given(method("GET"))
+            .and(path("/moved"))
             .respond_with(ResponseTemplate::new(302).insert_header("location", "http://169.254.169.254/latest"))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/ok"))
-            .respond_with(ResponseTemplate::new(200).set_body_raw(vec![1u8; 10], "image/png"))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
+        Mock::given(method("GET")).and(path("/ok")).respond_with(ResponseTemplate::new(200).set_body_raw(vec![1u8; 10], "image/png")).mount(&server).await;
         let client = no_redirect_download_client(std::time::Duration::from_secs(10), std::time::Duration::from_secs(5));
         let got = download_capped(&client, &format!("{}/gone", server.uri()), 100).await;
         assert!(matches!(got, Err(CappedDownloadError::Status(s)) if s == 404), "{got:?}");
@@ -641,7 +624,11 @@ mod tests {
             let mut asked = Vec::new();
             let room = |held: u64| {
                 asked.push(held);
-                if held <= room_for { Ok(()) } else { Err(FetchError::NoRoom(NoRoom::Now)) }
+                if held <= room_for {
+                    Ok(())
+                } else {
+                    Err(FetchError::NoRoom(NoRoom::Now))
+                }
             };
             let got = tokio::time::timeout(std::time::Duration::from_secs(10), download_within(&client, &url, 8 * 1024 * 1024, room))
                 .await
@@ -670,16 +657,14 @@ mod tests {
             assert!(!format!("{refused} {refused:?}").contains("s3cret"), "{refused:?}");
         }
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0, "no connection was opened");
-        let gone = fetch("https://litegen-ssrf-test.invalid/s3cret", 1024, std::time::Duration::from_secs(5), &Room::default()).await.expect_err("no such host");
+        let gone =
+            fetch("https://litegen-ssrf-test.invalid/s3cret", 1024, std::time::Duration::from_secs(5), &Room::default()).await.expect_err("no such host");
         assert!(matches!(gone, FetchError::Unreachable(_)) && !gone.to_string().contains("s3cret"), "{gone:?}");
     }
 
     #[tokio::test]
     async fn a_lookup_failure_is_told_apart_from_a_refusal() {
-        assert!(matches!(
-            check_public_url("https://litegen-ssrf-test.invalid/x").await,
-            Err(UrlCheckError::Lookup(_))
-        ));
+        assert!(matches!(check_public_url("https://litegen-ssrf-test.invalid/x").await, Err(UrlCheckError::Lookup(_))));
         assert!(matches!(check_public_url("http://127.0.0.1/x").await, Err(UrlCheckError::Refused(_))));
         assert!(matches!(check_public_url("ftp://example.com/x").await, Err(UrlCheckError::Refused(_))));
         // The string form callers already use is unchanged.
@@ -693,12 +678,7 @@ mod tests {
 
         let server = MockServer::start().await;
         // Server accepts the connection but stalls for 4s before responding.
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(4)),
-            )
-            .mount(&server)
-            .await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(4))).mount(&server).await;
 
         // A 1s timeout must abort the fetch well before the 4s response — a
         // client with no timeout would instead block until the response lands.
@@ -708,10 +688,7 @@ mod tests {
         let elapsed = start.elapsed();
 
         assert!(result.is_err(), "request to a hung host must time out, not hang");
-        assert!(
-            elapsed < std::time::Duration::from_secs(3),
-            "timeout must fire near its 1s deadline, took {elapsed:?}"
-        );
+        assert!(elapsed < std::time::Duration::from_secs(3), "timeout must fire near its 1s deadline, took {elapsed:?}");
     }
 
     #[test]
@@ -759,25 +736,34 @@ mod tests {
     #[test]
     fn blocks_the_other_special_purpose_ranges() {
         for ip in [
-            "240.0.0.1", "255.255.255.254",   // reserved (Class E)
-            "198.18.0.1", "198.19.255.254",   // benchmarking
-            "192.0.0.192", "192.0.0.1",       // IETF protocol assignments
-            "192.88.99.1",                    // 6to4 relay anycast
-            "224.0.0.1", "239.255.255.250",   // multicast
-            "168.63.129.16",                  // Azure WireServer
-            "fec0::1",                        // site-local
-            "64:ff9b:1::a00:1",               // local-use NAT64
-            "2002:7f00:1::1", "2002:a00:1::1", // 6to4 of 127.0.0.1 and 10.0.0.1
+            "240.0.0.1",
+            "255.255.255.254", // reserved (Class E)
+            "198.18.0.1",
+            "198.19.255.254", // benchmarking
+            "192.0.0.192",
+            "192.0.0.1",   // IETF protocol assignments
+            "192.88.99.1", // 6to4 relay anycast
+            "224.0.0.1",
+            "239.255.255.250",  // multicast
+            "168.63.129.16",    // Azure WireServer
+            "fec0::1",          // site-local
+            "64:ff9b:1::a00:1", // local-use NAT64
+            "2002:7f00:1::1",
+            "2002:a00:1::1",                        // 6to4 of 127.0.0.1 and 10.0.0.1
             "2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo
-            "::ffff:0:7f00:1",                // SIIT of 127.0.0.1
-            "ff02::1",                        // multicast
-            "2001:db8::1",                    // documentation
-            "100::1",                         // discard-only
+            "::ffff:0:7f00:1",                      // SIIT of 127.0.0.1
+            "ff02::1",                              // multicast
+            "2001:db8::1",                          // documentation
+            "100::1",                               // discard-only
         ] {
             assert!(is_disallowed_ip(ip.parse().unwrap()), "{ip} should be blocked");
         }
         for ip in [
-            "93.184.216.34", "198.20.0.1", "192.0.1.1", "223.255.255.255", "168.63.129.17",
+            "93.184.216.34",
+            "198.20.0.1",
+            "192.0.1.1",
+            "223.255.255.255",
+            "168.63.129.17",
             "2606:2800:220:1:248:1893:25c8:1946",
             "2002:5db8:d822::1", // 6to4 of the public 93.184.216.34
         ] {
@@ -884,15 +870,21 @@ mod tests {
         use super::super::http_clients::{builds, ClientKey};
         let (timeout, idle) = (std::time::Duration::from_secs(43), std::time::Duration::from_millis(200));
         let app = axum::Router::new()
-            .route("/slow", axum::routing::put(|| async {
-                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-                "stored"
-            }))
+            .route(
+                "/slow",
+                axum::routing::put(|| async {
+                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                    "stored"
+                }),
+            )
             .route("/moved", axum::routing::put(|| async { (axum::http::StatusCode::FOUND, [("location", "/slow")]) }));
         let (base, _) = super::super::counting_vendor(app).await;
         let download = no_redirect_download_client(timeout, idle);
         let _ = public_only_download_client(timeout, idle);
-        assert!(download.put(format!("{base}/slow")).body("x").send().await.is_err(), "precondition: a 200 ms read timeout cuts off an answer that takes 700 ms");
+        assert!(
+            download.put(format!("{base}/slow")).body("x").send().await.is_err(),
+            "precondition: a 200 ms read timeout cuts off an answer that takes 700 ms"
+        );
         assert!(format!("{download:?}").contains("read_timeout"), "precondition: a client's Debug names its read timeout: {download:?}");
         for (name, client, again) in [
             ("no_redirect_upload_client", no_redirect_upload_client(timeout), no_redirect_upload_client(timeout)),
@@ -914,8 +906,14 @@ mod tests {
     #[test]
     fn public_answers_drop_every_internal_address() {
         let addrs: Vec<std::net::SocketAddr> = [
-            "127.0.0.1:0", "93.184.216.34:0", "10.0.0.1:0", "169.254.169.254:0", "[::1]:0",
-            "[2606:2800:220:1:248:1893:25c8:1946]:0", "[::ffff:192.168.0.1]:0", "[fd00::1]:0",
+            "127.0.0.1:0",
+            "93.184.216.34:0",
+            "10.0.0.1:0",
+            "169.254.169.254:0",
+            "[::1]:0",
+            "[2606:2800:220:1:248:1893:25c8:1946]:0",
+            "[::ffff:192.168.0.1]:0",
+            "[fd00::1]:0",
         ]
         .iter()
         .map(|a| a.parse().unwrap())

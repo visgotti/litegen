@@ -11,8 +11,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::FalProvider;
 use crate::capabilities::{CapabilityRegistry, ModelSchema};
-use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
 use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider, Made, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm, MaterializedRequest};
 
 fn catalog() -> CapabilityRegistry {
     CapabilityRegistry::shipped()
@@ -110,9 +110,21 @@ async fn images_queue() -> MockServer {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r1", "status_url": format!("{base}/status"), "response_url": base })))
         .mount(&server)
         .await;
-    Mock::given(method("GET")).and(path("/fal-ai/app/requests/r1/status")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).mount(&server).await;
-    Mock::given(method("GET")).and(path("/fal-ai/app/requests/r1")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [file.clone()], "image": file }))).mount(&server).await;
-    Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec())).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/fal-ai/app/requests/r1/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/fal-ai/app/requests/r1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [file.clone()], "image": file })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/out.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\nX".to_vec()))
+        .mount(&server)
+        .await;
     server
 }
 
@@ -148,9 +160,20 @@ async fn a_resold_model_is_submitted_once_polled_and_downloaded() {
         .mount(&server)
         .await;
     for (state, priority) in [("IN_QUEUE", 1), ("IN_PROGRESS", 2)] {
-        Mock::given(method("GET")).and(path("/bytedance/seedream/requests/r1/status")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": state }))).up_to_n_times(1).with_priority(priority).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/bytedance/seedream/requests/r1/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": state })))
+            .up_to_n_times(1)
+            .with_priority(priority)
+            .mount(&server)
+            .await;
     }
-    Mock::given(method("GET")).and(path("/bytedance/seedream/requests/r1/status")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).with_priority(3).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/bytedance/seedream/requests/r1/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" })))
+        .with_priority(3)
+        .mount(&server)
+        .await;
     Mock::given(method("GET"))
         .and(path("/bytedance/seedream/requests/r1"))
         .and(header("authorization", "Key test-key"))
@@ -184,8 +207,18 @@ async fn a_queue_url_elsewhere_is_rebuilt_on_the_configured_base() {
         .mount(&server)
         .await;
     let file = json!({ "url": format!("{}/out.png", server.uri()), "content_type": "image/png" });
-    Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r9/status")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).expect(1).mount(&server).await;
-    Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r9")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [file] }))).expect(1).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/openai/gpt-image-2.6/requests/r9/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/openai/gpt-image-2.6/requests/r9"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [file] })))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"PNG".to_vec())).mount(&server).await;
     let id = "fal/gpt-image-2.6-flare";
     let (b, e) = request(id, "a lighthouse", json!({}));
@@ -200,9 +233,16 @@ async fn a_jobs_note_holds_no_address_of_the_operators() {
     // As fal answers through a proxy: with addresses of its own.
     let fals = "https://queue.fal.run/openai/gpt-image-2.6/requests/r1";
     let answers = |body: Value| ResponseTemplate::new(200).set_body_json(body);
-    Mock::given(method("POST")).respond_with(answers(json!({ "request_id": "r1", "status_url": format!("{fals}/status"), "response_url": fals }))).mount(&server).await;
+    Mock::given(method("POST"))
+        .respond_with(answers(json!({ "request_id": "r1", "status_url": format!("{fals}/status"), "response_url": fals })))
+        .mount(&server)
+        .await;
     let file = json!({ "url": format!("{}/out.png", server.uri()), "content_type": "image/png" });
-    Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1/status")).respond_with(answers(json!({ "status": "COMPLETED" }))).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/openai/gpt-image-2.6/requests/r1/status"))
+        .respond_with(answers(json!({ "status": "COMPLETED" })))
+        .mount(&server)
+        .await;
     Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1")).respond_with(answers(json!({ "images": [file] }))).mount(&server).await;
     Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"PNG".to_vec())).mount(&server).await;
     let mut p = provider(&server);
@@ -234,15 +274,26 @@ async fn a_job_fal_took_is_never_sent_again() {
         ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r1", "status_url": format!("{base}/status"), "response_url": base }))
     };
     let failed = json!({ "status": "COMPLETED", "error": "Runner disconnected", "error_type": "runner_disconnected" });
-    let refused = |says: &str, kind: &str| ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": says, "type": kind }] }));
+    let refused =
+        |says: &str, kind: &str| ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body", "prompt"], "msg": says, "type": kind }] }));
     let done = json!({ "status": "COMPLETED" });
     // fal never bills an error of its own, nor a field refused before anything ran; it may bill a run whose image it
     // withholds. A question it turns down says nothing of the run.
     for (status, result, says, made) in [
         (ResponseTemplate::new(200).set_body_json(failed), ResponseTemplate::new(500), "Runner disconnected (runner_disconnected)", Made::Nothing),
-        (ResponseTemplate::new(200).set_body_json(&done), refused("The content was flagged", "content_policy_violation"), "body.prompt: The content was flagged", Made::Maybe),
+        (
+            ResponseTemplate::new(200).set_body_json(&done),
+            refused("The content was flagged", "content_policy_violation"),
+            "body.prompt: The content was flagged",
+            Made::Maybe,
+        ),
         (ResponseTemplate::new(200).set_body_json(&done), refused("Field required", "missing"), "body.prompt: Field required", Made::Nothing),
-        (ResponseTemplate::new(200).set_body_json(&done), ResponseTemplate::new(404).set_body_json(json!({ "detail": "Result expired" })), "Result expired", Made::Maybe),
+        (
+            ResponseTemplate::new(200).set_body_json(&done),
+            ResponseTemplate::new(404).set_body_json(json!({ "detail": "Result expired" })),
+            "Result expired",
+            Made::Maybe,
+        ),
         (ResponseTemplate::new(404).set_body_json(json!({ "detail": "Request not found" })), ResponseTemplate::new(500), "Request not found", Made::Maybe),
     ] {
         let server = MockServer::start().await;
@@ -260,7 +311,9 @@ async fn a_job_fal_took_is_never_sent_again() {
     let page = || ResponseTemplate::new(502).set_body_string("<html>Bad Gateway</html>");
     let file = json!({ "url": format!("{}/out.png", server.uri()), "content_type": "image/png" });
     Mock::given(method("POST")).respond_with(accepted(&server)).expect(1).mount(&server).await;
-    for (at, answer) in [("/bytedance/seedream/requests/r1/status", json!({ "status": "COMPLETED" })), ("/bytedance/seedream/requests/r1", json!({ "images": [file] }))] {
+    for (at, answer) in
+        [("/bytedance/seedream/requests/r1/status", json!({ "status": "COMPLETED" })), ("/bytedance/seedream/requests/r1", json!({ "images": [file] }))]
+    {
         Mock::given(method("GET")).and(path(at)).respond_with(page()).up_to_n_times(1).with_priority(1).mount(&server).await;
         Mock::given(method("GET")).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(answer)).with_priority(2).mount(&server).await;
     }
@@ -270,7 +323,10 @@ async fn a_job_fal_took_is_never_sent_again() {
 
     // Refused at the door: nothing was taken, so nothing is recorded and the call may be repeated.
     let server = MockServer::start().await;
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_json(json!({ "detail": "no runner", "error_type": "runner_scheduling_failure" }))).mount(&server).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({ "detail": "no runner", "error_type": "runner_scheduling_failure" })))
+        .mount(&server)
+        .await;
     let (b, e) = request(id, "a lighthouse", json!({}));
     let err = provider(&server).generate(&row(&reg, id), &b, &e, &with(vec![])).await.expect_err("503");
     assert!(err.is_retryable() && e.vendor_job.get().is_none(), "{err:?}");
@@ -285,8 +341,16 @@ async fn a_job_that_outlasts_the_call_is_delivered_later() {
     let schema = row(&reg, id);
     let server = MockServer::start().await;
     let base = format!("{}/openai/gpt-image-2.6/requests/r1", server.uri());
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r1", "status_url": format!("{base}/status"), "response_url": base }))).expect(1).mount(&server).await;
-    let running = Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1/status")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "IN_PROGRESS" }))).mount_as_scoped(&server).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r1", "status_url": format!("{base}/status"), "response_url": base })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let running = Mock::given(method("GET"))
+        .and(path("/openai/gpt-image-2.6/requests/r1/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "IN_PROGRESS" })))
+        .mount_as_scoped(&server)
+        .await;
     let p = provider(&server);
     assert!(p.resumable(&schema) && !p.resumable(&row(&reg, "fal/flux-dev")), "only the queued models can be asked about again");
     let (b, e) = request(id, "a lighthouse", json!({}));
@@ -296,18 +360,34 @@ async fn a_job_that_outlasts_the_call_is_delivered_later() {
     let (job, resume) = (e.vendor_job.get().expect("the job"), e.vendor_job.resume().expect("its queue URLs"));
     assert!(matches!(p.poll_job(id, &job, Some(&resume)).await, Ok(ImageJobPoll::Running)));
     drop(running);
-    Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1/status")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).mount(&server).await;
-    let result = Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{}/out.png", server.uri()), "content_type": "image/webp" }] }))).mount_as_scoped(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/openai/gpt-image-2.6/requests/r1/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" })))
+        .mount(&server)
+        .await;
+    let result = Mock::given(method("GET"))
+        .and(path("/openai/gpt-image-2.6/requests/r1"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("{}/out.png", server.uri()), "content_type": "image/webp" }] })),
+        )
+        .mount_as_scoped(&server)
+        .await;
     Mock::given(method("GET")).and(path("/out.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"LATE".to_vec())).mount(&server).await;
     // Without its URLs (an older record), they are rebuilt from the row's endpoint.
     for resume in [Some(&resume), None] {
         match p.poll_job(id, &job, resume).await {
-            Ok(ImageJobPoll::Done(GenerationOutput { data, content_type, .. })) => assert_eq!((data.as_slice(), content_type.as_str()), (&b"LATE"[..], "image/webp")),
+            Ok(ImageJobPoll::Done(GenerationOutput { data, content_type, .. })) => {
+                assert_eq!((data.as_slice(), content_type.as_str()), (&b"LATE"[..], "image/webp"))
+            }
             other => panic!("{resume:?}: {other:?}"),
         }
     }
     drop(result);
-    Mock::given(method("GET")).and(path("/openai/gpt-image-2.6/requests/r1")).respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body"], "msg": "moderated" }] }))).mount(&server).await;
+    Mock::given(method("GET"))
+        .and(path("/openai/gpt-image-2.6/requests/r1"))
+        .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "loc": ["body"], "msg": "moderated" }] })))
+        .mount(&server)
+        .await;
     assert!(matches!(p.poll_job(id, &job, Some(&resume)).await, Ok(ImageJobPoll::Failed(why)) if why.contains("moderated")));
 }
 
@@ -478,8 +558,19 @@ async fn gpt_image_on_fal_is_sent_a_size_it_was_priced_at() {
         (id, json!({ "size": "1024x1024" }), vec![photo()], edit, json!({ "prompt": "a lighthouse", "image_urls": [sent], "image_size": sized(1024, 1024) })),
     ])
     .await;
-    for (id, app) in [("fal/gpt-image-2.6-flare", "openai/gpt-image-2.6/flare"), ("fal/gpt-image-2.5-sunburst", "openai/gpt-image-2.5/sunburst"), ("fal/gpt-image-2.5-flare", "openai/gpt-image-2.5/flare")] {
-        sends(vec![(id, json!({ "size": "1024x768" }), vec![], format!("{app}/text-to-image").leak(), json!({ "prompt": "a lighthouse", "image_size": sized(1024, 768) }))]).await;
+    for (id, app) in [
+        ("fal/gpt-image-2.6-flare", "openai/gpt-image-2.6/flare"),
+        ("fal/gpt-image-2.5-sunburst", "openai/gpt-image-2.5/sunburst"),
+        ("fal/gpt-image-2.5-flare", "openai/gpt-image-2.5/flare"),
+    ] {
+        sends(vec![(
+            id,
+            json!({ "size": "1024x768" }),
+            vec![],
+            format!("{app}/text-to-image").leak(),
+            json!({ "prompt": "a lighthouse", "image_size": sized(1024, 768) }),
+        )])
+        .await;
     }
     // GPT Image 2's text endpoint has no `/text-to-image`; a mask goes as `mask_url`, and a tall
     // panorama is kept within OpenAI's 3:1.
@@ -508,11 +599,35 @@ async fn seedream_on_fal_takes_its_tier_as_an_image_size() {
             "bytedance/seedream/v5.5/text-to-image",
             json!({ "prompt": "a lighthouse", "image_size": "auto_1.5K", "background": "transparent", "output_format": "png", "watermark": true }),
         ),
-        ("fal/seedream-5.5", json!({ "size": "3840x2160" }), vec![at("init", A), at("init", B)], "bytedance/seedream/v5.5/edit", json!({ "prompt": "a lighthouse", "image_size": { "width": 3840, "height": 2160 }, "image_urls": [A, B] })),
-        ("fal/seedream-5-pro", json!({ "resolution": "1K", "extra": { "enhance_prompt_mode": "fast" } }), vec![at("init", A)], "bytedance/seedream/v5/pro/edit", json!({ "prompt": "a lighthouse", "image_size": "auto_1K", "enhance_prompt_mode": "fast", "image_urls": [A] })),
+        (
+            "fal/seedream-5.5",
+            json!({ "size": "3840x2160" }),
+            vec![at("init", A), at("init", B)],
+            "bytedance/seedream/v5.5/edit",
+            json!({ "prompt": "a lighthouse", "image_size": { "width": 3840, "height": 2160 }, "image_urls": [A, B] }),
+        ),
+        (
+            "fal/seedream-5-pro",
+            json!({ "resolution": "1K", "extra": { "enhance_prompt_mode": "fast" } }),
+            vec![at("init", A)],
+            "bytedance/seedream/v5/pro/edit",
+            json!({ "prompt": "a lighthouse", "image_size": "auto_1K", "enhance_prompt_mode": "fast", "image_urls": [A] }),
+        ),
         ("fal/seedream-5-flash", json!({}), vec![], "bytedance/seedream/v5/flash/text-to-image", json!({ "prompt": "a lighthouse" })),
-        ("fal/seedream-5-lite", json!({ "resolution": "3K" }), vec![], "bytedance/seedream/v5/lite/text-to-image", json!({ "prompt": "a lighthouse", "image_size": "auto_3K" })),
-        ("fal/seedream-4.5", json!({ "resolution": "4K", "seed": 3 }), vec![at("init", A)], "fal-ai/bytedance/seedream/v4.5/edit", json!({ "prompt": "a lighthouse", "image_size": "auto_4K", "seed": 3, "image_urls": [A] })),
+        (
+            "fal/seedream-5-lite",
+            json!({ "resolution": "3K" }),
+            vec![],
+            "bytedance/seedream/v5/lite/text-to-image",
+            json!({ "prompt": "a lighthouse", "image_size": "auto_3K" }),
+        ),
+        (
+            "fal/seedream-4.5",
+            json!({ "resolution": "4K", "seed": 3 }),
+            vec![at("init", A)],
+            "fal-ai/bytedance/seedream/v4.5/edit",
+            json!({ "prompt": "a lighthouse", "image_size": "auto_4K", "seed": 3, "image_urls": [A] }),
+        ),
     ])
     .await;
     refuses(vec![("fal/seedream-5.5", json!({ "resolution": "2K", "size": "2048x2048" }), vec![], "send a size or a resolution, not both")]).await;
@@ -567,8 +682,20 @@ async fn ideogram_on_fal_names_the_image_it_edits() {
 #[tokio::test]
 async fn muse_image_on_fal_takes_a_size_or_a_ratio() {
     sends(vec![
-        ("fal/muse-image-2", json!({ "aspect_ratio": "16:9", "output_format": "png" }), vec![], "meta/muse-image-2", json!({ "prompt": "a lighthouse", "aspect_ratio": "16:9", "output_format": "png" })),
-        ("fal/muse-image-2", json!({ "size": "1024x1536" }), vec![at("init", A)], "meta/muse-image-2/edit", json!({ "prompt": "a lighthouse", "image_size": { "width": 1024, "height": 1536 }, "image_urls": [A] })),
+        (
+            "fal/muse-image-2",
+            json!({ "aspect_ratio": "16:9", "output_format": "png" }),
+            vec![],
+            "meta/muse-image-2",
+            json!({ "prompt": "a lighthouse", "aspect_ratio": "16:9", "output_format": "png" }),
+        ),
+        (
+            "fal/muse-image-2",
+            json!({ "size": "1024x1536" }),
+            vec![at("init", A)],
+            "meta/muse-image-2/edit",
+            json!({ "prompt": "a lighthouse", "image_size": { "width": 1024, "height": 1536 }, "image_urls": [A] }),
+        ),
     ])
     .await;
     refuses(vec![("fal/muse-image-2", json!({ "aspect_ratio": "16:9", "size": "1024x1024" }), vec![], "send a size or an aspect_ratio, not both")]).await;
@@ -586,8 +713,20 @@ async fn grok_imagine_on_fal_takes_a_lower_case_tier() {
             "xai/grok-imagine-image/v2.0/text-to-image",
             json!({ "prompt": "a lighthouse", "resolution": "2k", "quality": "low", "aspect_ratio": "19.5:9", "output_format": "png" }),
         ),
-        ("fal/grok-imagine-image-2.0", json!({}), vec![at("init", A), at("init", B)], "xai/grok-imagine-image/v2.0/edit", json!({ "prompt": "a lighthouse", "image_urls": [A, B] })),
-        ("fal/grok-imagine-image-quality", json!({ "resolution": "1K" }), vec![at("init", A)], "xai/grok-imagine-image/quality/edit", json!({ "prompt": "a lighthouse", "resolution": "1k", "image_urls": [A] })),
+        (
+            "fal/grok-imagine-image-2.0",
+            json!({}),
+            vec![at("init", A), at("init", B)],
+            "xai/grok-imagine-image/v2.0/edit",
+            json!({ "prompt": "a lighthouse", "image_urls": [A, B] }),
+        ),
+        (
+            "fal/grok-imagine-image-quality",
+            json!({ "resolution": "1K" }),
+            vec![at("init", A)],
+            "xai/grok-imagine-image/quality/edit",
+            json!({ "prompt": "a lighthouse", "resolution": "1k", "image_urls": [A] }),
+        ),
     ])
     .await;
 }
@@ -621,11 +760,41 @@ async fn qwen_image_and_wan_on_fal_are_sent_dashscopes_fields() {
 #[tokio::test]
 async fn kling_images_on_fal_go_to_each_versions_own_endpoint() {
     sends(vec![
-        ("fal/kling-image-v4", json!({ "resolution": "4K", "aspect_ratio": "21:9" }), vec![], "kling/v4/text-to-image", json!({ "prompt": "a lighthouse", "resolution": "4K", "aspect_ratio": "21:9" })),
-        ("fal/kling-image-v4", json!({}), vec![at("init", A), at("init", B)], "kling/v4/image-to-image", json!({ "prompt": "a lighthouse", "image_urls": [A, B] })),
-        ("fal/kling-image-v3", json!({ "resolution": "2K", "negative_prompt": "fog", "output_format": "webp" }), vec![], "fal-ai/kling-image/v3/text-to-image", json!({ "prompt": "a lighthouse", "resolution": "2K", "negative_prompt": "fog", "output_format": "webp" })),
-        ("fal/kling-image-v3", json!({ "aspect_ratio": "3:2" }), vec![at("init", A)], "fal-ai/kling-image/v3/image-to-image", json!({ "prompt": "a lighthouse", "aspect_ratio": "3:2", "image_url": A })),
-        ("fal/kling-image-o3", json!({ "resolution": "4K" }), vec![at("init", A), at("init", B)], "fal-ai/kling-image/o3/image-to-image", json!({ "prompt": "a lighthouse", "resolution": "4K", "image_urls": [A, B] })),
+        (
+            "fal/kling-image-v4",
+            json!({ "resolution": "4K", "aspect_ratio": "21:9" }),
+            vec![],
+            "kling/v4/text-to-image",
+            json!({ "prompt": "a lighthouse", "resolution": "4K", "aspect_ratio": "21:9" }),
+        ),
+        (
+            "fal/kling-image-v4",
+            json!({}),
+            vec![at("init", A), at("init", B)],
+            "kling/v4/image-to-image",
+            json!({ "prompt": "a lighthouse", "image_urls": [A, B] }),
+        ),
+        (
+            "fal/kling-image-v3",
+            json!({ "resolution": "2K", "negative_prompt": "fog", "output_format": "webp" }),
+            vec![],
+            "fal-ai/kling-image/v3/text-to-image",
+            json!({ "prompt": "a lighthouse", "resolution": "2K", "negative_prompt": "fog", "output_format": "webp" }),
+        ),
+        (
+            "fal/kling-image-v3",
+            json!({ "aspect_ratio": "3:2" }),
+            vec![at("init", A)],
+            "fal-ai/kling-image/v3/image-to-image",
+            json!({ "prompt": "a lighthouse", "aspect_ratio": "3:2", "image_url": A }),
+        ),
+        (
+            "fal/kling-image-o3",
+            json!({ "resolution": "4K" }),
+            vec![at("init", A), at("init", B)],
+            "fal-ai/kling-image/o3/image-to-image",
+            json!({ "prompt": "a lighthouse", "resolution": "4K", "image_urls": [A, B] }),
+        ),
     ])
     .await;
     refuses(vec![("fal/kling-image-v3", json!({ "negative_prompt": "fog" }), vec![at("init", A)], "an edit takes no negative_prompt")]).await;
@@ -645,10 +814,28 @@ async fn mai_image_on_fal_keeps_an_edit_to_sizes_it_makes() {
     let (id, edit) = ("fal/mai-image-2.7", "microsoft/mai-image-2.7/edit");
     let tall = || inline("init", 500, 1500);
     sends(vec![
-        (id, json!({ "size": "1536x1024", "background": "transparent", "output_format": "webp" }), vec![], "microsoft/mai-image-2.7/text-to-image", json!({ "prompt": "a lighthouse", "image_size": { "width": 1536, "height": 1024 }, "background": "transparent", "output_format": "webp" })),
-        (id, json!({}), vec![tall()], edit, json!({ "prompt": "a lighthouse", "image_urls": [data_uri(&tall())], "image_size": { "width": 768, "height": 1360 } })),
+        (
+            id,
+            json!({ "size": "1536x1024", "background": "transparent", "output_format": "webp" }),
+            vec![],
+            "microsoft/mai-image-2.7/text-to-image",
+            json!({ "prompt": "a lighthouse", "image_size": { "width": 1536, "height": 1024 }, "background": "transparent", "output_format": "webp" }),
+        ),
+        (
+            id,
+            json!({}),
+            vec![tall()],
+            edit,
+            json!({ "prompt": "a lighthouse", "image_urls": [data_uri(&tall())], "image_size": { "width": 768, "height": 1360 } }),
+        ),
         ("fal/mai-image-2.7-flash", json!({}), vec![], "microsoft/mai-image-2.7/flash/text-to-image", json!({ "prompt": "a lighthouse" })),
-        ("fal/mai-image-2.7-flash", json!({ "size": "2048x2048" }), vec![tall()], "microsoft/mai-image-2.7/flash/edit", json!({ "prompt": "a lighthouse", "image_urls": [data_uri(&tall())], "image_size": { "width": 2048, "height": 2048 } })),
+        (
+            "fal/mai-image-2.7-flash",
+            json!({ "size": "2048x2048" }),
+            vec![tall()],
+            "microsoft/mai-image-2.7/flash/edit",
+            json!({ "prompt": "a lighthouse", "image_urls": [data_uri(&tall())], "image_size": { "width": 2048, "height": 2048 } }),
+        ),
     ])
     .await;
 }
@@ -688,9 +875,27 @@ async fn h3_image_and_krea_on_fal_are_sent_their_own_fields() {
 #[tokio::test]
 async fn uni_1_on_fal_edits_only_an_init_image() {
     sends(vec![
-        ("fal/luma-uni-1", json!({ "aspect_ratio": "3:1", "style": "manga", "output_format": "png" }), vec![], "luma/agent/uni-1/v1/text-to-image", json!({ "prompt": "a lighthouse", "aspect_ratio": "3:1", "style": "manga", "output_format": "png" })),
-        ("fal/luma-uni-1", json!({ "aspect_ratio": "2:3" }), vec![at("reference", A), at("reference", B)], "luma/agent/uni-1/v1/text-to-image", json!({ "prompt": "a lighthouse", "aspect_ratio": "2:3", "reference_image_urls": [A, B] })),
-        ("fal/luma-uni-1-max", json!({}), vec![at("reference", B), at("init", A)], "luma/agent/uni-1/v1/max/edit", json!({ "prompt": "a lighthouse", "image_url": A, "reference_image_urls": [B] })),
+        (
+            "fal/luma-uni-1",
+            json!({ "aspect_ratio": "3:1", "style": "manga", "output_format": "png" }),
+            vec![],
+            "luma/agent/uni-1/v1/text-to-image",
+            json!({ "prompt": "a lighthouse", "aspect_ratio": "3:1", "style": "manga", "output_format": "png" }),
+        ),
+        (
+            "fal/luma-uni-1",
+            json!({ "aspect_ratio": "2:3" }),
+            vec![at("reference", A), at("reference", B)],
+            "luma/agent/uni-1/v1/text-to-image",
+            json!({ "prompt": "a lighthouse", "aspect_ratio": "2:3", "reference_image_urls": [A, B] }),
+        ),
+        (
+            "fal/luma-uni-1-max",
+            json!({}),
+            vec![at("reference", B), at("init", A)],
+            "luma/agent/uni-1/v1/max/edit",
+            json!({ "prompt": "a lighthouse", "image_url": A, "reference_image_urls": [B] }),
+        ),
         ("fal/luma-uni-1-max", json!({}), vec![], "luma/agent/uni-1/v1/max", json!({ "prompt": "a lighthouse" })),
     ])
     .await;
@@ -708,13 +913,55 @@ async fn a_model_billed_by_the_megapixel_is_always_told_its_size() {
     let shape = json!({ "width": 1168, "height": 880 });
     let square = json!({ "width": 1024, "height": 1024 });
     sends(vec![
-        ("fal/hunyuan-image-3", json!({ "guidance_scale": 5.0 }), vec![], "fal-ai/hunyuan-image/v3/instruct/text-to-image", json!({ "prompt": "a lighthouse", "guidance_scale": 5.0, "image_size": square })),
-        ("fal/hunyuan-image-3", json!({}), vec![photo()], "fal-ai/hunyuan-image/v3/instruct/edit", json!({ "prompt": "a lighthouse", "image_urls": [sent.clone()], "image_size": shape.clone() })),
-        ("fal/qwen-image-edit-2511", json!({ "steps": 20, "negative_prompt": "fog" }), vec![photo()], "fal-ai/qwen-image-edit-2511", json!({ "prompt": "a lighthouse", "num_inference_steps": 20, "negative_prompt": "fog", "image_urls": [sent.clone()], "image_size": shape.clone() })),
-        ("fal/z-image-turbo", json!({ "strength": 0.4 }), vec![photo()], "fal-ai/z-image/turbo/image-to-image", json!({ "prompt": "a lighthouse", "strength": 0.4, "image_url": sent.clone(), "image_size": shape.clone() })),
-        ("fal/z-image-turbo", json!({}), vec![at("mask", M), photo()], "fal-ai/z-image/turbo/inpaint", json!({ "prompt": "a lighthouse", "image_url": sent, "mask_image_url": M, "image_size": shape })),
-        ("fal/z-image-turbo", json!({ "size": "1536x1024", "extra": { "enable_prompt_expansion": true } }), vec![], "fal-ai/z-image/turbo", json!({ "prompt": "a lighthouse", "image_size": { "width": 1536, "height": 1024 }, "enable_prompt_expansion": true })),
-        ("fal/qwen-image-2512", json!({ "size": "2048x1024", "seed": 7 }), vec![], "fal-ai/qwen-image-2512", json!({ "prompt": "a lighthouse", "image_size": { "width": 2048, "height": 1024 }, "seed": 7 })),
+        (
+            "fal/hunyuan-image-3",
+            json!({ "guidance_scale": 5.0 }),
+            vec![],
+            "fal-ai/hunyuan-image/v3/instruct/text-to-image",
+            json!({ "prompt": "a lighthouse", "guidance_scale": 5.0, "image_size": square }),
+        ),
+        (
+            "fal/hunyuan-image-3",
+            json!({}),
+            vec![photo()],
+            "fal-ai/hunyuan-image/v3/instruct/edit",
+            json!({ "prompt": "a lighthouse", "image_urls": [sent.clone()], "image_size": shape.clone() }),
+        ),
+        (
+            "fal/qwen-image-edit-2511",
+            json!({ "steps": 20, "negative_prompt": "fog" }),
+            vec![photo()],
+            "fal-ai/qwen-image-edit-2511",
+            json!({ "prompt": "a lighthouse", "num_inference_steps": 20, "negative_prompt": "fog", "image_urls": [sent.clone()], "image_size": shape.clone() }),
+        ),
+        (
+            "fal/z-image-turbo",
+            json!({ "strength": 0.4 }),
+            vec![photo()],
+            "fal-ai/z-image/turbo/image-to-image",
+            json!({ "prompt": "a lighthouse", "strength": 0.4, "image_url": sent.clone(), "image_size": shape.clone() }),
+        ),
+        (
+            "fal/z-image-turbo",
+            json!({}),
+            vec![at("mask", M), photo()],
+            "fal-ai/z-image/turbo/inpaint",
+            json!({ "prompt": "a lighthouse", "image_url": sent, "mask_image_url": M, "image_size": shape }),
+        ),
+        (
+            "fal/z-image-turbo",
+            json!({ "size": "1536x1024", "extra": { "enable_prompt_expansion": true } }),
+            vec![],
+            "fal-ai/z-image/turbo",
+            json!({ "prompt": "a lighthouse", "image_size": { "width": 1536, "height": 1024 }, "enable_prompt_expansion": true }),
+        ),
+        (
+            "fal/qwen-image-2512",
+            json!({ "size": "2048x1024", "seed": 7 }),
+            vec![],
+            "fal-ai/qwen-image-2512",
+            json!({ "prompt": "a lighthouse", "image_size": { "width": 2048, "height": 1024 }, "seed": 7 }),
+        ),
     ])
     .await;
     refuses(vec![("fal/z-image-turbo", json!({ "strength": 0.4 }), vec![], "strength is for an edit")]).await;
@@ -725,12 +972,42 @@ async fn a_model_billed_by_the_megapixel_is_always_told_its_size() {
 #[tokio::test]
 async fn vidu_hidream_and_ernie_on_fal_are_sent_their_own_fields() {
     sends(vec![
-        ("fal/vidu-q2-image", json!({ "aspect_ratio": "9:16", "seed": 7 }), vec![], "fal-ai/vidu/q2/text-to-image", json!({ "prompt": "a lighthouse", "aspect_ratio": "9:16", "seed": 7 })),
-        ("fal/vidu-q2-image", json!({}), vec![at("reference", A), at("reference", B)], "fal-ai/vidu/q2/reference-to-image", json!({ "prompt": "a lighthouse", "reference_image_urls": [A, B] })),
-        ("fal/hidream-o1-image", json!({ "steps": 40, "guidance_scale": 4.0 }), vec![], "fal-ai/hidream-o1-image", json!({ "prompt": "a lighthouse", "num_inference_steps": 40, "guidance_scale": 4.0 })),
-        ("fal/hidream-o1-image-dev", json!({ "extra": { "keep_original_aspect": true } }), vec![at("init", A)], "fal-ai/hidream-o1-image/dev/edit", json!({ "prompt": "a lighthouse", "keep_original_aspect": true, "reference_image_urls": [A] })),
+        (
+            "fal/vidu-q2-image",
+            json!({ "aspect_ratio": "9:16", "seed": 7 }),
+            vec![],
+            "fal-ai/vidu/q2/text-to-image",
+            json!({ "prompt": "a lighthouse", "aspect_ratio": "9:16", "seed": 7 }),
+        ),
+        (
+            "fal/vidu-q2-image",
+            json!({}),
+            vec![at("reference", A), at("reference", B)],
+            "fal-ai/vidu/q2/reference-to-image",
+            json!({ "prompt": "a lighthouse", "reference_image_urls": [A, B] }),
+        ),
+        (
+            "fal/hidream-o1-image",
+            json!({ "steps": 40, "guidance_scale": 4.0 }),
+            vec![],
+            "fal-ai/hidream-o1-image",
+            json!({ "prompt": "a lighthouse", "num_inference_steps": 40, "guidance_scale": 4.0 }),
+        ),
+        (
+            "fal/hidream-o1-image-dev",
+            json!({ "extra": { "keep_original_aspect": true } }),
+            vec![at("init", A)],
+            "fal-ai/hidream-o1-image/dev/edit",
+            json!({ "prompt": "a lighthouse", "keep_original_aspect": true, "reference_image_urls": [A] }),
+        ),
         ("fal/ernie-image", json!({ "negative_prompt": "fog" }), vec![], "fal-ai/ernie-image", json!({ "prompt": "a lighthouse", "negative_prompt": "fog" })),
-        ("fal/ernie-image-turbo", json!({ "size": "1024x2048" }), vec![], "fal-ai/ernie-image/turbo", json!({ "prompt": "a lighthouse", "image_size": { "width": 1024, "height": 2048 } })),
+        (
+            "fal/ernie-image-turbo",
+            json!({ "size": "1024x2048" }),
+            vec![],
+            "fal-ai/ernie-image/turbo",
+            json!({ "prompt": "a lighthouse", "image_size": { "width": 1024, "height": 2048 } }),
+        ),
     ])
     .await;
 }
@@ -749,11 +1026,29 @@ async fn topaz_on_fal_is_told_the_factor_that_makes_the_tier() {
     let sent = |w: u32, h: u32| data_uri(&inline("init", w, h));
     sends(vec![
         // 1000 x 750 to 3.96 megapixels is 2.297x.
-        ("fal/topaz-upscale-precision", json!({ "extra": { "model": "Text Refine", "sharpen": 0.5 } }), vec![of(1000, 750)], "topaz/upscale/image/precision", json!({ "image_url": sent(1000, 750), "upscale_factor": 2.297, "model": "Text Refine", "sharpen": 0.5 })),
+        (
+            "fal/topaz-upscale-precision",
+            json!({ "extra": { "model": "Text Refine", "sharpen": 0.5 } }),
+            vec![of(1000, 750)],
+            "topaz/upscale/image/precision",
+            json!({ "image_url": sent(1000, 750), "upscale_factor": 2.297, "model": "Text Refine", "sharpen": 0.5 }),
+        ),
         // 2000 x 1500 to 15.9 megapixels is 2.302x.
-        ("fal/topaz-upscale-creative", json!({ "resolution": "4K", "output_format": "png", "extra": { "creativity": 3 } }), vec![of(2000, 1500)], "topaz/upscale/image/creative", json!({ "image_url": sent(2000, 1500), "upscale_factor": 2.302, "output_format": "png", "creativity": 3 })),
+        (
+            "fal/topaz-upscale-creative",
+            json!({ "resolution": "4K", "output_format": "png", "extra": { "creativity": 3 } }),
+            vec![of(2000, 1500)],
+            "topaz/upscale/image/creative",
+            json!({ "image_url": sent(2000, 1500), "upscale_factor": 2.302, "output_format": "png", "creativity": 3 }),
+        ),
         // 100 x 100 can only be 400 x 400.
-        ("fal/topaz-upscale-generative", json!({ "resolution": "4K" }), vec![of(100, 100)], "topaz/upscale/image/generative", json!({ "image_url": sent(100, 100), "upscale_factor": 4.0 })),
+        (
+            "fal/topaz-upscale-generative",
+            json!({ "resolution": "4K" }),
+            vec![of(100, 100)],
+            "topaz/upscale/image/generative",
+            json!({ "image_url": sent(100, 100), "upscale_factor": 4.0 }),
+        ),
         ("fal/topaz-upscale-transparent", json!({}), vec![of(1024, 1024)], "topaz/upscale/image/transparent", json!({ "image_url": sent(1024, 1024) })),
     ])
     .await;
@@ -778,11 +1073,41 @@ async fn topaz_on_fal_is_told_the_factor_that_makes_the_tier() {
 #[tokio::test]
 async fn operations_on_fal_are_sent_only_their_own_fields() {
     sends(vec![
-        ("fal/nano-banana-3-upscale", json!({ "resolution": "4K", "output_format": "webp" }), vec![at("init", A)], "google/nano-banana-3/upsample", json!({ "resolution": "4K", "output_format": "webp", "image_urls": [A] })),
-        ("fal/ideogram-object-removal", json!({}), vec![at("mask", M), at("init", A)], "fal-ai/ideogram/object-removal", json!({ "image_url": A, "mask_url": M })),
-        ("fal/ideogram-replace-background", json!({ "quality": "turbo", "seed": 7 }), vec![at("style", B), at("init", A)], "fal-ai/ideogram/v3/replace-background", json!({ "prompt": "a lighthouse", "rendering_speed": "TURBO", "seed": 7, "image_url": A, "image_urls": [B] })),
-        ("fal/pixelcut-expand", json!({ "expand": { "left": 64, "bottom": 32 }, "output_format": "png" }), vec![at("init", A)], "pixelcut/expand", json!({ "image_url": A, "left": 64, "top": 0, "right": 0, "bottom": 32, "output_format": "png" })),
-        ("fal/google-virtual-try-on", json!({}), vec![at("reference", B), at("init", A)], "google/virtual-try-on", json!({ "person_image_url": A, "product_image_url": B })),
+        (
+            "fal/nano-banana-3-upscale",
+            json!({ "resolution": "4K", "output_format": "webp" }),
+            vec![at("init", A)],
+            "google/nano-banana-3/upsample",
+            json!({ "resolution": "4K", "output_format": "webp", "image_urls": [A] }),
+        ),
+        (
+            "fal/ideogram-object-removal",
+            json!({}),
+            vec![at("mask", M), at("init", A)],
+            "fal-ai/ideogram/object-removal",
+            json!({ "image_url": A, "mask_url": M }),
+        ),
+        (
+            "fal/ideogram-replace-background",
+            json!({ "quality": "turbo", "seed": 7 }),
+            vec![at("style", B), at("init", A)],
+            "fal-ai/ideogram/v3/replace-background",
+            json!({ "prompt": "a lighthouse", "rendering_speed": "TURBO", "seed": 7, "image_url": A, "image_urls": [B] }),
+        ),
+        (
+            "fal/pixelcut-expand",
+            json!({ "expand": { "left": 64, "bottom": 32 }, "output_format": "png" }),
+            vec![at("init", A)],
+            "pixelcut/expand",
+            json!({ "image_url": A, "left": 64, "top": 0, "right": 0, "bottom": 32, "output_format": "png" }),
+        ),
+        (
+            "fal/google-virtual-try-on",
+            json!({}),
+            vec![at("reference", B), at("init", A)],
+            "google/virtual-try-on",
+            json!({ "person_image_url": A, "product_image_url": B }),
+        ),
     ])
     .await;
     refuses(vec![
@@ -801,7 +1126,9 @@ async fn pixelcut_and_ideogram_cutouts_on_fal_run_in_one_call() {
     let reg = catalog();
     let cutout = json!({ "image": { "url": "data:image/png;base64,Q1VU", "content_type": "image/png" } });
     Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(cutout)).mount(&server).await;
-    for (id, endpoint) in [("fal/pixelcut-remove-background", "pixelcut/background-removal"), ("fal/ideogram-remove-background", "fal-ai/ideogram/remove-background")] {
+    for (id, endpoint) in
+        [("fal/pixelcut-remove-background", "pixelcut/background-removal"), ("fal/ideogram-remove-background", "fal-ai/ideogram/remove-background")]
+    {
         let schema = row(&reg, id);
         let p = provider(&server);
         assert!(!p.resumable(&schema), "{id} answers in the call");
@@ -826,10 +1153,32 @@ async fn nano_banana_3_on_fal_segments_what_a_prompt_names() {
     cutout.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     let server = MockServer::start().await;
     let base = format!("{}/google/nano-banana-3/requests/r1", server.uri());
-    Mock::given(method("POST")).and(path("/google/nano-banana-3/segment")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r1", "status_url": format!("{base}/status"), "response_url": base }))).expect(1).mount(&server).await;
-    Mock::given(method("GET")).and(path("/google/nano-banana-3/requests/r1/status")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" }))).mount(&server).await;
-    Mock::given(method("GET")).and(path("/google/nano-banana-3/requests/r1")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "images": [{ "url": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png)) }], "description": "" }))).mount(&server).await;
-    let input = |prompts: Value| SegmentationInput { image: png.clone().into(), content_type: "image/png".into(), width: 4, height: 4, prompts: serde_json::from_value(prompts).unwrap(), max_masks: 1 };
+    Mock::given(method("POST"))
+        .and(path("/google/nano-banana-3/segment"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "request_id": "r1", "status_url": format!("{base}/status"), "response_url": base })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/google/nano-banana-3/requests/r1/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "COMPLETED" })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/google/nano-banana-3/requests/r1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({ "images": [{ "url": format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png)) }], "description": "" }),
+        ))
+        .mount(&server)
+        .await;
+    let input = |prompts: Value| SegmentationInput {
+        image: png.clone().into(),
+        content_type: "image/png".into(),
+        width: 4,
+        height: 4,
+        prompts: serde_json::from_value(prompts).unwrap(),
+        max_masks: 1,
+    };
     let masks = provider(&server).segment(&schema, &input(json!([{ "type": "text", "text": "the red car" }]))).await.expect("segmented");
     assert_eq!(masks.len(), 1);
     let mask = image::load_from_memory(&masks[0].bytes).unwrap().to_luma8();
@@ -849,8 +1198,20 @@ async fn klings_long_page_on_fal_picks_its_skill_from_the_images() {
     let (id, at_fal) = ("fal/kling-image-v4-long", "kling/v4/long-image");
     sends(vec![
         (id, json!({}), vec![], at_fal, json!({ "prompt": "a lighthouse", "skill": "webpage" })),
-        (id, json!({ "extra": { "length": "long" } }), vec![at("init", A), at("init", B)], at_fal, json!({ "prompt": "a lighthouse", "skill": "ecommerce", "length": "long", "image_urls": [A, B] })),
-        (id, json!({}), vec![at("subject", B), at("style", A)], at_fal, json!({ "prompt": "a lighthouse", "skill": "webpage", "style_image_url": A, "subject_image_url": B })),
+        (
+            id,
+            json!({ "extra": { "length": "long" } }),
+            vec![at("init", A), at("init", B)],
+            at_fal,
+            json!({ "prompt": "a lighthouse", "skill": "ecommerce", "length": "long", "image_urls": [A, B] }),
+        ),
+        (
+            id,
+            json!({}),
+            vec![at("subject", B), at("style", A)],
+            at_fal,
+            json!({ "prompt": "a lighthouse", "skill": "webpage", "style_image_url": A, "subject_image_url": B }),
+        ),
     ])
     .await;
     refuses(vec![
@@ -866,12 +1227,42 @@ async fn klings_long_page_on_fal_picks_its_skill_from_the_images() {
 #[tokio::test]
 async fn ideogram_vector_and_the_open_bases_on_fal_are_sent_their_own_fields() {
     sends(vec![
-        ("fal/ideogram-vector", json!({ "quality": "high", "aspect_ratio": "16:10", "seed": 7 }), vec![at("init", A), at("init", B)], "ideogram/vector/text-to-vector", json!({ "prompt": "a lighthouse", "quality": "high", "aspect_ratio": "16:10", "seed": 7, "image_urls": [A, B] })),
+        (
+            "fal/ideogram-vector",
+            json!({ "quality": "high", "aspect_ratio": "16:10", "seed": 7 }),
+            vec![at("init", A), at("init", B)],
+            "ideogram/vector/text-to-vector",
+            json!({ "prompt": "a lighthouse", "quality": "high", "aspect_ratio": "16:10", "seed": 7, "image_urls": [A, B] }),
+        ),
         ("fal/ideogram-vector", json!({}), vec![], "ideogram/vector/text-to-vector", json!({ "prompt": "a lighthouse" })),
-        ("fal/ideogram-vectorize", json!({ "extra": { "mode": "simple" } }), vec![at("init", A)], "ideogram/vector/image-to-vector", json!({ "image_url": A, "mode": "simple" })),
-        ("fal/krea-2-turbo", json!({ "size": "1536x1024" }), vec![], "fal-ai/krea-2/turbo", json!({ "prompt": "a lighthouse", "image_size": { "width": 1536, "height": 1024 } })),
-        ("fal/krea-2-turbo", json!({ "extra": { "style_scale": 2.0 } }), vec![at("style", A), at("style", B)], "fal-ai/krea-2/turbo/style", json!({ "prompt": "a lighthouse", "style_scale": 2.0, "reference_image_urls": [A, B] })),
-        ("fal/z-image-base", json!({ "steps": 40, "guidance_scale": 5.0, "negative_prompt": "fog" }), vec![], "fal-ai/z-image/base", json!({ "prompt": "a lighthouse", "num_inference_steps": 40, "guidance_scale": 5.0, "negative_prompt": "fog" })),
+        (
+            "fal/ideogram-vectorize",
+            json!({ "extra": { "mode": "simple" } }),
+            vec![at("init", A)],
+            "ideogram/vector/image-to-vector",
+            json!({ "image_url": A, "mode": "simple" }),
+        ),
+        (
+            "fal/krea-2-turbo",
+            json!({ "size": "1536x1024" }),
+            vec![],
+            "fal-ai/krea-2/turbo",
+            json!({ "prompt": "a lighthouse", "image_size": { "width": 1536, "height": 1024 } }),
+        ),
+        (
+            "fal/krea-2-turbo",
+            json!({ "extra": { "style_scale": 2.0 } }),
+            vec![at("style", A), at("style", B)],
+            "fal-ai/krea-2/turbo/style",
+            json!({ "prompt": "a lighthouse", "style_scale": 2.0, "reference_image_urls": [A, B] }),
+        ),
+        (
+            "fal/z-image-base",
+            json!({ "steps": 40, "guidance_scale": 5.0, "negative_prompt": "fog" }),
+            vec![],
+            "fal-ai/z-image/base",
+            json!({ "prompt": "a lighthouse", "num_inference_steps": 40, "guidance_scale": 5.0, "negative_prompt": "fog" }),
+        ),
     ])
     .await;
     refuses(vec![("fal/krea-2-turbo", json!({ "extra": { "style_scale": 2.0 } }), vec![], "style_scale is for an edit")]).await;

@@ -4,15 +4,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::capabilities::ModelSchema;
+use crate::providers::image::visual_mock::generate_visual_image_png;
 use crate::providers::model3d::cube::{generate_cube_obj, generate_cube_stl};
 use crate::providers::model3d::glb::{generate_cube_glb, CUBE_TRIANGLE_COUNT};
-use crate::providers::image::visual_mock::generate_visual_image_png;
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dFile,
-    Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderError,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dFile, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderError,
     ProviderInstanceConfig,
 };
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// Polls before the job reports `completed`. Three is enough for a client to
@@ -108,15 +107,9 @@ const ANIMATE_MODEL: &str = "mock/animate-3d";
 /// be in place, the way a vendor with one in-place flag (Tripo's
 /// `animate_in_place`) honours it. A preset clip lasts 1 s, a prompt clip its
 /// `duration_s`; keys at `fps`. Any clips the source carried are replaced.
-fn animate_source(
-    format: &str,
-    bytes: &[u8],
-    clips: &[crate::providers::AnimationClip],
-    fps: u32,
-) -> Result<Vec<u8>, ProviderError> {
+fn animate_source(format: &str, bytes: &[u8], clips: &[crate::providers::AnimationClip], fps: u32) -> Result<Vec<u8>, ProviderError> {
     use crate::mesh::scene::{AnimPath, Animation, Channel, Interpolation, Transform};
-    let mesh_format = crate::mesh::MeshFormat::parse(format)
-        .ok_or_else(|| ProviderError::InvalidRequest(format!("mock/animate-3d cannot read '{format}'")))?;
+    let mesh_format = crate::mesh::MeshFormat::parse(format).ok_or_else(|| ProviderError::InvalidRequest(format!("mock/animate-3d cannot read '{format}'")))?;
     let mut scene = crate::mesh::read_scene(bytes, mesh_format, &crate::mesh::package::NoSidecars)
         .map_err(|e| ProviderError::InvalidRequest(format!("mock/animate-3d cannot read the source: {e}")))?
         .scene;
@@ -154,11 +147,7 @@ fn animate_source(
                 .iter()
                 .flat_map(|&t| {
                     let u = t as f64 / duration;
-                    [
-                        base[0] as f32,
-                        (base[1] + 0.05 / scale_above * (std::f64::consts::TAU * u).sin()) as f32,
-                        (base[2] + travel * u) as f32,
-                    ]
+                    [base[0] as f32, (base[1] + 0.05 / scale_above * (std::f64::consts::TAU * u).sin()) as f32, (base[2] + travel * u) as f32]
                 })
                 .collect();
             Animation {
@@ -178,8 +167,8 @@ const REMESH_MODEL: &str = "mock/remesh-3d";
 const SEGMENT_MODEL: &str = "mock/segment-3d";
 
 fn read_source(source: &crate::providers::SourceInput, model: &str) -> Result<crate::mesh::scene::Scene, ProviderError> {
-    let format = crate::mesh::MeshFormat::parse(&source.format)
-        .ok_or_else(|| ProviderError::InvalidRequest(format!("{model} cannot read '{}'", source.format)))?;
+    let format =
+        crate::mesh::MeshFormat::parse(&source.format).ok_or_else(|| ProviderError::InvalidRequest(format!("{model} cannot read '{}'", source.format)))?;
     Ok(crate::mesh::read_scene(&source.bytes, format, &crate::mesh::package::NoSidecars)
         .map_err(|e| ProviderError::InvalidRequest(format!("{model} cannot read the source: {e}")))?
         .scene)
@@ -243,10 +232,7 @@ fn texture_source(source: &crate::providers::SourceInput, pbr: bool, resolution:
 fn remesh_source(source: &crate::providers::SourceInput, target: u32, quads: bool) -> Result<Vec<u8>, ProviderError> {
     use crate::mesh::scene::{Node, Primitive, SceneMesh};
     let scene = read_source(source, REMESH_MODEL)?;
-    let (lo, hi) = crate::mesh::inspect::inspect(&scene)
-        .ok()
-        .and_then(|f| f.bounds)
-        .unwrap_or(([-0.5; 3], [0.5; 3]));
+    let (lo, hi) = crate::mesh::inspect::inspect(&scene).ok().and_then(|f| f.bounds).unwrap_or(([-0.5; 3], [0.5; 3]));
     let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
     let radius = ((hi[0] - lo[0]).max(hi[2] - lo[2]) / 2.0).max(0.01);
     let segments = if quads { (target / 2).max(1) } else { target.max(1) };
@@ -274,7 +260,11 @@ fn remesh_source(source: &crate::providers::SourceInput, target: u32, quads: boo
     let out = crate::mesh::scene::Scene {
         nodes: vec![Node { name: Some("remeshed".into()), mesh: Some(0), ..Default::default() }],
         roots: vec![0],
-        meshes: vec![SceneMesh { name: Some("remeshed".into()), primitives: vec![Primitive { positions, indices, ..Default::default() }], ..Default::default() }],
+        meshes: vec![SceneMesh {
+            name: Some("remeshed".into()),
+            primitives: vec![Primitive { positions, indices, ..Default::default() }],
+            ..Default::default()
+        }],
         ..Default::default()
     };
     write_glb(&out, REMESH_MODEL)
@@ -312,10 +302,7 @@ fn segment_source(source: &crate::providers::SourceInput) -> Result<Vec<u8>, Pro
         SceneMesh { primitives: vec![Primitive { positions, indices, ..Default::default() }], ..Default::default() }
     };
     let out = crate::mesh::scene::Scene {
-        nodes: vec![
-            Node { name: Some("negative_x".into()), mesh: Some(0), ..Default::default() },
-            Node { name: None, mesh: Some(1), ..Default::default() },
-        ],
+        nodes: vec![Node { name: Some("negative_x".into()), mesh: Some(0), ..Default::default() }, Node { name: None, mesh: Some(1), ..Default::default() }],
         roots: vec![0, 1],
         meshes: vec![part(&halves[0]), part(&halves[1])],
         ..Default::default()
@@ -338,8 +325,7 @@ struct Job {
 /// lives here between `generate` and `poll_status` — the same technique
 /// `video::visual_mock::global_store` uses for its GIF bytes.
 fn jobs() -> &'static tokio::sync::RwLock<HashMap<String, Arc<Job>>> {
-    static JOBS: std::sync::OnceLock<tokio::sync::RwLock<HashMap<String, Arc<Job>>>> =
-        std::sync::OnceLock::new();
+    static JOBS: std::sync::OnceLock<tokio::sync::RwLock<HashMap<String, Arc<Job>>>> = std::sync::OnceLock::new();
     JOBS.get_or_init(|| tokio::sync::RwLock::new(HashMap::new()))
 }
 
@@ -428,17 +414,11 @@ impl Model3dProvider for MockModel3dProvider {
         // A format the mock cannot write is simply not produced — which is what
         // makes `mock/all-params-3d` a real subject for the guard instead of a
         // model that advertises four containers and emits one.
-        let requested = if extras.output_formats.is_empty() {
-            vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()]
-        } else {
-            extras.output_formats.clone()
-        };
+        let requested = if extras.output_formats.is_empty() { vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()] } else { extras.output_formats.clone() };
         // Any mock animate row is served so: an operator's own, added at
         // runtime (`POST /v1/admin/models`), can't take this one's id.
         if model.id == ANIMATE_MODEL || model.task == crate::capabilities::ModelTask::Animate {
-            let source = extras.source.as_ref().ok_or_else(|| {
-                ProviderError::InvalidRequest("mock/animate-3d needs a source_model".into())
-            })?;
+            let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest("mock/animate-3d needs a source_model".into()))?;
             // As Tripo and Meshy: only a rig's own task animates by its id,
             // and they animate the rig as they stored it, with their own joint
             // names, not the copy litegen delivered and may have renamed. Any
@@ -448,11 +428,7 @@ impl Model3dProvider for MockModel3dProvider {
                 Some(id) => jobs().read().await.get(id).filter(|j| j.model == RIG_MODEL).cloned(),
                 None => None,
             };
-            source.record(if rig_job.is_some() {
-                crate::providers::SourceDelivery::VendorTask
-            } else {
-                crate::providers::SourceDelivery::DataUri
-            });
+            source.record(if rig_job.is_some() { crate::providers::SourceDelivery::VendorTask } else { crate::providers::SourceDelivery::DataUri });
             let (format, bytes) = match rig_job.as_ref().and_then(|j| j.meshes.first()) {
                 Some((format, bytes)) => (format.as_str(), bytes.as_slice()),
                 None => (source.format.as_str(), &source.bytes[..]),
@@ -466,12 +442,7 @@ impl Model3dProvider for MockModel3dProvider {
                 finished_at: std::sync::OnceLock::new(),
             });
             jobs().write().await.insert(job_id.clone(), job);
-            return Ok(Model3dGenerationHandle {
-                provider_job_id: job_id,
-                provider: "mock".to_string(),
-                model: model.id.clone(),
-                stage_context: None,
-            });
+            return Ok(Model3dGenerationHandle { provider_job_id: job_id, provider: "mock".to_string(), model: model.id.clone(), stage_context: None });
         }
         if [TEXTURE_MODEL, REMESH_MODEL, SEGMENT_MODEL].contains(&model.id.as_str()) {
             let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest(format!("{} needs a source_model", model.id)))?;
@@ -480,7 +451,9 @@ impl Model3dProvider for MockModel3dProvider {
                 _ => crate::providers::SourceDelivery::DataUri,
             });
             let mesh = match model.id.as_str() {
-                TEXTURE_MODEL => texture_source(source, extras.pbr.unwrap_or(false), extras.texture_resolution.unwrap_or(1024), extras.keep_uvs.unwrap_or(false))?,
+                TEXTURE_MODEL => {
+                    texture_source(source, extras.pbr.unwrap_or(false), extras.texture_resolution.unwrap_or(1024), extras.keep_uvs.unwrap_or(false))?
+                }
                 REMESH_MODEL => remesh_source(source, extras.target_polycount.unwrap_or(1000), extras.topology.as_deref() == Some("quad"))?,
                 _ => segment_source(source)?,
             };
@@ -492,20 +465,13 @@ impl Model3dProvider for MockModel3dProvider {
                 finished_at: std::sync::OnceLock::new(),
             });
             jobs().write().await.insert(job_id.clone(), job);
-            return Ok(Model3dGenerationHandle {
-                provider_job_id: job_id,
-                provider: "mock".to_string(),
-                model: model.id.clone(),
-                stage_context: None,
-            });
+            return Ok(Model3dGenerationHandle { provider_job_id: job_id, provider: "mock".to_string(), model: model.id.clone(), stage_context: None });
         }
         if model.id == RIG_MODEL {
             // Any source litegen let through becomes the same rig. Chained by
             // the mock's own task id when the source is one of its jobs, as a
             // vendor that keeps its own outputs chains them; inline otherwise.
-            let source = extras.source.as_ref().ok_or_else(|| {
-                ProviderError::InvalidRequest("mock/rig-3d needs a source_model".into())
-            })?;
+            let source = extras.source.as_ref().ok_or_else(|| ProviderError::InvalidRequest("mock/rig-3d needs a source_model".into()))?;
             source.record(match &source.vendor_task_id {
                 Some(id) if jobs().read().await.contains_key(id) => crate::providers::SourceDelivery::VendorTask,
                 _ => crate::providers::SourceDelivery::DataUri,
@@ -525,12 +491,7 @@ impl Model3dProvider for MockModel3dProvider {
                 finished_at: std::sync::OnceLock::new(),
             });
             jobs().write().await.insert(job_id.clone(), job);
-            return Ok(Model3dGenerationHandle {
-                provider_job_id: job_id,
-                provider: "mock".to_string(),
-                model: model.id.clone(),
-                stage_context: None,
-            });
+            return Ok(Model3dGenerationHandle { provider_job_id: job_id, provider: "mock".to_string(), model: model.id.clone(), stage_context: None });
         }
         let meshes: Vec<(String, Vec<u8>)> = if model.id == TURNED_MODEL {
             vec![("glb".into(), crate::providers::model3d::humanoid::turned_humanoid_glb())]
@@ -546,16 +507,16 @@ impl Model3dProvider for MockModel3dProvider {
             vec![("glb".into(), BASISU_GLB.to_vec())]
         } else {
             requested
-            .iter()
-            .filter(|f| model.id != PARTIAL_MODEL || f.as_str() == "glb")
-            .filter_map(|f| match f.as_str() {
-                "glb" if model.id == PARTIAL_MODEL => Some((f.clone(), generate_undecodable_glb(&base.prompt))),
-                "glb" => Some((f.clone(), generate_cube_glb(&base.prompt))),
-                "obj" => Some((f.clone(), generate_cube_obj(&base.prompt))),
-                "stl" => Some((f.clone(), generate_cube_stl(&base.prompt))),
-                _ => None,
-            })
-            .collect()
+                .iter()
+                .filter(|f| model.id != PARTIAL_MODEL || f.as_str() == "glb")
+                .filter_map(|f| match f.as_str() {
+                    "glb" if model.id == PARTIAL_MODEL => Some((f.clone(), generate_undecodable_glb(&base.prompt))),
+                    "glb" => Some((f.clone(), generate_cube_glb(&base.prompt))),
+                    "obj" => Some((f.clone(), generate_cube_obj(&base.prompt))),
+                    "stl" => Some((f.clone(), generate_cube_stl(&base.prompt))),
+                    _ => None,
+                })
+                .collect()
         };
         // Asked only for containers it does not write, a vendor is asked for
         // its glb, and litegen derives the rest from it (`model3d_deliver`):
@@ -580,17 +541,10 @@ impl Model3dProvider for MockModel3dProvider {
         let mut jobs = jobs().write().await;
         // Sweep long-finished jobs here rather than on the poll that finishes
         // them — see `poll_status`, which must keep answering terminally.
-        jobs.retain(|_, j| {
-            !matches!(j.finished_at.get(), Some(t) if t.elapsed() >= FINISHED_JOB_TTL)
-        });
+        jobs.retain(|_, j| !matches!(j.finished_at.get(), Some(t) if t.elapsed() >= FINISHED_JOB_TTL));
         jobs.insert(job_id.clone(), job);
         drop(jobs);
-        Ok(Model3dGenerationHandle {
-            provider_job_id: job_id,
-            provider: "mock".to_string(),
-            model: model.id.clone(),
-            stage_context: None,
-        })
+        Ok(Model3dGenerationHandle { provider_job_id: job_id, provider: "mock".to_string(), model: model.id.clone(), stage_context: None })
     }
 
     /// `mock/rig-3d`'s rig-check: a flat source (thinnest side under 1% of
@@ -604,9 +558,8 @@ impl Model3dProvider for MockModel3dProvider {
         let scene = crate::mesh::read_scene(&source.bytes, format, &crate::mesh::package::NoSidecars)
             .map_err(|e| ProviderError::InvalidRequest(format!("mock rig-check cannot read the source: {e}")))?
             .scene;
-        let bounds = crate::mesh::inspect::inspect(&scene)
-            .map_err(|e| ProviderError::InvalidRequest(format!("mock rig-check cannot measure the source: {e}")))?
-            .bounds;
+        let bounds =
+            crate::mesh::inspect::inspect(&scene).map_err(|e| ProviderError::InvalidRequest(format!("mock rig-check cannot measure the source: {e}")))?.bounds;
         let extents = bounds.map(|(lo, hi)| [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]).unwrap_or([0.0; 3]);
         let longest = extents.iter().cloned().fold(0.0f32, f32::max);
         let thinnest = extents.iter().cloned().fold(f32::INFINITY, f32::min);
@@ -619,28 +572,14 @@ impl Model3dProvider for MockModel3dProvider {
         Ok(crate::providers::Preflight::Proceed { context: None })
     }
 
-    async fn poll_status(
-        &self,
-        handle: &Model3dGenerationHandle,
-    ) -> Result<Model3dGenerationPollResult, ProviderError> {
-        let job = jobs()
-            .read()
-            .await
-            .get(&handle.provider_job_id)
-            .cloned()
-            .ok_or_else(|| {
-                // Not retryable: a job we have no record of will never appear.
-                ProviderError::InvalidRequest(format!(
-                    "unknown mock 3d job '{}'",
-                    handle.provider_job_id
-                ))
-            })?;
+    async fn poll_status(&self, handle: &Model3dGenerationHandle) -> Result<Model3dGenerationPollResult, ProviderError> {
+        let job = jobs().read().await.get(&handle.provider_job_id).cloned().ok_or_else(|| {
+            // Not retryable: a job we have no record of will never appear.
+            ProviderError::InvalidRequest(format!("unknown mock 3d job '{}'", handle.provider_job_id))
+        })?;
 
         let n = job.polls.fetch_add(1, Ordering::SeqCst) + 1;
-        let meta = HashMap::from([
-            ("mock".to_string(), serde_json::json!(true)),
-            ("job_id".to_string(), serde_json::json!(handle.provider_job_id)),
-        ]);
+        let meta = HashMap::from([("mock".to_string(), serde_json::json!(true)), ("job_id".to_string(), serde_json::json!(handle.provider_job_id))]);
 
         if n < POLLS_BEFORE_DONE {
             let status = if n == 1 { GenerationStatus::Pending } else { GenerationStatus::Processing };
@@ -668,11 +607,7 @@ impl Model3dProvider for MockModel3dProvider {
             .map(|(format, bytes)| Model3dFile {
                 kind: Model3dAssetKind::Mesh,
                 format: format.clone(),
-                content_type: crate::store::model3d_content_type(
-                    format,
-                    "application/octet-stream",
-                )
-                .to_string(),
+                content_type: crate::store::model3d_content_type(format, "application/octet-stream").to_string(),
                 bytes: bytes.clone(),
                 polycount: Some(CUBE_TRIANGLE_COUNT),
                 width: None,
@@ -745,7 +680,8 @@ mod tests {
             preserves_unmasked: None,
             display_name: id.into(),
             description: String::new(),
-            docs_url: None, needs_setting: None,
+            docs_url: None,
+            needs_setting: None,
             pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
             capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
             prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
@@ -755,7 +691,10 @@ mod tests {
             extra_params: Default::default(),
             litegen_params: Default::default(),
             tags: vec![],
-            deprecated_at: None, retires_at: None, replaced_by: None, status: Default::default(),
+            deprecated_at: None,
+            retires_at: None,
+            replaced_by: None,
+            status: Default::default(),
         }
     }
 
@@ -776,13 +715,34 @@ mod tests {
     fn extras() -> Model3dExtras {
         Model3dExtras {
             output_formats: vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()],
-            texture: Some(true), pbr: None, target_polycount: None,
-            symmetry: None, topology: None, rig: None, extra: None,
+            texture: Some(true),
+            pbr: None,
+            target_polycount: None,
+            symmetry: None,
+            topology: None,
+            rig: None,
+            extra: None,
             source: None,
-            animations: Vec::new(), fps: None,
-            skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-            texture_resolution: None, keep_uvs: None,
-            ground: None, center: None,
+            animations: Vec::new(),
+            fps: None,
+            skeleton: None,
+            joint_naming: None,
+            height_m: None,
+            preflight: None,
+            fbx_color_space: None,
+            fbx_light_units: None,
+            fbx_encoding: None,
+            usd_light_units: None,
+            dae_morphs: None,
+            usdz_root: None,
+            usd_clips: None,
+            format_source: None,
+            output_packages: None,
+            ktx2_textures: None,
+            texture_resolution: None,
+            keep_uvs: None,
+            ground: None,
+            center: None,
         }
     }
 
@@ -792,10 +752,7 @@ mod tests {
         p
     }
 
-    async fn poll_to_terminal(
-        p: &MockModel3dProvider,
-        h: &Model3dGenerationHandle,
-    ) -> (Model3dGenerationPollResult, usize) {
+    async fn poll_to_terminal(p: &MockModel3dProvider, h: &Model3dGenerationHandle) -> (Model3dGenerationPollResult, usize) {
         let mut polls = 0;
         loop {
             polls += 1;
@@ -813,14 +770,15 @@ mod tests {
         // path, not snap straight to completed.
         let p = provider();
         let s = schema("mock/mesh-3d");
-        let h = p.generate(&s, &base("a fox", "mock/mesh-3d"), &extras(), &MaterializedRequest::default())
-            .await.unwrap();
+        let h = p.generate(&s, &base("a fox", "mock/mesh-3d"), &extras(), &MaterializedRequest::default()).await.unwrap();
 
         let mut seen = Vec::new();
         loop {
             let r = p.poll_status(&h).await.unwrap();
             seen.push(r.progress);
-            if !matches!(r.status, GenerationStatus::Pending | GenerationStatus::Processing) { break; }
+            if !matches!(r.status, GenerationStatus::Pending | GenerationStatus::Processing) {
+                break;
+            }
             assert!(seen.len() < 20);
         }
         assert!(seen.len() >= 3, "expected several polls, got {seen:?}");
@@ -868,8 +826,7 @@ mod tests {
     async fn completed_poll_carries_exactly_one_mesh_with_valid_glb_bytes() {
         let p = provider();
         let s = schema("mock/mesh-3d");
-        let h = p.generate(&s, &base("a fox", "mock/mesh-3d"), &extras(), &MaterializedRequest::default())
-            .await.unwrap();
+        let h = p.generate(&s, &base("a fox", "mock/mesh-3d"), &extras(), &MaterializedRequest::default()).await.unwrap();
         let (r, _) = poll_to_terminal(&p, &h).await;
 
         assert_eq!(r.status, GenerationStatus::Completed);
@@ -893,8 +850,7 @@ mod tests {
         let s = schema("mock/mesh-3d");
         let mut out = Vec::new();
         for prompt in ["prompt one", "prompt two"] {
-            let h = p.generate(&s, &base(prompt, "mock/mesh-3d"), &extras(), &MaterializedRequest::default())
-                .await.unwrap();
+            let h = p.generate(&s, &base(prompt, "mock/mesh-3d"), &extras(), &MaterializedRequest::default()).await.unwrap();
             let (r, _) = poll_to_terminal(&p, &h).await;
             out.push(r.files.iter().find(|f| f.kind == Model3dAssetKind::Mesh).unwrap().bytes.clone());
         }
@@ -906,8 +862,7 @@ mod tests {
         // aipix needs a deterministic failure to test per-slot refunds.
         let p = provider();
         let s = schema("mock/fail-3d");
-        let h = p.generate(&s, &base("anything", "mock/fail-3d"), &extras(), &MaterializedRequest::default())
-            .await.unwrap();
+        let h = p.generate(&s, &base("anything", "mock/fail-3d"), &extras(), &MaterializedRequest::default()).await.unwrap();
         let (r, _) = poll_to_terminal(&p, &h).await;
         assert_eq!(r.status, GenerationStatus::Failed);
         assert!(r.error.as_deref().is_some_and(|e| !e.is_empty()));
@@ -917,12 +872,8 @@ mod tests {
     #[tokio::test]
     async fn unknown_job_id_is_a_non_retryable_error() {
         let p = provider();
-        let h = Model3dGenerationHandle {
-            provider_job_id: "does-not-exist".into(),
-            provider: "mock".into(),
-            model: "mock/mesh-3d".into(),
-            stage_context: None,
-        };
+        let h =
+            Model3dGenerationHandle { provider_job_id: "does-not-exist".into(), provider: "mock".into(), model: "mock/mesh-3d".into(), stage_context: None };
         let err = p.poll_status(&h).await.unwrap_err();
         assert!(!err.is_retryable(), "a purged job cannot be recovered by retrying");
     }
@@ -965,7 +916,12 @@ mod tests {
         let mut x = extras();
         x.source = Some(src);
         x.animations = vec![crate::providers::AnimationClip {
-            name: "walk".into(), preset: Some("walk".into()), prompt: None, duration_s: None, in_place: Some(true), loop_requested: None,
+            name: "walk".into(),
+            preset: Some("walk".into()),
+            prompt: None,
+            duration_s: None,
+            in_place: Some(true),
+            loop_requested: None,
         }];
         let h = p.generate(&schema(ANIMATE_MODEL), &base("", ANIMATE_MODEL), &x, &MaterializedRequest::default()).await.unwrap();
         let scene = read_glb(&finished_mesh(p, &h).await);

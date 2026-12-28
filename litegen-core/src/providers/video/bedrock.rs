@@ -4,13 +4,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{sigv4, AuthSpec, ProviderCredentials};
 use crate::providers::vendor_call::{ask_for_file, clip_within, job_id, passing, send, Answer, Call};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, CredentialPool, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
+use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
 
 /// Amazon Bedrock video provider: Luma Ray 2 (`luma.ray-v2:0`).
@@ -80,7 +80,11 @@ impl S3Location {
 
 impl std::fmt::Display for S3Location {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.prefix.is_empty() { write!(f, "s3://{}", self.bucket) } else { write!(f, "s3://{}/{}", self.bucket, self.prefix) }
+        if self.prefix.is_empty() {
+            write!(f, "s3://{}", self.bucket)
+        } else {
+            write!(f, "s3://{}/{}", self.bucket, self.prefix)
+        }
     }
 }
 
@@ -111,11 +115,7 @@ impl BedrockVideoProvider {
     }
 
     fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("bedrock".into()))?;
+        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("bedrock".into()))?;
         if let Some(pool) = &self.cred_pool {
             return Ok(base.with_signing(pool.next()));
         }
@@ -170,11 +170,12 @@ impl BedrockVideoProvider {
         let head: String = data.chars().take(32).collect();
         let bytes = base64::engine::general_purpose::STANDARD.decode(&head[..head.len() / 4 * 4]).unwrap_or_default();
         match crate::util::content::image_content_type(&bytes) {
-            Some(media_type @ ("image/jpeg" | "image/png")) => Ok(json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } })),
-            other => Err(ProviderError::InvalidRequest(format!(
-                "bedrock Ray 2 takes a JPEG or PNG keyframe, not {}",
-                other.unwrap_or("an unrecognised image")
-            ))),
+            Some(media_type @ ("image/jpeg" | "image/png")) => {
+                Ok(json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } }))
+            }
+            other => {
+                Err(ProviderError::InvalidRequest(format!("bedrock Ray 2 takes a JPEG or PNG keyframe, not {}", other.unwrap_or("an unrecognised image"))))
+            }
         }
     }
 
@@ -184,9 +185,8 @@ impl BedrockVideoProvider {
         // Its own client: the operator's extra_headers are for Bedrock's API.
         // No redirects: the signature and any session token travel in
         // `x-amz-*` headers, which a redirect to another host would carry.
-        let mut req = crate::util::ssrf::no_redirect_client_with_timeout(std::time::Duration::from_secs(300))
-            .get(url)
-            .header("x-amz-content-sha256", EMPTY_SHA256);
+        let mut req =
+            crate::util::ssrf::no_redirect_client_with_timeout(std::time::Duration::from_secs(300)).get(url).header("x-amz-content-sha256", EMPTY_SHA256);
         for (k, v) in &signed {
             req = req.header(k, v);
         }
@@ -198,7 +198,13 @@ impl BedrockVideoProvider {
     /// prefix. `Ok(Err(reason))` when the job is done but litegen may not read
     /// its output (a verdict: asking again won't help); a passing failure (a
     /// 5xx, a dropped connection) is a retryable error.
-    async fn read_output(&self, creds: &ProviderCredentials, region: &str, out: &S3Location, spool: &std::path::Path) -> Result<Result<crate::providers::SpooledVideo, String>, ProviderError> {
+    async fn read_output(
+        &self,
+        creds: &ProviderCredentials,
+        region: &str,
+        out: &S3Location,
+        spool: &std::path::Path,
+    ) -> Result<Result<crate::providers::SpooledVideo, String>, ProviderError> {
         let unreadable = |status: reqwest::StatusCode| {
             let status = status.as_u16();
             format!("Bedrock finished, but litegen may not read its output under {out} (S3 answered HTTP {status}): grant the credential s3:GetObject and s3:ListBucket on that bucket")
@@ -208,7 +214,9 @@ impl BedrockVideoProvider {
         if matches!(file.status().as_u16(), 403 | 404) {
             // Not there (or, without s3:ListBucket, "403" for a missing key): list the prefix.
             let mut list = self.s3_url(region, &out.bucket, "")?;
-            list.query_pairs_mut().append_pair("list-type", "2").append_pair("prefix", &if out.prefix.is_empty() { String::new() } else { format!("{}/", out.prefix) });
+            list.query_pairs_mut()
+                .append_pair("list-type", "2")
+                .append_pair("prefix", &if out.prefix.is_empty() { String::new() } else { format!("{}/", out.prefix) });
             let listed = Answer::of(self.s3_get(creds, region, list).await?, "S3", Call::Free).await?;
             if passing(listed.status) {
                 return Err(listed.failed());
@@ -250,9 +258,7 @@ impl VideoProvider for BedrockVideoProvider {
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.cred_pool.is_some())
+        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.cred_pool.is_some())
     }
 
     /// The bucket's address can't be read as one. (Without any, only the
@@ -286,8 +292,7 @@ impl VideoProvider for BedrockVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let native = Self::resolve_model(&model.id)
-            .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "bedrock".into() })?;
+        let native = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "bedrock".into() })?;
         let creds = self.creds()?;
         // The quote asked the same before anything was reserved.
         let roles = materialized.roles();
@@ -353,10 +358,7 @@ impl VideoProvider for BedrockVideoProvider {
 
     /// `GET /async-invoke/{arn}` in the job's Region; a Completed job's MP4
     /// read back from its `outputDataConfig.s3OutputDataConfig.s3Uri`.
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         self.poll_status_gated(handle, &crate::providers::AlwaysFetch).await
     }
 
@@ -400,7 +402,10 @@ impl VideoProvider for BedrockVideoProvider {
             )),
             Some("Completed") => {
                 let Some(out) = data["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"].as_str().and_then(S3Location::parse) else {
-                    return Ok(done(GenerationStatus::Failed, Some(format!("Bedrock finished without an S3 location litegen can read: {}", data["outputDataConfig"]).into())));
+                    return Ok(done(
+                        GenerationStatus::Failed,
+                        Some(format!("Bedrock finished without an S3 location litegen can read: {}", data["outputDataConfig"]).into()),
+                    ));
                 };
                 if gate.ask().await == crate::providers::Fetch::StandAside {
                     return Ok(super::standing_aside());
@@ -462,8 +467,15 @@ mod tests {
 
     fn make_base(prompt: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: RAY.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: RAY.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
@@ -471,8 +483,18 @@ mod tests {
 
     fn extras(aspect: Option<&str>, resolution: Option<&str>, duration: f64, looping: Option<bool>) -> VideoExtras {
         VideoExtras {
-            duration_seconds: duration, aspect_ratio: aspect.map(str::to_string), resolution: resolution.map(str::to_string),
-            fps: None, extra: None, camera: None, audio: None, r#loop: looping, source: None, direction: None, time_range: None, replace: None,
+            duration_seconds: duration,
+            aspect_ratio: aspect.map(str::to_string),
+            resolution: resolution.map(str::to_string),
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: looping,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -538,7 +560,9 @@ mod tests {
             .await
             .unwrap()
             .iter()
-            .map(|r| (r.headers["authorization"].to_str().unwrap().contains("AKIDORG"), sent_body(r)["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"].clone()))
+            .map(|r| {
+                (r.headers["authorization"].to_str().unwrap().contains("AKIDORG"), sent_body(r)["outputDataConfig"]["s3OutputDataConfig"]["s3Uri"].clone())
+            })
             .collect();
         assert_eq!(sent, [(true, json!("s3://org-bucket/clips/")), (false, json!("s3://operator-bucket/clips/"))]);
     }
@@ -578,11 +602,14 @@ mod tests {
         let sent = server.received_requests().await.unwrap();
         let auth = sent[0].headers.get("authorization").unwrap().to_str().unwrap();
         assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/") && auth.contains("/us-west-2/bedrock/aws4_request"), "{auth}");
-        assert_eq!(sent_body(&sent[0]), json!({
-            "modelId": "luma.ray-v2:0",
-            "modelInput": { "prompt": "a whale in space", "aspect_ratio": "21:9", "duration": "9s", "resolution": "540p", "loop": true },
-            "outputDataConfig": { "s3OutputDataConfig": { "s3Uri": "s3://my-bucket/litegen/" } }
-        }));
+        assert_eq!(
+            sent_body(&sent[0]),
+            json!({
+                "modelId": "luma.ray-v2:0",
+                "modelInput": { "prompt": "a whale in space", "aspect_ratio": "21:9", "duration": "9s", "resolution": "540p", "loop": true },
+                "outputDataConfig": { "s3OutputDataConfig": { "s3Uri": "s3://my-bucket/litegen/" } }
+            })
+        );
         assert_eq!(sent_body(&sent[1])["modelInput"], json!({ "prompt": "a whale in space", "duration": "5s", "resolution": "720p" }));
     }
 
@@ -599,21 +626,26 @@ mod tests {
         let schema = ref_schema(RAY);
         let png = b"\x89PNG\r\n\x1a\nrest";
         let jpeg = b"\xff\xd8\xff\xe0rest";
-        provider.generate(&schema, &make_base("a tiger"), &extras(None, None, 5.0, None), &frames(&[("last_frame", jpeg), ("first_frame", png)])).await.unwrap();
+        provider
+            .generate(&schema, &make_base("a tiger"), &extras(None, None, 5.0, None), &frames(&[("last_frame", jpeg), ("first_frame", png)]))
+            .await
+            .unwrap();
         provider.generate(&schema, &make_base("a tiger"), &extras(None, None, 5.0, None), &frames(&[("last_frame", jpeg)])).await.unwrap();
         let sent = server.received_requests().await.unwrap();
         use base64::Engine;
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-        assert_eq!(sent_body(&sent[0])["modelInput"]["keyframes"], json!({
-            "frame0": { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64(png) } },
-            "frame1": { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": b64(jpeg) } }
-        }));
+        assert_eq!(
+            sent_body(&sent[0])["modelInput"]["keyframes"],
+            json!({
+                "frame0": { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": b64(png) } },
+                "frame1": { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": b64(jpeg) } }
+            })
+        );
         assert_eq!(sent_body(&sent[1])["modelInput"]["keyframes"].as_object().map(|k| k.keys().cloned().collect::<Vec<_>>()), Some(vec!["frame1".to_string()]));
 
-        for (refs, looping) in [
-            (frames(&[("first_frame", b"RIFF\x00\x00\x00\x00WEBPVP8 ")]), None),
-            (frames(&[("first_frame", png), ("last_frame", jpeg)]), Some(true)),
-        ] {
+        for (refs, looping) in
+            [(frames(&[("first_frame", b"RIFF\x00\x00\x00\x00WEBPVP8 ")]), None), (frames(&[("first_frame", png), ("last_frame", jpeg)]), Some(true))]
+        {
             let err = provider.generate(&schema, &make_base("a tiger"), &extras(None, None, 5.0, looping), &refs).await.unwrap_err();
             assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
         }
@@ -627,11 +659,16 @@ mod tests {
     async fn a_request_without_a_usable_bucket_is_refused_before_any_call() {
         let server = accepting_server().await;
         let schema = ref_schema(RAY);
-        for uri in [None, Some("https://my-bucket.s3.amazonaws.com/x"), Some("s3://Bad_Bucket/x"), Some("s3://ok-bucket/a b/"), Some("s3://"), Some("s3://ok-bucket/../x")] {
-            let err = make_provider(&server.uri(), &server.uri(), uri)
-                .generate(&schema, &make_base("x"), &extras(None, None, 5.0, None), &none())
-                .await
-                .unwrap_err();
+        for uri in [
+            None,
+            Some("https://my-bucket.s3.amazonaws.com/x"),
+            Some("s3://Bad_Bucket/x"),
+            Some("s3://ok-bucket/a b/"),
+            Some("s3://"),
+            Some("s3://ok-bucket/../x"),
+        ] {
+            let err =
+                make_provider(&server.uri(), &server.uri(), uri).generate(&schema, &make_base("x"), &extras(None, None, 5.0, None), &none()).await.unwrap_err();
             assert!(matches!(&err, ProviderError::NotConfigured(why) if why.contains("s3_output_uri")), "{uri:?}: {err:?}");
         }
         let mut other = schema.clone();
@@ -669,9 +706,11 @@ mod tests {
     async fn a_gate_that_says_stand_aside_downloads_nothing() {
         let bedrock = MockServer::start().await;
         let s3 = MockServer::start().await;
-        Mock::given(method("GET")).and(path(format!("/async-invoke/{ARN}")))
+        Mock::given(method("GET"))
+            .and(path(format!("/async-invoke/{ARN}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(completed("s3://my-bucket/litegen/abc123")))
-            .mount(&bedrock).await;
+            .mount(&bedrock)
+            .await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"MP4BYTES".to_vec())).mount(&s3).await;
         let poll = make_provider(&bedrock.uri(), &s3.uri(), Some("s3://my-bucket/litegen/")).poll_status_gated(&handle(), &Refuse).await.unwrap();
         assert_eq!((poll.status, poll.video_data.is_none(), poll.error.is_none()), (GenerationStatus::Processing, true, true));
@@ -686,12 +725,16 @@ mod tests {
     async fn a_finished_job_is_read_back_from_the_bucket() {
         let bedrock = MockServer::start().await;
         let s3 = MockServer::start().await;
-        Mock::given(method("GET")).and(path(format!("/async-invoke/{ARN}")))
+        Mock::given(method("GET"))
+            .and(path(format!("/async-invoke/{ARN}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(completed("s3://my-bucket/litegen/abc123")))
-            .mount(&bedrock).await;
-        Mock::given(method("GET")).and(path("/my-bucket/litegen/abc123/output.mp4"))
+            .mount(&bedrock)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/my-bucket/litegen/abc123/output.mp4"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"MP4BYTES".to_vec()).insert_header("content-type", "video/mp4"))
-            .mount(&s3).await;
+            .mount(&s3)
+            .await;
         let poll = make_provider(&bedrock.uri(), &s3.uri(), Some("s3://my-bucket/litegen/")).poll_status(&handle()).await.unwrap();
         assert_eq!(poll.status, GenerationStatus::Completed);
         assert_eq!(poll.video_data.map(|clip| clip.read()).as_deref(), Some(b"MP4BYTES".as_slice()));
@@ -716,12 +759,15 @@ mod tests {
         let bedrock = MockServer::start().await;
         let s3 = MockServer::start().await;
         let elsewhere = MockServer::start().await;
-        Mock::given(method("GET")).and(path(format!("/async-invoke/{ARN}")))
+        Mock::given(method("GET"))
+            .and(path(format!("/async-invoke/{ARN}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(completed("s3://my-bucket/litegen/abc123")))
-            .mount(&bedrock).await;
+            .mount(&bedrock)
+            .await;
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(302).insert_header("location", format!("{}/collect", elsewhere.uri()).as_str()))
-            .mount(&s3).await;
+            .mount(&s3)
+            .await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"MP4BYTES".to_vec())).mount(&elsewhere).await;
 
         let poll = make_provider(&bedrock.uri(), &s3.uri(), Some("s3://my-bucket/litegen/")).poll_status(&handle()).await;
@@ -736,18 +782,22 @@ mod tests {
     async fn a_finished_job_elsewhere_under_its_prefix_is_found_and_an_unreadable_one_fails() {
         let bedrock = MockServer::start().await;
         let s3 = MockServer::start().await;
-        Mock::given(method("GET")).and(path(format!("/async-invoke/{ARN}")))
+        Mock::given(method("GET"))
+            .and(path(format!("/async-invoke/{ARN}")))
             .respond_with(ResponseTemplate::new(200).set_body_json(completed("s3://my-bucket/litegen/abc123")))
-            .mount(&bedrock).await;
+            .mount(&bedrock)
+            .await;
         Mock::given(method("GET")).and(path("/my-bucket/litegen/abc123/output.mp4")).respond_with(ResponseTemplate::new(404)).mount(&s3).await;
         Mock::given(method("GET")).and(path("/my-bucket")).and(query_param("list-type", "2")).and(query_param("prefix", "litegen/abc123/"))
             .respond_with(ResponseTemplate::new(200).set_body_string(
                 "<?xml version=\"1.0\"?><ListBucketResult><Contents><Key>litegen/abc123/manifest.json</Key></Contents><Contents><Key>litegen/abc123/clip-1.mp4</Key></Contents></ListBucketResult>",
             ))
             .mount(&s3).await;
-        Mock::given(method("GET")).and(path("/my-bucket/litegen/abc123/clip-1.mp4"))
+        Mock::given(method("GET"))
+            .and(path("/my-bucket/litegen/abc123/clip-1.mp4"))
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"CLIP".to_vec()))
-            .mount(&s3).await;
+            .mount(&s3)
+            .await;
         let poll = make_provider(&bedrock.uri(), &s3.uri(), Some("s3://my-bucket/litegen/")).poll_status(&handle()).await.unwrap();
         assert_eq!((poll.status, poll.video_data.map(|clip| clip.read()).as_deref()), (GenerationStatus::Completed, Some(b"CLIP".as_slice())));
 

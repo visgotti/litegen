@@ -40,9 +40,17 @@ fn person(name: &str) -> User {
 async fn org(db: &dyn DatabaseStore, members: &[(&str, Role)]) -> (String, Vec<User>) {
     let now = chrono::Utc::now();
     let id = uuid::Uuid::new_v4().to_string();
-    db.create_organization(&Organization { id: id.clone(), name: "Org".into(), slug: id.clone(), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now })
-        .await
-        .unwrap();
+    db.create_organization(&Organization {
+        id: id.clone(),
+        name: "Org".into(),
+        slug: id.clone(),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    })
+    .await
+    .unwrap();
     let mut people = Vec::new();
     for (name, role) in members {
         let user = person(name);
@@ -55,7 +63,14 @@ async fn org(db: &dyn DatabaseStore, members: &[(&str, Role)]) -> (String, Vec<U
 
 fn link(user: &User, expires_in: chrono::Duration) -> PasswordReset {
     let now = chrono::Utc::now();
-    PasswordReset { token: uuid::Uuid::new_v4().to_string(), user_id: user.id.clone(), expires_at: now + expires_in, used_at: None, created_at: now, issued_by: None }
+    PasswordReset {
+        token: uuid::Uuid::new_v4().to_string(),
+        user_id: user.id.clone(),
+        expires_at: now + expires_in,
+        used_at: None,
+        created_at: now,
+        issued_by: None,
+    }
 }
 
 fn invitation(org: &str, email: &str, role: Role, from: Option<&User>) -> Invitation {
@@ -89,10 +104,19 @@ async fn password_checks_are_counted_by_email_and_forgotten() {
             passed: false,
         };
         let minute = chrono::Duration::minutes(1);
-        let (old, first, second) = (check(&email, None, WINDOW + minute), check(&email, Some("203.0.113.5"), minute), check(&email, None, chrono::Duration::zero()));
+        let (old, first, second) =
+            (check(&email, None, WINDOW + minute), check(&email, Some("203.0.113.5"), minute), check(&email, None, chrono::Duration::zero()));
         assert_eq!(db.record_password_check(&old, now - WINDOW * 2).await.unwrap(), []);
         assert_eq!(db.record_password_check(&first, now - WINDOW).await.unwrap(), [], "{name}: the old one no longer counts, and is gone");
-        assert_eq!(db.record_password_check(&check("someone@else.example.com", None, minute), now - WINDOW * 2).await.unwrap().iter().filter(|c| c.email == email).count(), 0);
+        assert_eq!(
+            db.record_password_check(&check("someone@else.example.com", None, minute), now - WINDOW * 2)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|c| c.email == email)
+                .count(),
+            0
+        );
         assert_eq!(db.record_password_check(&second, now - WINDOW * 2).await.unwrap(), std::slice::from_ref(&first), "{name}: without itself");
         db.password_check_passed(&first.id).await.unwrap();
         db.forget_password_check(&second.id).await.unwrap();
@@ -260,10 +284,16 @@ async fn an_invitation_is_judged_as_it_is_used_up() {
             inv.token
         };
         // Refused: the token, and an account that would have joined.
-        let expired = store(Invitation { expires_at: chrono::Utc::now() - chrono::Duration::minutes(1), ..invitation(&org, &guest.email, Role::Member, None) }).await;
+        let expired =
+            store(Invitation { expires_at: chrono::Utc::now() - chrono::Duration::minutes(1), ..invitation(&org, &guest.email, Role::Member, None) }).await;
         let outranked = store(invitation(&org, &guest.email, Role::Admin, Some(&people[1]))).await;
         let may_not_invite = store(invitation(&org, &guest.email, Role::Viewer, Some(&people[2]))).await;
-        for (token, want) in [(expired, Accepted::Expired), (outranked, Accepted::SenderRevoked), (may_not_invite, Accepted::SenderRevoked), ("no-such-token".into(), Accepted::Unusable)] {
+        for (token, want) in [
+            (expired, Accepted::Expired),
+            (outranked, Accepted::SenderRevoked),
+            (may_not_invite, Accepted::SenderRevoked),
+            ("no-such-token".into(), Accepted::Unusable),
+        ] {
             assert_eq!(db.accept_invitation(&token, None, &guest.id).await.unwrap(), want, "{name}");
             let newcomer = person("newcomer");
             assert_eq!(db.accept_invitation(&token, Some(&newcomer), &newcomer.id).await.unwrap(), want, "{name}");
@@ -294,7 +324,8 @@ async fn a_revoke_outlasts_every_switch_and_a_block_its_maker() {
         let key_hash = hash();
         let key = db.create_api_key("k", &key_hash, "sk_live_x", None, None, "generate", None).await.unwrap();
         db.set_api_key_owner(&key.id, owner).await.unwrap();
-        let works = async || db.lookup_api_key_by_hash(&key_hash).await.unwrap().is_some() && db.lookup_api_key_with_owner(&key_hash, None).await.unwrap().is_some();
+        let works =
+            async || db.lookup_api_key_by_hash(&key_hash).await.unwrap().is_some() && db.lookup_api_key_with_owner(&key_hash, None).await.unwrap().is_some();
         let switch = async |on: bool, by: &str, any: bool| db.switch_api_key(&key.id, on, by, any).await.unwrap().unwrap();
 
         assert_eq!((switch(false, owner, false).await, works().await), (KeySwitch::Done, false), "{name}: blocked");
@@ -328,10 +359,19 @@ async fn an_owner_lifts_any_block_on_their_own_key() {
         let (org_id, people) = org(&*db, &[("owner", Role::Owner), ("admin", Role::Admin)]).await;
         let (_, elsewhere) = org(&*db, &[("owner-elsewhere", Role::Owner)]).await;
         db.add_org_member(&org_id, &elsewhere[0].id, Role::Admin).await.unwrap();
-        let app = Application { id: id(), org_id: org_id.clone(), name: "App".into(), slug: "app".into(), status: "active".into(), created_at: chrono::Utc::now(), updated_at: chrono::Utc::now() };
+        let app = Application {
+            id: id(),
+            org_id: org_id.clone(),
+            name: "App".into(),
+            slug: "app".into(),
+            status: "active".into(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
         db.create_application(&app).await.unwrap();
         let lifts = async |who: &User| {
-            let key = db.create_api_key_scoped(&org_id, &app.id, &format!("pk_{}", id()), "k", &id(), "sk_live_x", None, None, "generate", None, None).await.unwrap();
+            let key =
+                db.create_api_key_scoped(&org_id, &app.id, &format!("pk_{}", id()), "k", &id(), "sk_live_x", None, None, "generate", None, None).await.unwrap();
             db.set_api_key_owner(&key.id, &who.id).await.unwrap();
             assert_eq!(db.switch_api_key(&key.id, false, "somebody-else", true).await.unwrap(), Some(KeySwitch::Done), "{name}");
             db.switch_api_key(&key.id, true, &who.id, true).await.unwrap().unwrap()
@@ -412,7 +452,15 @@ async fn two_disconnects_at_once_leave_a_way_in() {
             pat.oauth_google_id = Some(format!("google-{}", pat.id));
             db.create_user(&pat).await.unwrap();
             let now = chrono::Utc::now();
-            let session = Session { id: format!("cookie-{}", pat.id), user_id: pat.id.clone(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() };
+            let session = Session {
+                id: format!("cookie-{}", pat.id),
+                user_id: pat.id.clone(),
+                created_at: now,
+                expires_at: now + chrono::Duration::days(7),
+                ip: None,
+                user_agent: None,
+                csrf_token: "csrf".into(),
+            };
             db.create_session(&session).await.unwrap();
             let asking = token_hash(&session.id);
             let (github, google) = tokio::join!(db.disconnect_oauth(&pat.id, "github", ways, &asking), db.disconnect_oauth(&pat.id, "google", ways, &asking));

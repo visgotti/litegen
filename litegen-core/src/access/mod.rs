@@ -219,12 +219,7 @@ pub(crate) fn policy_lookups() -> usize {
 /// nothing kept. The app may have made its files private or asked to keep
 /// nothing, so a failed read never serves them more openly or keeps what it
 /// shouldn't. It never fails the request.
-pub async fn resolve_policy(
-    db: &dyn DatabaseStore,
-    defaults: &StorageAccessConfig,
-    gateway: &GatewaySettings,
-    app_id: Option<&str>,
-) -> AccessPolicy {
+pub async fn resolve_policy(db: &dyn DatabaseStore, defaults: &StorageAccessConfig, gateway: &GatewaySettings, app_id: Option<&str>) -> AccessPolicy {
     #[cfg(test)]
     POLICY_LOOKUPS.with(|c| c.set(c.get() + 1));
     let row = match app_id {
@@ -248,7 +243,6 @@ pub async fn resolve_policy(
     };
     effective(defaults, gateway, row.as_ref())
 }
-
 
 /// The stored-output settings in force.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -463,7 +457,8 @@ mod tests {
     /// failed for it.
     #[tokio::test]
     async fn an_unreadable_app_setting_resolves_to_private_never_looser() {
-        let gateway = GatewaySettings { storage_access_mode: Some(AccessMode::Public), storage_access_owner_scope: Some(OwnerScope::Org), ..Default::default() };
+        let gateway =
+            GatewaySettings { storage_access_mode: Some(AccessMode::Public), storage_access_owner_scope: Some(OwnerScope::Org), ..Default::default() };
         let defaults = yaml(AccessMode::Public, OwnerScope::Org, 600);
         // Every read of an app's settings fails.
         let db = crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap();
@@ -519,11 +514,8 @@ mod tests {
 
     #[test]
     fn an_app_override_wins_field_by_field() {
-        let gateway = GatewaySettings {
-            storage_access_owner_scope: Some(OwnerScope::Org),
-            storage_access_signed_url_ttl_seconds: Some(120),
-            ..Default::default()
-        };
+        let gateway =
+            GatewaySettings { storage_access_owner_scope: Some(OwnerScope::Org), storage_access_signed_url_ttl_seconds: Some(120), ..Default::default() };
         let p = effective(&yaml(AccessMode::Signed, OwnerScope::App, 900), &gateway, Some(&row(Some("private"), None, Some(600))));
         assert_eq!(p, AccessPolicy { mode: AccessMode::Private, owner_scope: OwnerScope::Org, ttl: Duration::from_secs(600), ..KEEP_FOREVER });
     }
@@ -542,11 +534,7 @@ mod tests {
     #[test]
     fn the_new_fields_layer_like_the_others() {
         let defaults = StorageAccessConfig::default();
-        let gateway = GatewaySettings {
-            storage_access_keep_outputs: Some(false),
-            storage_access_retention_days: Some(30),
-            ..Default::default()
-        };
+        let gateway = GatewaySettings { storage_access_keep_outputs: Some(false), storage_access_retention_days: Some(30), ..Default::default() };
         let p = effective(&defaults, &gateway, None);
         assert!(!p.keep_outputs, "the gateway's false over the yaml's true");
         assert_eq!(p.retention_days, Some(30));
@@ -634,15 +622,18 @@ mod tests {
         let app = crate::api::middleware::DEFAULT_APP_ID;
         assert_eq!(resolve_policy(&db, &defaults, &gateway, Some(app)).await.mode, AccessMode::Signed);
         assert_eq!(resolve_policy(&db, &defaults, &gateway, None).await.mode, AccessMode::Signed);
-        crate::db::FileStore::put_app_file_access(&db, &crate::types::AppFileAccessUpsert {
-            app_id: app.into(),
-            mode: Some("private".into()),
-            owner_scope: None,
-            signed_url_ttl_seconds: None,
-            keep_outputs: None,
-            retention_days: None,
-            signed_links: None,
-        })
+        crate::db::FileStore::put_app_file_access(
+            &db,
+            &crate::types::AppFileAccessUpsert {
+                app_id: app.into(),
+                mode: Some("private".into()),
+                owner_scope: None,
+                signed_url_ttl_seconds: None,
+                keep_outputs: None,
+                retention_days: None,
+                signed_links: None,
+            },
+        )
         .await
         .unwrap();
         assert_eq!(resolve_policy(&db, &defaults, &gateway, Some(app)).await.mode, AccessMode::Private);

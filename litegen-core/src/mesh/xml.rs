@@ -88,10 +88,7 @@ impl Element {
 
     /// An attribute in a specific namespace.
     pub fn attr_ns(&self, ns: &str, name: &str) -> Option<&str> {
-        self.attrs
-            .iter()
-            .find(|a| a.ns.as_deref() == Some(ns) && a.name == name)
-            .map(|a| a.value.as_str())
+        self.attrs.iter().find(|a| a.ns.as_deref() == Some(ns) && a.name == name).map(|a| a.value.as_str())
     }
 
     /// First child with this local name, any namespace.
@@ -159,8 +156,7 @@ struct Scope {
 impl Scope {
     /// What is bound before a document declares anything (Namespaces in XML
     /// 1.0 §3).
-    const RESERVED: [(&'static str, &'static str); 2] =
-        [("xml", "http://www.w3.org/XML/1998/namespace"), ("xmlns", "http://www.w3.org/2000/xmlns/")];
+    const RESERVED: [(&'static str, &'static str); 2] = [("xml", "http://www.w3.org/XML/1998/namespace"), ("xmlns", "http://www.w3.org/2000/xmlns/")];
 
     fn new() -> Scope {
         Scope { open: Scope::RESERVED.iter().map(|(prefix, uri)| (prefix.to_string(), Rc::from(*uri))).collect() }
@@ -212,9 +208,7 @@ fn reference(r: &BytesRef) -> Result<String, MeshError> {
         return Ok(c.to_string());
     }
     let name = r.decode().map_err(|e| malformed(format!("text does not decode: {e}")))?;
-    resolve_xml_entity(&name)
-        .map(str::to_string)
-        .ok_or_else(|| malformed(format!("text does not unescape: the entity &{name}; is not declared")))
+    resolve_xml_entity(&name).map(str::to_string).ok_or_else(|| malformed(format!("text does not unescape: the entity &{name}; is not declared")))
 }
 
 /// A start tag as an element, what it declares added to `scope`.
@@ -233,18 +227,13 @@ fn head(scope: &mut Scope, e: &BytesStart) -> Result<Element, MeshError> {
             return Err(MeshError::Unsupported(format!("xml: <{}> has more than {MAX_ATTRIBUTES} attributes", el.name)));
         }
         if !seen.insert(key.as_ref().to_vec()) {
-            return Err(malformed(format!(
-                "<{}> repeats the attribute {}",
-                el.name,
-                String::from_utf8_lossy(key.as_ref())
-            )));
+            return Err(malformed(format!("<{}> repeats the attribute {}", el.name, String::from_utf8_lossy(key.as_ref()))));
         }
         // Namespace declarations are how prefixes bind, not data; they are
         // recorded apart from the attributes.
         if key.as_ref() == b"xmlns" || key.as_ref().starts_with(b"xmlns:") {
             let prefix = String::from_utf8_lossy(key.as_ref().get(6..).unwrap_or(&[])).into_owned();
-            let uri = attr_value(&a)
-                .map_err(|err| malformed(format!("namespace declaration on <{}> does not unescape: {err}", el.name)))?;
+            let uri = attr_value(&a).map_err(|err| malformed(format!("namespace declaration on <{}> does not unescape: {err}", el.name)))?;
             el.ns_decls.push((prefix, uri.into()));
             continue;
         }
@@ -279,11 +268,7 @@ fn refuse_dtd_markup(b: &[u8]) -> Result<(), MeshError> {
             loop {
                 match b.get(j) {
                     Some(b'>') => break,
-                    Some(b'<') | None => {
-                        return Err(malformed(
-                            "a DOCTYPE with an internal subset, or one that never closes, is not supported",
-                        ))
-                    }
+                    Some(b'<') | None => return Err(malformed("a DOCTYPE with an internal subset, or one that never closes, is not supported")),
                     Some(_) => j += 1,
                 }
             }
@@ -320,9 +305,7 @@ pub(super) fn stream(bytes: &[u8], budget: &Budget, mut f: impl FnMut(XmlEvent<'
     let mut stack: Vec<(String, usize)> = Vec::new();
     let within_scope = |scope: &Scope, name: &str| match scope.declared() <= MAX_NAMESPACE_DECLARATIONS {
         true => Ok(()),
-        false => Err(MeshError::Unsupported(format!(
-            "xml: <{name}> brings the namespaces declared around it past {MAX_NAMESPACE_DECLARATIONS}"
-        ))),
+        false => Err(MeshError::Unsupported(format!("xml: <{name}> brings the namespaces declared around it past {MAX_NAMESPACE_DECLARATIONS}"))),
     };
     let mut seen_root = false;
     // Whether the last event split a text run; whitespace between elements
@@ -337,9 +320,7 @@ pub(super) fn stream(bytes: &[u8], budget: &Budget, mut f: impl FnMut(XmlEvent<'
     let mut in_run = false;
     let mut blank = true;
     loop {
-        let ev = reader
-            .read_event()
-            .map_err(|e| malformed(format!("parse error near byte {}: {e}", reader.buffer_position())))?;
+        let ev = reader.read_event().map_err(|e| malformed(format!("parse error near byte {}: {e}", reader.buffer_position())))?;
         match &ev {
             Event::Text(t) => {
                 blank &= t.iter().all(|c| c.is_ascii_whitespace());
@@ -546,10 +527,7 @@ mod tests {
     #[test]
     fn records_namespace_declarations_apart_from_attributes() {
         let root = parse(br#"<model xmlns="urn:core" xmlns:m="urn:mat" requiredextensions="m"/>"#).unwrap();
-        assert_eq!(
-            root.ns_decls,
-            vec![("".to_string(), "urn:core".into()), ("m".to_string(), "urn:mat".into())]
-        );
+        assert_eq!(root.ns_decls, vec![("".to_string(), "urn:core".into()), ("m".to_string(), "urn:mat".into())]);
         assert_eq!(root.attrs.len(), 1, "declarations are not attributes: {:?}", root.attrs);
         assert_eq!(root.attr("requiredextensions"), Some("m"));
     }
@@ -662,8 +640,21 @@ mod tests {
         assert_eq!(
             spelled,
             [
-                "r urn:a", "b urn:a", "b@k urn:p", "b@k -", "c urn:p", "d urn:d", "d@k urn:q", "e urn:d", "f urn:p", "g urn:a", "h -", "i -", "i@k urn:p2",
-                "j -", format!("j@lang {xml}").as_str(),
+                "r urn:a",
+                "b urn:a",
+                "b@k urn:p",
+                "b@k -",
+                "c urn:p",
+                "d urn:d",
+                "d@k urn:q",
+                "e urn:d",
+                "f urn:p",
+                "g urn:a",
+                "h -",
+                "i -",
+                "i@k urn:p2",
+                "j -",
+                format!("j@lang {xml}").as_str(),
             ]
         );
         let of = |name: &str| seen.iter().find(|(n, _)| n == name).and_then(|(_, ns)| ns.clone()).unwrap();
@@ -710,10 +701,7 @@ mod tests {
     fn the_reader_bounds_namespace_declarations_before_storing_them() {
         let doc = format!("<r{}/>", declarations(300));
         let mut reader = NsReader::from_str(&doc);
-        assert!(
-            reader.read_event().is_err(),
-            "quick-xml >= 0.41 refuses a tag past its declaration limit before storing it"
-        );
+        assert!(reader.read_event().is_err(), "quick-xml >= 0.41 refuses a tag past its declaration limit before storing it");
     }
 
     /// The limit `stream` sets is its own, whatever quick-xml's default.

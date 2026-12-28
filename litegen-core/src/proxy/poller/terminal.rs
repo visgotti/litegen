@@ -244,7 +244,12 @@ pub(crate) async fn finish_generation(
             JobEnded::Busy => true,
             JobEnded::Missing => {
                 crate::proxy::tenant_files::record_files_of_a_vanished_generation(
-                    &*db, &id, org_id.as_deref(), app_id.as_deref(), result_url.as_deref(), metadata.as_ref(),
+                    &*db,
+                    &id,
+                    org_id.as_deref(),
+                    app_id.as_deref(),
+                    result_url.as_deref(),
+                    metadata.as_ref(),
                 )
                 .await;
                 true

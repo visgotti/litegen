@@ -7,9 +7,7 @@ use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::{KeyCheck, Question};
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Answer, Call, Refusal, Refused};
-use crate::providers::{
-    BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, ProviderError, ProviderInstanceConfig};
 use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 
 /// xAI's API, by the name its docs and SDK use since 2026-12-18
@@ -35,10 +33,8 @@ pub(crate) const KEY_QUESTION: Question = Question::get("xAI", "/api-key", |answ
 
 /// The body fields litegen sets, or keeps for itself: how many images a call
 /// makes (it bills one), when it answers and where the image goes.
-const OWNED_FIELDS: &[&str] = &[
-    "model", "prompt", "image", "images", "n", "aspect_ratio", "resolution", "quality", "response_format", "deferred", "output",
-    "storage_options",
-];
+const OWNED_FIELDS: &[&str] =
+    &["model", "prompt", "image", "images", "n", "aspect_ratio", "resolution", "quality", "response_format", "deferred", "output", "storage_options"];
 
 /// xAI's name for a catalog id: what follows `xai/`.
 pub(crate) fn vendor_model(id: &str) -> &str {
@@ -166,10 +162,7 @@ impl ImageProvider for XaiImageProvider {
             return Err(ProviderError::InvalidRequest(format!("{}: xAI makes no {tier} image", model.id)));
         }
         if extras.aspect_ratio.is_some() && roles.len() == 1 {
-            return Err(ProviderError::InvalidRequest(format!(
-                "{} keeps a single image's framing: an aspect_ratio needs at least 2 images",
-                model.id
-            )));
+            return Err(ProviderError::InvalidRequest(format!("{} keeps a single image's framing: an aspect_ratio needs at least 2 images", model.id)));
         }
         Ok(())
     }
@@ -230,11 +223,11 @@ impl ImageProvider for XaiImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
-    use crate::providers::auth::ProviderCredentials;
     use crate::capabilities::ParamSpec;
+    use crate::providers::auth::ProviderCredentials;
     use crate::providers::key_check::{testing, KeyVerdict};
     use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
+    use crate::types::*;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -265,11 +258,27 @@ mod tests {
     fn make_extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
-            guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(), output_format: None, background: None,
-            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -311,10 +320,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(answer(&jpeg(0))))
             .mount(&server)
             .await;
-        make_provider(&server.uri())
-            .generate(&ref_schema(id), base, extras, &inits(images))
-            .await
-            .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        make_provider(&server.uri()).generate(&ref_schema(id), base, extras, &inits(images)).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
         let received = server.received_requests().await.unwrap();
         assert_eq!(received.len(), 1, "one call makes the image");
         (received[0].url.path().to_string(), serde_json::from_slice(&received[0].body).unwrap())
@@ -355,10 +361,7 @@ mod tests {
     async fn text_goes_to_generations_with_the_tier_and_quality_it_is_priced_at() {
         let (at, body) = sent(IMAGE_2, &make_base(IMAGE_2), &make_extras(), &[]).await;
         assert_eq!(at, "/images/generations");
-        assert_eq!(
-            body,
-            json!({ "model": "grok-imagine-image-2.0", "prompt": "x", "resolution": "1k", "quality": "low", "response_format": "b64_json" })
-        );
+        assert_eq!(body, json!({ "model": "grok-imagine-image-2.0", "prompt": "x", "resolution": "1k", "quality": "low", "response_format": "b64_json" }));
         let (_, body) = sent(IMAGE_1, &make_base(IMAGE_1), &make_extras(), &[]).await;
         assert_eq!(body, json!({ "model": "grok-imagine-image", "prompt": "x", "resolution": "1k", "response_format": "b64_json" }));
 
@@ -439,10 +442,7 @@ mod tests {
     async fn an_edit_of_one_image_keeps_its_shape() {
         for id in [IMAGE_2, IMAGE_1] {
             let asked = ImageExtras { aspect_ratio: Some("16:9".into()), ..make_extras() };
-            assert_eq!(
-                refused(id, &asked, &[png(1)]).await,
-                format!("{id} keeps a single image's framing: an aspect_ratio needs at least 2 images")
-            );
+            assert_eq!(refused(id, &asked, &[png(1)]).await, format!("{id} keeps a single image's framing: an aspect_ratio needs at least 2 images"));
         }
     }
 
@@ -454,10 +454,7 @@ mod tests {
         let server = MockServer::start().await;
         let provider = make_provider(&server.uri());
         for (bytes, what) in [(b"GIF89a\0\0\0\0\0\0".to_vec(), "image/gif"), (b"not an image".to_vec(), "none of them")] {
-            let err = provider
-                .generate(&ref_schema(IMAGE_2), &make_base(IMAGE_2), &make_extras(), &inits(&[png(1), bytes]))
-                .await
-                .expect_err(what);
+            let err = provider.generate(&ref_schema(IMAGE_2), &make_base(IMAGE_2), &make_extras(), &inits(&[png(1), bytes])).await.expect_err(what);
             let words = format!("xai/grok-imagine-image-2.0: xAI reads JPEG, PNG and WebP images; an init image is {what}");
             assert!(matches!(&err, ProviderError::InvalidRequest(m) if *m == words), "{err:?}");
         }
@@ -498,10 +495,7 @@ mod tests {
         for (bytes, mime) in [(jpeg(9), "image/jpeg"), (png(9), "image/png")] {
             let server = MockServer::start().await;
             Mock::given(path("/images/generations")).respond_with(ResponseTemplate::new(200).set_body_json(answer(&bytes))).mount(&server).await;
-            let out = make_provider(&server.uri())
-                .generate(&ref_schema(IMAGE_2), &make_base(IMAGE_2), &make_extras(), &inits(&[]))
-                .await
-                .expect("generate");
+            let out = make_provider(&server.uri()).generate(&ref_schema(IMAGE_2), &make_base(IMAGE_2), &make_extras(), &inits(&[])).await.expect("generate");
             assert_eq!((out.data, out.content_type.as_str()), (bytes, mime));
             assert_eq!(out.metadata["xai_usage"]["cost_in_usd_ticks"], 400_000_000_i64);
             assert!(out.more.is_empty());
@@ -568,7 +562,8 @@ mod tests {
             p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(500)).build().unwrap();
             p.generate(&ref_schema(IMAGE_2), &make_base(IMAGE_2), &make_extras(), &inits(&[])).await.expect_err("an error")
         };
-        let missing = ask(ResponseTemplate::new(404).set_body_json(json!({ "code": "not-found", "error": "The model grok-imagine-image-2.0 does not exist" }))).await;
+        let missing =
+            ask(ResponseTemplate::new(404).set_body_json(json!({ "code": "not-found", "error": "The model grok-imagine-image-2.0 does not exist" }))).await;
         assert!(!missing.is_retryable() && missing.to_string().contains("does not exist"), "{missing:?}");
         let slow_down = ask(ResponseTemplate::new(429).insert_header("retry-after", "7").set_body_json(json!({ "code": "slow_down", "error": "ramp" }))).await;
         assert!(matches!(slow_down, ProviderError::RateLimited { retry_after_ms: 7000, .. }), "{slow_down:?}");

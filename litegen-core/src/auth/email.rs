@@ -62,9 +62,7 @@ pub fn account_email(raw: &str) -> Result<String, &'static str> {
 /// first signup for good. An empty value counts as unset.
 pub fn owner_email_problem(raw: Option<&str>) -> Option<String> {
     let raw = raw.map(str::trim).filter(|s| !s.is_empty())?;
-    account_email(raw)
-        .err()
-        .map(|why| format!("LITEGEN__OWNER_EMAIL is not an email address ({why}), so no signup could claim the first account"))
+    account_email(raw).err().map(|why| format!("LITEGEN__OWNER_EMAIL is not an email address ({why}), so no signup could claim the first account"))
 }
 
 /// Unicode format characters (Cf), which show nothing or turn the text
@@ -164,7 +162,9 @@ mod tests {
     /// ligature or styled look-alike of another address.
     #[test]
     fn format_characters_and_look_alike_forms_are_refused() {
-        for raw in ["owner\u{0600}@example.com", "owner\u{180e}@example.com", "owner\u{e0041}@example.com", "\u{fff9}owner@example.com", "owner@exam\u{110bd}ple.com"] {
+        for raw in
+            ["owner\u{0600}@example.com", "owner\u{180e}@example.com", "owner\u{e0041}@example.com", "\u{fff9}owner@example.com", "owner@exam\u{110bd}ple.com"]
+        {
             assert_eq!(account_email(raw), Err("email must not hold spaces, control or invisible characters"), "{raw:?}");
         }
         for raw in ["\u{ff4f}wner@example.com", "owner@ex\u{fb01}rm.com", "owner\u{00b2}@example.com", "owner@example.co\u{2122}"] {
@@ -181,7 +181,9 @@ mod tests {
     /// owner@example.com and was another account.
     #[test]
     fn default_ignorable_and_unassigned_code_points_are_refused() {
-        for c in ['\u{FE0F}', '\u{FE00}', '\u{E0100}', '\u{E01EF}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{17B4}', '\u{180B}', '\u{180F}'] {
+        for c in
+            ['\u{FE0F}', '\u{FE00}', '\u{E0100}', '\u{E01EF}', '\u{034F}', '\u{115F}', '\u{1160}', '\u{3164}', '\u{FFA0}', '\u{17B4}', '\u{180B}', '\u{180F}']
+        {
             let raw = format!("owner{c}@example.com");
             assert_eq!(account_email(&raw), Err("email must not hold spaces, control or invisible characters"), "U+{:04X}", c as u32);
         }

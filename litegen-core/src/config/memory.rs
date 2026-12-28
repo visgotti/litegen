@@ -180,7 +180,8 @@ mod tests {
     /// they have without one.
     #[test]
     fn a_given_amount_is_shared_out_in_the_same_proportions() {
-        for (mcp, hooks, in_use) in [(true, true, [100.0, 25.0, 16.0, 100.0]), (true, false, [100.0, 25.0, 16.0, 0.0]), (false, false, [100.0, 25.0, 0.0, 0.0])] {
+        for (mcp, hooks, in_use) in [(true, true, [100.0, 25.0, 16.0, 100.0]), (true, false, [100.0, 25.0, 16.0, 0.0]), (false, false, [100.0, 25.0, 0.0, 0.0])]
+        {
             let mut config = config(mcp, hooks);
             config.backpressure.memory_mb = Some(1000);
             let RequestMemory { api, answers, mcp, hooks } = RequestMemory::of(&config);

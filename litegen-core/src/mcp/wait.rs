@@ -32,7 +32,9 @@ pub const MAX_POLL_INTERVAL: Duration = Duration::from_secs(10);
 pub fn next_delay(reads: u32, reply: &HttpReply) -> Duration {
     let schedule = (1..reads).fold(POLL_INTERVAL, |pause, _| (pause * 3 / 2).min(MAX_POLL_INTERVAL));
     let retry_after = header_number(reply, header::RETRY_AFTER.as_str()).map(Duration::from_secs);
-    let fair_share = header_number(reply, "x-ratelimit-limit").filter(|limit| *limit > 0).map(|limit| Duration::from_secs_f64(120.0 / (limit as f64 * f64::from(QUESTIONS))));
+    let fair_share = header_number(reply, "x-ratelimit-limit")
+        .filter(|limit| *limit > 0)
+        .map(|limit| Duration::from_secs_f64(120.0 / (limit as f64 * f64::from(QUESTIONS))));
     [Some(schedule), retry_after, fair_share].into_iter().flatten().max().unwrap_or(schedule)
 }
 

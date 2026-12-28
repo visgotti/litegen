@@ -60,12 +60,7 @@ fn slug_was_taken(e: &sqlx::Error) -> bool {
 
 /// Lowercase, replace non-alphanumeric runs with '-', trim leading/trailing '-'.
 pub fn slugify(s: &str) -> String {
-    let slug: String = s
-        .trim()
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect();
+    let slug: String = s.trim().to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
     let slug = slug.trim_matches('-').to_string();
     if slug.is_empty() {
         "org".to_string()

@@ -232,18 +232,12 @@ async fn rotate_refresh_detects_reuse(db: &dyn DatabaseStore) {
     assert!(s.get_token(&access_b.token_hash).await.unwrap().is_some());
 
     let (access_c, refresh_c) = (token(&g.id, TokenKind::Access, now), token(&g.id, TokenKind::Refresh, now));
-    assert_eq!(
-        s.rotate_refresh(&a.token_hash, &access_c, &refresh_c, now).await.unwrap(),
-        RotateOutcome::Reused { grant_id: g.id.clone() }
-    );
+    assert_eq!(s.rotate_refresh(&a.token_hash, &access_c, &refresh_c, now).await.unwrap(), RotateOutcome::Reused { grant_id: g.id.clone() });
     assert!(s.get_token(&refresh_c.token_hash).await.unwrap().is_none(), "a replay mints nothing");
 
     // An access token, an expired one and an unknown one are not refreshable.
     assert_eq!(s.rotate_refresh(&access_b.token_hash, &access_c, &refresh_c, now).await.unwrap(), RotateOutcome::Missing);
-    assert_eq!(
-        s.rotate_refresh(&refresh_b.token_hash, &access_c, &refresh_c, now + Duration::hours(2)).await.unwrap(),
-        RotateOutcome::Missing
-    );
+    assert_eq!(s.rotate_refresh(&refresh_b.token_hash, &access_c, &refresh_c, now + Duration::hours(2)).await.unwrap(), RotateOutcome::Missing);
     assert_eq!(s.rotate_refresh("no-such-token", &access_c, &refresh_c, now).await.unwrap(), RotateOutcome::Missing);
 }
 
@@ -262,9 +256,7 @@ async fn revoke_grant_revokes_tokens(db: &dyn DatabaseStore) {
     assert!(s.get_token(&access.token_hash).await.unwrap().unwrap().revoked_at.is_some());
     assert!(s.get_token(&refresh.token_hash).await.unwrap().unwrap().revoked_at.is_some());
     assert_eq!(
-        s.rotate_refresh(&refresh.token_hash, &token(&g.id, TokenKind::Access, now), &token(&g.id, TokenKind::Refresh, now), now)
-            .await
-            .unwrap(),
+        s.rotate_refresh(&refresh.token_hash, &token(&g.id, TokenKind::Access, now), &token(&g.id, TokenKind::Refresh, now), now).await.unwrap(),
         RotateOutcome::Missing,
         "a revoked refresh token is dead, not a replay"
     );

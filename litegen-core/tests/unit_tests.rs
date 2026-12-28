@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use litegen::providers::{parse_api_keys, ApiKeyPool, CredentialPool, apply_markup, usd_to_tokens, build_cost_estimate};
+    use litegen::providers::{apply_markup, build_cost_estimate, parse_api_keys, usd_to_tokens, ApiKeyPool, CredentialPool};
     use litegen::types::*;
 
     // ─── API Key Pool Tests ─────────────────────────────────────────────
@@ -33,10 +33,7 @@ mod tests {
 
     #[test]
     fn test_api_key_pool_round_robin() {
-        let entries = vec![
-            ApiKeyEntry { key: "key-a".into(), weight: 1, label: None },
-            ApiKeyEntry { key: "key-b".into(), weight: 1, label: None },
-        ];
+        let entries = vec![ApiKeyEntry { key: "key-a".into(), weight: 1, label: None }, ApiKeyEntry { key: "key-b".into(), weight: 1, label: None }];
         let pool = ApiKeyPool::new(entries);
         let k1 = pool.next().to_string();
         let k2 = pool.next().to_string();
@@ -48,18 +45,19 @@ mod tests {
 
     #[test]
     fn test_api_key_pool_weighted() {
-        let entries = vec![
-            ApiKeyEntry { key: "key-a".into(), weight: 3, label: None },
-            ApiKeyEntry { key: "key-b".into(), weight: 1, label: None },
-        ];
+        let entries = vec![ApiKeyEntry { key: "key-a".into(), weight: 3, label: None }, ApiKeyEntry { key: "key-b".into(), weight: 1, label: None }];
         let pool = ApiKeyPool::new(entries);
         // With weight 3:1, schedule is [a, a, a, b]
         let mut a_count = 0;
         let mut b_count = 0;
         for _ in 0..8 {
             let key = pool.next();
-            if key == "key-a" { a_count += 1; }
-            if key == "key-b" { b_count += 1; }
+            if key == "key-a" {
+                a_count += 1;
+            }
+            if key == "key-b" {
+                b_count += 1;
+            }
         }
         // Should have ~3:1 ratio (exactly, since schedule repeats)
         assert_eq!(a_count, 6); // 3/4 of 8
@@ -94,10 +92,7 @@ mod tests {
     fn test_api_key_pool_zero_weight_entry_appears_once() {
         // A weight of 0 is clamped to 1 by the schedule builder, so the key is
         // never silently dropped from rotation.
-        let pool = ApiKeyPool::new(vec![
-            ApiKeyEntry { key: "z".into(), weight: 0, label: None },
-            ApiKeyEntry { key: "y".into(), weight: 2, label: None },
-        ]);
+        let pool = ApiKeyPool::new(vec![ApiKeyEntry { key: "z".into(), weight: 0, label: None }, ApiKeyEntry { key: "y".into(), weight: 2, label: None }]);
         let (mut z, mut y) = (0, 0);
         for _ in 0..3 {
             match pool.next() {
@@ -124,10 +119,8 @@ mod tests {
         use std::thread;
 
         // schedule [a, a, b], length 3
-        let pool = Arc::new(ApiKeyPool::new(vec![
-            ApiKeyEntry { key: "a".into(), weight: 2, label: None },
-            ApiKeyEntry { key: "b".into(), weight: 1, label: None },
-        ]));
+        let pool =
+            Arc::new(ApiKeyPool::new(vec![ApiKeyEntry { key: "a".into(), weight: 2, label: None }, ApiKeyEntry { key: "b".into(), weight: 1, label: None }]));
         let threads = 6;
         let per_thread = 3000; // total 18_000 = whole number of 3-length cycles
         let handles: Vec<_> = (0..threads)
@@ -213,10 +206,7 @@ mod tests {
         // makes weighted BYO actually distribute when the provider (and its
         // pool) is rebuilt per request. With a per-instance cursor both calls
         // would return the first key.
-        let entries = vec![
-            ApiKeyEntry { key: "shared-x".into(), weight: 1, label: None },
-            ApiKeyEntry { key: "shared-y".into(), weight: 1, label: None },
-        ];
+        let entries = vec![ApiKeyEntry { key: "shared-x".into(), weight: 1, label: None }, ApiKeyEntry { key: "shared-y".into(), weight: 1, label: None }];
         let first = ApiKeyPool::shared(entries.clone()).next().to_string();
         let second = ApiKeyPool::shared(entries.clone()).next().to_string();
         assert_ne!(first, second, "rotation persists across rebuilt pools");
@@ -225,13 +215,7 @@ mod tests {
     // ─── Credential Pool Tests (signing providers) ──────────────────────
 
     fn cred(id: &str, weight: u32) -> CredentialEntry {
-        CredentialEntry {
-            key_id: id.to_string(),
-            key_secret: format!("{id}-secret"),
-            region: None,
-            weight,
-            label: None,
-        }
+        CredentialEntry { key_id: id.to_string(), key_secret: format!("{id}-secret"), region: None, weight, label: None }
     }
 
     #[test]
@@ -406,7 +390,9 @@ mod tests {
     }
 
     fn route_matches(pattern: &str, model: &str) -> bool {
-        if pattern == "*" { return true; }
+        if pattern == "*" {
+            return true;
+        }
         if let Some(prefix) = pattern.strip_suffix("/*") {
             return model.starts_with(prefix);
         }
@@ -432,8 +418,7 @@ mod tests {
     #[test]
     fn model3d_capability_flags_default_false_and_round_trip() {
         let yaml = "text_to_3d: true\nimage_to_3d: true\nmultiview_to_3d: false\n";
-        let flags: litegen::capabilities::ModelCapabilityFlags =
-            serde_yaml::from_str(yaml).unwrap();
+        let flags: litegen::capabilities::ModelCapabilityFlags = serde_yaml::from_str(yaml).unwrap();
         assert!(flags.text_to_3d);
         assert!(flags.image_to_3d);
         assert!(!flags.multiview_to_3d);
@@ -463,10 +448,7 @@ mod tests {
     #[test]
     fn known_params_include_the_3d_knobs() {
         for k in ["output_format", "texture", "pbr", "target_polycount", "symmetry", "topology", "rig"] {
-            assert!(
-                litegen::capabilities::KNOWN_PARAMS.contains(&k),
-                "'{k}' must be a first-class param — aipix renders one control per params entry"
-            );
+            assert!(litegen::capabilities::KNOWN_PARAMS.contains(&k), "'{k}' must be a first-class param — aipix renders one control per params entry");
         }
     }
 

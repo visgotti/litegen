@@ -28,13 +28,7 @@ const ALGORITHM: &str = "TC3-HMAC-SHA256";
 /// `Authorization` and `X-TC-Timestamp` headers to attach. The provider sets the
 /// other common headers (`X-TC-Action`, `X-TC-Version`, `X-TC-Region`,
 /// `Content-Type`); only `content-type` and `host` are part of the signature.
-pub fn sign(
-    creds: &ProviderCredentials,
-    service: &str,
-    url: &reqwest::Url,
-    content_type: &str,
-    body: &[u8],
-) -> Result<Vec<(String, String)>, ProviderError> {
+pub fn sign(creds: &ProviderCredentials, service: &str, url: &reqwest::Url, content_type: &str, body: &[u8]) -> Result<Vec<(String, String)>, ProviderError> {
     let ts = chrono::Utc::now().timestamp();
     sign_at(creds, service, url, content_type, body, ts)
 }
@@ -48,16 +42,9 @@ pub fn sign_at(
     body: &[u8],
     timestamp: i64,
 ) -> Result<Vec<(String, String)>, ProviderError> {
-    let secret_id = creds
-        .key_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ProviderError::NotConfigured("tc3: missing key_id (SecretId)".into()))?;
-    let secret_key = creds
-        .key_secret
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ProviderError::NotConfigured("tc3: missing key_secret (SecretKey)".into()))?;
+    let secret_id = creds.key_id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| ProviderError::NotConfigured("tc3: missing key_id (SecretId)".into()))?;
+    let secret_key =
+        creds.key_secret.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| ProviderError::NotConfigured("tc3: missing key_secret (SecretKey)".into()))?;
 
     let host = url.host_str().unwrap_or("").to_string();
     let date = chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
@@ -66,23 +53,14 @@ pub fn sign_at(
         .to_string();
 
     // --- Canonical request (RPC: POST /, empty query) ---
-    let canonical_headers = format!(
-        "content-type:{}\nhost:{}\n",
-        content_type.trim().to_ascii_lowercase(),
-        host.to_ascii_lowercase()
-    );
+    let canonical_headers = format!("content-type:{}\nhost:{}\n", content_type.trim().to_ascii_lowercase(), host.to_ascii_lowercase());
     let signed_headers = "content-type;host";
     let payload_hash = sha256_hex(body);
-    let canonical_request = format!(
-        "POST\n/\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-    );
+    let canonical_request = format!("POST\n/\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
 
     // --- String to sign ---
     let scope = format!("{date}/{service}/tc3_request");
-    let string_to_sign = format!(
-        "{ALGORITHM}\n{timestamp}\n{scope}\n{}",
-        sha256_hex(canonical_request.as_bytes())
-    );
+    let string_to_sign = format!("{ALGORITHM}\n{timestamp}\n{scope}\n{}", sha256_hex(canonical_request.as_bytes()));
 
     // --- Signing key chain (seeded with "TC3", NOT "AWS4") ---
     let secret_date = hmac(format!("TC3{secret_key}").as_bytes(), date.as_bytes());
@@ -90,14 +68,9 @@ pub fn sign_at(
     let secret_signing = hmac(&secret_service, b"tc3_request");
     let signature = hex::encode(hmac(&secret_signing, string_to_sign.as_bytes()));
 
-    let authorization = format!(
-        "{ALGORITHM} Credential={secret_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
+    let authorization = format!("{ALGORITHM} Credential={secret_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}");
 
-    Ok(vec![
-        ("X-TC-Timestamp".to_string(), timestamp.to_string()),
-        ("Authorization".to_string(), authorization),
-    ])
+    Ok(vec![("X-TC-Timestamp".to_string(), timestamp.to_string()), ("Authorization".to_string(), authorization)])
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -159,8 +132,7 @@ mod tests {
     #[test]
     fn body_change_changes_signature() {
         let sig = |body: &[u8]| {
-            sign_at(&creds(), "hunyuan", &url(), "application/json", body, 100).unwrap()
-                .into_iter().find(|(k, _)| k == "Authorization").unwrap().1
+            sign_at(&creds(), "hunyuan", &url(), "application/json", body, 100).unwrap().into_iter().find(|(k, _)| k == "Authorization").unwrap().1
         };
         assert_ne!(sig(b"{\"x\":1}"), sig(b"{\"x\":2}"));
     }

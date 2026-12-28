@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::AuthSpec;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
 };
+use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
 
 /// Ideogram video: the models Ideogram resells on its v2 API, on the same
@@ -64,8 +64,18 @@ const MODELS: &[(&str, Model)] = &[
 /// What litegen sends; `extra` cannot replace it. `webhook_url` is never sent
 /// (litegen fires its own webhooks), nor `reference_audios`.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "negative_prompt", "aspect_ratio", "resolution", "duration", "generate_audio", "image", "end_image", "frames",
-    "reference_images", "reference_audios", "webhook_url",
+    "prompt",
+    "negative_prompt",
+    "aspect_ratio",
+    "resolution",
+    "duration",
+    "generate_audio",
+    "image",
+    "end_image",
+    "frames",
+    "reference_images",
+    "reference_audios",
+    "webhook_url",
 ];
 
 impl IdeogramVideoProvider {
@@ -166,8 +176,7 @@ impl VideoProvider for IdeogramVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let m = Self::resolve_model(&model.id)
-            .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "ideogram".into() })?;
+        let m = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "ideogram".into() })?;
         // Refused as the quote refused it.
         let roles = materialized.roles();
         Self::check(model, m, &roles)?;
@@ -230,12 +239,7 @@ impl VideoProvider for IdeogramVideoProvider {
                 Some(Failure::by_vendor(data["failure_reason"].as_str().unwrap_or("Ideogram failed the generation without a reason"))),
             ),
             Some("completed") => {
-                let video = data["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|d| d["object_type"] == "video.generation")
-                    .and_then(|d| d["url"].as_str());
+                let video = data["data"].as_array().into_iter().flatten().find(|d| d["object_type"] == "video.generation").and_then(|d| d["url"].as_str());
                 match video {
                     Some(url) => result(GenerationStatus::Completed, 100, Some(url.to_string()), None),
                     // A null url is an output that didn't pass Ideogram's safety
@@ -278,15 +282,32 @@ mod tests {
 
     fn base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.into(), model: model.into(), n: 1, negative_prompt: None, seed: None,
-            reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.into(),
+            model: model.into(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn extras(aspect: Option<&str>, resolution: Option<&str>, duration: f64, audio: Option<bool>, extra: Option<Value>) -> VideoExtras {
         VideoExtras {
-            duration_seconds: duration, aspect_ratio: aspect.map(str::to_string), resolution: resolution.map(str::to_string),
-            fps: None, extra, camera: None, audio, r#loop: None, source: None, direction: None, time_range: None, replace: None,
+            duration_seconds: duration,
+            aspect_ratio: aspect.map(str::to_string),
+            resolution: resolution.map(str::to_string),
+            fps: None,
+            extra,
+            camera: None,
+            audio,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -373,18 +394,37 @@ mod tests {
         let mut b = base("a fox in snow", "ideogram/kling-3-standard");
         b.negative_prompt = Some("blur".into());
         let h = p
-            .generate(&ref_schema("ideogram/kling-3-standard"), &b, &extras(Some("9:16"), None, 10.0, Some(true), Some(json!({ "shot_type": "intelligent", "webhook_url": "https://x", "prompt": "other" }))), &refs(&[]))
+            .generate(
+                &ref_schema("ideogram/kling-3-standard"),
+                &b,
+                &extras(Some("9:16"), None, 10.0, Some(true), Some(json!({ "shot_type": "intelligent", "webhook_url": "https://x", "prompt": "other" }))),
+                &refs(&[]),
+            )
             .await
             .unwrap();
         assert_eq!((h.provider_job_id.as_str(), h.provider.as_str()), ("gen_1", "ideogram"));
-        let _ = p.generate(&ref_schema("ideogram/minimax-h3"), &base("a fox", "ideogram/minimax-h3"), &extras(None, None, 5.0, None, Some(json!({ "prompt_expansion_mode": "fast" }))), &refs(&[])).await.unwrap();
-        let _ = p.generate(&ref_schema("ideogram/seedance-2-5"), &base("a fox", "ideogram/seedance-2-5"), &extras(None, Some("1080p"), 30.0, None, None), &refs(&[])).await.unwrap();
+        let _ = p
+            .generate(
+                &ref_schema("ideogram/minimax-h3"),
+                &base("a fox", "ideogram/minimax-h3"),
+                &extras(None, None, 5.0, None, Some(json!({ "prompt_expansion_mode": "fast" }))),
+                &refs(&[]),
+            )
+            .await
+            .unwrap();
+        let _ = p
+            .generate(&ref_schema("ideogram/seedance-2-5"), &base("a fox", "ideogram/seedance-2-5"), &extras(None, Some("1080p"), 30.0, None, None), &refs(&[]))
+            .await
+            .unwrap();
 
         let sent = server.received_requests().await.unwrap();
         assert_eq!(sent[0].url.path(), "/v2/video/generate/kling-3-standard");
         assert_eq!(sent[0].headers.get("api-key").unwrap(), "id-key");
         let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
-        assert_eq!(body, json!({ "prompt": "a fox in snow", "duration": 10, "aspect_ratio": "9x16", "generate_audio": true, "negative_prompt": "blur", "shot_type": "intelligent" }));
+        assert_eq!(
+            body,
+            json!({ "prompt": "a fox in snow", "duration": 10, "aspect_ratio": "9x16", "generate_audio": true, "negative_prompt": "blur", "shot_type": "intelligent" })
+        );
         assert_eq!(sent[1].url.path(), "/v2/video/generate/minimax-h3");
         let body: Value = serde_json::from_slice(&sent[1].body).unwrap();
         assert_eq!(body, json!({ "prompt": "a fox", "duration": 5, "aspect_ratio": "16x9", "resolution": "2K", "prompt_expansion_mode": "fast" }));
@@ -403,29 +443,63 @@ mod tests {
     async fn frames_and_references_go_multipart_to_the_models_endpoint() {
         let server = accepting().await;
         let p = make_provider(&server.uri());
-        let _ = p.generate(&ref_schema("ideogram/minimax-h3"), &base("a fox", "ideogram/minimax-h3"), &extras(Some("1:1"), Some("768P"), 6.0, None, None), &refs(&["last_frame", "first_frame"])).await.unwrap();
         let _ = p
-            .generate(&ref_schema("ideogram/minimax-h3"), &base("a fox", "ideogram/minimax-h3"), &extras(Some("1:1"), None, 5.0, None, Some(json!({ "prompt_expansion_mode": "fast" }))), &refs(&["reference", "reference"]))
+            .generate(
+                &ref_schema("ideogram/minimax-h3"),
+                &base("a fox", "ideogram/minimax-h3"),
+                &extras(Some("1:1"), Some("768P"), 6.0, None, None),
+                &refs(&["last_frame", "first_frame"]),
+            )
             .await
             .unwrap();
-        let _ = p.generate(&ref_schema("ideogram/seedance-2"), &base("a fox", "ideogram/seedance-2"), &extras(Some("21:9"), None, 4.0, Some(false), None), &refs(&["first_frame"])).await.unwrap();
+        let _ = p
+            .generate(
+                &ref_schema("ideogram/minimax-h3"),
+                &base("a fox", "ideogram/minimax-h3"),
+                &extras(Some("1:1"), None, 5.0, None, Some(json!({ "prompt_expansion_mode": "fast" }))),
+                &refs(&["reference", "reference"]),
+            )
+            .await
+            .unwrap();
+        let _ = p
+            .generate(
+                &ref_schema("ideogram/seedance-2"),
+                &base("a fox", "ideogram/seedance-2"),
+                &extras(Some("21:9"), None, 4.0, Some(false), None),
+                &refs(&["first_frame"]),
+            )
+            .await
+            .unwrap();
 
         let sent = server.received_requests().await.unwrap();
         assert_eq!(sent[0].url.path(), "/v2/video/generate/minimax-h3");
         let mut got = parts(&sent[0]);
         got.sort();
-        assert_eq!(got, vec![
-            ("duration".into(), "6".into()), ("end_image".into(), "<file>".into()), ("image".into(), "<file>".into()),
-            ("prompt".into(), "a fox".into()), ("resolution".into(), "768P".into()),
-        ]);
+        assert_eq!(
+            got,
+            vec![
+                ("duration".into(), "6".into()),
+                ("end_image".into(), "<file>".into()),
+                ("image".into(), "<file>".into()),
+                ("prompt".into(), "a fox".into()),
+                ("resolution".into(), "768P".into()),
+            ]
+        );
         assert_eq!(sent[1].url.path(), "/v2/video/generate/minimax-h3");
         let mut got = parts(&sent[1]);
         got.sort();
-        assert_eq!(got, vec![
-            ("aspect_ratio".into(), "1x1".into()), ("duration".into(), "5".into()), ("prompt".into(), "a fox".into()),
-            ("prompt_expansion_mode".into(), "fast".into()), ("reference_images".into(), "<file>".into()), ("reference_images".into(), "<file>".into()),
-            ("resolution".into(), "2K".into()),
-        ]);
+        assert_eq!(
+            got,
+            vec![
+                ("aspect_ratio".into(), "1x1".into()),
+                ("duration".into(), "5".into()),
+                ("prompt".into(), "a fox".into()),
+                ("prompt_expansion_mode".into(), "fast".into()),
+                ("reference_images".into(), "<file>".into()),
+                ("reference_images".into(), "<file>".into()),
+                ("resolution".into(), "2K".into()),
+            ]
+        );
         // Seedance 2.0 does take an aspect beside a frame.
         assert_eq!(sent[2].url.path(), "/v2/video/generate/seedance-2");
         let got = parts(&sent[2]);
@@ -451,10 +525,16 @@ mod tests {
         let sent = server.received_requests().await.unwrap();
         assert!(sent.iter().all(|r| r.url.path() == "/v2/video/generate/kling-4"));
         let names: Vec<String> = parts(&sent[0]).into_iter().map(|(k, v)| if v == "<file>" { k } else { format!("{k}={v}") }).collect();
-        assert_eq!(names, ["prompt=[Image1] turns", "aspect_ratio=21x9", "resolution=720p", "duration=12", "frames", "frames", "reference_images", "reference_images"]);
+        assert_eq!(
+            names,
+            ["prompt=[Image1] turns", "aspect_ratio=21x9", "resolution=720p", "duration=12", "frames", "frames", "reference_images", "reference_images"]
+        );
         let body = String::from_utf8_lossy(&sent[0].body).to_string();
         let at = |tag: &str| body.find(tag).unwrap_or_else(|| panic!("{tag} missing"));
-        assert!(at("first_frame3") < at("last_frame1") && at("last_frame1") < at("reference0") && at("reference0") < at("reference2"), "timeline order, then the references");
+        assert!(
+            at("first_frame3") < at("last_frame1") && at("last_frame1") < at("reference0") && at("reference0") < at("reference2"),
+            "timeline order, then the references"
+        );
         let framed: Vec<String> = parts(&sent[1]).into_iter().map(|(k, _)| k).collect();
         assert_eq!(framed, ["prompt", "resolution", "duration", "frames"], "no ratio is made up for it");
         let text: Value = serde_json::from_slice(&sent[2].body).unwrap();
@@ -491,10 +571,21 @@ mod tests {
         let done = json!({ "generation_id": "gen_1", "status": "completed", "created": "2026-11-10T00:00:00Z", "response_type": "url",
             "data": [{ "object_type": "video.generation", "url": "https://ideogram.ai/api/videos/v.mp4", "prompt": "x", "resolution": "720p", "aspect_ratio": "16:9", "duration": 5 }] });
         for (reply, want) in [
-            (ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "pending", "created": "x" })), Ok((GenerationStatus::Processing, None))),
+            (
+                ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "pending", "created": "x" })),
+                Ok((GenerationStatus::Processing, None)),
+            ),
             (ResponseTemplate::new(200).set_body_json(done.clone()), Ok((GenerationStatus::Completed, Some("https://ideogram.ai/api/videos/v.mp4")))),
-            (ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "failed", "created": "x", "failure_reason": "content_policy_violation" })), Ok((GenerationStatus::Failed, None))),
-            (ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "completed", "data": [{ "object_type": "video.generation", "url": null }] })), Ok((GenerationStatus::Failed, None))),
+            (
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "generation_id": "gen_1", "status": "failed", "created": "x", "failure_reason": "content_policy_violation" })),
+                Ok((GenerationStatus::Failed, None)),
+            ),
+            (
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "generation_id": "gen_1", "status": "completed", "data": [{ "object_type": "video.generation", "url": null }] })),
+                Ok((GenerationStatus::Failed, None)),
+            ),
             (ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "cancelled" })), Ok((GenerationStatus::Failed, None))),
             (ResponseTemplate::new(404).set_body_json(json!({ "error": "not found" })), Err(false)),
             (ResponseTemplate::new(401).set_body_json(json!({ "error": "bad key" })), Err(false)),

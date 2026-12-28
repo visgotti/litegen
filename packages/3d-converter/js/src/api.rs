@@ -502,20 +502,7 @@ pub struct WriteOptions {
 
 impl From<WriteOptions> for core::WriteOptions {
     fn from(o: WriteOptions) -> core::WriteOptions {
-        let WriteOptions {
-            to,
-            package,
-            units,
-            up,
-            fbx_color_space,
-            fbx_light_units,
-            fbx_encoding,
-            usd_light_units,
-            dae_morphs,
-            usdz_root,
-            usd_clips,
-            fps,
-        } = o;
+        let WriteOptions { to, package, units, up, fbx_color_space, fbx_light_units, fbx_encoding, usd_light_units, dae_morphs, usdz_root, usd_clips, fps } = o;
         core::WriteOptions {
             to: to.into(),
             package: package.map_or(core::Packaging::File, Into::into),
@@ -1212,18 +1199,7 @@ pub struct FormatInfo {
 
 impl From<core::FormatInfo> for FormatInfo {
     fn from(i: core::FormatInfo) -> FormatInfo {
-        let core::FormatInfo {
-            format,
-            label,
-            extensions,
-            media_type,
-            writes_sidecars,
-            stored_frame,
-            keeps,
-            keeps_in_package,
-            read_options,
-            write_options,
-        } = i;
+        let core::FormatInfo { format, label, extensions, media_type, writes_sidecars, stored_frame, keeps, keeps_in_package, read_options, write_options } = i;
         FormatInfo {
             format: format.into(),
             label: label.to_string(),

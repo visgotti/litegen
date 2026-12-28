@@ -121,7 +121,11 @@ pub(super) async fn accept_late_image(
     // the timeout it would have. (No vendor of images takes a cancel.)
     let recorded = record_submitted(state, key_ctx, job, limits, async {}).await;
     if recorded == Err(Unrecorded::Never) {
-        return generation_error_response(state.mode, &crate::proxy::router::ProxyError::VendorTimeout { model, provider, vendor_job_id: Some(late.job) }, Some(&id));
+        return generation_error_response(
+            state.mode,
+            &crate::proxy::router::ProxyError::VendorTimeout { model, provider, vendor_job_id: Some(late.job) },
+            Some(&id),
+        );
     }
     // One that isn't recorded yet can't be asked about yet, so nobody is told that it was accepted.
     let mut resp = match late.prefer.filter(|_| recorded.is_ok()) {
@@ -215,7 +219,14 @@ mod late_route_tests {
         let config = crate::config::AppConfig {
             model_routes: vec![crate::config::ModelRouteConfig {
                 model: "mock/priced-image".into(),
-                deployments: vec![crate::config::DeploymentConfig { provider: name.into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+                deployments: vec![crate::config::DeploymentConfig {
+                    provider: name.into(),
+                    model: None,
+                    weight: 1,
+                    max_retries: 0,
+                    timeout_seconds: 30,
+                    rpm_limit: 0,
+                }],
                 strategy: None,
                 cache: None,
             }],

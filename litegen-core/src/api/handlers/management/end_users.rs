@@ -14,6 +14,7 @@ use serde::Deserialize;
 use super::limits::{do_delete, do_get, do_put, do_reset, none_set, shown, validate_input};
 use super::{active_org, audit, bad_request, ctx_of, internal, not_found, require_org, store, Access, DeletedResponse};
 use crate::api::audit::Change;
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
 use crate::api::middleware::{AppState, KeyContext};
 use crate::api::pagination::{clamp_page, clamp_per_page, page_of, MAX_PER_PAGE};
 use crate::auth::permissions::Permission;
@@ -22,7 +23,6 @@ use crate::management::runtime;
 use crate::management::store::ManagementStore;
 use crate::management::types::*;
 use crate::types::ErrorResponse;
-use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -87,7 +87,17 @@ async fn known(store: &dyn ManagementStore, org: &str, id: &str) -> Result<(), R
 /// An end user nobody has seen yet.
 fn unseen(org: &str, id: &str) -> EndUser {
     let now = Utc::now();
-    EndUser { id: id.to_string(), org_id: org.to_string(), alias: None, blocked: false, metadata: None, created_at: now, updated_at: now, last_seen_at: None, left_out: Vec::new() }
+    EndUser {
+        id: id.to_string(),
+        org_id: org.to_string(),
+        alias: None,
+        blocked: false,
+        metadata: None,
+        created_at: now,
+        updated_at: now,
+        last_seen_at: None,
+        left_out: Vec::new(),
+    }
 }
 
 /// GET /v1/end-users — End users seen in, or created for, the organization,
@@ -100,11 +110,20 @@ fn unseen(org: &str, id: &str) -> EndUser {
     tag = "End Users"
 )]
 pub async fn list_end_users(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiQuery(q): ApiQuery<ListEndUsersQuery>) -> Response {
-    let (_ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Read).await { Ok(v) => v, Err(r) => return r };
+    let (_ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Read).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let (page, per_page) = (clamp_page(q.page.unwrap_or(1)), clamp_per_page(q.per_page.unwrap_or(MAX_PER_PAGE)));
-    let (users, total) = match store.list_end_users(&org, page, per_page).await { Ok(u) => u, Err(e) => return internal(e) };
+    let (users, total) = match store.list_end_users(&org, page, per_page).await {
+        Ok(u) => u,
+        Err(e) => return internal(e),
+    };
     let ids: Vec<String> = users.iter().map(|u| end_user_entity_id(&org, &u.id)).collect();
-    let rows = match store.limits_of(EntityType::EndUser, &ids).await { Ok(l) => l, Err(e) => return internal(e) };
+    let rows = match store.limits_of(EntityType::EndUser, &ids).await {
+        Ok(l) => l,
+        Err(e) => return internal(e),
+    };
     let now = Utc::now();
     let mut limits: std::collections::HashMap<String, EntityLimits> = rows.into_iter().map(|l| (l.entity_id.clone(), l)).collect();
     let mut held = |id: &str| in_force(&state, (EntityType::EndUser, id, Some(&org)), limits.remove(id), now);
@@ -134,7 +153,10 @@ pub async fn create_end_user(
     ApiQuery(q): ApiQuery<OrgQuery>,
     ApiJson(body): ApiJson<CreateEndUserRequest>,
 ) -> Response {
-    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let id = body.id.trim().to_string();
     if !is_end_user_id(&id) {
         return bad_request("invalid_end_user", BAD_END_USER_ID);
@@ -143,7 +165,9 @@ pub async fn create_end_user(
         return bad_request("invalid_end_user", "metadata must be a JSON object");
     }
     if let Some(limits) = &body.limits {
-        if let Err(r) = validate(&state, &org, limits, "limits.").await { return r; }
+        if let Err(r) = validate(&state, &org, limits, "limits.").await {
+            return r;
+        }
     }
     let user = EndUser { alias: body.alias, blocked: body.blocked, metadata: body.metadata.as_ref().map(Into::into), ..unseen(&org, &id) };
     match store.insert_end_user(&user).await {
@@ -181,7 +205,10 @@ pub async fn get_end_user(
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<OrgQuery>,
 ) -> Response {
-    let (_ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Read).await { Ok(v) => v, Err(r) => return r };
+    let (_ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Read).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let user = match store.get_end_user(&org, &id).await {
         Ok(Some(u)) => u,
         Ok(None) => return no_such_end_user(&id),
@@ -215,7 +242,10 @@ pub async fn update_end_user(
     ApiQuery(q): ApiQuery<OrgQuery>,
     ApiChange(body, sent_back): ApiChange<UpdateEndUserRequest>,
 ) -> Response {
-    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if body.metadata.as_ref().and_then(Option::as_ref).is_some_and(|m| !m.is_object()) {
         return bad_request("invalid_end_user", "metadata must be a JSON object, or null for none");
     }
@@ -256,7 +286,10 @@ pub async fn delete_end_user(
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<OrgQuery>,
 ) -> Response {
-    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let before = audited_end_user(&state, store, &org, &id).await;
     // The limits first: left behind, they would bind the next end user with this id.
     if let Err(e) = store.delete_limits(EntityType::EndUser, &end_user_entity_id(&org, &id), None).await {
@@ -273,12 +306,18 @@ pub async fn delete_end_user(
 }
 
 async fn set_blocked(state: &AppState, ctx: Option<Extension<KeyContext>>, id: String, org: Option<String>, blocked: bool) -> Response {
-    let (ctx, store, org) = match scope(state, ctx, org.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store, org) = match scope(state, ctx, org.as_deref(), Access::Write).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if !is_end_user_id(&id) {
         return bad_request("invalid_end_user", BAD_END_USER_ID);
     }
     let before = audited_end_user(state, store, &org, &id).await;
-    let user = match store.set_end_user_blocked(&org, &id, blocked, Utc::now()).await { Ok(u) => u, Err(e) => return internal(e) };
+    let user = match store.set_end_user_blocked(&org, &id, blocked, Utc::now()).await {
+        Ok(u) => u,
+        Err(e) => return internal(e),
+    };
     let after = serde_json::to_value(&user).ok();
     audit(state, &ctx, Some(&org), if blocked { "end_user.block" } else { "end_user.unblock" }, "end_user", &id, Change { before, after });
     match view(state, store, user).await {
@@ -341,7 +380,10 @@ pub async fn get_end_user_limits(
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<OrgQuery>,
 ) -> Response {
-    let (_ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Read).await { Ok(v) => v, Err(r) => return r };
+    let (_ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Read).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if let Err(r) = known(store, &org, &id).await {
         return r;
     }
@@ -380,7 +422,10 @@ pub async fn put_end_user_limits(
     ApiQuery(q): ApiQuery<OrgQuery>,
     ApiJson(input): ApiJson<LimitsInput>,
 ) -> Response {
-    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if !is_end_user_id(&id) {
         return bad_request("invalid_end_user", BAD_END_USER_ID);
     }
@@ -413,7 +458,10 @@ pub async fn delete_end_user_limits(
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<OrgQuery>,
 ) -> Response {
-    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     do_delete(&state, &ctx, store, EntityType::EndUser, &end_user_entity_id(&org, &id), Some(&org)).await
 }
 
@@ -435,7 +483,10 @@ pub async fn reset_end_user_limits(
     ApiPath(id): ApiPath<String>,
     ApiQuery(q): ApiQuery<OrgQuery>,
 ) -> Response {
-    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store, org) = match scope(&state, ctx, q.org_id.as_deref(), Access::Write).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     if let Err(r) = known(store, &org, &id).await {
         return r;
     }

@@ -1,12 +1,12 @@
 #[cfg(test)]
 mod tests {
+    use crate::auth::tokens::{generate_csrf_token, generate_session_token, token_hash};
     use crate::db::prelude::*;
-    use uuid::Uuid;
+    use crate::db::sqlite::compute_percentiles;
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::traits::DatabaseStore;
     use crate::types::{AuditLogEntry, GenerationStatus, Invitation, PasswordReset, RequestArtifact, Role, Session, UpdateApiKeyRequest, User};
-    use crate::db::sqlite::compute_percentiles;
-    use crate::auth::tokens::{generate_csrf_token, generate_session_token, token_hash};
+    use uuid::Uuid;
 
     async fn in_memory_db() -> SqliteDatabase {
         SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite")
@@ -174,14 +174,25 @@ mod tests {
             .unwrap();
             let deleting = {
                 let (db, app, org) = (db.clone(), app.id.clone(), org.id.clone());
-                tokio::spawn(async move { if by_app { db.delete_application(&app).await.map(|gone| gone.is_some()) } else { db.delete_organization(&org, None).await } })
+                tokio::spawn(async move {
+                    if by_app {
+                        db.delete_application(&app).await.map(|gone| gone.is_some())
+                    } else {
+                        db.delete_organization(&org, None).await
+                    }
+                })
             };
             // Another writer: how much of the log it finds left each time it gets its turn.
             let mut other = sqlx::SqliteConnection::connect(&url).await.unwrap();
             let mut found = std::collections::BTreeSet::new();
             while !deleting.is_finished() {
                 sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other).await.expect("its turn comes");
-                let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM request_logs WHERE org_id = ? AND app_id = ?").bind(&org.id).bind(&app.id).fetch_one(&mut other).await.unwrap();
+                let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM request_logs WHERE org_id = ? AND app_id = ?")
+                    .bind(&org.id)
+                    .bind(&app.id)
+                    .fetch_one(&mut other)
+                    .await
+                    .unwrap();
                 sqlx::raw_sql("COMMIT").execute(&mut other).await.unwrap();
                 found.insert(left);
                 // SQLite's waiting for the lock has no queue: a writer that never lets go keeps it.
@@ -251,14 +262,9 @@ mod tests {
     async fn migration_0044_signs_everyone_out_once() {
         use sqlx::sqlite::SqlitePoolOptions;
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite:file:mig0044?mode=memory&cache=shared")
-            .await
-            .expect("connect fresh sqlite");
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite:file:mig0044?mode=memory&cache=shared").await.expect("connect fresh sqlite");
         let mut before = sqlx::migrate!("./migrations/sqlite");
-        before.migrations =
-            std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000044).cloned().collect());
+        before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000044).cloned().collect());
         before.run(&pool).await.expect("migrations before 044");
         for stmt in [
             "INSERT INTO users (id, email, role) VALUES ('u-signed-in', 'signed-in@example.com', 'member')",
@@ -336,17 +342,7 @@ mod tests {
     #[tokio::test]
     async fn insert_and_get_generation_no_key() {
         let db = in_memory_db().await;
-        db.insert_generation(
-            "litegen-vid-test-1",
-            None,
-            "mock/video-gen",
-            "mock",
-            "video",
-            Some("job-xyz"),
-            0.05,
-            None,
-            None,
-        ).await.unwrap();
+        db.insert_generation("litegen-vid-test-1", None, "mock/video-gen", "mock", "video", Some("job-xyz"), 0.05, None, None).await.unwrap();
 
         let gen = db.get_generation("litegen-vid-test-1").await.unwrap();
         assert!(gen.is_some(), "should find inserted generation");
@@ -365,17 +361,7 @@ mod tests {
         let db = in_memory_db().await;
         let key = db.create_api_key("gen-key", "gen-hash", "lg-gk", None, None, "generate,read", None).await.unwrap();
 
-        db.insert_generation(
-            "litegen-vid-test-2",
-            Some(&key.id),
-            "mock/video-gen",
-            "mock",
-            "video",
-            Some("job-abc"),
-            0.10,
-            None,
-            None,
-        ).await.unwrap();
+        db.insert_generation("litegen-vid-test-2", Some(&key.id), "mock/video-gen", "mock", "video", Some("job-abc"), 0.10, None, None).await.unwrap();
 
         let gen = db.get_generation("litegen-vid-test-2").await.unwrap().unwrap();
         assert_eq!(gen.key_id, Some(key.id), "key_id should match");
@@ -388,14 +374,7 @@ mod tests {
         db.insert_generation("litegen-vid-upd-1", None, "mock/video-gen", "mock", "video", Some("j1"), 0.0, None, None).await.unwrap();
 
         let now = chrono::Utc::now();
-        db.update_generation_status(
-            "litegen-vid-upd-1",
-            "completed",
-            100,
-            Some("https://example.com/video.mp4"),
-            None,
-            Some(now),
-        ).await.unwrap();
+        db.update_generation_status("litegen-vid-upd-1", "completed", 100, Some("https://example.com/video.mp4"), None, Some(now)).await.unwrap();
 
         let gen = db.get_generation("litegen-vid-upd-1").await.unwrap().unwrap();
         assert_eq!(gen.status, GenerationStatus::Completed);
@@ -409,14 +388,7 @@ mod tests {
         let db = in_memory_db().await;
         db.insert_generation("litegen-vid-fail-1", None, "mock/video-gen", "mock", "video", Some("j2"), 0.0, None, None).await.unwrap();
 
-        db.update_generation_status(
-            "litegen-vid-fail-1",
-            "failed",
-            0,
-            None,
-            Some("provider error"),
-            Some(chrono::Utc::now()),
-        ).await.unwrap();
+        db.update_generation_status("litegen-vid-fail-1", "failed", 0, None, Some("provider error"), Some(chrono::Utc::now())).await.unwrap();
 
         let gen = db.get_generation("litegen-vid-fail-1").await.unwrap().unwrap();
         assert_eq!(gen.status, GenerationStatus::Failed);
@@ -653,19 +625,7 @@ mod tests {
         let db = in_memory_db().await;
         // Insert 100 completed requests with latency 1..=100 ms (in arbitrary order).
         for i in 1u64..=100 {
-            db.log_request(
-                &format!("perc-{}", i),
-                "mock/v",
-                "mock",
-                "completed",
-                "image",
-                0.0,
-                i as i64,
-                None,
-                None,
-                None,
-                None,
-            ).await.unwrap();
+            db.log_request(&format!("perc-{}", i), "mock/v", "mock", "completed", "image", 0.0, i as i64, None, None, None, None).await.unwrap();
         }
 
         let p = db.get_stats_for_tenant(crate::api::middleware::DEFAULT_ORG_ID, None, None, &[], 30).await.unwrap().latency_percentiles;
@@ -1027,10 +987,7 @@ mod tests {
         db.bump_session_expiry(&stored, new_exp).await.unwrap();
         let bumped = db.get_session(&stored).await.unwrap().unwrap();
         // allow 2 seconds of clock skew
-        assert!(
-            bumped.expires_at >= new_exp - chrono::Duration::seconds(2),
-            "bumped expiry should be close to new_exp"
-        );
+        assert!(bumped.expires_at >= new_exp - chrono::Duration::seconds(2), "bumped expiry should be close to new_exp");
     }
 
     #[tokio::test]
@@ -1094,7 +1051,8 @@ mod tests {
         }
         assert_eq!(db.accept_for_a_new_account(&used.token).await.unwrap(), crate::db::Accepted::Joined);
 
-        let listed: Vec<String> = db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.into_iter().map(|i| i.row.id).collect();
+        let listed: Vec<String> =
+            db.list_unused_invitations(DEFAULT_ORG_ID, chrono::Utc::now(), 1, 100).await.unwrap().0.into_iter().map(|i| i.row.id).collect();
         assert_eq!(listed, [newer.id.clone(), older.id.clone()]);
         assert!(db.revoke_invitation(DEFAULT_ORG_ID, &theirs.id).await.unwrap().is_none(), "another org's");
         assert!(db.revoke_invitation(DEFAULT_ORG_ID, &used.id).await.unwrap().is_none(), "an accepted one");
@@ -1169,7 +1127,11 @@ mod tests {
 
         db.create_password_reset(&reset_for(&user.id, "before-token")).await.unwrap();
         db.update_user(&user.id, None, Some(false), None).await.unwrap();
-        assert_eq!(db.confirm_password_reset("before-token", "new-hash", crate::config::Mode::SingleTenant).await.unwrap(), ResetConfirm::Unusable, "deactivating deleted it");
+        assert_eq!(
+            db.confirm_password_reset("before-token", "new-hash", crate::config::Mode::SingleTenant).await.unwrap(),
+            ResetConfirm::Unusable,
+            "deactivating deleted it"
+        );
         assert_eq!(password_hash_of(&db, &user.id).await, user.password_hash);
 
         db.create_password_reset(&reset_for(&user.id, "after-token")).await.unwrap();
@@ -1198,19 +1160,47 @@ mod tests {
         let now = chrono::Utc::now();
         let tag = Uuid::new_v4().simple().to_string();
         let session = format!("sess-{tag}");
-        db.create_session(&Session { id: session.clone(), user_id: user_id.into(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() })
-            .await
-            .unwrap();
+        db.create_session(&Session {
+            id: session.clone(),
+            user_id: user_id.into(),
+            created_at: now,
+            expires_at: now + chrono::Duration::days(7),
+            ip: None,
+            user_agent: None,
+            csrf_token: "csrf".into(),
+        })
+        .await
+        .unwrap();
         let oauth = db.mcp_oauth().expect("an OAuth store");
         let grant = format!("grant-{tag}");
         let scopes = vec!["admin:read".to_string()];
         oauth
-            .insert_grant(&Grant { id: grant.clone(), client_id: format!("lgc-{tag}"), user_id: user_id.into(), org_id: DEFAULT_ORG_ID.into(), app_id: None, surface: Surface::Admin, scopes: scopes.clone(), created_at: now, last_used_at: None, revoked_at: None, sign_in_epoch: 0 })
+            .insert_grant(&Grant {
+                id: grant.clone(),
+                client_id: format!("lgc-{tag}"),
+                user_id: user_id.into(),
+                org_id: DEFAULT_ORG_ID.into(),
+                app_id: None,
+                surface: Surface::Admin,
+                scopes: scopes.clone(),
+                created_at: now,
+                last_used_at: None,
+                revoked_at: None,
+                sign_in_epoch: 0,
+            })
             .await
             .unwrap();
         let token = format!("tok-{tag}");
         oauth
-            .insert_token(&TokenRow { token_hash: token.clone(), grant_id: grant.clone(), kind: TokenKind::Access, created_at: now, expires_at: now + chrono::Duration::hours(1), rotated_at: None, revoked_at: None })
+            .insert_token(&TokenRow {
+                token_hash: token.clone(),
+                grant_id: grant.clone(),
+                kind: TokenKind::Access,
+                created_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+                rotated_at: None,
+                revoked_at: None,
+            })
             .await
             .unwrap();
         let request = format!("req-{tag}");
@@ -1237,7 +1227,16 @@ mod tests {
             .await
             .unwrap();
         let code = format!("code-{tag}");
-        let approve = Decision::Approve { user_id: user_id.into(), org_id: DEFAULT_ORG_ID.into(), app_id: None, scopes, code_hash: code.clone(), code_expires_at: now + chrono::Duration::seconds(60), at: now, sign_in_epoch: 0 };
+        let approve = Decision::Approve {
+            user_id: user_id.into(),
+            org_id: DEFAULT_ORG_ID.into(),
+            app_id: None,
+            scopes,
+            code_hash: code.clone(),
+            code_expires_at: now + chrono::Duration::seconds(60),
+            at: now,
+            sign_in_epoch: 0,
+        };
         assert!(oauth.decide_request(&request, approve).await.unwrap(), "approved");
         (token_hash(&session), grant, token, code)
     }
@@ -1305,7 +1304,10 @@ mod tests {
         assert_eq!(sign_ins_alive(&db, &sign_ins).await, [true; 4]);
         assert!(db.get_password_reset("rescue-link").await.unwrap().is_some_and(|r| r.used_at.is_none()), "the link stays usable");
 
-        assert_eq!(db.confirm_password_reset("rescue-link", "new-hash", crate::config::Mode::SingleTenant).await.unwrap(), ResetConfirm::Done { user_id: user.id.clone(), reactivated: false, revoked_invitations: vec![] });
+        assert_eq!(
+            db.confirm_password_reset("rescue-link", "new-hash", crate::config::Mode::SingleTenant).await.unwrap(),
+            ResetConfirm::Done { user_id: user.id.clone(), reactivated: false, revoked_invitations: vec![] }
+        );
         assert_eq!(sign_ins_alive(&db, &sign_ins).await, [false; 4], "session, grant, token, code");
         assert_eq!(password_hash_of(&db, &user.id).await.as_deref(), Some("new-hash"));
     }
@@ -1447,7 +1449,15 @@ mod tests {
 
     fn session_for(user_id: &str, id: &str) -> Session {
         let now = chrono::Utc::now();
-        Session { id: id.to_string(), user_id: user_id.to_string(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() }
+        Session {
+            id: id.to_string(),
+            user_id: user_id.to_string(),
+            created_at: now,
+            expires_at: now + chrono::Duration::days(7),
+            ip: None,
+            user_agent: None,
+            csrf_token: "csrf".into(),
+        }
     }
 
     /// Review round 4, finding 2: a sign-in begun before a reset, a
@@ -1527,7 +1537,11 @@ mod tests {
         let promoted = member_of(&db, "promoted@example.com", Role::Member).await;
         db.change_member_role(DEFAULT_ORG_ID, &promoted.id, Role::Member, Role::Admin).await.unwrap().unwrap();
         db.create_password_reset(&link(&promoted.id, "late-insert", Some(&admin.id))).await.unwrap();
-        assert_eq!(db.confirm_password_reset("late-insert", "h", Mode::SingleTenant).await.unwrap(), ResetConfirm::IssuerRevoked, "the target now ranks with the issuer");
+        assert_eq!(
+            db.confirm_password_reset("late-insert", "h", Mode::SingleTenant).await.unwrap(),
+            ResetConfirm::IssuerRevoked,
+            "the target now ranks with the issuer"
+        );
         assert!(db.get_password_reset("late-insert").await.unwrap().is_some_and(|r| r.used_at.is_none()), "nothing changed");
 
         let member = member_of(&db, "member@example.com", Role::Member).await;
@@ -1544,7 +1558,11 @@ mod tests {
         let inactive = member_of(&db, "inactive@example.com", Role::Member).await;
         db.update_user(&inactive.id, None, Some(false), None).await.unwrap();
         db.create_password_reset(&link(&inactive.id, "hosted-reactivation", Some(&admin.id))).await.unwrap();
-        assert_eq!(db.confirm_password_reset("hosted-reactivation", "h", Mode::Hosted).await.unwrap(), ResetConfirm::IssuerRevoked, "hosted: a person can't reactivate");
+        assert_eq!(
+            db.confirm_password_reset("hosted-reactivation", "h", Mode::Hosted).await.unwrap(),
+            ResetConfirm::IssuerRevoked,
+            "hosted: a person can't reactivate"
+        );
         db.create_password_reset(&link(&inactive.id, "reactivation", Some(&admin.id))).await.unwrap();
         assert_eq!(
             db.confirm_password_reset("reactivation", "h", Mode::SingleTenant).await.unwrap(),
@@ -1555,7 +1573,10 @@ mod tests {
         db.create_password_reset(&link(&member.id, "by-admin", Some(&admin.id))).await.unwrap();
         assert!(matches!(db.confirm_password_reset("by-admin", "h", Mode::SingleTenant).await.unwrap(), ResetConfirm::Done { .. }), "an Admin, for a Member");
         db.create_password_reset(&link(&promoted.id, "by-master-key", None)).await.unwrap();
-        assert!(matches!(db.confirm_password_reset("by-master-key", "h", Mode::SingleTenant).await.unwrap(), ResetConfirm::Done { .. }), "the master key, for anyone");
+        assert!(
+            matches!(db.confirm_password_reset("by-master-key", "h", Mode::SingleTenant).await.unwrap(), ResetConfirm::Done { .. }),
+            "the master key, for anyone"
+        );
     }
 
     /// Review round 4, finding 5: an issuer's unused links go when the issuer
@@ -1601,14 +1622,22 @@ mod tests {
 
         db.create_session(&session_for(&user.id, "owner-session")).await.unwrap();
         let owner_session = token_hash("owner-session");
-        assert_eq!(db.change_own_password(&user.id, "stale-check", &verified, &owner_session).await.unwrap(), OwnChange::SignInEnded, "checked against a hash that moved");
+        assert_eq!(
+            db.change_own_password(&user.id, "stale-check", &verified, &owner_session).await.unwrap(),
+            OwnChange::SignInEnded,
+            "checked against a hash that moved"
+        );
         assert_eq!(db.change_own_password(&user.id, "owners-new", "reset-hash", &owner_session).await.unwrap(), OwnChange::Done, "a change checked now");
         assert_eq!(password_hash_of(&db, &user.id).await.as_deref(), Some("owners-new"));
         db.update_user(&user.id, None, Some(false), None).await.unwrap();
         db.update_user(&user.id, None, Some(true), None).await.unwrap();
         db.create_session(&session_for(&user.id, "after-deactivation")).await.unwrap();
         db.update_user(&user.id, None, Some(false), None).await.unwrap();
-        assert_eq!(db.change_own_password(&user.id, "while-inactive", "owners-new", &token_hash("after-deactivation")).await.unwrap(), OwnChange::SignInEnded, "an inactive account");
+        assert_eq!(
+            db.change_own_password(&user.id, "while-inactive", "owners-new", &token_hash("after-deactivation")).await.unwrap(),
+            OwnChange::SignInEnded,
+            "an inactive account"
+        );
     }
 
     /// Review round 5, finding 2 (the reactivation half): a session stamped
@@ -1647,7 +1676,8 @@ mod tests {
         db.create_password_reset(&issued("before-reset")).await.unwrap();
         db.create_invitation(&invited).await.unwrap();
         db.create_password_reset(&reset_for(&admin.id, "admins-rescue")).await.unwrap();
-        let ResetConfirm::Done { revoked_invitations, .. } = db.confirm_password_reset("admins-rescue", "new-admin-hash", Mode::SingleTenant).await.unwrap() else {
+        let ResetConfirm::Done { revoked_invitations, .. } = db.confirm_password_reset("admins-rescue", "new-admin-hash", Mode::SingleTenant).await.unwrap()
+        else {
             panic!("the reset went through");
         };
         assert!(db.get_password_reset("before-reset").await.unwrap().is_none(), "a reset deletes the links the account issued");
@@ -1845,10 +1875,14 @@ mod tests {
         let db = in_memory_db().await;
         let org = crate::api::middleware::DEFAULT_ORG_ID;
         let admin = member_of(&db, "admin@example.com", Role::Admin).await;
-        let (user, _) = db.update_user_with_revoked(&admin.id, Some(Role::Member), None, None, Some((org, Some(Role::Admin)))).await.unwrap().expect("the account");
+        let (user, _) =
+            db.update_user_with_revoked(&admin.id, Some(Role::Member), None, None, Some((org, Some(Role::Admin)))).await.unwrap().expect("the account");
         assert_eq!((user.role, db.get_membership(org, &admin.id).await.unwrap()), (Role::Member, Some(Role::Member)), "both moved");
         let owner = member_of(&db, "owner@example.com", Role::Owner).await;
-        assert!(db.update_user_with_revoked(&owner.id, Some(Role::Member), None, None, Some((org, Some(Role::Owner)))).await.is_err(), "an Owner's role isn't changed");
+        assert!(
+            db.update_user_with_revoked(&owner.id, Some(Role::Member), None, None, Some((org, Some(Role::Owner)))).await.is_err(),
+            "an Owner's role isn't changed"
+        );
         let after = db.get_user_by_id(&owner.id).await.unwrap().unwrap();
         assert_eq!((after.role, db.get_membership(org, &owner.id).await.unwrap()), (Role::Owner, Some(Role::Owner)), "nothing written");
     }
@@ -1890,7 +1924,8 @@ mod tests {
             user_id: user.id.clone(),
             created_at: chrono::Utc::now(),
             expires_at: chrono::Utc::now() + chrono::Duration::days(7),
-            ip: None, user_agent: None,
+            ip: None,
+            user_agent: None,
             csrf_token: generate_csrf_token(),
         };
         let sess2 = Session {
@@ -1898,7 +1933,8 @@ mod tests {
             user_id: user.id.clone(),
             created_at: chrono::Utc::now(),
             expires_at: chrono::Utc::now() + chrono::Duration::days(7),
-            ip: None, user_agent: None,
+            ip: None,
+            user_agent: None,
             csrf_token: generate_csrf_token(),
         };
         db.create_session(&sess1).await.unwrap();
@@ -1921,57 +1957,32 @@ mod tests {
         use sqlx::sqlite::SqlitePoolOptions;
 
         // shared-cache in-memory DB so every pooled connection sees the same schema.
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite:file:mig0008?mode=memory&cache=shared")
-            .await
-            .expect("connect fresh sqlite");
-        sqlx::migrate!("./migrations/sqlite")
-            .run(&pool)
-            .await
-            .expect("migration 0008 must apply on a fresh DB");
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite:file:mig0008?mode=memory&cache=shared").await.expect("connect fresh sqlite");
+        sqlx::migrate!("./migrations/sqlite").run(&pool).await.expect("migration 0008 must apply on a fresh DB");
 
         // All three new tables must exist and be queryable.
         for table in ["organizations", "applications", "organization_members"] {
             let sql = format!("SELECT count(*) FROM {table}");
-            sqlx::query_scalar::<_, i64>(&sql)
-                .fetch_one(&pool)
-                .await
-                .unwrap_or_else(|e| panic!("table {table} must exist: {e}"));
+            sqlx::query_scalar::<_, i64>(&sql).fetch_one(&pool).await.unwrap_or_else(|e| panic!("table {table} must exist: {e}"));
         }
 
         // The default org row from the backfill must be present.
-        let org_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM organizations WHERE id = '00000000-0000-0000-0000-000000000001'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let org_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM organizations WHERE id = '00000000-0000-0000-0000-000000000001'").fetch_one(&pool).await.unwrap();
         assert_eq!(org_count, 1, "default org row must exist after backfill");
 
         // The default app row from the backfill must be present.
-        let app_count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM applications WHERE id = '00000000-0000-0000-0000-000000000002'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let app_count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM applications WHERE id = '00000000-0000-0000-0000-000000000002'").fetch_one(&pool).await.unwrap();
         assert_eq!(app_count, 1, "default app row must exist after backfill");
 
         // Tenant columns must exist on the altered tables.
-        for table in ["api_keys", "generations", "request_logs", "audit_log", "invitations",
-                      "request_artifacts", "webhook_deliveries"] {
+        for table in ["api_keys", "generations", "request_logs", "audit_log", "invitations", "request_artifacts", "webhook_deliveries"] {
             let sql = format!("SELECT org_id FROM {table} LIMIT 1");
-            sqlx::query(&sql)
-                .fetch_optional(&pool)
-                .await
-                .unwrap_or_else(|e| panic!("{table}.org_id column must exist: {e}"));
+            sqlx::query(&sql).fetch_optional(&pool).await.unwrap_or_else(|e| panic!("{table}.org_id column must exist: {e}"));
         }
         // public_id added only on api_keys.
-        sqlx::query("SELECT public_id FROM api_keys LIMIT 1")
-            .fetch_optional(&pool)
-            .await
-            .expect("api_keys.public_id column must exist");
+        sqlx::query("SELECT public_id FROM api_keys LIMIT 1").fetch_optional(&pool).await.expect("api_keys.public_id column must exist");
     }
 
     /// Before 2026-11-06 a key made by a key got no owner, so it outlived the
@@ -1983,14 +1994,9 @@ mod tests {
     async fn migration_0025_gives_keys_made_by_keys_their_makers_owner() {
         use sqlx::sqlite::SqlitePoolOptions;
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite:file:mig0025?mode=memory&cache=shared")
-            .await
-            .expect("connect fresh sqlite");
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite:file:mig0025?mode=memory&cache=shared").await.expect("connect fresh sqlite");
         let mut before = sqlx::migrate!("./migrations/sqlite");
-        before.migrations =
-            std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000025).cloned().collect());
+        before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000025).cloned().collect());
         before.run(&pool).await.expect("migrations before 025");
 
         for user in ["u-maker", "u-other"] {
@@ -2060,12 +2066,7 @@ mod tests {
         sqlx::migrate!("./migrations/sqlite").run(&pool).await.expect("migration 025 applies");
 
         let owners: std::collections::HashMap<String, Option<String>> =
-            sqlx::query_as::<_, (String, Option<String>)>("SELECT id, owner_user_id FROM api_keys")
-                .fetch_all(&pool)
-                .await
-                .unwrap()
-                .into_iter()
-                .collect();
+            sqlx::query_as::<_, (String, Option<String>)>("SELECT id, owner_user_id FROM api_keys").fetch_all(&pool).await.unwrap().into_iter().collect();
         let owner = |key: &str| owners[key].as_deref().map(str::to_string);
         assert_eq!(owner("k-child").as_deref(), Some("u-maker"), "made by the maker's key");
         assert_eq!(owner("k-grandchild").as_deref(), Some("u-maker"), "made by a key the maker's key made");
@@ -2098,19 +2099,19 @@ mod tests {
     async fn migration_0027_redacts_provider_header_values_in_the_audit_log() {
         use sqlx::sqlite::SqlitePoolOptions;
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite:file:mig0027?mode=memory&cache=shared")
-            .await
-            .expect("connect fresh sqlite");
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite:file:mig0027?mode=memory&cache=shared").await.expect("connect fresh sqlite");
         let mut before = sqlx::migrate!("./migrations/sqlite");
-        before.migrations =
-            std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000027).cloned().collect());
+        before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000027).cloned().collect());
         before.run(&pool).await.expect("migrations before 027");
 
         // (id, action, before_json, after_json), as entries were written before 027.
         let rows = [
-            ("a-headers", "provider.configure", None, Some(r#"{"api_base":"https://gateway.example/v1","extra_headers":{"cf-aig-authorization":"Bearer cf-token-1","x-team":"growth"}}"#)),
+            (
+                "a-headers",
+                "provider.configure",
+                None,
+                Some(r#"{"api_base":"https://gateway.example/v1","extra_headers":{"cf-aig-authorization":"Bearer cf-token-1","x-team":"growth"}}"#),
+            ),
             ("a-before", "provider.configure", Some(r#"{"extra_headers":{"Helicone-Auth":"Bearer hk-1"}}"#), Some(r#"{"enabled":false}"#)),
             ("a-no-headers", "provider.configure", None, Some(r#"{"api_base":"https://other.example/v1"}"#)),
             ("a-empty", "provider.configure", None, Some(r#"{"extra_headers":{}}"#)),
@@ -2171,26 +2172,31 @@ mod tests {
     async fn migration_0028_redacts_alert_webhook_urls_in_the_audit_log() {
         use sqlx::sqlite::SqlitePoolOptions;
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite:file:mig0028?mode=memory&cache=shared")
-            .await
-            .expect("connect fresh sqlite");
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite:file:mig0028?mode=memory&cache=shared").await.expect("connect fresh sqlite");
         let mut before = sqlx::migrate!("./migrations/sqlite");
-        before.migrations =
-            std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000028).cloned().collect());
+        before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000028).cloned().collect());
         before.run(&pool).await.expect("migrations before 028");
 
         // (id, action, before_json, after_json), as entries were written before 028.
         let rows = [
-            ("s-slack", "settings.update", None, Some(r#"{"alert_webhook_url":"https://hooks.slack.com/services/T0001/B0002/secret-1","cost_markup_percent":12.5}"#)),
+            (
+                "s-slack",
+                "settings.update",
+                None,
+                Some(r#"{"alert_webhook_url":"https://hooks.slack.com/services/T0001/B0002/secret-1","cost_markup_percent":12.5}"#),
+            ),
             ("s-odd-case", "settings.update", None, Some(r#"{"alert_webhook_url":"HTTPS://User:Pass@Hooks.Example.COM:443/alerts?token=abc#frag"}"#)),
             ("s-port", "settings.update", None, Some(r#"{"alert_webhook_url":"http://alerts.internal.example:8080/hook?key=k"}"#)),
             ("s-default-port", "settings.update", None, Some(r#"{"alert_webhook_url":"http://10.0.0.7:80/x"}"#)),
             ("s-backslash", "settings.update", None, Some(r#"{"alert_webhook_url":"https://hooks.example.com\\services\\secret-3"}"#)),
             ("s-ipv6", "settings.update", None, Some(r#"{"alert_webhook_url":"https://[::1]:9000/secret-4"}"#)),
             ("s-host-secret", "settings.update", None, Some(r#"{"alert_webhook_url":"https://eo3secret77.m.pipedream.net/hook"}"#)),
-            ("s-before", "settings.update", Some(r#"{"alert_webhook_url":"https://discord.com/api/webhooks/1/secret-2"}"#), Some(r#"{"alert_webhook_url":null}"#)),
+            (
+                "s-before",
+                "settings.update",
+                Some(r#"{"alert_webhook_url":"https://discord.com/api/webhooks/1/secret-2"}"#),
+                Some(r#"{"alert_webhook_url":null}"#),
+            ),
             ("s-done", "settings.update", None, Some(r#"{"alert_webhook_url":"[redacted]"}"#)),
             ("s-empty", "settings.update", None, Some(r#"{"alert_webhook_url":""}"#)),
             ("s-no-url", "settings.update", None, Some(r#"{"cost_markup_percent":3}"#)),
@@ -2247,14 +2253,9 @@ mod tests {
     async fn migration_0032_stores_a_cleared_webhook_as_none() {
         use sqlx::sqlite::SqlitePoolOptions;
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite:file:mig0032?mode=memory&cache=shared")
-            .await
-            .expect("connect fresh sqlite");
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite:file:mig0032?mode=memory&cache=shared").await.expect("connect fresh sqlite");
         let mut before = sqlx::migrate!("./migrations/sqlite");
-        before.migrations =
-            std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000032).cloned().collect());
+        before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000032).cloned().collect());
         before.run(&pool).await.expect("migrations before 032");
         let keys = [("k-cleared", Some("")), ("k-hooked", Some("https://hooks.example/h")), ("k-none", None)];
         for (id, url) in keys {
@@ -2286,14 +2287,9 @@ mod tests {
     async fn migration_0040_clears_the_request_logs_copies_of_deleted_files() {
         use sqlx::sqlite::SqlitePoolOptions;
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite:file:mig0040?mode=memory&cache=shared")
-            .await
-            .expect("connect fresh sqlite");
+        let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite:file:mig0040?mode=memory&cache=shared").await.expect("connect fresh sqlite");
         let mut before = sqlx::migrate!("./migrations/sqlite");
-        before.migrations =
-            std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000040).cloned().collect());
+        before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000040).cloned().collect());
         before.run(&pool).await.expect("migrations before 040");
         for stmt in [
             "INSERT INTO generations (id, model, provider, media_type, status, files_deleted_at, files_deleted_reason) VALUES \
@@ -2316,12 +2312,11 @@ mod tests {
         sqlx::migrate!("./migrations/sqlite").run(&pool).await.expect("migration 040 applies");
         // request_id, output_kind, output_value, output_truncated, prompt, params_json
         type Row = (String, String, Option<String>, bool, Option<String>, Option<String>);
-        let stored: Vec<Row> = sqlx::query_as(
-            "SELECT request_id, output_kind, output_value, output_truncated, prompt, params_json FROM request_artifacts ORDER BY request_id",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let stored: Vec<Row> =
+            sqlx::query_as("SELECT request_id, output_kind, output_value, output_truncated, prompt, params_json FROM request_artifacts ORDER BY request_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         let row = |id: &str, kind: &str, value: Option<&str>, truncated: bool, prompt: &str, params: Option<&str>| {
             (id.to_string(), kind.to_string(), value.map(str::to_string), truncated, Some(prompt.to_string()), params.map(str::to_string))
         };
@@ -2608,10 +2603,10 @@ mod tests {
         let app = make_app(&Uuid::new_v4().to_string(), &org.id, "key-app");
         db.create_application(&app).await.unwrap();
 
-        let key = db.create_api_key_scoped(
-            &org.id, &app.id, "pk_live_abc123", "scoped-key",
-            "hash_scoped", "lg-sc", Some(25.0), Some(120), "generate,read", None, None,
-        ).await.unwrap();
+        let key = db
+            .create_api_key_scoped(&org.id, &app.id, "pk_live_abc123", "scoped-key", "hash_scoped", "lg-sc", Some(25.0), Some(120), "generate,read", None, None)
+            .await
+            .unwrap();
         assert_eq!(key.org_id.as_deref(), Some(org.id.as_str()));
         assert_eq!(key.app_id.as_deref(), Some(app.id.as_str()));
         assert_eq!(key.public_id.as_deref(), Some("pk_live_abc123"));
@@ -2696,18 +2691,12 @@ mod tests {
         let app = make_app(&Uuid::new_v4().to_string(), &org.id, "empty-app");
         db.create_application(&app).await.unwrap();
 
-        let by_org = db
-            .get_stats_for_tenant(&org.id, None, None, &[], 30)
-            .await
-            .expect("get_stats_for_tenant (org only) must not error with no logs");
+        let by_org = db.get_stats_for_tenant(&org.id, None, None, &[], 30).await.expect("get_stats_for_tenant (org only) must not error with no logs");
         assert_eq!(by_org.total_requests, 0);
         assert_eq!(by_org.successful_requests, 0);
         assert_eq!(by_org.failed_requests, 0);
 
-        let by_app = db
-            .get_stats_for_tenant(&org.id, Some(&app.id), None, &[], 30)
-            .await
-            .expect("get_stats_for_tenant (org+app) must not error with no logs");
+        let by_app = db.get_stats_for_tenant(&org.id, Some(&app.id), None, &[], 30).await.expect("get_stats_for_tenant (org+app) must not error with no logs");
         assert_eq!(by_app.total_requests, 0);
         assert_eq!(by_app.successful_requests, 0);
         assert_eq!(by_app.failed_requests, 0);
@@ -2733,43 +2722,24 @@ mod tests {
         let plaintext = serde_json::to_vec(&creds_value).expect("serialize creds");
 
         // Encrypt.
-        let (ciphertext, nonce) = crate::auth::secrets::encrypt(&secrets_key, &plaintext)
-            .expect("encrypt must succeed");
+        let (ciphertext, nonce) = crate::auth::secrets::encrypt(&secrets_key, &plaintext).expect("encrypt must succeed");
 
         // Store via DB.
-        db.upsert_org_provider_credential(&org_id, "openai", &ciphertext, &nonce, Some("…9876"))
-            .await
-            .expect("upsert must succeed");
+        db.upsert_org_provider_credential(&org_id, "openai", &ciphertext, &nonce, Some("…9876")).await.expect("upsert must succeed");
 
         // Retrieve.
-        let row = db
-            .get_org_provider_credential(&org_id, "openai")
-            .await
-            .expect("get must succeed")
-            .expect("row must exist");
+        let row = db.get_org_provider_credential(&org_id, "openai").await.expect("get must succeed").expect("row must exist");
 
         // Decrypt and parse.
-        let decrypted = crate::auth::secrets::decrypt(&secrets_key, &row.0, &row.1)
-            .expect("decrypt must succeed");
-        let val: serde_json::Value =
-            serde_json::from_slice(&decrypted).expect("decrypted bytes must be valid JSON");
+        let decrypted = crate::auth::secrets::decrypt(&secrets_key, &row.0, &row.1).expect("decrypt must succeed");
+        let val: serde_json::Value = serde_json::from_slice(&decrypted).expect("decrypted bytes must be valid JSON");
         let parsed = crate::providers::ProviderCredentials::from_json(&val);
 
         // Assert: the api_key survives the round-trip.
-        assert_eq!(
-            parsed.api_key.as_deref(),
-            Some("sk-roundtrip-secret-9876"),
-            "api_key must survive encrypt→store→retrieve→decrypt→parse"
-        );
+        assert_eq!(parsed.api_key.as_deref(), Some("sk-roundtrip-secret-9876"), "api_key must survive encrypt→store→retrieve→decrypt→parse");
 
         // Assert: no other provider's cred leaks into this one.
-        assert!(
-            db.get_org_provider_credential(&org_id, "recraft")
-                .await
-                .unwrap()
-                .is_none(),
-            "a different provider must not return the stored credential"
-        );
+        assert!(db.get_org_provider_credential(&org_id, "recraft").await.unwrap().is_none(), "a different provider must not return the stored credential");
     }
 
     #[tokio::test]
@@ -2791,8 +2761,7 @@ mod tests {
         assert!(rows.iter().all(|l| l.provider == "openai"));
 
         // Backdate lg-3 (fal) and use a `from` cutoff that excludes it.
-        sqlx::query("UPDATE request_logs SET created_at = '2000-01-01 00:00:00' WHERE id = 'lg-3'")
-            .execute(db.pool()).await.unwrap();
+        sqlx::query("UPDATE request_logs SET created_at = '2000-01-01 00:00:00' WHERE id = 'lg-3'").execute(db.pool()).await.unwrap();
         let cutoff = chrono::DateTime::parse_from_rfc3339("2010-01-01T00:00:00Z").unwrap().with_timezone(&chrono::Utc);
         let filter = RequestLogFilter { from: Some(cutoff), ..Default::default() };
         let (_, total_after) = db.get_request_logs_for_tenant_filtered(org, None, &filter, 1, 50).await.unwrap();
@@ -2889,42 +2858,17 @@ mod tests {
         db.create_application(&app).await.unwrap();
 
         // Key with a $10 quota.
-        let key = db
-            .create_api_key_scoped(
-                &org.id, &app.id, "pk_q", "quota-key", "hash_q", "lg-q",
-                Some(10.0), None, "generate", None, None,
-            )
-            .await
-            .unwrap();
+        let key = db.create_api_key_scoped(&org.id, &app.id, "pk_q", "quota-key", "hash_q", "lg-q", Some(10.0), None, "generate", None, None).await.unwrap();
 
         assert!(db.reserve_tokens(&key.id, 9.0).await.unwrap(), "9 <= 10 must reserve");
-        assert!(
-            !db.reserve_tokens(&key.id, 5.0).await.unwrap(),
-            "9 + 5 > 10 must be rejected"
-        );
+        assert!(!db.reserve_tokens(&key.id, 5.0).await.unwrap(), "9 + 5 > 10 must be rejected");
         let after = db.get_api_key(&key.id).await.unwrap().unwrap();
-        assert!(
-            (after.tokens_used - 9.0).abs() < 1e-9,
-            "a rejected reservation must not change tokens_used, got {}",
-            after.tokens_used
-        );
-        assert!(
-            db.reserve_tokens(&key.id, 1.0).await.unwrap(),
-            "9 + 1 == 10 must reserve (boundary is inclusive)"
-        );
+        assert!((after.tokens_used - 9.0).abs() < 1e-9, "a rejected reservation must not change tokens_used, got {}", after.tokens_used);
+        assert!(db.reserve_tokens(&key.id, 1.0).await.unwrap(), "9 + 1 == 10 must reserve (boundary is inclusive)");
 
         // A key with no quota reserves any amount.
-        let unlimited = db
-            .create_api_key_scoped(
-                &org.id, &app.id, "pk_u", "unlimited", "hash_u", "lg-u",
-                None, None, "generate", None, None,
-            )
-            .await
-            .unwrap();
-        assert!(
-            db.reserve_tokens(&unlimited.id, 1_000_000.0).await.unwrap(),
-            "a key with no quota reserves any amount"
-        );
+        let unlimited = db.create_api_key_scoped(&org.id, &app.id, "pk_u", "unlimited", "hash_u", "lg-u", None, None, "generate", None, None).await.unwrap();
+        assert!(db.reserve_tokens(&unlimited.id, 1_000_000.0).await.unwrap(), "a key with no quota reserves any amount");
     }
 
     #[tokio::test]
@@ -2940,10 +2884,7 @@ mod tests {
 
         let expiry = chrono::Utc::now() + chrono::Duration::hours(24);
         let key = db
-            .create_api_key_scoped(
-                &org.id, &app.id, "pk_live_exp", "ephemeral", "hash_exp", "lg-exp",
-                None, None, "generate", None, Some(expiry),
-            )
+            .create_api_key_scoped(&org.id, &app.id, "pk_live_exp", "ephemeral", "hash_exp", "lg-exp", None, None, "generate", None, Some(expiry))
             .await
             .unwrap();
 
@@ -2951,19 +2892,11 @@ mod tests {
         assert!(key.expires_at.is_some(), "created key must carry the requested expiry");
         let fetched = db.get_api_key(&key.id).await.unwrap().expect("key");
         let stored = fetched.expires_at.expect("expiry persisted");
-        assert!(
-            (stored - expiry).num_seconds().abs() <= 1,
-            "persisted expiry {stored} must match requested {expiry}"
-        );
+        assert!((stored - expiry).num_seconds().abs() <= 1, "persisted expiry {stored} must match requested {expiry}");
 
         // A key created without an expiry stays non-expiring.
-        let perpetual = db
-            .create_api_key_scoped(
-                &org.id, &app.id, "pk_live_perp", "perpetual", "hash_perp", "lg-perp",
-                None, None, "generate", None, None,
-            )
-            .await
-            .unwrap();
+        let perpetual =
+            db.create_api_key_scoped(&org.id, &app.id, "pk_live_perp", "perpetual", "hash_perp", "lg-perp", None, None, "generate", None, None).await.unwrap();
         assert!(perpetual.expires_at.is_none(), "no expiry requested => never expires");
     }
 
@@ -2979,7 +2912,8 @@ mod tests {
         db.create_organization(&org).await.unwrap();
         let app = make_app(&Uuid::new_v4().to_string(), &org.id, "running-app");
         db.create_application(&app).await.unwrap();
-        for (id, status) in [("a-done", "completed"), ("b-stopped", "cancelled"), ("c-broken", "failed"), ("d-running", "processing"), ("e-waiting", "pending")] {
+        for (id, status) in [("a-done", "completed"), ("b-stopped", "cancelled"), ("c-broken", "failed"), ("d-running", "processing"), ("e-waiting", "pending")]
+        {
             db.insert_generation(id, None, "mock/v", "mock", "video", None, 0.0, Some(&org.id), Some(&app.id)).await.unwrap();
             sqlx::query("UPDATE generations SET status = ? WHERE id = ?").bind(status).bind(id).execute(db.pool()).await.unwrap();
         }
@@ -3006,19 +2940,8 @@ mod tests {
         db.create_application(&app).await.unwrap();
 
         // Use the app: issue a key and record a generation scoped to it.
-        let key = db
-            .create_api_key_scoped(
-                &org.id, &app.id, "pk_live_del", "k", "hash_del", "lg-del",
-                None, None, "generate", None, None,
-            )
-            .await
-            .unwrap();
-        db.insert_generation(
-            "gen-del-1", Some(&key.id), "mock/v", "mock", "video", None, 0.0,
-            Some(&org.id), Some(&app.id),
-        )
-        .await
-        .unwrap();
+        let key = db.create_api_key_scoped(&org.id, &app.id, "pk_live_del", "k", "hash_del", "lg-del", None, None, "generate", None, None).await.unwrap();
+        db.insert_generation("gen-del-1", Some(&key.id), "mock/v", "mock", "video", None, 0.0, Some(&org.id), Some(&app.id)).await.unwrap();
 
         // A used app must still be deletable...
         let deleted = db.delete_application(&app.id).await.unwrap().is_some();
@@ -3029,10 +2952,7 @@ mod tests {
             db.list_api_keys_for_app(&app.id, &Default::default(), 1, 100).await.unwrap().0.is_empty(),
             "api_keys referencing the deleted app must be removed"
         );
-        assert!(
-            db.get_generation("gen-del-1").await.unwrap().is_none(),
-            "generations referencing the deleted app must be removed"
-        );
+        assert!(db.get_generation("gen-del-1").await.unwrap().is_none(), "generations referencing the deleted app must be removed");
     }
 
     // ─── merge-on-write metadata ──────────────────────────────────────────
@@ -3049,14 +2969,27 @@ mod tests {
     async fn a_terminal_write_keeps_what_submit_recorded() {
         let db = in_memory_db().await;
         active_row(&db, "g-merge").await;
-        db.merge_generation_metadata_if_active("g-merge", &serde_json::json!({
-            "request": { "prompt": "a red chair" },
-            "requested_formats": ["glb"],
-        })).await.unwrap();
-        let w = db.update_generation_if_active(
-            "g-merge", "completed", 100, Some("https://x/model.glb"), None, Some(chrono::Utc::now()),
-            Some(&serde_json::json!({ "assets": [{ "kind": "mesh" }] })),
-        ).await.unwrap();
+        db.merge_generation_metadata_if_active(
+            "g-merge",
+            &serde_json::json!({
+                "request": { "prompt": "a red chair" },
+                "requested_formats": ["glb"],
+            }),
+        )
+        .await
+        .unwrap();
+        let w = db
+            .update_generation_if_active(
+                "g-merge",
+                "completed",
+                100,
+                Some("https://x/model.glb"),
+                None,
+                Some(chrono::Utc::now()),
+                Some(&serde_json::json!({ "assets": [{ "kind": "mesh" }] })),
+            )
+            .await
+            .unwrap();
         assert_eq!(w, crate::db::GenerationWrite::Written);
         let m = metadata_of(&db, "g-merge").await;
         assert_eq!(m["request"]["prompt"], "a red chair", "{m}");
@@ -3068,12 +3001,22 @@ mod tests {
     async fn a_patch_replaces_top_level_keys_whole_and_null_removes_one() {
         let db = in_memory_db().await;
         active_row(&db, "g-patch").await;
-        db.merge_generation_metadata_if_active("g-patch", &serde_json::json!({
-            "stage_context": { "a": 1, "b": 2 }, "keep": true,
-        })).await.unwrap();
-        db.merge_generation_metadata_if_active("g-patch", &serde_json::json!({
-            "stage_context": { "a": 3 }, "keep": null,
-        })).await.unwrap();
+        db.merge_generation_metadata_if_active(
+            "g-patch",
+            &serde_json::json!({
+                "stage_context": { "a": 1, "b": 2 }, "keep": true,
+            }),
+        )
+        .await
+        .unwrap();
+        db.merge_generation_metadata_if_active(
+            "g-patch",
+            &serde_json::json!({
+                "stage_context": { "a": 3 }, "keep": null,
+            }),
+        )
+        .await
+        .unwrap();
         let m = metadata_of(&db, "g-patch").await;
         assert_eq!(m["stage_context"], serde_json::json!({ "a": 3 }), "a nested object is replaced, not merged: {m}");
         assert!(m.get("keep").is_none(), "{m}");
@@ -3145,7 +3088,9 @@ mod tests {
         }
         let mut wins = 0;
         for t in tasks {
-            if t.await.unwrap() { wins += 1; }
+            if t.await.unwrap() {
+                wins += 1;
+            }
         }
         assert_eq!(wins, 1);
     }
@@ -3167,12 +3112,7 @@ mod tests {
     use crate::db::{IdempotencyBegin, StoredResponse};
 
     fn stored(status: u16, body: &str) -> StoredResponse {
-        StoredResponse {
-            status,
-            headers: vec![("content-type".into(), "application/json".into())],
-            body: body.as_bytes().to_vec(),
-            in_files: false,
-        }
+        StoredResponse { status, headers: vec![("content-type".into(), "application/json".into())], body: body.as_bytes().to_vec(), in_files: false }
     }
 
     #[tokio::test]
@@ -3238,7 +3178,9 @@ mod tests {
         }
         let mut started = 0;
         for t in tasks {
-            if matches!(t.await.unwrap(), IdempotencyBegin::Started) { started += 1; }
+            if matches!(t.await.unwrap(), IdempotencyBegin::Started) {
+                started += 1;
+            }
         }
         assert_eq!(started, 1);
     }
@@ -3255,9 +3197,14 @@ mod tests {
         let db = in_memory_db().await.with_clock_offset(-chrono::Duration::minutes(6));
         active_row(&db, "g-skew").await;
         let just_now_on_the_database = (chrono::Utc::now() - chrono::Duration::minutes(6)).to_rfc3339();
-        db.merge_generation_metadata_if_active("g-skew", &serde_json::json!({
-            "leases": { "delivery": { "by": "elsewhere", "at": just_now_on_the_database } },
-        })).await.unwrap();
+        db.merge_generation_metadata_if_active(
+            "g-skew",
+            &serde_json::json!({
+                "leases": { "delivery": { "by": "elsewhere", "at": just_now_on_the_database } },
+            }),
+        )
+        .await
+        .unwrap();
         assert!(
             !db.lease_generation_work("g-skew", "delivery", "here", crate::proxy::delivery_lease::DELIVERY_LEASE).await.unwrap(),
             "a lease taken just now on the database's clock is not 6 min old"
@@ -3309,9 +3256,16 @@ mod tests {
             }
         }
         db.put_app_file_access(&AppFileAccessUpsert {
-            app_id: a.id.clone(), mode: None, owner_scope: None, signed_url_ttl_seconds: None,
-            keep_outputs: None, retention_days: Some(1), signed_links: None,
-        }).await.unwrap();
+            app_id: a.id.clone(),
+            mode: None,
+            owner_scope: None,
+            signed_url_ttl_seconds: None,
+            keep_outputs: None,
+            retention_days: Some(1),
+            signed_links: None,
+        })
+        .await
+        .unwrap();
         assert_eq!(db.apps_with_retention().await.unwrap(), vec![(a.id.clone(), 1)]);
         let later = chrono::Utc::now() + chrono::Duration::days(2);
         let ids = |rows: Vec<crate::db::FilesDue>| rows.into_iter().map(|g| g.id).collect::<Vec<_>>();
@@ -3319,7 +3273,10 @@ mod tests {
         let mut rest = ids(db.generations_due_for_retention(None, later, 10).await.unwrap());
         rest.sort();
         assert_eq!(rest, ["g-b", "g-none"], "every app without its own retention, and none");
-        assert!(db.generations_due_for_retention(Some(&a.id), chrono::Utc::now() - chrono::Duration::days(1), 10).await.unwrap().is_empty(), "none older than that");
+        assert!(
+            db.generations_due_for_retention(Some(&a.id), chrono::Utc::now() - chrono::Duration::days(1), 10).await.unwrap().is_empty(),
+            "none older than that"
+        );
         assert_eq!(db.generations_due_for_retention(None, later, 1).await.unwrap().len(), 1, "the limit");
         db.mark_files_deleted("g-a", chrono::Utc::now(), "retention", 0).await.unwrap();
         assert!(db.generations_due_for_retention(Some(&a.id), later, 10).await.unwrap().is_empty(), "swept once");
@@ -3669,7 +3626,17 @@ mod tests {
         job_of(&db, "g-keyless", None, "video", Some("j2")).await;
         db.update_generation_if_active("g-keyless", "failed", 0, None, Some("x"), now(), None).await.unwrap();
         job_of(&db, "g-sync-image", Some(&hooked), "image", None).await;
-        db.update_generation_if_active("g-sync-image", "completed", 100, Some("https://cdn.example/i.png"), None, now(), Some(&serde_json::json!({ "assets": [] }))).await.unwrap();
+        db.update_generation_if_active(
+            "g-sync-image",
+            "completed",
+            100,
+            Some("https://cdn.example/i.png"),
+            None,
+            now(),
+            Some(&serde_json::json!({ "assets": [] })),
+        )
+        .await
+        .unwrap();
         job_of(&db, "g-running", Some(&hooked), "video", Some("j3")).await;
         db.update_generation_if_active("g-running", "processing", 40, None, None, None, None).await.unwrap();
         for id in ["g-plain", "g-cleared", "g-keyless", "g-sync-image", "g-running"] {
@@ -3719,7 +3686,19 @@ mod tests {
             let app = make_app(&Uuid::new_v4().to_string(), &org.id, &format!("{tag}-app"));
             db.create_application(&app).await.unwrap();
             let key = db
-                .create_api_key_scoped(&org.id, &app.id, &format!("pk_{tag}"), "k", &format!("hash-{tag}"), "lg-k", None, None, "generate", Some("https://hooks.example/h"), None)
+                .create_api_key_scoped(
+                    &org.id,
+                    &app.id,
+                    &format!("pk_{tag}"),
+                    "k",
+                    &format!("hash-{tag}"),
+                    "lg-k",
+                    None,
+                    None,
+                    "generate",
+                    Some("https://hooks.example/h"),
+                    None,
+                )
                 .await
                 .unwrap();
             let id = format!("g-{tag}");
@@ -3794,7 +3773,12 @@ mod tests {
         let db = in_memory_db().await;
         let key = webhook_key(&db, "hooked", Some("https://hooks.example/h")).await;
         // (generation, status, finished this many days ago)
-        let deliveries = [("g-old-delivered", "delivered", Some(31)), ("g-old-failed", "failed", Some(31)), ("g-old-pending", "pending", None), ("g-recent", "delivered", Some(29))];
+        let deliveries = [
+            ("g-old-delivered", "delivered", Some(31)),
+            ("g-old-failed", "failed", Some(31)),
+            ("g-old-pending", "pending", None),
+            ("g-recent", "delivered", Some(29)),
+        ];
         for (id, status, ended) in deliveries {
             job_of(&db, id, Some(&key), "video", Some("j")).await;
             db.update_generation_if_active(id, "completed", 100, None, None, Some(chrono::Utc::now()), None).await.unwrap();
@@ -3830,7 +3814,12 @@ mod tests {
                 left_out: Vec::new(),
             };
             db.insert_webhook_delivery(&attempt).await.unwrap();
-            sqlx::query("UPDATE webhook_deliveries SET created_at = datetime('now', ?) WHERE id = ?").bind(format!("-{days} days")).bind(&attempt.id).execute(db.pool()).await.unwrap();
+            sqlx::query("UPDATE webhook_deliveries SET created_at = datetime('now', ?) WHERE id = ?")
+                .bind(format!("-{days} days"))
+                .bind(&attempt.id)
+                .execute(db.pool())
+                .await
+                .unwrap();
         }
 
         let mut purged = Vec::new();
@@ -3884,12 +3873,17 @@ mod tests {
         assert_eq!(state, (delivered.as_str(), "pending", 0, None, None), "{again:?}");
         assert!(again.finished_at.is_none() && again.claimed_by.is_none(), "{again:?}");
         assert!((again.next_attempt_at - chrono::Utc::now()).num_seconds().abs() < 5, "due now: {again:?}");
-        let noted: Option<String> = sqlx::query_scalar("SELECT redelivered_at FROM webhook_outbox WHERE id = ?").bind(&delivered).fetch_one(db.pool()).await.unwrap();
+        let noted: Option<String> =
+            sqlx::query_scalar("SELECT redelivered_at FROM webhook_outbox WHERE id = ?").bind(&delivered).fetch_one(db.pool()).await.unwrap();
         assert!(noted.is_some(), "when it was redelivered is noted");
 
         assert!(matches!(db.redeliver_webhook_delivery(&key, &delivered, cooldown).await.unwrap(), Redelivery::Pending(_)), "it is being sent");
         // It ends again at once: within the cooldown it is too soon.
-        sqlx::query("UPDATE webhook_outbox SET status = 'delivered', finished_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?").bind(&delivered).execute(db.pool()).await.unwrap();
+        sqlx::query("UPDATE webhook_outbox SET status = 'delivered', finished_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?")
+            .bind(&delivered)
+            .execute(db.pool())
+            .await
+            .unwrap();
         match db.redeliver_webhook_delivery(&key, &delivered, cooldown).await.unwrap() {
             Redelivery::TooSoon { record, retry_at } => {
                 assert_eq!(record.status, "delivered");
@@ -3898,7 +3892,11 @@ mod tests {
             }
             other => panic!("not too soon: {other:?}"),
         }
-        sqlx::query("UPDATE webhook_outbox SET redelivered_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-61 seconds') WHERE id = ?").bind(&delivered).execute(db.pool()).await.unwrap();
+        sqlx::query("UPDATE webhook_outbox SET redelivered_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-61 seconds') WHERE id = ?")
+            .bind(&delivered)
+            .execute(db.pool())
+            .await
+            .unwrap();
         assert!(matches!(db.redeliver_webhook_delivery(&key, &delivered, cooldown).await.unwrap(), Redelivery::Redelivered(_)), "the cooldown is over");
 
         assert!(matches!(db.redeliver_webhook_delivery(&key, &ids["g-failed"], cooldown).await.unwrap(), Redelivery::Redelivered(_)), "a failed one too");
@@ -3946,10 +3944,17 @@ mod tests {
         db.create_application(&other).await.unwrap();
         let store = "http://127.0.0.1:4000/v1/models3d/assets/litegen/3d";
         let meta = |files: &[(&str, bool)]| {
-            let assets: Vec<serde_json::Value> = files
-                .iter()
-                .map(|(url, kept)| if *kept { serde_json::json!({ "kind": "mesh", "url": url }) } else { serde_json::json!({ "kind": "mesh", "url": url, "kept": false }) })
-                .collect();
+            let assets: Vec<serde_json::Value> =
+                files
+                    .iter()
+                    .map(|(url, kept)| {
+                        if *kept {
+                            serde_json::json!({ "kind": "mesh", "url": url })
+                        } else {
+                            serde_json::json!({ "kind": "mesh", "url": url, "kept": false })
+                        }
+                    })
+                    .collect();
             Some(serde_json::json!({ "assets": assets }))
         };
         let (glb, fbx) = (format!("{store}/g-mesh/model.glb"), format!("{store}/g-mesh/model.fbx"));
@@ -4041,13 +4046,12 @@ mod tests {
 
         assert!(!db.retry_tenant_file_deletion(d.id, 1, hold, "late").await.unwrap(), "an earlier claim's retry is let go");
         assert!(db.retry_tenant_file_deletion(d.id, 2, chrono::Duration::seconds(600), "S3 DELETE returned HTTP 503").await.unwrap());
-        let (error, later): (Option<String>, bool) = sqlx::query_as(
-            "SELECT last_error, next_attempt_at > strftime('%Y-%m-%d %H:%M:%f', 'now', '+590 seconds') FROM tenant_file_deletions WHERE id = ?",
-        )
-        .bind(d.id)
-        .fetch_one(db.pool())
-        .await
-        .unwrap();
+        let (error, later): (Option<String>, bool) =
+            sqlx::query_as("SELECT last_error, next_attempt_at > strftime('%Y-%m-%d %H:%M:%f', 'now', '+590 seconds') FROM tenant_file_deletions WHERE id = ?")
+                .bind(d.id)
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
         assert_eq!((error.as_deref(), later), (Some("S3 DELETE returned HTTP 503"), true));
 
         let other = db.claim_tenant_file_deletions(None, 10, hold).await.unwrap();
@@ -4071,7 +4075,17 @@ mod tests {
             db.create_application(&app).await.unwrap();
             let id = format!("req-tagged-{tag}");
             let tags = crate::management::types::Attribution { tags: vec!["campaign".into(), format!("client-{tag}")], ..Default::default() };
-            let request = crate::db::LoggedRequest { id: &id, model: "mock/x", provider: "mock", status: "completed", media_type: "image", org_id: Some(&org.id), app_id: Some(&app.id), attributed: Some(&tags), ..Default::default() };
+            let request = crate::db::LoggedRequest {
+                id: &id,
+                model: "mock/x",
+                provider: "mock",
+                status: "completed",
+                media_type: "image",
+                org_id: Some(&org.id),
+                app_id: Some(&app.id),
+                attributed: Some(&tags),
+                ..Default::default()
+            };
             db.log(&request).await.unwrap();
             let count = || sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM request_log_tags WHERE request_id = ?").bind(id.clone()).fetch_one(db.pool());
             assert_eq!(count().await.unwrap(), 2, "{tag}: tagged");
@@ -4089,7 +4103,15 @@ mod tests {
     /// made `days` days ago.
     async fn logged_request(db: &SqliteDatabase, id: &str, days: i64) {
         let tags = crate::management::types::Attribution { tags: vec!["campaign".into(), "client".into()], ..Default::default() };
-        let request = crate::db::LoggedRequest { id, model: "mock/x", provider: "mock", status: "completed", media_type: "image", attributed: Some(&tags), ..Default::default() };
+        let request = crate::db::LoggedRequest {
+            id,
+            model: "mock/x",
+            provider: "mock",
+            status: "completed",
+            media_type: "image",
+            attributed: Some(&tags),
+            ..Default::default()
+        };
         db.log(&request).await.unwrap();
         let artifact = RequestArtifact {
             request_id: id.to_string(),
@@ -4109,7 +4131,10 @@ mod tests {
         };
         db.insert_request_artifact(&artifact).await.unwrap();
         let ago = format!("-{days} days");
-        for stmt in ["UPDATE request_logs SET created_at = datetime('now', ?) WHERE id = ?", "UPDATE request_artifacts SET created_at = datetime('now', ?) WHERE request_id = ?"] {
+        for stmt in [
+            "UPDATE request_logs SET created_at = datetime('now', ?) WHERE id = ?",
+            "UPDATE request_artifacts SET created_at = datetime('now', ?) WHERE request_id = ?",
+        ] {
             sqlx::query(stmt).bind(&ago).bind(id).execute(db.pool()).await.unwrap();
         }
     }
@@ -4185,7 +4210,11 @@ mod tests {
         };
         db.insert_request_artifact(&artifact).await.unwrap();
         let earlier = chrono::Utc::now() - chrono::Duration::seconds(2);
-        assert_eq!((db.purge_request_artifacts(earlier, 10).await.unwrap(), db.purge_request_logs(earlier, 10).await.unwrap()), (0, 0), "made after the cutoff");
+        assert_eq!(
+            (db.purge_request_artifacts(earlier, 10).await.unwrap(), db.purge_request_logs(earlier, 10).await.unwrap()),
+            (0, 0),
+            "made after the cutoff"
+        );
         let later = chrono::Utc::now() + chrono::Duration::seconds(2);
         assert_eq!((db.purge_request_artifacts(later, 10).await.unwrap(), db.purge_request_logs(later, 10).await.unwrap()), (1, 1), "made before the cutoff");
     }

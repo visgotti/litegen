@@ -31,8 +31,8 @@
 use super::enforce::{owed_back, ChargedLimit};
 use super::reservations_sql::{charged_to, give_back_pg, give_back_sqlite};
 use crate::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
-use crate::db::rows::{generation_from_row, storable, GenerationRow};
 use crate::db::rows::GENERATION_COLS;
+use crate::db::rows::{generation_from_row, storable, GenerationRow};
 use crate::db::{lease_is_free, merge_metadata, GenerationStore, JobEnd, JobEnded, JobStart, NewJob, PostgresDatabase, SqliteDatabase};
 use crate::providers::Made;
 use crate::types::GenerationStatus;

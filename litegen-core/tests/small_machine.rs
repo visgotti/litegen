@@ -103,7 +103,8 @@ async fn a_source_mesh_waits_for_the_memory_it_takes() {
 #[tokio::test]
 async fn a_delivery_waits_for_the_memory_it_takes() {
     let (app, _dir) = app().await;
-    let (status, job) = post(app.clone(), "/v1/models3d/generations", json!({ "model": "mock/mesh-3d", "prompt": "a crate", "output_formats": ["glb", "obj"] })).await;
+    let (status, job) =
+        post(app.clone(), "/v1/models3d/generations", json!({ "model": "mock/mesh-3d", "prompt": "a crate", "output_formats": ["glb", "obj"] })).await;
     assert_eq!(status, StatusCode::OK, "{job}");
     let id = job["id"].as_str().unwrap().to_string();
     let done = after_waiting("a delivery", async move { harness::poll_until_terminal(&app, &id).await }).await;
@@ -242,7 +243,11 @@ fn only_file(dir: &std::path::Path, suffix: &str) -> std::path::PathBuf {
     let (mut found, mut dirs) = (Vec::new(), vec![dir.to_path_buf()]);
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-            if entry.path().is_dir() { dirs.push(entry.path()) } else { found.push(entry.path()) }
+            if entry.path().is_dir() {
+                dirs.push(entry.path())
+            } else {
+                found.push(entry.path())
+            }
         }
     }
     found.retain(|path| path.to_string_lossy().ends_with(suffix));
@@ -284,7 +289,13 @@ async fn a_picture_made_here_is_edited_however_large_it_is() {
     large[16..24].copy_from_slice(&[0, 0, 0x13, 0x88, 0, 0, 0x0f, 0xa1]); // 5000 x 4001
     std::fs::write(only_file(dir.path(), ".png"), &large).unwrap();
     let region = json!({ "x": 0, "y": 0, "w": 9, "h": 9 });
-    let edit = |init: Value| post(app.clone(), "/v1/images/generations", json!({ "model": "mock/inpainting-image", "prompt": "make it glow", "region": region, "reference_images": [init] }));
+    let edit = |init: Value| {
+        post(
+            app.clone(),
+            "/v1/images/generations",
+            json!({ "model": "mock/inpainting-image", "prompt": "make it glow", "region": region, "reference_images": [init] }),
+        )
+    };
     let (status, body) = edit(json!({ "type": "generation", "value": made["id"], "role": "init" })).await;
     assert_eq!((status, &body["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("image_unreadable")), "{body}");
     let (status, body) = edit(json!({ "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(&large), "role": "init" })).await;
@@ -308,7 +319,8 @@ async fn the_largest_picture_is_one_that_fits() {
         base64::engine::general_purpose::STANDARD.encode(jpeg)
     };
     let refs = json!([{ "type": "base64", "value": sized(5000, 4001), "role": "init" }, { "type": "base64", "value": picture([255; 3]), "role": "mask" }]);
-    let (status, body) = post(app.clone(), "/v1/images/generations", json!({ "model": "mock/inpainting-image", "prompt": "make it glow", "reference_images": refs })).await;
+    let (status, body) =
+        post(app.clone(), "/v1/images/generations", json!({ "model": "mock/inpainting-image", "prompt": "make it glow", "reference_images": refs })).await;
     assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("image_too_large")), "{body}");
     assert!(body["error"]["message"].as_str().unwrap().contains("over 20 megapixels"), "{body}");
     let cut = json!({ "model": "mock/segment-image", "image": sized(5000, 4001), "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 9, "h": 9 }] });
@@ -325,7 +337,13 @@ async fn everybody_has_a_turn() {
     let work = (0..12).map(|n| {
         let app = app.clone();
         let remesh = json!({ "model": "mock/remesh-3d", "source_model": { "type": "base64", "value": mesh, "format": "glb" } });
-        tokio::spawn(async move { if n % 2 == 0 { post(app, "/v1/images/generations", edit()).await } else { post(app, "/v1/models3d/generations", remesh).await } })
+        tokio::spawn(async move {
+            if n % 2 == 0 {
+                post(app, "/v1/images/generations", edit()).await
+            } else {
+                post(app, "/v1/models3d/generations", remesh).await
+            }
+        })
     });
     for one in work.collect::<Vec<_>>() {
         let (status, body) = tokio::time::timeout(Duration::from_secs(60), one).await.expect("a turn").unwrap();

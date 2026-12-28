@@ -183,7 +183,9 @@ pub enum ConsumeOutcome {
 pub enum RotateOutcome {
     Rotated,
     /// The token was exchanged before: a replay, so its grant is suspect.
-    Reused { grant_id: String },
+    Reused {
+        grant_id: String,
+    },
     /// No such token, or it is expired or revoked.
     Missing,
 }
@@ -226,7 +228,13 @@ pub trait McpOAuthStore: Send + Sync {
     /// A person's unrevoked grants, or only those for `org_id`, newest first,
     /// each with its client's name while that is known. The `page`th `per_page`
     /// of them, and how many there are.
-    async fn list_grants_for_user(&self, user_id: &str, org_id: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<(Grant, Option<String>)>, u64), sqlx::Error>;
+    async fn list_grants_for_user(
+        &self,
+        user_id: &str,
+        org_id: Option<&str>,
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<(Grant, Option<String>)>, u64), sqlx::Error>;
     /// Revoke a grant and every token it issued; true when it was active.
     async fn revoke_grant(&self, id: &str, at: DateTime<Utc>) -> Result<bool, sqlx::Error>;
     async fn touch_grant(&self, id: &str, at: DateTime<Utc>) -> Result<(), sqlx::Error>;
@@ -234,13 +242,7 @@ pub trait McpOAuthStore: Send + Sync {
     async fn insert_token(&self, token: &TokenRow) -> Result<(), sqlx::Error>;
     async fn get_token(&self, token_hash: &str) -> Result<Option<TokenRow>, sqlx::Error>;
     /// Exchange a live refresh token for `new_access` and `new_refresh`, atomically.
-    async fn rotate_refresh(
-        &self,
-        old_hash: &str,
-        new_access: &TokenRow,
-        new_refresh: &TokenRow,
-        at: DateTime<Utc>,
-    ) -> Result<RotateOutcome, sqlx::Error>;
+    async fn rotate_refresh(&self, old_hash: &str, new_access: &TokenRow, new_refresh: &TokenRow, at: DateTime<Utc>) -> Result<RotateOutcome, sqlx::Error>;
     async fn revoke_token(&self, token_hash: &str, at: DateTime<Utc>) -> Result<(), sqlx::Error>;
 
     /// Remember a client assertion's `jti` until `expires_at`; false when the

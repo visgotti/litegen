@@ -151,9 +151,7 @@ fn starts_with_solid_keyword(bytes: &[u8]) -> bool {
     match rest.get(..5) {
         // The keyword has to end at a boundary, or an OBJ named `solidify` and
         // anything else starting with those five letters would match.
-        Some(w) if w.eq_ignore_ascii_case(b"solid") => {
-            rest.get(5).is_none_or(|b| b.is_ascii_whitespace())
-        }
+        Some(w) if w.eq_ignore_ascii_case(b"solid") => rest.get(5).is_none_or(|b| b.is_ascii_whitespace()),
         _ => false,
     }
 }
@@ -168,10 +166,7 @@ fn check_finite(tri: &[[f32; 3]; 3], which: usize) -> Result<(), MeshError> {
     for (v, p) in tri.iter().enumerate() {
         for (c, x) in p.iter().enumerate() {
             if !x.is_finite() {
-                return Err(MeshError::Malformed(format!(
-                    "triangle {which} vertex {v} has a non-finite {} coordinate ({x})",
-                    ["x", "y", "z"][c],
-                )));
+                return Err(MeshError::Malformed(format!("triangle {which} vertex {v} has a non-finite {} coordinate ({x})", ["x", "y", "z"][c],)));
             }
         }
     }
@@ -227,9 +222,7 @@ fn read_binary(bytes: &[u8], count: usize) -> Result<Mesh, MeshError> {
         for (v, vertex) in tri.iter_mut().enumerate() {
             for (c, slot) in vertex.iter_mut().enumerate() {
                 let at = 12 + v * 12 + c * 4;
-                *slot = le_f32(rec, at).ok_or_else(|| {
-                    MeshError::Malformed(format!("triangle {i} vertex {v} is truncated"))
-                })?;
+                *slot = le_f32(rec, at).ok_or_else(|| MeshError::Malformed(format!("triangle {i} vertex {v} is truncated")))?;
             }
         }
         // Bytes 48..50 are the "attribute byte count", ignored here: the flat
@@ -274,11 +267,8 @@ pub(super) fn read_scene_within(bytes: &[u8], budget: &Budget) -> Result<(Scene,
         let at = BINARY_PREFIX_LEN + i * TRI_RECORD_LEN;
         let rec = bytes.get(at..at + TRI_RECORD_LEN).ok_or_else(|| MeshError::Malformed(format!("triangle {i} record is truncated")))?;
         let word = u16::from_le_bytes([rec[48], rec[49]]);
-        let rgb = if word & 0x8000 == 0 {
-            [word & 0x1F, (word >> 5) & 0x1F, (word >> 10) & 0x1F].map(|c| srgb_to_linear(f32::from(c) / 31.0))
-        } else {
-            default
-        };
+        let rgb =
+            if word & 0x8000 == 0 { [word & 0x1F, (word >> 5) & 0x1F, (word >> 10) & 0x1F].map(|c| srgb_to_linear(f32::from(c) / 31.0)) } else { default };
         for v in 0..3 {
             let p = [0, 1, 2].map(|c| le_f32(rec, 12 + v * 12 + c * 4).unwrap_or(0.0));
             let key = (p.map(bits), rgb.map(f32::to_bits));
@@ -298,9 +288,7 @@ pub(super) fn read_scene_within(bytes: &[u8], budget: &Budget) -> Result<(Scene,
 /// The default colour of a `COLOR=rgba` header, linear.
 fn header_color(bytes: &[u8]) -> Option<[f32; 3]> {
     let h = bytes.get(..HEADER_LEN)?;
-    (0..HEADER_LEN - 10)
-        .find(|&i| &h[i..i + 6] == b"COLOR=")
-        .map(|i| [h[i + 6], h[i + 7], h[i + 8]].map(|c| srgb_to_linear(f32::from(c) / 255.0)))
+    (0..HEADER_LEN - 10).find(|&i| &h[i..i + 6] == b"COLOR=").map(|i| [h[i + 6], h[i + 7], h[i + 8]].map(|c| srgb_to_linear(f32::from(c) / 255.0)))
 }
 
 /// The mesh name we stamped into the header, if this file is one of ours.
@@ -352,9 +340,7 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
     // legitimately appear is a solid's name, and silently substituting
     // replacement characters there is how a mangled name ends up written back
     // out as though the author had chosen it.
-    let text = std::str::from_utf8(bytes).map_err(|e| {
-        MeshError::Malformed(format!("ASCII STL is not valid UTF-8 (byte {})", e.valid_up_to()))
-    })?;
+    let text = std::str::from_utf8(bytes).map_err(|e| MeshError::Malformed(format!("ASCII STL is not valid UTF-8 (byte {})", e.valid_up_to())))?;
 
     let mut tris: Vec<[[f32; 3]; 3]> = Vec::new();
     let mut corners: Vec<[f32; 3]> = Vec::with_capacity(3);
@@ -403,10 +389,7 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
                 match words.next() {
                     Some(w) if w.eq_ignore_ascii_case("loop") => {}
                     other => {
-                        return Err(MeshError::Malformed(format!(
-                            "line {line}: expected `outer loop`, found `outer` and {}",
-                            quoted(other.unwrap_or(""))
-                        )))
+                        return Err(MeshError::Malformed(format!("line {line}: expected `outer loop`, found `outer` and {}", quoted(other.unwrap_or("")))))
                     }
                 }
                 corners.clear();
@@ -423,15 +406,11 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
                 }
                 let mut p = [0.0f32; 3];
                 for (i, c) in coords.iter().enumerate() {
-                    let v: f32 = c.parse().map_err(|_| {
-                        MeshError::Malformed(format!("line {line}: {} is not a number", quoted(c)))
-                    })?;
+                    let v: f32 = c.parse().map_err(|_| MeshError::Malformed(format!("line {line}: {} is not a number", quoted(c))))?;
                     // Rust's float parser accepts `nan`, `inf` and `infinity`,
                     // so a text STL can carry them as readily as a binary one.
                     if !v.is_finite() {
-                        return Err(MeshError::Malformed(format!(
-                            "line {line}: {} is not a finite number", quoted(c)
-                        )));
+                        return Err(MeshError::Malformed(format!("line {line}: {} is not a finite number", quoted(c))));
                     }
                     p[i] = v;
                 }
@@ -447,11 +426,7 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
                              we cannot prove is planar and convex invents geometry"
                         )))
                     }
-                    few => {
-                        return Err(MeshError::Malformed(format!(
-                            "line {line}: facet loop has {few} vertices, not 3"
-                        )))
-                    }
+                    few => return Err(MeshError::Malformed(format!("line {line}: facet loop has {few} vertices, not 3"))),
                 }
                 let tri = [corners[0], corners[1], corners[2]];
                 tris.push(tri);
@@ -459,13 +434,7 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
             }
             ("endfacet", St::AfterLoop) => state = St::InSolid,
             ("endsolid", St::InSolid) => state = St::Outside,
-            (other, st) => {
-                return Err(MeshError::Malformed(format!(
-                    "line {line}: unexpected {} while {}",
-                    quoted(other),
-                    st.describe()
-                )))
-            }
+            (other, st) => return Err(MeshError::Malformed(format!("line {line}: unexpected {} while {}", quoted(other), st.describe()))),
         }
     }
 
@@ -474,10 +443,7 @@ fn read_ascii(bytes: &[u8]) -> Result<Mesh, MeshError> {
         // and it is exactly the wrong call: a file truncated at a facet boundary
         // is indistinguishable from one that merely forgot its last line, so
         // accepting it means returning a partial mesh and calling it whole.
-        return Err(MeshError::Malformed(format!(
-            "file ends while {} — truncated, or missing its `endsolid`",
-            state.describe()
-        )));
+        return Err(MeshError::Malformed(format!("file ends while {} — truncated, or missing its `endsolid`", state.describe())));
     }
     if tris.is_empty() {
         return Err(MeshError::Empty);
@@ -499,12 +465,8 @@ pub fn write(mesh: &Mesh) -> Result<Vec<u8>, MeshError> {
     if tris.is_empty() {
         return Err(MeshError::Empty);
     }
-    let count = u32::try_from(tris.len()).map_err(|_| {
-        MeshError::Unsupported(format!(
-            "{} triangles overflows the u32 count field a binary STL has room for",
-            tris.len()
-        ))
-    })?;
+    let count = u32::try_from(tris.len())
+        .map_err(|_| MeshError::Unsupported(format!("{} triangles overflows the u32 count field a binary STL has room for", tris.len())))?;
 
     let mut out = Vec::with_capacity(BINARY_PREFIX_LEN + tris.len() * TRI_RECORD_LEN);
     out.extend_from_slice(&header(mesh.name.as_deref()));
@@ -568,27 +530,12 @@ mod tests {
     /// Two triangles sharing an edge: enough for welding to be observable (6
     /// soup corners, 4 distinct positions) without being a wall of numbers.
     fn quad() -> Mesh {
-        Mesh {
-            positions: vec![
-                [0.0, 0.0, 0.0],
-                [2.0, 0.0, 0.0],
-                [2.0, 3.0, 0.0],
-                [0.0, 3.0, 0.0],
-            ],
-            indices: vec![0, 1, 2, 0, 2, 3],
-            ..Default::default()
-        }
+        Mesh { positions: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 3.0, 0.0], [0.0, 3.0, 0.0]], indices: vec![0, 1, 2, 0, 2, 3], ..Default::default() }
     }
 
     /// Build a binary STL by hand, so tests can lie about the header, the count,
     /// the stored normal and the attribute word in ways our writer never would.
-    fn binary(
-        header_text: &[u8],
-        count: u32,
-        tris: &[[[f32; 3]; 3]],
-        stored_normal: [f32; 3],
-        attr: u16,
-    ) -> Vec<u8> {
+    fn binary(header_text: &[u8], count: u32, tris: &[[[f32; 3]; 3]], stored_normal: [f32; 3], attr: u16) -> Vec<u8> {
         let mut out = vec![0u8; HEADER_LEN];
         let take = header_text.len().min(HEADER_LEN);
         out[..take].copy_from_slice(&header_text[..take]);
@@ -826,17 +773,9 @@ mod tests {
 
     #[test]
     fn write_stores_the_winding_normal_rather_than_zero() {
-        let mesh = Mesh {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        };
+        let mesh = Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
         let bytes = write(&mesh).unwrap();
-        let n = [
-            le_f32(&bytes, BINARY_PREFIX_LEN).unwrap(),
-            le_f32(&bytes, BINARY_PREFIX_LEN + 4).unwrap(),
-            le_f32(&bytes, BINARY_PREFIX_LEN + 8).unwrap(),
-        ];
+        let n = [le_f32(&bytes, BINARY_PREFIX_LEN).unwrap(), le_f32(&bytes, BINARY_PREFIX_LEN + 4).unwrap(), le_f32(&bytes, BINARY_PREFIX_LEN + 8).unwrap()];
         assert!((n[2] - 1.0).abs() < 1e-6, "{n:?}");
 
         // Reversing the winding must reverse the stored normal, or the viewers
@@ -861,10 +800,7 @@ mod tests {
     fn the_header_is_tagged_and_never_starts_with_solid() {
         let bytes = write(&quad()).unwrap();
         assert!(bytes.starts_with(HEADER_TAG.as_bytes()));
-        assert!(
-            !starts_with_solid_keyword(&bytes),
-            "our own header must not trip a naive reader's prefix sniff",
-        );
+        assert!(!starts_with_solid_keyword(&bytes), "our own header must not trip a naive reader's prefix sniff",);
         assert_eq!(&bytes[HEADER_TAG.len()..HEADER_LEN], &[0u8; HEADER_LEN - HEADER_TAG.len()]);
     }
 
@@ -959,10 +895,7 @@ mod tests {
         for bad in [f32::NAN, f32::INFINITY] {
             let tris = vec![[[0.0, 0.0, 0.0], [1.0, bad, 0.0], [0.0, 1.0, 0.0]]];
             let bytes = binary(b"x", 1, &tris, [0.0; 3], 0);
-            assert!(
-                matches!(read(&bytes), Err(MeshError::Malformed(_))),
-                "{bad} must be refused",
-            );
+            assert!(matches!(read(&bytes), Err(MeshError::Malformed(_))), "{bad} must be refused",);
         }
     }
 
@@ -989,10 +922,7 @@ mod tests {
                  {line}\nvertex 1 0 0\nvertex 0 1 0\n\
                  endloop\nendfacet\nendsolid q\n"
             );
-            assert!(
-                matches!(read(text.as_bytes()), Err(MeshError::Malformed(_))),
-                "{line:?} must be refused",
-            );
+            assert!(matches!(read(text.as_bytes()), Err(MeshError::Malformed(_))), "{line:?} must be refused",);
         }
     }
 
@@ -1026,10 +956,7 @@ mod tests {
             "solid q\nsolid nested\nendsolid nested\nendsolid q\n",
         ];
         for text in cases {
-            assert!(
-                matches!(read(text.as_bytes()), Err(MeshError::Malformed(_))),
-                "{text:?} must be refused",
-            );
+            assert!(matches!(read(text.as_bytes()), Err(MeshError::Malformed(_))), "{text:?} must be refused",);
         }
     }
 
@@ -1089,11 +1016,7 @@ mod tests {
 
     #[test]
     fn write_refuses_a_non_finite_position() {
-        let m = Mesh {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, f32::NAN, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        };
+        let m = Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, f32::NAN, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
         assert!(matches!(write(&m), Err(MeshError::Malformed(_))));
     }
 

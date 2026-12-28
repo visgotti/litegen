@@ -12,7 +12,11 @@
 //! `cargo run --example fbx_testdata -- textured out.glb`, then
 //! `assimp export out.glb x.fbx -ffbx`; `testdata/fbx/README.md` lists the
 //! exact commands for each vector.
-use litegen::mesh::{self, fixtures, scene::{Node, Primitive}, MeshFormat, WriteOptions};
+use litegen::mesh::{
+    self, fixtures,
+    scene::{Node, Primitive},
+    MeshFormat, WriteOptions,
+};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (which, out) = (&a[0], &a[1]);

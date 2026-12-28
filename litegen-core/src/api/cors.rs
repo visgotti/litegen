@@ -79,9 +79,7 @@ pub fn layer(config: &CorsConfig, origins_override: Option<&str>) -> CorsLayer {
         layer.allow_origin(Any)
     } else {
         let allowed: Vec<HeaderValue> = origins.iter().filter_map(|o| HeaderValue::from_str(o).ok()).collect();
-        layer.allow_origin(AllowOrigin::predicate(move |origin, request| {
-            allowed.contains(origin) || crate::mcp::oauth::is_public_path(request.uri.path())
-        }))
+        layer.allow_origin(AllowOrigin::predicate(move |origin, request| allowed.contains(origin) || crate::mcp::oauth::is_public_path(request.uri.path())))
     };
     match (config.allow_credentials, wildcard) {
         (true, false) => layer.allow_credentials(true),
@@ -104,24 +102,21 @@ mod tests {
 
     async fn answer(req: Request<Body>) -> axum::response::Response {
         let config = CorsConfig { allowed_origins: vec![ORIGIN.into()], allow_credentials: false };
-        let app = axum::Router::new()
-            .route("/v1/x", axum::routing::get(|| async { "ok" }).put(|| async { "ok" }))
-            .layer(layer(&config, None));
+        let app = axum::Router::new().route("/v1/x", axum::routing::get(|| async { "ok" }).put(|| async { "ok" })).layer(layer(&config, None));
         app.oneshot(req).await.unwrap()
     }
 
     fn listed(resp: &axum::response::Response, name: &str) -> Vec<String> {
-        resp.headers()
-            .get(name)
-            .map(|v| v.to_str().unwrap().split(',').map(|s| s.trim().to_ascii_lowercase()).collect())
-            .unwrap_or_default()
+        resp.headers().get(name).map(|v| v.to_str().unwrap().split(',').map(|s| s.trim().to_ascii_lowercase()).collect()).unwrap_or_default()
     }
 
     /// Copied from the browser's address bar an origin has a slash at its end, and a site writes its name with capitals. The
     /// browser's own has neither, and so nobody was let in.
     #[tokio::test]
     async fn an_origin_with_a_slash_or_capitals_is_the_one_meant() {
-        for (written, by_variable) in [(format!("{ORIGIN}/"), None), ("https://App.Example".into(), None), (String::new(), Some(format!(" {ORIGIN}/ ,https://b.example")))] {
+        for (written, by_variable) in
+            [(format!("{ORIGIN}/"), None), ("https://App.Example".into(), None), (String::new(), Some(format!(" {ORIGIN}/ ,https://b.example")))]
+        {
             let config = CorsConfig { allowed_origins: vec![written], allow_credentials: false };
             let app = axum::Router::new().route("/v1/x", axum::routing::get(|| async { "ok" })).layer(layer(&config, by_variable.as_deref()));
             let resp = app.oneshot(Request::get("/v1/x").header("origin", ORIGIN).body(Body::empty()).unwrap()).await.unwrap();
@@ -176,9 +171,7 @@ mod tests {
     async fn no_origin_is_allowed_unless_configured_and_an_override_replaces_the_list() {
         let config = CorsConfig { allowed_origins: vec![], allow_credentials: false };
         let app = axum::Router::new().route("/v1/x", axum::routing::get(|| async { "ok" }));
-        let get = |app: axum::Router| async move {
-            app.oneshot(Request::get("/v1/x").header("origin", ORIGIN).body(Body::empty()).unwrap()).await.unwrap()
-        };
+        let get = |app: axum::Router| async move { app.oneshot(Request::get("/v1/x").header("origin", ORIGIN).body(Body::empty()).unwrap()).await.unwrap() };
         let denied = get(app.clone().layer(layer(&config, None))).await;
         assert!(denied.headers().get("access-control-allow-origin").is_none());
         let allowed = get(app.layer(layer(&config, Some(&format!("https://other.example, {ORIGIN}"))))).await;

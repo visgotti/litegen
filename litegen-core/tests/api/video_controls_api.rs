@@ -17,7 +17,8 @@ async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Vec<u8>) {
 }
 
 async fn post(app: &axum::Router, body: Value) -> (StatusCode, Value) {
-    let (s, b) = call(app, Request::post("/v1/videos/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await;
+    let (s, b) =
+        call(app, Request::post("/v1/videos/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await;
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
@@ -35,15 +36,23 @@ async fn finished(app: &axum::Router, id: &str) -> Value {
 #[tokio::test]
 async fn a_looping_still_silent_clip_reports_what_came_back() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (status, resp) = post(&app, json!({
-        "model": "mock/sprite-video", "prompt": "a knight idles", "duration_seconds": 2,
-        "camera": "fixed", "audio": false, "loop": true,
-    })).await;
+    let (status, resp) = post(
+        &app,
+        json!({
+            "model": "mock/sprite-video", "prompt": "a knight idles", "duration_seconds": 2,
+            "camera": "fixed", "audio": false, "loop": true,
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     let done = finished(&app, resp["id"].as_str().unwrap()).await;
     assert_eq!(done["status"], "completed", "{done}");
     let media = &done["media"];
-    assert_eq!((media["width"].as_u64(), media["height"].as_u64(), media["fps"].as_f64(), media["has_audio"].as_bool()), (Some(64), Some(64), Some(10.0), Some(false)), "{done}");
+    assert_eq!(
+        (media["width"].as_u64(), media["height"].as_u64(), media["fps"].as_f64(), media["has_audio"].as_bool()),
+        (Some(64), Some(64), Some(10.0), Some(false)),
+        "{done}"
+    );
     assert!((media["duration_s"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{done}");
 
     let id = done["id"].as_str().unwrap();

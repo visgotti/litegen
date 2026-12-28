@@ -113,7 +113,9 @@ impl FileStores {
 pub async fn stores_for(presenting: &Presenting, app_id: Option<&str>) -> FileStores {
     let mut found = FileStores { stores: vec![presenting.router.model3d_store.clone()], unavailable: None };
     if let Some(app) = app_id {
-        match crate::api::handlers::app_store_for_files(&presenting.db, presenting.secrets_key, &presenting.router.config.aws, presenting.tenant_bucket(), app).await {
+        match crate::api::handlers::app_store_for_files(&presenting.db, presenting.secrets_key, &presenting.router.config.aws, presenting.tenant_bucket(), app)
+            .await
+        {
             Ok(Some(store)) => found.stores.insert(0, store),
             Ok(None) => {}
             Err(why) => found.unavailable = Some(why),
@@ -150,7 +152,13 @@ pub async fn delete_generation_files(stores: &FileStores, id: &str, files: &[Kep
 /// Until when litegen keeps `files`, those of generation `id` that was made at `made`: the first sweep after it deletes them.
 /// `keeping` is what holds for its app, and `own` litegen's own store. `None` where they stay until somebody deletes them, and
 /// where there are none.
-pub async fn kept_until(keeping: Keeping, own: &dyn ImageStorage, id: &str, made: chrono::DateTime<chrono::Utc>, files: &[KeptFile]) -> Option<chrono::DateTime<chrono::Utc>> {
+pub async fn kept_until(
+    keeping: Keeping,
+    own: &dyn ImageStorage,
+    id: &str,
+    made: chrono::DateTime<chrono::Utc>,
+    files: &[KeptFile],
+) -> Option<chrono::DateTime<chrono::Utc>> {
     use chrono::SubsecRound;
     let days = match keeping {
         Keeping::UntilDeleted => return None,
@@ -178,7 +186,9 @@ fn gateways_policy(presenting: &Presenting) -> AccessPolicy {
 /// listed.
 async fn retention_passes(presenting: &Presenting) -> Option<Vec<(Option<String>, u32)>> {
     let gateways = gateways_policy(presenting);
-    let pass = |app: Option<String>, retention_days: Option<u32>| match (AccessPolicy { retention_days, ..gateways }).keeping(&presenting.router.config.image_storage) {
+    let pass = |app: Option<String>, retention_days: Option<u32>| match (AccessPolicy { retention_days, ..gateways })
+        .keeping(&presenting.router.config.image_storage)
+    {
         Keeping::Days(days) => Some((app, days)),
         Keeping::DaysOnOurDisk(_) | Keeping::UntilDeleted => None,
     };
@@ -199,13 +209,7 @@ async fn retention_passes(presenting: &Presenting) -> Option<Vec<(Option<String>
 /// One batch of one pass, as of `now`: at most `limit` of the generations due
 /// under a retention of `days`, `app_id`'s, or with `None`, those of every app
 /// without a retention of its own.
-async fn sweep_pass(
-    presenting: &Presenting,
-    app_id: Option<&str>,
-    days: u32,
-    now: chrono::DateTime<chrono::Utc>,
-    limit: usize,
-) -> SweepReport {
+async fn sweep_pass(presenting: &Presenting, app_id: Option<&str>, days: u32, now: chrono::DateTime<chrono::Utc>, limit: usize) -> SweepReport {
     let mut report = SweepReport::default();
     let cutoff = now - chrono::Duration::days(i64::from(days));
     let due = match presenting.db.generations_due_for_retention(app_id, cutoff, limit as i64).await {
@@ -357,12 +361,7 @@ pub async fn sweep_retention_once(presenting: &Presenting, now: chrono::DateTime
 /// A whole sweep as of `now`: every pass ([`sweep_passes`]), then litegen's own
 /// disk ([`sweep_own_disk`]), within `budget` together, but for the first
 /// batch of each, which always runs.
-pub async fn sweep_until_done(
-    presenting: &Presenting,
-    now: chrono::DateTime<chrono::Utc>,
-    limit: usize,
-    budget: std::time::Duration,
-) -> SweepReport {
+pub async fn sweep_until_done(presenting: &Presenting, now: chrono::DateTime<chrono::Utc>, limit: usize, budget: std::time::Duration) -> SweepReport {
     let started = tokio::time::Instant::now();
     let mut report = sweep_passes(presenting, now, limit, started, budget).await;
     report += sweep_own_disk(presenting, now, limit, started, budget).await;
@@ -456,7 +455,14 @@ pub async fn sweep_unnamed(presenting: &Presenting, root: &std::path::Path, days
     };
     let mut folders = ResultFolders::under(root);
     loop {
-        let Some((rest, batch)) = on_a_thread(move || { let batch = folders.next(FOLDERS, past); (folders, batch) }).await else { return swept };
+        let Some((rest, batch)) = on_a_thread(move || {
+            let batch = folders.next(FOLDERS, past);
+            (folders, batch)
+        })
+        .await
+        else {
+            return swept;
+        };
         folders = rest;
         let Some(batch) = batch else { return swept };
         let ids: Vec<String> = batch.iter().map(|folder| folder.generation.clone()).collect();
@@ -581,12 +587,7 @@ async fn purge_answered_keys(db: &dyn crate::db::DatabaseStore, budget: std::tim
 /// at most `batch` of each at a time, until a batch deletes fewer of both or
 /// `budget` is spent, with [`SINGLE_WRITER_PAUSE`] between batches on
 /// SQLite. 0 days keeps everything.
-pub async fn purge_webhook_log(
-    db: &dyn crate::db::DatabaseStore,
-    days: u32,
-    batch: u32,
-    budget: std::time::Duration,
-) -> crate::db::WebhookLogPurged {
+pub async fn purge_webhook_log(db: &dyn crate::db::DatabaseStore, days: u32, batch: u32, budget: std::time::Duration) -> crate::db::WebhookLogPurged {
     let mut total = crate::db::WebhookLogPurged::default();
     if days == 0 {
         return total;
@@ -736,11 +737,7 @@ pub fn spawn_retention_sweep(presenting: Presenting) -> tokio::task::JoinHandle<
 
 /// Sweep every `every`, the first time `first` after start. A sweep that
 /// panics (a store, a row) is logged, and the next one runs at its time.
-pub fn spawn_retention_sweep_every(
-    presenting: Presenting,
-    first: std::time::Duration,
-    every: std::time::Duration,
-) -> tokio::task::JoinHandle<()> {
+pub fn spawn_retention_sweep_every(presenting: Presenting, first: std::time::Duration, every: std::time::Duration) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + first, every);
         loop {
@@ -827,26 +824,16 @@ mod tests {
         let mut router = ProxyRouter::new(Arc::new(ProviderRegistry::new()), cache, Arc::new(config));
         let dir = tempfile::tempdir().unwrap();
         let deletes = Arc::new(AtomicUsize::new(0));
-        router.model3d_store = Arc::new(PanicsOnFirstDelete {
-            inner: LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()),
-            deletes: deletes.clone(),
-        });
+        router.model3d_store =
+            Arc::new(PanicsOnFirstDelete { inner: LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()), deletes: deletes.clone() });
 
         // A finished generation from three days ago, with one kept file.
         let id = "litegen-3d-retention-panic";
-        let url = router
-            .model3d_store
-            .put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary")
-            .await
-            .unwrap();
+        let url = router.model3d_store.put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary").await.unwrap();
         db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, None, None).await.unwrap();
         let meta = serde_json::json!({ "assets": [{ "index": 0, "kind": "mesh", "format": "glb", "url": url }] });
         db.update_generation_if_active(id, "completed", 100, Some(&url), None, Some(chrono::Utc::now()), Some(&meta)).await.unwrap();
-        sqlx::query("UPDATE generations SET created_at = datetime('now','-3 days') WHERE id = ?")
-            .bind(id)
-            .execute(concrete.pool())
-            .await
-            .unwrap();
+        sqlx::query("UPDATE generations SET created_at = datetime('now','-3 days') WHERE id = ?").bind(id).execute(concrete.pool()).await.unwrap();
 
         let presenting = Presenting { router: Arc::new(router), db: db.clone(), secrets_key: None, mode: crate::config::Mode::SingleTenant };
         let sweeps = spawn_retention_sweep_every(presenting, std::time::Duration::from_millis(10), std::time::Duration::from_millis(100));
@@ -860,7 +847,11 @@ mod tests {
         }
         let finished = sweeps.is_finished();
         sweeps.abort();
-        assert!(marked, "a later sweep deletes the file and marks the row (deletes tried: {}, sweep task finished: {finished})", deletes.load(Ordering::SeqCst));
+        assert!(
+            marked,
+            "a later sweep deletes the file and marks the row (deletes tried: {}, sweep task finished: {finished})",
+            deletes.load(Ordering::SeqCst)
+        );
         assert!(deletes.load(Ordering::SeqCst) >= 2, "the first delete panicked and a later one ran");
     }
 
@@ -872,11 +863,7 @@ mod tests {
         let cache = Arc::new(GenerationCache::new(&config.cache));
         let mut router = ProxyRouter::new(Arc::new(ProviderRegistry::new()), cache, Arc::new(config));
         router.model3d_store = Arc::new(LocalModel3dStorage::new(dir, "http://127.0.0.1:4000".into()));
-        let url = router
-            .model3d_store
-            .put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary")
-            .await
-            .unwrap();
+        let url = router.model3d_store.put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary").await.unwrap();
         db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, None, None).await.unwrap();
         let meta = serde_json::json!({ "assets": [{ "index": 0, "kind": "mesh", "format": "glb", "url": url }] });
         db.update_generation_if_active(id, "completed", 100, Some(&url), None, Some(chrono::Utc::now()), Some(&meta)).await.unwrap();
@@ -987,7 +974,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let half = lying(dir.path(), &format!("litegen/3d/g/model.tmp-{}", uuid::Uuid::new_v4().simple()), 0);
         let spooled = lying(dir.path(), "litegen/.spool/litegen-video-1.part", 0);
-        let whole = ["litegen/3d/g/model.glb", "litegen/3d/g/notes.tmp-1", "litegen/3d/g/tmp-0123456789abcdef0123456789abcdef"].map(|key| lying(dir.path(), key, 0));
+        let whole =
+            ["litegen/3d/g/model.glb", "litegen/3d/g/notes.tmp-1", "litegen/3d/g/tmp-0123456789abcdef0123456789abcdef"].map(|key| lying(dir.path(), key, 0));
         let presenting = on_its_own_disk(&db, dir.path());
         let in_hours = async |hours: u32| sweep_unnamed(&presenting, dir.path(), 7, std::time::SystemTime::now() + DAY / 24 * hours).await;
         in_hours(1).await;
@@ -1045,7 +1033,17 @@ mod tests {
     /// process's clock: its row, two spend tags and its artifact.
     async fn a_logged_request(db: &SqliteDatabase, id: &str, days: i64) {
         let tags = crate::management::types::Attribution { tags: vec!["campaign".into(), "client".into()], ..Default::default() };
-        let request = crate::db::LoggedRequest { id, model: "mock/image-gen", provider: "mock", status: "completed", media_type: "image", cost_usd: 0.04, latency_ms: 5, attributed: Some(&tags), ..Default::default() };
+        let request = crate::db::LoggedRequest {
+            id,
+            model: "mock/image-gen",
+            provider: "mock",
+            status: "completed",
+            media_type: "image",
+            cost_usd: 0.04,
+            latency_ms: 5,
+            attributed: Some(&tags),
+            ..Default::default()
+        };
         db.log(&request).await.unwrap();
         let artifact = crate::types::RequestArtifact {
             request_id: id.to_string(),
@@ -1065,7 +1063,10 @@ mod tests {
         };
         db.insert_request_artifact(&artifact).await.unwrap();
         let ago = format!("-{days} days");
-        for stmt in ["UPDATE request_logs SET created_at = datetime('now', ?) WHERE id = ?", "UPDATE request_artifacts SET created_at = datetime('now', ?) WHERE request_id = ?"] {
+        for stmt in [
+            "UPDATE request_logs SET created_at = datetime('now', ?) WHERE id = ?",
+            "UPDATE request_artifacts SET created_at = datetime('now', ?) WHERE request_id = ?",
+        ] {
             sqlx::query(stmt).bind(&ago).bind(id).execute(db.pool()).await.unwrap();
         }
     }

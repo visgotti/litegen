@@ -54,18 +54,12 @@ pub enum AuthSpec {
 impl AuthSpec {
     /// Convenience constructor for the common `Authorization: Bearer <key>`.
     pub fn bearer() -> Self {
-        AuthSpec::Header {
-            name: "Authorization".to_string(),
-            value_prefix: "Bearer ".to_string(),
-        }
+        AuthSpec::Header { name: "Authorization".to_string(), value_prefix: "Bearer ".to_string() }
     }
 
     /// Convenience constructor for a raw custom header (`<name>: <key>`).
     pub fn raw_header(name: &str) -> Self {
-        AuthSpec::Header {
-            name: name.to_string(),
-            value_prefix: String::new(),
-        }
+        AuthSpec::Header { name: name.to_string(), value_prefix: String::new() }
     }
 
     /// Stable identifier for the scheme (used in the providers schema endpoint).
@@ -135,17 +129,10 @@ pub struct ProviderCredentials {
 /// back to `default`. A rejected non-empty value is logged so a misconfiguration
 /// isn't masked. Shared by the image and video Bedrock providers.
 pub fn normalize_aws_region(region: Option<&str>, default: &str) -> String {
-    let candidate = region
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty());
+    let candidate = region.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
     match candidate {
         None => default.to_string(),
-        Some(s)
-            if s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
-        {
-            s
-        }
+        Some(s) if s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') => s,
         Some(bad) => {
             tracing::warn!(region = %bad, default = %default, "ignoring invalid BYO AWS region; using default");
             default.to_string()
@@ -209,17 +196,10 @@ impl ProviderCredentials {
     /// `key_id` or `key_secret` are dropped.
     pub fn from_json(v: &serde_json::Value) -> Self {
         let obj = v.as_object();
-        let s = |k: &str| {
-            obj.and_then(|o| o.get(k))
-                .and_then(|x| x.as_str())
-                .map(|x| x.to_string())
-        };
+        let s = |k: &str| obj.and_then(|o| o.get(k)).and_then(|x| x.as_str()).map(|x| x.to_string());
         let api_keys = match obj.and_then(|o| o.get("api_keys")) {
             Some(serde_json::Value::Array(_)) => {
-                serde_json::from_value::<Vec<crate::types::ApiKeyEntry>>(
-                    obj.and_then(|o| o.get("api_keys")).cloned().unwrap_or_default(),
-                )
-                .unwrap_or_default()
+                serde_json::from_value::<Vec<crate::types::ApiKeyEntry>>(obj.and_then(|o| o.get("api_keys")).cloned().unwrap_or_default()).unwrap_or_default()
             }
             Some(serde_json::Value::String(raw)) => crate::providers::parse_api_keys(raw),
             _ => Vec::new(),
@@ -240,24 +220,14 @@ impl ProviderCredentials {
         let mut extra = HashMap::new();
         if let Some(o) = obj {
             for (k, val) in o {
-                if !["api_key", "key_id", "key_secret", "region", "api_keys", "credential_sets"]
-                    .contains(&k.as_str())
-                {
+                if !["api_key", "key_id", "key_secret", "region", "api_keys", "credential_sets"].contains(&k.as_str()) {
                     if let Some(sv) = val.as_str() {
                         extra.insert(k.clone(), sv.to_string());
                     }
                 }
             }
         }
-        ProviderCredentials {
-            api_key: s("api_key"),
-            api_keys,
-            credential_sets,
-            key_id: s("key_id"),
-            key_secret: s("key_secret"),
-            region: s("region"),
-            extra,
-        }
+        ProviderCredentials { api_key: s("api_key"), api_keys, credential_sets, key_id: s("key_id"), key_secret: s("key_secret"), region: s("region"), extra }
     }
 }
 
@@ -266,11 +236,7 @@ impl ProviderCredentials {
 /// Handles `Header` and `QueryParam`. Signing schemes
 /// (`AwsSigV4`, `TencentTc3`) return an error here — their providers must call
 /// [`sigv4::sign`] / [`tc3::sign`] with the request body bytes instead.
-pub fn apply(
-    spec: &AuthSpec,
-    creds: &ProviderCredentials,
-    builder: reqwest::RequestBuilder,
-) -> Result<reqwest::RequestBuilder, ProviderError> {
+pub fn apply(spec: &AuthSpec, creds: &ProviderCredentials, builder: reqwest::RequestBuilder) -> Result<reqwest::RequestBuilder, ProviderError> {
     match spec {
         AuthSpec::Header { name, value_prefix } => {
             let value = format!("{value_prefix}{}", require_api_key(creds)?);
@@ -289,20 +255,13 @@ pub fn apply(
             Ok(builder.query(&[(name.as_str(), key.as_str())]))
         }
         AuthSpec::AwsSigV4 { .. } | AuthSpec::TencentTc3 { .. } => {
-            Err(ProviderError::InvalidRequest(format!(
-                "auth scheme '{}' must be applied via its signer with request body bytes",
-                spec.scheme_name()
-            )))
+            Err(ProviderError::InvalidRequest(format!("auth scheme '{}' must be applied via its signer with request body bytes", spec.scheme_name())))
         }
     }
 }
 
 fn require_api_key(creds: &ProviderCredentials) -> Result<String, ProviderError> {
-    creds
-        .api_key
-        .clone()
-        .filter(|k| !k.is_empty())
-        .ok_or_else(|| ProviderError::NotConfigured("missing api_key".to_string()))
+    creds.api_key.clone().filter(|k| !k.is_empty()).ok_or_else(|| ProviderError::NotConfigured("missing api_key".to_string()))
 }
 
 #[cfg(test)]
@@ -317,18 +276,10 @@ mod tests {
     fn required_fields_per_scheme() {
         assert_eq!(AuthSpec::bearer().required_fields(), &["api_key"]);
         assert_eq!(AuthSpec::raw_header("x-key").required_fields(), &["api_key"]);
+        assert_eq!(AuthSpec::QueryParam { name: "key".into() }.required_fields(), &["api_key"]);
+        assert_eq!(AuthSpec::AwsSigV4 { service: "bedrock".into(), default_region: "us-east-1".into() }.required_fields(), &["key_id", "key_secret", "region"]);
         assert_eq!(
-            AuthSpec::QueryParam { name: "key".into() }.required_fields(),
-            &["api_key"]
-        );
-        assert_eq!(
-            AuthSpec::AwsSigV4 { service: "bedrock".into(), default_region: "us-east-1".into() }
-                .required_fields(),
-            &["key_id", "key_secret", "region"]
-        );
-        assert_eq!(
-            AuthSpec::TencentTc3 { service: "hunyuan".into(), default_region: "ap-guangzhou".into() }
-                .required_fields(),
+            AuthSpec::TencentTc3 { service: "hunyuan".into(), default_region: "ap-guangzhou".into() }.required_fields(),
             &["key_id", "key_secret", "region"]
         );
     }
@@ -340,11 +291,7 @@ mod tests {
         assert!(!bearer.is_satisfied_by(&ProviderCredentials::default()));
 
         let sigv4 = AuthSpec::AwsSigV4 { service: "bedrock".into(), default_region: "us-east-1".into() };
-        let mut c = ProviderCredentials {
-            key_id: Some("AKIA".into()),
-            key_secret: Some("secret".into()),
-            ..Default::default()
-        };
+        let mut c = ProviderCredentials { key_id: Some("AKIA".into()), key_secret: Some("secret".into()), ..Default::default() };
         assert!(!sigv4.is_satisfied_by(&c), "missing region");
         c.region = Some("us-east-1".into());
         assert!(sigv4.is_satisfied_by(&c));
@@ -375,12 +322,7 @@ mod tests {
     #[test]
     fn apply_query_param() {
         let client = reqwest::Client::new();
-        let b = apply(
-            &AuthSpec::QueryParam { name: "key".into() },
-            &creds_key("g-1"),
-            client.get("http://x/path"),
-        )
-        .unwrap();
+        let b = apply(&AuthSpec::QueryParam { name: "key".into() }, &creds_key("g-1"), client.get("http://x/path")).unwrap();
         let req = b.build().unwrap();
         assert_eq!(req.url().query(), Some("key=g-1"));
     }
@@ -389,12 +331,7 @@ mod tests {
     fn apply_signing_schemes_error_without_body() {
         let client = reqwest::Client::new();
         let spec = AuthSpec::AwsSigV4 { service: "bedrock".into(), default_region: "us-east-1".into() };
-        let creds = ProviderCredentials {
-            key_id: Some("AKIA".into()),
-            key_secret: Some("s".into()),
-            region: Some("us-east-1".into()),
-            ..Default::default()
-        };
+        let creds = ProviderCredentials { key_id: Some("AKIA".into()), key_secret: Some("s".into()), region: Some("us-east-1".into()), ..Default::default() };
         assert!(apply(&spec, &creds, client.get("http://x")).is_err());
     }
 
@@ -414,18 +351,14 @@ mod tests {
         assert!(c.key_id.is_none());
 
         // Signing-style: key_id / key_secret / region.
-        let c = ProviderCredentials::from_json(
-            &json!({"key_id": "a", "key_secret": "b", "region": "us"}),
-        );
+        let c = ProviderCredentials::from_json(&json!({"key_id": "a", "key_secret": "b", "region": "us"}));
         assert_eq!(c.key_id.as_deref(), Some("a"));
         assert_eq!(c.key_secret.as_deref(), Some("b"));
         assert_eq!(c.region.as_deref(), Some("us"));
         assert!(c.api_key.is_none());
 
         // Unknown string key → extra; non-string values ignored.
-        let c = ProviderCredentials::from_json(
-            &json!({"api_key": "sk-y", "group_id": "g-1", "ignored_num": 5}),
-        );
+        let c = ProviderCredentials::from_json(&json!({"api_key": "sk-y", "group_id": "g-1", "ignored_num": 5}));
         assert_eq!(c.api_key.as_deref(), Some("sk-y"));
         assert_eq!(c.extra.get("group_id").map(String::as_str), Some("g-1"));
         assert!(!c.extra.contains_key("ignored_num"));
@@ -533,33 +466,17 @@ mod tests {
     fn with_signing_overrides_credential_keeping_region_fallback() {
         use crate::types::CredentialEntry;
 
-        let base = ProviderCredentials {
-            key_id: Some("OLD".into()),
-            key_secret: Some("old".into()),
-            region: Some("us-west-2".into()),
-            ..Default::default()
-        };
+        let base = ProviderCredentials { key_id: Some("OLD".into()), key_secret: Some("old".into()), region: Some("us-west-2".into()), ..Default::default() };
 
         // Entry with its own region overrides everything.
-        let c = base.with_signing(&CredentialEntry {
-            key_id: "NEW".into(),
-            key_secret: "new".into(),
-            region: Some("eu-central-1".into()),
-            weight: 1,
-            label: None,
-        });
+        let c =
+            base.with_signing(&CredentialEntry { key_id: "NEW".into(), key_secret: "new".into(), region: Some("eu-central-1".into()), weight: 1, label: None });
         assert_eq!(c.key_id.as_deref(), Some("NEW"));
         assert_eq!(c.key_secret.as_deref(), Some("new"));
         assert_eq!(c.region.as_deref(), Some("eu-central-1"));
 
         // Entry without a region keeps the base/default region.
-        let c = base.with_signing(&CredentialEntry {
-            key_id: "NEW".into(),
-            key_secret: "new".into(),
-            region: None,
-            weight: 1,
-            label: None,
-        });
+        let c = base.with_signing(&CredentialEntry { key_id: "NEW".into(), key_secret: "new".into(), region: None, weight: 1, label: None });
         assert_eq!(c.region.as_deref(), Some("us-west-2"), "region falls back when entry omits it");
     }
 }

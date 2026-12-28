@@ -31,8 +31,7 @@ pub fn generate_visual_image_png(prompt: &str) -> Vec<u8> {
     let cy2 = (hash[7] as u32 % 384) + 64;
     let r2 = (hash[8] as u32 % 48) + 16;
 
-    let mut img: ImageBuffer<Rgba<u8>, Vec<u8>> =
-        ImageBuffer::from_pixel(512, 512, Rgba([r, g, b, 255]));
+    let mut img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_pixel(512, 512, Rgba([r, g, b, 255]));
 
     // Draw main accent circle
     for y in 0..512u32 {
@@ -57,8 +56,7 @@ pub fn generate_visual_image_png(prompt: &str) -> Vec<u8> {
     }
 
     let mut bytes: Vec<u8> = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png)
-        .expect("png encode");
+    img.write_to(&mut std::io::Cursor::new(&mut bytes), ImageFormat::Png).expect("png encode");
     bytes
 }
 
@@ -70,10 +68,8 @@ mod tests {
     fn generates_valid_png_bytes() {
         let bytes = generate_visual_image_png("a beautiful sunset over the ocean");
         // PNG magic bytes: 0x89 P N G \r \n 0x1a \n
-        assert_eq!(&bytes[..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A],
-            "Output must start with PNG magic bytes");
-        assert!(bytes.len() > 1000,
-            "Expected real PNG > 1000 bytes, got {}", bytes.len());
+        assert_eq!(&bytes[..8], &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], "Output must start with PNG magic bytes");
+        assert!(bytes.len() > 1000, "Expected real PNG > 1000 bytes, got {}", bytes.len());
     }
 
     #[test]

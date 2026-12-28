@@ -36,7 +36,8 @@ async fn holding(app: &Router, path: &str, mib: usize) -> tokio::sync::oneshot::
         let _ = hangs_up.await;
         Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
     });
-    let request = Request::post(path).header("host", "localhost").header("content-type", "application/json").body(Body::from_stream(chunks.chain(rest))).unwrap();
+    let request =
+        Request::post(path).header("host", "localhost").header("content-type", "application/json").body(Body::from_stream(chunks.chain(rest))).unwrap();
     tokio::spawn(app.clone().oneshot(request));
     tokio::time::timeout(Duration::from_secs(30), is_taken_in).await.expect("the body is read").expect("all of it");
     client
@@ -139,7 +140,8 @@ async fn what_a_vendor_is_sent_of_a_file_shares_the_memory_for_requests() {
     let mut picture = picture.into_inner();
     picture.resize(3 * MIB, 0);
     let segment = json!({ "model": "mock/segment-image", "image": encode(&picture), "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 4, "h": 4 }] });
-    let remesh = json!({ "model": "mock/remesh-3d", "target_polycount": 100, "source_model": { "type": "base64", "format": "glb", "value": encode(&a_large_mesh()) } });
+    let remesh =
+        json!({ "model": "mock/remesh-3d", "target_polycount": 100, "source_model": { "type": "base64", "format": "glb", "value": encode(&a_large_mesh()) } });
     for (path, request) in [("/v1/images/segmentations", segment), ("/v1/models3d/generations", remesh)] {
         let text = request.to_string().len();
         assert!((3 * MIB..5 * MIB).contains(&text), "{path}: {text} bytes");
@@ -230,7 +232,10 @@ async fn answers_nobody_has_read_yet_have_so_much_room() {
     let app = harness::app_over(db, dir.path(), least).await;
     // An answer sent again: any size there may be, for nothing. Of one that keeps nothing its key's record is the answer itself.
     let ask = || {
-        let request = Request::post("/v1/images/generations").header("content-type", "application/json").header("idempotency-key", "a-hill").header("x-litegen-keep-outputs", "false");
+        let request = Request::post("/v1/images/generations")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "a-hill")
+            .header("x-litegen-keep-outputs", "false");
         app.clone().oneshot(request.body(Body::from(json!({ "model": "mock/image-gen", "prompt": "a hill" }).to_string())).unwrap())
     };
     assert_eq!(ask().await.unwrap().status(), StatusCode::OK);
@@ -269,7 +274,8 @@ async fn a_flood_of_answers_keeps_out_its_own() {
         let mut cookies = signed_up.headers().get_all("set-cookie").iter().filter_map(|c| c.to_str().ok()?.split(';').next());
         cookies.find(|c| c.starts_with("litegen_session=")).expect("they are signed in").to_string()
     };
-    let list = async |session: &str| app.clone().oneshot(Request::get("/v1/models?all=true").header("cookie", session).body(Body::empty()).unwrap()).await.unwrap();
+    let list =
+        async |session: &str| app.clone().oneshot(Request::get("/v1/models?all=true").header("cookie", session).body(Body::empty()).unwrap()).await.unwrap();
     let whole = async |answer: axum::response::Response| axum::body::to_bytes(answer.into_body(), usize::MAX).await.is_ok_and(|all| all.len() > MIB);
     let (one, another) = (sign_up("one").await, sign_up("another").await);
     let theirs = list(&one).await;
@@ -347,7 +353,8 @@ async fn as_many_requests_run_at_once_as_may_with_pictures_in_them() {
     .await;
     // The bytes of a PNG's start, then of nothing: no one here decodes it.
     let picture = format!("iVBORw0KGgoAAAAN{}", "A".repeat(8 * MIB - 16));
-    let body = json!({ "model": "google/gemini-2.5-flash-image", "prompt": "a fox", "reference_images": [{ "type": "base64", "value": picture, "role": "init" }] });
+    let body =
+        json!({ "model": "google/gemini-2.5-flash-image", "prompt": "a fox", "reference_images": [{ "type": "base64", "value": picture, "role": "init" }] });
     let body = std::sync::Arc::new(body);
     let asked: Vec<_> = (0..AT_ONCE)
         .map(|_| {

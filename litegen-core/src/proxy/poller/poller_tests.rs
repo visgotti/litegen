@@ -1,11 +1,11 @@
 use super::*;
 use crate::db::prelude::*;
-use std::sync::Arc;
 use crate::db::sqlite::SqliteDatabase;
 use crate::db::DatabaseStore;
-use crate::proxy::registry::ProviderRegistry;
-use crate::providers::{ProviderInstanceConfig, VideoProvider};
 use crate::providers::video::mock::MockVideoProvider;
+use crate::providers::{ProviderInstanceConfig, VideoProvider};
+use crate::proxy::registry::ProviderRegistry;
+use std::sync::Arc;
 
 async fn in_memory_db() -> Arc<SqliteDatabase> {
     Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"))
@@ -268,12 +268,7 @@ async fn past_max_age(db: &SqliteDatabase, id: &str) {
 
 /// Backdate row `id` by `by`, an SQLite date modifier such as `-2 minutes`.
 async fn backdate(db: &SqliteDatabase, id: &str, by: &str) {
-    sqlx::query("UPDATE generations SET created_at = datetime('now', ?) WHERE id = ?")
-        .bind(by)
-        .bind(id)
-        .execute(db.pool())
-        .await
-        .unwrap();
+    sqlx::query("UPDATE generations SET created_at = datetime('now', ?) WHERE id = ?").bind(by).bind(id).execute(db.pool()).await.unwrap();
 }
 
 /// ...and past the maximum age such a job is failed, as a stuck one is
@@ -491,17 +486,7 @@ async fn poll_once_flips_pending_to_completed() {
     let registry = make_registry().await;
 
     // Insert a pending generation
-    db.insert_generation(
-        "litegen-vid-poll-test-1",
-        None,
-        "mock/video-gen",
-        "mock",
-        "video",
-        Some("mock-video-job-1"),
-        0.0,
-        None,
-        None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-poll-test-1", None, "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
 
     // Verify it's pending
     let before = db.get_generation("litegen-vid-poll-test-1").await.unwrap().unwrap();
@@ -543,17 +528,7 @@ async fn poll_once_skips_unknown_provider() {
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
     let registry = Arc::new(ProviderRegistry::new()); // no providers registered
 
-    db.insert_generation(
-        "litegen-vid-poll-skip-1",
-        None,
-        "unknown/model",
-        "nonexistent",
-        "video",
-        Some("job-x"),
-        0.0,
-        None,
-        None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-poll-skip-1", None, "unknown/model", "nonexistent", "video", Some("job-x"), 0.0, None, None).await.unwrap();
 
     let store = test_3d_store();
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
@@ -569,38 +544,16 @@ async fn poll_once_dispatches_webhook_on_terminal() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/wh"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).and(path("/wh")).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
 
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
 
     // Create a key with a webhook_url
-    let key = db.create_api_key(
-        "wh-key",
-        "wh-hash-poll",
-        "lg-wh",
-        None, None,
-        "generate,read",
-        Some(&format!("{}/wh", server.uri())),
-    ).await.unwrap();
+    let key = db.create_api_key("wh-key", "wh-hash-poll", "lg-wh", None, None, "generate,read", Some(&format!("{}/wh", server.uri()))).await.unwrap();
 
     let registry = make_registry().await;
 
-    db.insert_generation(
-        "litegen-vid-wh-poll-1",
-        Some(&key.id),
-        "mock/video-gen",
-        "mock",
-        "video",
-        Some("mock-video-job-1"),
-        0.0,
-        None,
-        None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-wh-poll-1", Some(&key.id), "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
 
     let store = test_3d_store();
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
@@ -628,17 +581,10 @@ async fn the_terminal_webhook_carries_the_callers_metadata() {
         .mount(&server)
         .await;
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
-    let key = db.create_api_key(
-        "wh-key", "wh-hash-meta", "lg-wh", None, None, "generate,read", Some(&format!("{}/wh", server.uri())),
-    ).await.unwrap();
+    let key = db.create_api_key("wh-key", "wh-hash-meta", "lg-wh", None, None, "generate,read", Some(&format!("{}/wh", server.uri()))).await.unwrap();
     let registry = make_registry().await;
-    db.insert_generation(
-        "litegen-vid-wh-meta-1", Some(&key.id), "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None,
-    ).await.unwrap();
-    db.merge_generation_metadata_if_active(
-        "litegen-vid-wh-meta-1",
-        &serde_json::json!({ "request": { "metadata": { "project": "castle" } } }),
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-wh-meta-1", Some(&key.id), "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
+    db.merge_generation_metadata_if_active("litegen-vid-wh-meta-1", &serde_json::json!({ "request": { "metadata": { "project": "castle" } } })).await.unwrap();
 
     let store = test_3d_store();
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
@@ -710,9 +656,7 @@ async fn a_reaped_job_is_refunded_once() {
     let key = db.create_api_key("refund", "refund-hash", "lg-rf", Some(5.0), None, "generate,read", None).await.unwrap();
     db.atomic_charge_tokens(&key.id, 0.4).await.unwrap();
     db.log_request("litegen-vid-refund-1", "mock/priced-video", "mock", "pending", "video", 0.4, 5, None, None, None, None).await.unwrap();
-    db.insert_generation(
-        "litegen-vid-refund-1", Some(&key.id), "mock/priced-video", "mock", "video", Some("job"), 0.4, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-refund-1", Some(&key.id), "mock/priced-video", "mock", "video", Some("job"), 0.4, None, None).await.unwrap();
 
     let client = crate::util::ssrf::no_redirect_client();
     let row = db.get_generation("litegen-vid-refund-1").await.unwrap().unwrap();
@@ -733,10 +677,7 @@ async fn a_reaped_job_is_refunded_once() {
 // ─── Reaper: stuck rows must leave the active window ──────────────────────
 
 use crate::capabilities::ModelSchema;
-use crate::providers::{
-    KeyCheck, ProviderError, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult,
-};
+use crate::providers::{KeyCheck, ProviderError, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult};
 use crate::proxy::materializer::MaterializedRequest;
 use crate::types::{BaseGenerationRequest, GenerationStatus};
 
@@ -763,9 +704,13 @@ struct ScriptedVideoProvider {
 
 #[async_trait::async_trait]
 impl VideoProvider for ScriptedVideoProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
 
     async fn generate(
         &self,
@@ -777,10 +722,7 @@ impl VideoProvider for ScriptedVideoProvider {
         unimplemented!("poller tests never call generate")
     }
 
-    async fn poll_status(
-        &self,
-        _h: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, _h: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         match self.behavior {
             PollBehavior::StuckProcessing => Ok(VideoGenerationPollResult {
                 status: GenerationStatus::Processing,
@@ -832,20 +774,13 @@ async fn registry_with(behavior: PollBehavior) -> Arc<ProviderRegistry> {
 async fn poll_once_fails_generation_on_non_retryable_error() {
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
     let registry = registry_with(PollBehavior::TerminalError).await;
-    db.insert_generation(
-        "litegen-vid-dead", None, "mock/video-gen", "mock", "video",
-        Some("job-dead"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-dead", None, "mock/video-gen", "mock", "video", Some("job-dead"), 0.0, None, None).await.unwrap();
 
     let store = test_3d_store();
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
 
     let row = db.get_generation("litegen-vid-dead").await.unwrap().unwrap();
-    assert_eq!(
-        row.status,
-        GenerationStatus::Failed,
-        "a non-retryable poll error must terminalise the row so it leaves the active window"
-    );
+    assert_eq!(row.status, GenerationStatus::Failed, "a non-retryable poll error must terminalise the row so it leaves the active window");
 }
 
 /// During an upgrade a replica of the older version claims jobs of
@@ -858,7 +793,9 @@ async fn a_job_this_replica_cannot_ask_about_is_left_to_the_others() {
     let mine = registry_with(PollBehavior::UnknownModel).await;
     let no_key = registry_with(PollBehavior::NoKey).await;
     let no_provider = Arc::new(ProviderRegistry::new());
-    for (registry, provider, why) in [(mine, "mock", "a model it doesn't know"), (no_key, "mock", "no key of its own"), (no_provider, "xai", "a provider it doesn't have")] {
+    for (registry, provider, why) in
+        [(mine, "mock", "a model it doesn't know"), (no_key, "mock", "no key of its own"), (no_provider, "xai", "a provider it doesn't have")]
+    {
         let concrete = in_memory_db().await;
         let db: Arc<dyn DatabaseStore> = concrete.clone();
         let store = test_3d_store();
@@ -900,7 +837,11 @@ async fn an_old_job_that_finds_no_delivery_slot_stays_in_flight() {
     round(std::time::Duration::from_millis(100)).await;
     let row = db.get_generation(&id).await.unwrap().unwrap();
     assert!(!row.status.is_terminal(), "failed for want of a slot: {:?}", row.error_message);
-    assert_eq!(db.claim_active_generations(10, "another", POLL_CLAIM_HOLD, &Default::default()).await.unwrap().len(), 1, "a replica with a slot free may take it at once");
+    assert_eq!(
+        db.claim_active_generations(10, "another", POLL_CLAIM_HOLD, &Default::default()).await.unwrap().len(),
+        1,
+        "a replica with a slot free may take it at once"
+    );
     db.release_poll_claims("another").await.unwrap();
     drop(taken);
     round(std::time::Duration::from_secs(10)).await;
@@ -915,10 +856,7 @@ async fn an_old_job_that_finds_no_delivery_slot_stays_in_flight() {
 async fn the_poller_fails_a_video_with_nothing_to_keep_at_once() {
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
     let registry = registry_with(PollBehavior::CompletedWithNothing).await;
-    db.insert_generation(
-        "litegen-vid-empty", None, "mock/video-gen", "mock", "video",
-        Some("job-empty"), 0.5, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-empty", None, "mock/video-gen", "mock", "video", Some("job-empty"), 0.5, None, None).await.unwrap();
 
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &test_3d_store()).await;
 
@@ -945,7 +883,8 @@ async fn only_the_vendors_word_gives_back_what_the_operator_lets_an_org_use() {
     let failing_image = {
         use crate::providers::ImageProvider as _;
         let model = mock_3d_schema("mock/priced-image");
-        let asked: crate::types::ImageGenerationRequest = serde_json::from_value(serde_json::json!({ "model": model.id, "prompt": "a fox job_ms=0 job_fails" })).unwrap();
+        let asked: crate::types::ImageGenerationRequest =
+            serde_json::from_value(serde_json::json!({ "model": model.id, "prompt": "a fox job_ms=0 job_fails" })).unwrap();
         let extras = crate::api::middleware::validator::image_extras(&model, &asked);
         crate::providers::image::mock::MockProvider::new().generate(&model, &asked.base, &extras, &Default::default()).await.expect_err("the mock fails it");
         extras.vendor_job.get().expect("its job")
@@ -969,9 +908,20 @@ async fn only_the_vendors_word_gives_back_what_the_operator_lets_an_org_use() {
         }
         let metadata = serde_json::json!({ "billing": { "limits": [{ "entity_type": "org", "entity_id": ORG }], "org_cap": ORG } });
         db.record_job(&NewJob {
-            id: "g-counted", attributed: &Default::default(), model, provider: "mock", media_type: media, provider_job_id: Some(job),
-            cost_usd: 0.4, org_id: Some(ORG), app_id: None, metadata: &metadata, start: JobStart::Submitted { latency_ms: 1, metadata: None },
-        }).await.unwrap();
+            id: "g-counted",
+            attributed: &Default::default(),
+            model,
+            provider: "mock",
+            media_type: media,
+            provider_job_id: Some(job),
+            cost_usd: 0.4,
+            org_id: Some(ORG),
+            app_id: None,
+            metadata: &metadata,
+            start: JobStart::Submitted { latency_ms: 1, metadata: None },
+        })
+        .await
+        .unwrap();
         if what == "the vendor is still at it" {
             past_max_age(&concrete, "g-counted").await;
         }
@@ -986,7 +936,8 @@ async fn only_the_vendors_word_gives_back_what_the_operator_lets_an_org_use() {
         .await;
         let row = db.get_generation("g-counted").await.unwrap().unwrap();
         assert_eq!(row.status, GenerationStatus::Failed, "{what}: {:?}", row.error_message);
-        let named = said.iter().filter(|line| line.contains("counts against what the gateway lets this organization use") && line.contains("g-counted")).count();
+        let named =
+            said.iter().filter(|line| line.contains("counts against what the gateway lets this organization use") && line.contains("g-counted")).count();
         assert_eq!(named, usize::from(counts > 0.0), "{what}: the operator is told what the reports read $0 for: {said:#?}");
         let mut left = Vec::new();
         for t in [EntityType::Org, EntityType::OrgCap] {
@@ -1055,7 +1006,9 @@ async fn a_reap_that_loses_the_race_sends_nothing() {
     db.insert_generation("litegen-vid-reap-3", Some(&key), "mock/video-gen", "mock", "video", Some("job-r3"), 0.0, None, None).await.unwrap();
     let read = db.get_generation("litegen-vid-reap-3").await.unwrap().unwrap();
     // Another observer decided first.
-    db.update_generation_if_active("litegen-vid-reap-3", "completed", 100, Some("https://cdn.example/v.mp4"), None, Some(chrono::Utc::now()), None).await.unwrap();
+    db.update_generation_if_active("litegen-vid-reap-3", "completed", 100, Some("https://cdn.example/v.mp4"), None, Some(chrono::Utc::now()), None)
+        .await
+        .unwrap();
     let client = crate::util::ssrf::no_redirect_client();
     let notify = Notify { wh_client: &client, mode: crate::config::Mode::SingleTenant, presenting: None };
     reap_generation(&db, &read, "timed out awaiting provider".into(), &notify, None).await;
@@ -1070,10 +1023,7 @@ async fn poll_once_reaps_overage_stuck_generation() {
     let concrete = in_memory_db().await;
     let db: Arc<dyn DatabaseStore> = concrete.clone();
     let registry = registry_with(PollBehavior::StuckProcessing).await;
-    db.insert_generation(
-        "litegen-vid-stuck", None, "mock/video-gen", "mock", "video",
-        Some("job-stuck"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-stuck", None, "mock/video-gen", "mock", "video", Some("job-stuck"), 0.0, None, None).await.unwrap();
     // Backdate the row well past the max active age.
     sqlx::query("UPDATE generations SET created_at = datetime('now','-6 hours') WHERE id = ?")
         .bind("litegen-vid-stuck")
@@ -1085,31 +1035,20 @@ async fn poll_once_reaps_overage_stuck_generation() {
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
 
     let row = db.get_generation("litegen-vid-stuck").await.unwrap().unwrap();
-    assert_eq!(
-        row.status,
-        GenerationStatus::Failed,
-        "a generation stuck past the max active age must be reaped so it stops starving the poll window"
-    );
+    assert_eq!(row.status, GenerationStatus::Failed, "a generation stuck past the max active age must be reaped so it stops starving the poll window");
 }
 
 #[tokio::test]
 async fn poll_once_does_not_reap_fresh_processing_generation() {
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
     let registry = registry_with(PollBehavior::StuckProcessing).await;
-    db.insert_generation(
-        "litegen-vid-fresh", None, "mock/video-gen", "mock", "video",
-        Some("job-fresh"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-fresh", None, "mock/video-gen", "mock", "video", Some("job-fresh"), 0.0, None, None).await.unwrap();
 
     let store = test_3d_store();
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
 
     let row = db.get_generation("litegen-vid-fresh").await.unwrap().unwrap();
-    assert_eq!(
-        row.status,
-        GenerationStatus::Processing,
-        "a fresh in-flight generation must not be reaped by the age cap"
-    );
+    assert_eq!(row.status, GenerationStatus::Processing, "a fresh in-flight generation must not be reaped by the age cap");
 }
 
 // ─── Supervision and the stop (P11) ──────────────────────────────────────
@@ -1141,9 +1080,13 @@ impl FaultyVideoProvider {
 
 #[async_trait::async_trait]
 impl VideoProvider for FaultyVideoProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
 
     async fn generate(
         &self,
@@ -1257,10 +1200,7 @@ async fn once_stopping_the_poller_starts_no_new_rows() {
     stop_tx.send(()).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     open_gate.send(true).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(10), handle)
-        .await
-        .expect("the poller ended after the stop")
-        .expect("the poller task did not panic");
+    tokio::time::timeout(std::time::Duration::from_secs(10), handle).await.expect("the poller ended after the stop").expect("the poller task did not panic");
     assert_eq!(polls.load(Ordering::SeqCst), POLLS_OF_A_VENDOR, "a row the tick had not started was polled after the stop");
 }
 
@@ -1314,9 +1254,13 @@ struct ScriptedModel3dProvider;
 
 #[async_trait::async_trait]
 impl Model3dProvider for ScriptedModel3dProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
 
     async fn generate(
         &self,
@@ -1374,23 +1318,43 @@ async fn submit_mock_3d(model: &str, prompt: &str) -> String {
 fn mock_3d_schema(model: &str) -> crate::capabilities::ModelSchema {
     use crate::capabilities::{MediaType, ModelCapabilityFlags, ModelPricing, PromptSpec};
     crate::capabilities::ModelSchema {
-        id: model.into(), provider: "mock".into(), media_type: MediaType::Model3d,
+        id: model.into(),
+        provider: "mock".into(),
+        media_type: MediaType::Model3d,
         task: Default::default(),
         native_orientation: None,
         preserves_unmasked: None,
-        display_name: model.into(), description: String::new(), docs_url: None, needs_setting: None,
+        display_name: model.into(),
+        description: String::new(),
+        docs_url: None,
+        needs_setting: None,
         pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
         capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
         prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
-        params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
-        deprecated_at: None, retires_at: None, replaced_by: None, status: Default::default(),
+        params: Default::default(),
+        ref_inputs: None,
+        extra_allowlist: vec![],
+        extra_params: Default::default(),
+        litegen_params: Default::default(),
+        tags: vec![],
+        deprecated_at: None,
+        retires_at: None,
+        replaced_by: None,
+        status: Default::default(),
     }
 }
 
 fn mock_3d_base(model: &str, prompt: &str) -> crate::types::BaseGenerationRequest {
     crate::types::BaseGenerationRequest {
-        prompt: prompt.into(), model: model.into(), n: 1, negative_prompt: None, seed: None,
-        reference_images: vec![], strict: true, extra: None, metadata: None,
+        prompt: prompt.into(),
+        model: model.into(),
+        n: 1,
+        negative_prompt: None,
+        seed: None,
+        reference_images: vec![],
+        strict: true,
+        extra: None,
+        metadata: None,
     }
 }
 
@@ -1398,13 +1362,34 @@ fn mock_3d_base(model: &str, prompt: &str) -> crate::types::BaseGenerationReques
 fn mock_3d_extras() -> crate::providers::Model3dExtras {
     crate::providers::Model3dExtras {
         output_formats: vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()],
-        texture: None, pbr: None, target_polycount: None,
-        symmetry: None, topology: None, rig: None, extra: None,
+        texture: None,
+        pbr: None,
+        target_polycount: None,
+        symmetry: None,
+        topology: None,
+        rig: None,
+        extra: None,
         source: None,
-        animations: Vec::new(), fps: None,
-        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-        texture_resolution: None, keep_uvs: None,
-        ground: None, center: None,
+        animations: Vec::new(),
+        fps: None,
+        skeleton: None,
+        joint_naming: None,
+        height_m: None,
+        preflight: None,
+        fbx_color_space: None,
+        fbx_light_units: None,
+        fbx_encoding: None,
+        usd_light_units: None,
+        dae_morphs: None,
+        usdz_root: None,
+        usd_clips: None,
+        format_source: None,
+        output_packages: None,
+        ktx2_textures: None,
+        texture_resolution: None,
+        keep_uvs: None,
+        ground: None,
+        center: None,
     }
 }
 
@@ -1413,25 +1398,35 @@ fn mock_3d_extras() -> crate::providers::Model3dExtras {
 fn schema_3d() -> crate::capabilities::ModelSchema {
     use crate::capabilities::{MediaType, ModelCapabilityFlags, ModelPricing, PromptSpec};
     crate::capabilities::ModelSchema {
-        id: "mock/mesh-3d".into(), provider: "mock".into(), media_type: MediaType::Model3d,
+        id: "mock/mesh-3d".into(),
+        provider: "mock".into(),
+        media_type: MediaType::Model3d,
         task: Default::default(),
         native_orientation: None,
         preserves_unmasked: None,
-        display_name: "mesh".into(), description: String::new(), docs_url: None, needs_setting: None,
+        display_name: "mesh".into(),
+        description: String::new(),
+        docs_url: None,
+        needs_setting: None,
         pricing: ModelPricing { base_cost_usd: 0.0, variable_pricing: Vec::new(), markup_percent: None },
         capabilities: ModelCapabilityFlags { text_to_3d: true, ..Default::default() },
         prompt: PromptSpec { required: true, min_length: None, max_length: None, required_for_text_to_video: false },
-        params: Default::default(), ref_inputs: None, extra_allowlist: vec![], extra_params: Default::default(), litegen_params: Default::default(), tags: vec![],
-        deprecated_at: None, retires_at: None, replaced_by: None, status: Default::default(),
+        params: Default::default(),
+        ref_inputs: None,
+        extra_allowlist: vec![],
+        extra_params: Default::default(),
+        litegen_params: Default::default(),
+        tags: vec![],
+        deprecated_at: None,
+        retires_at: None,
+        replaced_by: None,
+        status: Default::default(),
     }
 }
 
 /// A router over a registry whose mock 3D provider is `provider`, and a
 /// job submitted through it whose row exists, as the submit handler leaves it.
-async fn job_3d(
-    db: &Arc<dyn DatabaseStore>,
-    provider: Arc<dyn Model3dProvider>,
-) -> (Arc<ProviderRegistry>, crate::proxy::router::ProxyRouter, String) {
+async fn job_3d(db: &Arc<dyn DatabaseStore>, provider: Arc<dyn Model3dProvider>) -> (Arc<ProviderRegistry>, crate::proxy::router::ProxyRouter, String) {
     let registry = Arc::new(ProviderRegistry::new());
     registry.register_mock_model3d(provider).await;
     let router = crate::proxy::router::ProxyRouter::new(
@@ -1440,24 +1435,57 @@ async fn job_3d(
         Arc::new(crate::config::AppConfig::default()),
     );
     let base = crate::types::BaseGenerationRequest {
-        prompt: "a fox".into(), model: "mock/mesh-3d".into(), n: 1, negative_prompt: None, seed: None,
-        reference_images: vec![], strict: true, extra: None, metadata: None,
+        prompt: "a fox".into(),
+        model: "mock/mesh-3d".into(),
+        n: 1,
+        negative_prompt: None,
+        seed: None,
+        reference_images: vec![],
+        strict: true,
+        extra: None,
+        metadata: None,
     };
     let extras = crate::providers::Model3dExtras {
         output_formats: vec!["glb".into()],
-        texture: None, pbr: None, target_polycount: None,
-        symmetry: None, topology: None, rig: None, extra: None,
+        texture: None,
+        pbr: None,
+        target_polycount: None,
+        symmetry: None,
+        topology: None,
+        rig: None,
+        extra: None,
         source: None,
-        animations: Vec::new(), fps: None,
-        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-        texture_resolution: None, keep_uvs: None,
-        ground: None, center: None,
+        animations: Vec::new(),
+        fps: None,
+        skeleton: None,
+        joint_naming: None,
+        height_m: None,
+        preflight: None,
+        fbx_color_space: None,
+        fbx_light_units: None,
+        fbx_encoding: None,
+        usd_light_units: None,
+        dae_morphs: None,
+        usdz_root: None,
+        usd_clips: None,
+        format_source: None,
+        output_packages: None,
+        ktx2_textures: None,
+        texture_resolution: None,
+        keep_uvs: None,
+        ground: None,
+        center: None,
     };
     let resp = router.generate_model3d(&schema_3d(), &base, &extras, &Default::default(), None).await.unwrap();
     db.insert_generation(&resp.id, None, "mock/mesh-3d", "mock", "model3d", Some("job-3d"), 0.0, None, None).await.unwrap();
-    db.merge_generation_metadata_if_active(&resp.id, &serde_json::json!({
-        "requested_formats": ["glb"],
-    })).await.unwrap();
+    db.merge_generation_metadata_if_active(
+        &resp.id,
+        &serde_json::json!({
+            "requested_formats": ["glb"],
+        }),
+    )
+    .await
+    .unwrap();
     (registry, router, resp.id)
 }
 
@@ -1476,22 +1504,48 @@ async fn the_client_and_the_poller_deliver_identical_assets() {
     );
     let mut schema = schema_3d();
     schema.id = "mock/turned-3d".into();
-    schema.native_orientation = Some(crate::capabilities::NativeOrientation {
-        up: "+y".into(), front: "+x".into(), evidence: "the mock builds it so".into(),
-    });
+    schema.native_orientation = Some(crate::capabilities::NativeOrientation { up: "+y".into(), front: "+x".into(), evidence: "the mock builds it so".into() });
     let base = crate::types::BaseGenerationRequest {
-        prompt: "a knight".into(), model: schema.id.clone(), n: 1, negative_prompt: None, seed: None,
-        reference_images: vec![], strict: true, extra: None, metadata: None,
+        prompt: "a knight".into(),
+        model: schema.id.clone(),
+        n: 1,
+        negative_prompt: None,
+        seed: None,
+        reference_images: vec![],
+        strict: true,
+        extra: None,
+        metadata: None,
     };
     let extras = crate::providers::Model3dExtras {
         output_formats: vec!["glb".into(), "obj".into()],
-        texture: None, pbr: None, target_polycount: None,
-        symmetry: None, topology: None, rig: None, extra: None,
+        texture: None,
+        pbr: None,
+        target_polycount: None,
+        symmetry: None,
+        topology: None,
+        rig: None,
+        extra: None,
         source: None,
-        animations: Vec::new(), fps: None,
-        skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-        texture_resolution: None, keep_uvs: None,
-        ground: None, center: None,
+        animations: Vec::new(),
+        fps: None,
+        skeleton: None,
+        joint_naming: None,
+        height_m: None,
+        preflight: None,
+        fbx_color_space: None,
+        fbx_light_units: None,
+        fbx_encoding: None,
+        usd_light_units: None,
+        dae_morphs: None,
+        usdz_root: None,
+        usd_clips: None,
+        format_source: None,
+        output_packages: None,
+        ktx2_textures: None,
+        texture_resolution: None,
+        keep_uvs: None,
+        ground: None,
+        center: None,
     };
     let plan = crate::proxy::model3d_deliver::DeliveryPlan::for_request(&schema, &extras);
 
@@ -1500,9 +1554,14 @@ async fn the_client_and_the_poller_deliver_identical_assets() {
         let resp = router.generate_model3d(&schema, &base, &extras, &Default::default(), None).await.unwrap();
         let job = router.get_model3d_provider_job_id(&resp.id).await;
         db.insert_generation(&resp.id, None, &schema.id, "mock", "model3d", job.as_deref(), 0.0, None, None).await.unwrap();
-        db.merge_generation_metadata_if_active(&resp.id, &serde_json::json!({
-            "requested_formats": extras.output_formats, "delivery": plan,
-        })).await.unwrap();
+        db.merge_generation_metadata_if_active(
+            &resp.id,
+            &serde_json::json!({
+                "requested_formats": extras.output_formats, "delivery": plan,
+            }),
+        )
+        .await
+        .unwrap();
         let mut assets = Vec::new();
         if observer == "client" {
             for _ in 0..5 {
@@ -1527,12 +1586,12 @@ async fn the_client_and_the_poller_deliver_identical_assets() {
         seen.push(assets);
     }
     // Byte for byte, with the same manifests: only where they are stored differs.
-    let files = |a: &[crate::types::Model3dAsset]| {
-        a.iter().map(|a| (a.kind, a.format.clone(), a.sha256.clone(), a.scene.clone())).collect::<Vec<_>>()
-    };
+    let files = |a: &[crate::types::Model3dAsset]| a.iter().map(|a| (a.kind, a.format.clone(), a.sha256.clone(), a.scene.clone())).collect::<Vec<_>>();
     assert_eq!(files(&seen[0]), files(&seen[1]));
     assert!(seen[0].iter().any(|a| a.kind == crate::types::Model3dAssetKind::Original), "{:?}", files(&seen[0]));
-    assert!(seen[0].iter().filter(|a| a.kind == crate::types::Model3dAssetKind::Mesh)
+    assert!(seen[0]
+        .iter()
+        .filter(|a| a.kind == crate::types::Model3dAssetKind::Mesh)
         .all(|a| a.scene.as_ref().is_some_and(|s| s.front == "+z" && s.oriented_by == "litegen")));
 }
 
@@ -1543,16 +1602,15 @@ async fn poll_once_drives_a_model3d_row_to_completed_with_a_rehosted_mesh() {
     let store = test_3d_store();
     let job_id = submit_mock_3d("mock/mesh-3d", "a fox").await;
 
-    db.insert_generation(
-        "litegen-3d-poll-1", None, "mock/mesh-3d", "mock", "model3d",
-        Some(&job_id), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-3d-poll-1", None, "mock/mesh-3d", "mock", "model3d", Some(&job_id), 0.0, None, None).await.unwrap();
 
     // The mock ramps over three polls, so drive several ticks.
     for _ in 0..5 {
         poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
         let row = db.get_generation("litegen-3d-poll-1").await.unwrap().unwrap();
-        if row.status == crate::types::GenerationStatus::Completed { break; }
+        if row.status == crate::types::GenerationStatus::Completed {
+            break;
+        }
     }
 
     let row = db.get_generation("litegen-3d-poll-1").await.unwrap().unwrap();
@@ -1607,7 +1665,11 @@ fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            if e.path().is_dir() { dirs.push(e.path()) } else { found.push(e.path()) }
+            if e.path().is_dir() {
+                dirs.push(e.path())
+            } else {
+                found.push(e.path())
+            }
         }
     }
     found
@@ -1620,10 +1682,7 @@ async fn poll_once_keeps_a_finished_video_on_litegen_storage() {
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
     let registry = make_registry().await; // video mock
     let store = test_3d_store();
-    db.insert_generation(
-        "litegen-vid-kept", None, "mock/video-gen", "mock", "video",
-        Some("mock-video-job-1"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-kept", None, "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
     let row = db.get_generation("litegen-vid-kept").await.unwrap().unwrap();
     assert_eq!(row.status, crate::types::GenerationStatus::Completed);
@@ -1644,10 +1703,7 @@ async fn poll_once_still_drives_video_rows_through_the_video_provider() {
     let registry = make_registry().await; // video mock
     let store = test_3d_store();
 
-    db.insert_generation(
-        "litegen-vid-branch-1", None, "mock/video-gen", "mock", "video",
-        Some("mock-video-job-1"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-vid-branch-1", None, "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
 
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
 
@@ -1663,15 +1719,14 @@ async fn poll_once_marks_a_failed_3d_row_without_assets() {
     let store = test_3d_store();
     let job_id = submit_mock_3d("mock/fail-3d", "anything").await;
 
-    db.insert_generation(
-        "litegen-3d-fail-1", None, "mock/fail-3d", "mock", "model3d",
-        Some(&job_id), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-3d-fail-1", None, "mock/fail-3d", "mock", "model3d", Some(&job_id), 0.0, None, None).await.unwrap();
 
     for _ in 0..5 {
         poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
         let row = db.get_generation("litegen-3d-fail-1").await.unwrap().unwrap();
-        if row.status == crate::types::GenerationStatus::Failed { break; }
+        if row.status == crate::types::GenerationStatus::Failed {
+            break;
+        }
     }
 
     let row = db.get_generation("litegen-3d-fail-1").await.unwrap().unwrap();
@@ -1690,10 +1745,7 @@ async fn poll_once_fails_a_completed_3d_row_that_has_no_mesh_asset() {
     let registry = registry_with_3d_mesh_missing().await;
     let store = test_3d_store();
 
-    db.insert_generation(
-        "litegen-3d-no-mesh-1", None, "mock/mesh-3d", "mock", "model3d",
-        Some("job-no-mesh"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-3d-no-mesh-1", None, "mock/mesh-3d", "mock", "model3d", Some("job-no-mesh"), 0.0, None, None).await.unwrap();
 
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
 
@@ -1714,31 +1766,19 @@ async fn poll_once_dispatches_webhook_when_3d_completes_without_a_mesh() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/wh-3d-no-mesh"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).and(path("/wh-3d-no-mesh")).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
 
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
 
-    let key = db.create_api_key(
-        "wh-3d-no-mesh-key",
-        "wh-3d-no-mesh-hash",
-        "lg-wh3dnm",
-        None, None,
-        "generate,read",
-        Some(&format!("{}/wh-3d-no-mesh", server.uri())),
-    ).await.unwrap();
+    let key = db
+        .create_api_key("wh-3d-no-mesh-key", "wh-3d-no-mesh-hash", "lg-wh3dnm", None, None, "generate,read", Some(&format!("{}/wh-3d-no-mesh", server.uri())))
+        .await
+        .unwrap();
 
     let registry = registry_with_3d_mesh_missing().await;
     let store = test_3d_store();
 
-    db.insert_generation(
-        "litegen-3d-no-mesh-wh-1", Some(&key.id), "mock/mesh-3d", "mock", "model3d",
-        Some("job-no-mesh-wh"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-3d-no-mesh-wh-1", Some(&key.id), "mock/mesh-3d", "mock", "model3d", Some("job-no-mesh-wh"), 0.0, None, None).await.unwrap();
 
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
 
@@ -1754,10 +1794,7 @@ async fn poll_once_skips_a_row_whose_provider_is_not_set_up_here() {
     let registry = make_3d_registry().await;
     let store = test_3d_store();
 
-    db.insert_generation(
-        "litegen-img-stray-1", None, "openai/gpt-image-2", "openai", "image",
-        Some("job-x"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-img-stray-1", None, "openai/gpt-image-2", "openai", "image", Some("job-x"), 0.0, None, None).await.unwrap();
 
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
 
@@ -1774,12 +1811,8 @@ async fn poll_once_skips_a_row_whose_provider_is_not_set_up_here() {
 /// Seed what a video/3D submit writes: a `pending` request-log row and the
 /// generation row, sharing one id.
 async fn seed_submitted(db: &Arc<dyn DatabaseStore>, id: &str, model: &str, media_type: &str, job_id: &str) {
-    db.log_request(id, model, "mock", "pending", media_type, 0.0, 5, None, None, None, None)
-        .await
-        .unwrap();
-    db.insert_generation(id, None, model, "mock", media_type, Some(job_id), 0.0, None, None)
-        .await
-        .unwrap();
+    db.log_request(id, model, "mock", "pending", media_type, 0.0, 5, None, None, None, None).await.unwrap();
+    db.insert_generation(id, None, model, "mock", media_type, Some(job_id), 0.0, None, None).await.unwrap();
 }
 
 async fn request_log(db: &Arc<dyn DatabaseStore>, id: &str) -> crate::types::RequestLog {
@@ -1811,7 +1844,9 @@ async fn poll_once_marks_the_request_log_failed_with_the_error_when_a_3d_job_fai
     for _ in 0..5 {
         poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
         let row = db.get_generation("litegen-3d-log-fail").await.unwrap().unwrap();
-        if row.status == GenerationStatus::Failed { break; }
+        if row.status == GenerationStatus::Failed {
+            break;
+        }
     }
 
     let gen = db.get_generation("litegen-3d-log-fail").await.unwrap().unwrap();
@@ -1916,10 +1951,7 @@ async fn a_3d_row_whose_assets_never_store_is_reaped_past_max_age() {
     let concrete = in_memory_db().await;
     let db: Arc<dyn DatabaseStore> = concrete.clone();
     let registry = registry_with_a_done_3d_job().await;
-    db.insert_generation(
-        "litegen-3d-no-store", None, "mock/mesh-3d", "mock", "model3d",
-        Some("job-no-store"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-3d-no-store", None, "mock/mesh-3d", "mock", "model3d", Some("job-no-store"), 0.0, None, None).await.unwrap();
     sqlx::query("UPDATE generations SET created_at = datetime('now','-6 hours') WHERE id = ?")
         .bind("litegen-3d-no-store")
         .execute(concrete.pool())
@@ -1931,20 +1963,14 @@ async fn a_3d_row_whose_assets_never_store_is_reaped_past_max_age() {
 
     let row = db.get_generation("litegen-3d-no-store").await.unwrap().unwrap();
     assert_eq!(row.status, GenerationStatus::Failed, "a permanent storage failure must not keep the row active forever");
-    assert!(
-        row.error_message.as_deref().is_some_and(|e| e.contains("could not store the 3d assets")),
-        "{:?}", row.error_message
-    );
+    assert!(row.error_message.as_deref().is_some_and(|e| e.contains("could not store the 3d assets")), "{:?}", row.error_message);
 }
 
 #[tokio::test]
 async fn a_fresh_3d_row_whose_assets_fail_to_store_is_retried() {
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
     let registry = registry_with_a_done_3d_job().await;
-    db.insert_generation(
-        "litegen-3d-store-retry", None, "mock/mesh-3d", "mock", "model3d",
-        Some("job-store-retry"), 0.0, None, None,
-    ).await.unwrap();
+    db.insert_generation("litegen-3d-store-retry", None, "mock/mesh-3d", "mock", "model3d", Some("job-store-retry"), 0.0, None, None).await.unwrap();
 
     let store: Arc<dyn ImageStorage> = Arc::new(RejectingStore);
     poll_once(&db, &registry, None, crate::config::Mode::SingleTenant, &store).await;
@@ -1961,9 +1987,13 @@ struct DoneModel3dProvider;
 
 #[async_trait::async_trait]
 impl Model3dProvider for DoneModel3dProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         m: &crate::capabilities::ModelSchema,
@@ -1971,12 +2001,7 @@ impl Model3dProvider for DoneModel3dProvider {
         _e: &crate::providers::Model3dExtras,
         _mat: &crate::proxy::materializer::MaterializedRequest,
     ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
-        Ok(crate::providers::Model3dGenerationHandle {
-            provider_job_id: "done-job".into(),
-            provider: "mock".into(),
-            model: m.id.clone(),
-            stage_context: None,
-        })
+        Ok(crate::providers::Model3dGenerationHandle { provider_job_id: "done-job".into(), provider: "mock".into(), model: m.id.clone(), stage_context: None })
     }
     async fn poll_status(
         &self,
@@ -2253,9 +2278,7 @@ async fn two_observers_deliver_a_finished_job_exactly_once() {
         // claim until it has, as here.
         assert!(claim.is_some());
         let url = client.mesh().map(|m| m.url.clone());
-        db.update_generation_if_active(&id, "completed", 100, url.as_deref(), None, Some(chrono::Utc::now()), None)
-            .await
-            .unwrap();
+        db.update_generation_if_active(&id, "completed", 100, url.as_deref(), None, Some(chrono::Utc::now()), None).await.unwrap();
         drop(claim);
     } else {
         assert_eq!(client.status, crate::types::GenerationStatus::Processing, "{client:?}");
@@ -2275,9 +2298,13 @@ struct GatedModel3dProvider {
 
 #[async_trait::async_trait]
 impl Model3dProvider for GatedModel3dProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         _m: &crate::capabilities::ModelSchema,
@@ -2357,7 +2384,12 @@ async fn a_row_whose_poll_never_ends_is_let_go() {
 
 /// One round of a poller that gives a vendor `budget` to answer each status
 /// check.
-async fn poll_once_with_answer_budget(budget: std::time::Duration, db: &Arc<dyn DatabaseStore>, registry: &Arc<ProviderRegistry>, store: &Arc<dyn ImageStorage>) {
+async fn poll_once_with_answer_budget(
+    budget: std::time::Duration,
+    db: &Arc<dyn DatabaseStore>,
+    registry: &Arc<ProviderRegistry>,
+    store: &Arc<dyn ImageStorage>,
+) {
     let mode = crate::config::Mode::SingleTenant;
     let poller = Poller::new("budget", db.clone(), registry.clone(), None, mode, store.clone(), None);
     Arc::new(Poller { answer_budget: budget, ..poller }).run_once().await
@@ -2499,9 +2531,13 @@ struct HungImageProvider;
 
 #[async_trait::async_trait]
 impl crate::providers::ImageProvider for HungImageProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         _m: &crate::capabilities::ModelSchema,
@@ -2547,9 +2583,13 @@ struct SlowImageProvider {
 
 #[async_trait::async_trait]
 impl crate::providers::ImageProvider for SlowImageProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         _m: &crate::capabilities::ModelSchema,
@@ -2604,9 +2644,13 @@ struct DownloadingImageProvider {
 
 #[async_trait::async_trait]
 impl crate::providers::ImageProvider for DownloadingImageProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         _m: &crate::capabilities::ModelSchema,
@@ -2683,9 +2727,13 @@ impl SlowDownloadModel3dProvider {
 
 #[async_trait::async_trait]
 impl Model3dProvider for SlowDownloadModel3dProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         m: &crate::capabilities::ModelSchema,
@@ -2796,9 +2844,13 @@ struct SlowDownloadVideoProvider {
 
 #[async_trait::async_trait]
 impl VideoProvider for SlowDownloadVideoProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
 
     async fn generate(
         &self,
@@ -2814,11 +2866,7 @@ impl VideoProvider for SlowDownloadVideoProvider {
         self.poll_status_gated(h, &crate::providers::AlwaysFetch).await
     }
 
-    async fn poll_status_gated(
-        &self,
-        h: &VideoGenerationHandle,
-        gate: &dyn crate::providers::FetchGate,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status_gated(&self, h: &VideoGenerationHandle, gate: &dyn crate::providers::FetchGate) -> Result<VideoGenerationPollResult, ProviderError> {
         if gate.ask().await == crate::providers::Fetch::StandAside {
             return Ok(crate::providers::video::standing_aside());
         }
@@ -2872,9 +2920,7 @@ async fn sqlite_with_rows(statuses: &[&str]) -> Arc<SqliteDatabase> {
     let db = in_memory_db().await;
     for (i, status) in statuses.iter().enumerate() {
         let id = format!("g-claim-{i}");
-        db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some(&format!("job-{i}")), 0.0, None, None)
-            .await
-            .unwrap();
+        db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some(&format!("job-{i}")), 0.0, None, None).await.unwrap();
         if *status != "pending" {
             let done = matches!(*status, "completed" | "failed" | "cancelled");
             db.update_generation_status(&id, status, 50, None, None, done.then(chrono::Utc::now)).await.unwrap();
@@ -2917,10 +2963,7 @@ async fn a_claimant_keeps_its_rows_tick_after_tick() {
 async fn a_lapsed_claim_passes_to_another_claimant() {
     let db = sqlite_with_active_rows(1).await;
     assert_eq!(db.claim_active_generations(10, "a", chrono::Duration::seconds(1), &Default::default()).await.unwrap().len(), 1);
-    assert!(
-        db.claim_active_generations(10, "b", POLL_CLAIM_HOLD, &Default::default()).await.unwrap().is_empty(),
-        "while the hold lasts the row is a's"
-    );
+    assert!(db.claim_active_generations(10, "b", POLL_CLAIM_HOLD, &Default::default()).await.unwrap().is_empty(), "while the hold lasts the row is a's");
     // 1.2 s on a 1 s hold: a slow machine can't make b's first claim fall
     // after the hold, and the lapse itself is kept to the millisecond
     // (SQLite's CURRENT_TIMESTAMP only has 1 s resolution).
@@ -2985,13 +3028,7 @@ async fn releasing_a_claimants_claims_frees_its_rows_at_once_and_only_its_rows()
     db.update_generation_status(&finished, "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
     let claimed_by = |id: String| {
         let db = db.clone();
-        async move {
-            sqlx::query_scalar::<_, Option<String>>("SELECT poll_claimed_by FROM generations WHERE id = ?")
-                .bind(id)
-                .fetch_one(db.pool())
-                .await
-                .unwrap()
-        }
+        async move { sqlx::query_scalar::<_, Option<String>>("SELECT poll_claimed_by FROM generations WHERE id = ?").bind(id).fetch_one(db.pool()).await.unwrap() }
     };
     assert_eq!(claimed_by(finished.clone()).await.as_deref(), Some("a"), "the finished row still names a");
 
@@ -3028,9 +3065,13 @@ impl CountingModel3dProvider {
 
 #[async_trait::async_trait]
 impl Model3dProvider for CountingModel3dProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         _m: &crate::capabilities::ModelSchema,
@@ -3122,11 +3163,7 @@ async fn renewing_poll_claims_extends_only_the_claimants_active_rows() {
     assert_eq!((a.len(), b.len()), (2, 1));
     db.update_generation_status(&a[0], "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
     let all: Vec<String> = a.iter().chain(&b).cloned().collect();
-    assert_eq!(
-        db.renew_poll_claims("a", &all, POLL_CLAIM_HOLD).await.unwrap(),
-        1,
-        "only a's active row is a's to renew (not its finished one, not b's)"
-    );
+    assert_eq!(db.renew_poll_claims("a", &all, POLL_CLAIM_HOLD).await.unwrap(), 1, "only a's active row is a's to renew (not its finished one, not b's)");
     // 1.2 s on a 1 s hold, as in `a_lapsed_claim_passes_to_another_claimant`.
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let c = ids(db.claim_active_generations(10, "c", POLL_CLAIM_HOLD, &Default::default()).await.unwrap());
@@ -3159,9 +3196,13 @@ impl GatedCountingModel3dProvider {
 
 #[async_trait::async_trait]
 impl Model3dProvider for GatedCountingModel3dProvider {
-    fn name(&self) -> &str { "mock" }
+    fn name(&self) -> &str {
+        "mock"
+    }
     fn configure(&mut self, _c: ProviderInstanceConfig) {}
-    fn is_configured(&self) -> bool { true }
+    fn is_configured(&self) -> bool {
+        true
+    }
     async fn generate(
         &self,
         _m: &crate::capabilities::ModelSchema,
@@ -3244,10 +3285,7 @@ async fn a_row_a_replica_is_still_polling_is_not_polled_by_another() {
 async fn a_row_another_replica_took_while_it_waited_is_skipped() {
     let sqlite = in_memory_db().await;
     for i in 0..=POLLS_OF_A_VENDOR {
-        sqlite
-            .insert_generation(&format!("g-slow-{i}"), None, "mock/mesh-3d", "mock", "model3d", Some(&format!("slow-{i}")), 0.0, None, None)
-            .await
-            .unwrap();
+        sqlite.insert_generation(&format!("g-slow-{i}"), None, "mock/mesh-3d", "mock", "model3d", Some(&format!("slow-{i}")), 0.0, None, None).await.unwrap();
     }
     let db: Arc<dyn DatabaseStore> = sqlite.clone();
     let provider = Arc::new(GatedCountingModel3dProvider::new());
@@ -3262,10 +3300,7 @@ async fn a_row_another_replica_took_while_it_waited_is_skipped() {
     tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
     let b = spawn_tick("b", hold, &db, &registry, &store);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let held_by_b: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM generations WHERE poll_claimed_by = 'b'")
-        .fetch_one(sqlite.pool())
-        .await
-        .unwrap();
+    let held_by_b: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM generations WHERE poll_claimed_by = 'b'").fetch_one(sqlite.pool()).await.unwrap();
     provider.open();
     a.await.unwrap();
     b.await.unwrap();
@@ -3321,7 +3356,9 @@ async fn the_poller_delivers_with_the_servers_draco_settings() {
     assert_eq!(row.status, GenerationStatus::Failed, "{:?}", row.error_message);
     let error = row.error_message.unwrap_or_default();
     assert!(
-        error.contains("Draco-compressed (KHR_draco_mesh_compression)") && error.contains("mesh.draco.enabled") && error.contains("LITEGEN__MESH__DRACO__ENABLED"),
+        error.contains("Draco-compressed (KHR_draco_mesh_compression)")
+            && error.contains("mesh.draco.enabled")
+            && error.contains("LITEGEN__MESH__DRACO__ENABLED"),
         "{error}"
     );
 }
@@ -3329,12 +3366,17 @@ async fn the_poller_delivers_with_the_servers_draco_settings() {
 /// `mock/video-gen` submitted through `router`, with its row written as
 /// the submit handler writes it. Returns the generation id.
 async fn submit_video_through(router: &crate::proxy::router::ProxyRouter, db: &Arc<dyn DatabaseStore>) -> String {
-    let schema = {
-        crate::capabilities::CapabilityRegistry::shipped().get("mock/video-gen").expect("mock/video-gen ships").clone()
-    };
+    let schema = { crate::capabilities::CapabilityRegistry::shipped().get("mock/video-gen").expect("mock/video-gen ships").clone() };
     let base = BaseGenerationRequest {
-        prompt: "a video".into(), model: "mock/video-gen".into(), n: 1, negative_prompt: None, seed: None,
-        reference_images: vec![], strict: true, extra: None, metadata: None,
+        prompt: "a video".into(),
+        model: "mock/video-gen".into(),
+        n: 1,
+        negative_prompt: None,
+        seed: None,
+        reference_images: vec![],
+        strict: true,
+        extra: None,
+        metadata: None,
     };
     let extras = VideoExtras {
         duration_seconds: 5.0,
@@ -3342,8 +3384,13 @@ async fn submit_video_through(router: &crate::proxy::router::ProxyRouter, db: &A
         resolution: None,
         fps: None,
         extra: None,
-        camera: None, audio: None, r#loop: None,
-        source: None, direction: None, time_range: None, replace: None,
+        camera: None,
+        audio: None,
+        r#loop: None,
+        source: None,
+        direction: None,
+        time_range: None,
+        replace: None,
     };
     let submitted = router.generate_video(&schema, &base, &extras, &Default::default(), Default::default()).await.expect("submitted");
     let job = router.get_provider_job_id(&submitted.id).await.expect("the router tracks the job");
@@ -3392,10 +3439,8 @@ async fn the_poller_lets_the_router_go_of_a_3d_job_it_finished() {
     registry.register_mock_model3d(Arc::new(DoneModel3dProvider)).await;
     let router = a_router(&registry);
     let model = "mock/mesh-3d";
-    let submitted = router
-        .generate_model3d(&mock_3d_schema(model), &mock_3d_base(model, "a mesh"), &mock_3d_extras(), &Default::default(), None)
-        .await
-        .expect("submitted");
+    let submitted =
+        router.generate_model3d(&mock_3d_schema(model), &mock_3d_base(model, "a mesh"), &mock_3d_extras(), &Default::default(), None).await.expect("submitted");
     let job = router.get_model3d_provider_job_id(&submitted.id).await.expect("the router tracks the job");
     db.insert_generation(&submitted.id, None, model, "mock", "model3d", Some(&job), 0.0, None, None).await.unwrap();
 
@@ -3417,10 +3462,7 @@ async fn a_terminal_webhook_goes_through_the_process_dispatcher() {
     use wiremock::matchers::method;
     use wiremock::{Mock, MockServer, ResponseTemplate};
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(500)))
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_millis(500))).mount(&server).await;
     let db: Arc<dyn DatabaseStore> = in_memory_db().await;
     let hash = format!("drain-hash-{}", uuid::Uuid::new_v4().simple());
     let key = db.create_api_key("drain-key", &hash, "lg-drain", None, None, "generate,read", Some(&format!("{}/wh", server.uri()))).await.unwrap();
@@ -3430,9 +3472,7 @@ async fn a_terminal_webhook_goes_through_the_process_dispatcher() {
     let row = db.get_generation(id).await.unwrap().unwrap();
 
     dispatch_terminal_webhook(&db, &crate::util::ssrf::no_redirect_client(), crate::config::Mode::SingleTenant, row, None).await;
-    let left = crate::proxy::webhook::deliveries()
-        .drain(tokio::time::Instant::now() + std::time::Duration::from_secs(10))
-        .await;
+    let left = crate::proxy::webhook::deliveries().drain(tokio::time::Instant::now() + std::time::Duration::from_secs(10)).await;
 
     let (sent, total) = db.list_webhook_deliveries(&key.id.to_string(), 1, 50).await.unwrap();
     assert_eq!(total, 1, "the drain returned before the webhook was answered (still running: {left:?})");
@@ -3530,10 +3570,7 @@ async fn a_row_is_aged_on_the_databases_clock() {
     let skewed = SqliteDatabase::connect("sqlite::memory:").await.unwrap().with_clock_offset(-chrono::Duration::hours(3));
     skewed.insert_generation("g-fresh", None, "mock/video-gen", "mock", "video", Some("job"), 0.0, None, None).await.unwrap();
     // Made just now on the database's clock.
-    sqlx::query("UPDATE generations SET created_at = datetime('now', '-3 hours') WHERE id = 'g-fresh'")
-        .execute(skewed.pool())
-        .await
-        .unwrap();
+    sqlx::query("UPDATE generations SET created_at = datetime('now', '-3 hours') WHERE id = 'g-fresh'").execute(skewed.pool()).await.unwrap();
     let db: Arc<dyn DatabaseStore> = Arc::new(skewed);
     let registry = registry_with(PollBehavior::StuckProcessing).await;
 

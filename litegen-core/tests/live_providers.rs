@@ -17,11 +17,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use litegen::capabilities::CapabilityRegistry;
+use litegen::providers::{ImageExtras, ImageProvider, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoProvider};
 use litegen::proxy::materializer::MaterializedRequest;
-use litegen::providers::{
-    ImageExtras, ImageProvider, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoProvider,
-};
 use litegen::types::{BaseGenerationRequest, GenerationStatus};
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -38,10 +35,7 @@ fn load_env() {
 }
 
 fn schema(id: &str) -> litegen::capabilities::ModelSchema {
-    CapabilityRegistry::shipped()
-        .get(id)
-        .unwrap_or_else(|| panic!("model {id} not found in registry"))
-        .clone()
+    CapabilityRegistry::shipped().get(id).unwrap_or_else(|| panic!("model {id} not found in registry")).clone()
 }
 
 fn base(prompt: &str, model: &str) -> BaseGenerationRequest {
@@ -62,20 +56,26 @@ fn img_extras() -> ImageExtras {
     ImageExtras {
         vendor_job: Default::default(),
         size: None,
-        resolution: None, aspect_ratio: Some("1:1".to_string()),
+        resolution: None,
+        aspect_ratio: Some("1:1".to_string()),
         quality: None,
         style: None,
         steps: None,
         guidance_scale: None,
         strength: None,
         response_format: "url".to_string(),
-        edit: None, views: Vec::new(),
+        edit: None,
+        views: Vec::new(),
         extra: None,
-        output_format: None, background: None,
+        output_format: None,
+        background: None,
         expand: None,
-        layout: None, mask_prompt: None,
-        preserve_unmasked: None, feather_px: None,
-        palette: None, directions: None,
+        layout: None,
+        mask_prompt: None,
+        preserve_unmasked: None,
+        feather_px: None,
+        palette: None,
+        directions: None,
     }
 }
 
@@ -86,8 +86,13 @@ fn vid_extras() -> VideoExtras {
         resolution: None,
         fps: None,
         extra: None,
-        camera: None, audio: None, r#loop: None,
-        source: None, direction: None, time_range: None, replace: None,
+        camera: None,
+        audio: None,
+        r#loop: None,
+        source: None,
+        direction: None,
+        time_range: None,
+        replace: None,
     }
 }
 
@@ -188,7 +193,8 @@ async fn live_ideogram_image() {
     skip_if_missing!("IDEOGRAM_API_KEY");
     let mut p = litegen::providers::image::ideogram::IdeogramProvider::new();
     p.configure(api_key_cfg(&env("IDEOGRAM_API_KEY").unwrap()));
-    let out = p.generate(&schema("ideogram/ideogram-v3"), &base("a vintage poster", "ideogram/ideogram-v3"), &img_extras(), &empty_mat()).await.expect("ideogram");
+    let out =
+        p.generate(&schema("ideogram/ideogram-v3"), &base("a vintage poster", "ideogram/ideogram-v3"), &img_extras(), &empty_mat()).await.expect("ideogram");
     assert!(!out.data.is_empty());
 }
 
@@ -220,7 +226,10 @@ async fn live_minimax_h3_image() {
     let mut p = litegen::providers::image::minimax::MiniMaxImageProvider::new();
     p.configure(api_key_cfg(&env("MINIMAX_API_KEY").unwrap()));
     let extras = ImageExtras { resolution: Some("1K".to_string()), ..img_extras() };
-    let out = p.generate(&schema("minimax/MiniMax-H3-Image"), &base("a koi pond", "minimax/MiniMax-H3-Image"), &extras, &empty_mat()).await.expect("minimax h3 image");
+    let out = p
+        .generate(&schema("minimax/MiniMax-H3-Image"), &base("a koi pond", "minimax/MiniMax-H3-Image"), &extras, &empty_mat())
+        .await
+        .expect("minimax h3 image");
     assert!(!out.data.is_empty());
 }
 
@@ -231,7 +240,8 @@ async fn live_vidu_image() {
     skip_if_missing!("VIDU_API_KEY");
     let mut p = litegen::providers::image::vidu::ViduImageProvider::new();
     p.configure(api_key_cfg(&env("VIDU_API_KEY").unwrap()));
-    let out = p.generate(&schema("vidu/image-viduq2"), &base("a lantern festival", "vidu/image-viduq2"), &img_extras(), &empty_mat()).await.expect("vidu image");
+    let out =
+        p.generate(&schema("vidu/image-viduq2"), &base("a lantern festival", "vidu/image-viduq2"), &img_extras(), &empty_mat()).await.expect("vidu image");
     assert!(!out.data.is_empty());
 }
 
@@ -381,7 +391,8 @@ async fn live_fal_resold_images() {
 
     let id = "fal/nano-banana-3-segment";
     let prompts = vec![litegen::types::SegmentationPrompt::Text { text: "the larger circle".into() }];
-    let input = litegen::providers::SegmentationInput { image: picture.into(), content_type: "image/png".into(), width: 512, height: 512, prompts, max_masks: 1 };
+    let input =
+        litegen::providers::SegmentationInput { image: picture.into(), content_type: "image/png".into(), width: 512, height: 512, prompts, max_masks: 1 };
     let masks = p.segment(&schema(id), &input).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
     let mask = image::load_from_memory(&masks.first().expect("one mask").bytes).unwrap().to_luma8();
     let selected = mask.pixels().filter(|p| p[0] >= 128).count() as f64 / f64::from(mask.width() * mask.height());
@@ -394,7 +405,10 @@ async fn live_bytedance_seedream_image() {
     skip_if_missing!("BYTEDANCE_API_KEY");
     let mut p = litegen::providers::image::bytedance::ByteDanceImageProvider::new();
     p.configure(api_key_cfg(&env("BYTEDANCE_API_KEY").unwrap()));
-    let out = p.generate(&schema("bytedance/seedream-4-0-250828"), &base("an ornate map", "bytedance/seedream-4-0-250828"), &img_extras(), &empty_mat()).await.expect("seedream");
+    let out = p
+        .generate(&schema("bytedance/seedream-4-0-250828"), &base("an ornate map", "bytedance/seedream-4-0-250828"), &img_extras(), &empty_mat())
+        .await
+        .expect("seedream");
     assert!(!out.data.is_empty());
 }
 
@@ -404,7 +418,10 @@ async fn live_leonardo_image() {
     skip_if_missing!("LEONARDO_API_KEY");
     let mut p = litegen::providers::image::leonardo::LeonardoImageProvider::new();
     p.configure(api_key_cfg(&env("LEONARDO_API_KEY").unwrap()));
-    let out = p.generate(&schema("leonardo/diffusion-xl"), &base("an enchanted forest", "leonardo/diffusion-xl"), &img_extras(), &empty_mat()).await.expect("leonardo");
+    let out = p
+        .generate(&schema("leonardo/diffusion-xl"), &base("an enchanted forest", "leonardo/diffusion-xl"), &img_extras(), &empty_mat())
+        .await
+        .expect("leonardo");
     assert!(!out.data.is_empty());
 }
 
@@ -426,7 +443,8 @@ async fn live_kling_image_on_the_current_design() {
     skip_if_missing!("KLING_API_KEY");
     let mut p = litegen::providers::image::kling::KlingImageProvider::new();
     p.configure(api_key_cfg(&env("KLING_API_KEY").unwrap()));
-    let out = p.generate(&schema("kling/kling-v3-omni"), &base("a jade dragon", "kling/kling-v3-omni"), &img_extras(), &empty_mat()).await.expect("kling image");
+    let out =
+        p.generate(&schema("kling/kling-v3-omni"), &base("a jade dragon", "kling/kling-v3-omni"), &img_extras(), &empty_mat()).await.expect("kling image");
     assert!(!out.data.is_empty());
 }
 
@@ -465,7 +483,10 @@ async fn live_minimax_video() {
     p.configure(api_key_cfg(&env("MINIMAX_API_KEY").unwrap()));
     // Hailuo makes 6 or 10 s.
     let extras = VideoExtras { duration_seconds: 6.0, ..vid_extras() };
-    let h = p.generate(&schema("minimax/MiniMax-Hailuo-02"), &base("a drone shot over a canyon", "minimax/MiniMax-Hailuo-02"), &extras, &empty_mat()).await.expect("minimax submit");
+    let h = p
+        .generate(&schema("minimax/MiniMax-Hailuo-02"), &base("a drone shot over a canyon", "minimax/MiniMax-Hailuo-02"), &extras, &empty_mat())
+        .await
+        .expect("minimax submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -477,7 +498,10 @@ async fn live_minimax_h3_video() {
     let mut p = litegen::providers::video::minimax::MiniMaxVideoProvider::new();
     p.configure(api_key_cfg(&env("MINIMAX_API_KEY").unwrap()));
     let extras = VideoExtras { duration_seconds: 4.0, resolution: Some("480P".to_string()), audio: Some(false), ..vid_extras() };
-    let h = p.generate(&schema("minimax/MiniMax-H3-NC"), &base("a paper boat drifts across a pond", "minimax/MiniMax-H3-NC"), &extras, &empty_mat()).await.expect("h3 submit");
+    let h = p
+        .generate(&schema("minimax/MiniMax-H3-NC"), &base("a paper boat drifts across a pond", "minimax/MiniMax-H3-NC"), &extras, &empty_mat())
+        .await
+        .expect("h3 submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -490,7 +514,8 @@ async fn live_bfl_video() {
     p.configure(api_key_cfg(&env("BFL_API_KEY").unwrap()));
     let mut extras = vid_extras();
     extras.extra = Some(serde_json::json!({ "draft": true }));
-    let h = p.generate(&schema("bfl/flux-3-video"), &base("a fox running through dawn mist", "bfl/flux-3-video"), &extras, &empty_mat()).await.expect("bfl submit");
+    let h =
+        p.generate(&schema("bfl/flux-3-video"), &base("a fox running through dawn mist", "bfl/flux-3-video"), &extras, &empty_mat()).await.expect("bfl submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -602,7 +627,12 @@ async fn live_clip_edits_and_extensions() {
     let bytes = std::fs::read(env("LITEGEN_LIVE_CLIP").unwrap()).expect("the clip");
     let media = litegen::proxy::video_probe::measure(&bytes).expect("a clip a price can be read from");
     let source = litegen::providers::VideoSource {
-        bytes: bytes.into(), content_type: "video/mp4".into(), duration_s: media.duration_s.unwrap(), fps: media.fps, width: media.width, height: media.height,
+        bytes: bytes.into(),
+        content_type: "video/mp4".into(),
+        duration_s: media.duration_s.unwrap(),
+        fps: media.fps,
+        width: media.width,
+        height: media.height,
     };
     let mut asked: Vec<(Box<dyn VideoProvider>, &str, serde_json::Value)> = Vec::new();
     let configured = |mut p: Box<dyn VideoProvider>, cfg: ProviderInstanceConfig| {
@@ -615,10 +645,9 @@ async fn live_clip_edits_and_extensions() {
         }
     }
     if let Some(key) = env("FAL_KEY") {
-        for (id, fields) in [
-            ("fal/flux-3-edit-video", json!({})),
-            ("fal/ltx-2.3-retake-video", json!({ "time_range": { "start_s": 1, "end_s": 3 }, "replace": "video" })),
-        ] {
+        for (id, fields) in
+            [("fal/flux-3-edit-video", json!({})), ("fal/ltx-2.3-retake-video", json!({ "time_range": { "start_s": 1, "end_s": 3 }, "replace": "video" }))]
+        {
             asked.push((configured(Box::new(FalVideoProvider::new()), api_key_cfg(&key)), id, fields));
         }
     }
@@ -667,7 +696,8 @@ async fn live_pixverse_video() {
     skip_if_missing!("PIXVERSE_API_KEY");
     let mut p = litegen::providers::video::pixverse::PixverseProvider::new();
     p.configure(api_key_cfg(&env("PIXVERSE_API_KEY").unwrap()));
-    let h = p.generate(&schema("pixverse/v4.5"), &base("a paper airplane gliding", "pixverse/v4.5"), &vid_extras(), &empty_mat()).await.expect("pixverse submit");
+    let h =
+        p.generate(&schema("pixverse/v4.5"), &base("a paper airplane gliding", "pixverse/v4.5"), &vid_extras(), &empty_mat()).await.expect("pixverse submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -705,7 +735,15 @@ async fn live_bytedance_seedance_video() {
     skip_if_missing!("BYTEDANCE_API_KEY");
     let mut p = litegen::providers::video::bytedance::ByteDanceVideoProvider::new();
     p.configure(api_key_cfg(&env("BYTEDANCE_API_KEY").unwrap()));
-    let h = p.generate(&schema("bytedance/doubao-seedance-1-0-pro-250528"), &base("a timelapse of city traffic", "bytedance/doubao-seedance-1-0-pro-250528"), &vid_extras(), &empty_mat()).await.expect("seedance submit");
+    let h = p
+        .generate(
+            &schema("bytedance/doubao-seedance-1-0-pro-250528"),
+            &base("a timelapse of city traffic", "bytedance/doubao-seedance-1-0-pro-250528"),
+            &vid_extras(),
+            &empty_mat(),
+        )
+        .await
+        .expect("seedance submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -715,7 +753,10 @@ async fn live_kling_video() {
     skip_if_missing!("KLING_API_KEY");
     let mut p = litegen::providers::video::kling::KlingVideoProvider::new();
     p.configure(api_key_cfg(&env("KLING_API_KEY").unwrap()));
-    let h = p.generate(&schema("kling/video-kling-v2-6"), &base("a phoenix rising", "kling/video-kling-v2-6"), &vid_extras(), &empty_mat()).await.expect("kling submit");
+    let h = p
+        .generate(&schema("kling/video-kling-v2-6"), &base("a phoenix rising", "kling/video-kling-v2-6"), &vid_extras(), &empty_mat())
+        .await
+        .expect("kling submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -726,7 +767,10 @@ async fn live_kling_omni_video() {
     skip_if_missing!("KLING_API_KEY");
     let mut p = litegen::providers::video::kling::KlingVideoProvider::new();
     p.configure(api_key_cfg(&env("KLING_API_KEY").unwrap()));
-    let h = p.generate(&schema("kling/video-kling-o1"), &base("a phoenix rising", "kling/video-kling-o1"), &vid_extras(), &empty_mat()).await.expect("kling submit");
+    let h = p
+        .generate(&schema("kling/video-kling-o1"), &base("a phoenix rising", "kling/video-kling-o1"), &vid_extras(), &empty_mat())
+        .await
+        .expect("kling submit");
     assert!(drive_video(&p, h).await.is_some());
 }
 
@@ -751,7 +795,9 @@ async fn live_hunyuan_video() {
     let region = env("TENCENT_REGION").unwrap_or_else(|| "ap-guangzhou".to_string());
     let mut p = litegen::providers::video::hunyuan::HunyuanVideoProvider::new();
     p.configure(keypair_cfg(&env("TENCENT_SECRET_ID").unwrap(), &env("TENCENT_SECRET_KEY").unwrap(), Some(&region)));
-    let h = p.generate(&schema("hunyuan/hunyuan-video"), &base("a calligraphy brush coming alive", "hunyuan/hunyuan-video"), &vid_extras(), &empty_mat()).await.expect("hunyuan submit");
+    let h = p
+        .generate(&schema("hunyuan/hunyuan-video"), &base("a calligraphy brush coming alive", "hunyuan/hunyuan-video"), &vid_extras(), &empty_mat())
+        .await
+        .expect("hunyuan submit");
     assert!(drive_video(&p, h).await.is_some());
 }
-

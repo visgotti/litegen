@@ -53,7 +53,8 @@ impl Respond for Accounts {
         let first = !calls.contains(&key);
         calls.push(key.clone());
         let refused = |status: u16, code: &str, message: &str| {
-            ResponseTemplate::new(status).set_body_json(json!({ "error": { "message": message, "type": "invalid_request_error", "param": null, "code": code } }))
+            ResponseTemplate::new(status)
+                .set_body_json(json!({ "error": { "message": message, "type": "invalid_request_error", "param": null, "code": code } }))
         };
         let made = || ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": "aW1n" }] }));
         match key.split('-').next().unwrap() {
@@ -125,16 +126,7 @@ fn own(keys: &str, test: &str) -> String {
 /// provider's breaker opened before the good key was asked at all.
 #[tokio::test]
 async fn a_bad_key_fails_no_request_that_a_good_one_can_serve() {
-    for keys in [
-        "good",
-        "revoked,good",
-        "unpaid,good",
-        "broke,good",
-        "busy,good",
-        "revoked:5,good",
-        "broke:3,good",
-        "revoked,unpaid:2,busy,broke,good",
-    ] {
+    for keys in ["good", "revoked,good", "unpaid,good", "broke,good", "busy,good", "revoked:5,good", "broke:3,good", "revoked,unpaid:2,busy,broke,good"] {
         let vendor = Accounts::default();
         let server = vendor.start().await;
         let app = gateway(&database().await, &server, &own(keys, &format!("table-{}", keys.len())), |_| {}).await;
@@ -253,7 +245,9 @@ async fn an_account_in_trouble_is_not_the_callers_and_spends_no_idempotency_key(
 /// a customer like a bill of their own. They learn that the account can't be used now, from the answer and from their log.
 #[tokio::test]
 async fn a_customer_reads_nothing_of_the_gateways_own_account() {
-    for (name, status, vendors_words) in [("revoked", 424, "Incorrect API key"), ("broke", 424, "exceeded your current quota"), ("busy", 429, "Rate limit reached")] {
+    for (name, status, vendors_words) in
+        [("revoked", 424, "Incorrect API key"), ("broke", 424, "exceeded your current quota"), ("busy", 429, "Rate limit reached")]
+    {
         let vendor = Accounts::default();
         let server = vendor.start().await;
         let config = json!({ "enabled": true, "api_keys": own(name, "hosted"), "api_base": format!("{}/v1", server.uri()) });

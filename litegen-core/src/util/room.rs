@@ -142,7 +142,11 @@ mod tests {
             let asked = asked.clone();
             move |from, to| {
                 asked.lock().unwrap().push((from, to));
-                if to < 100 { Ok(()) } else { Err(NoRoom::Now) }
+                if to < 100 {
+                    Ok(())
+                } else {
+                    Err(NoRoom::Now)
+                }
             }
         });
         let mut hold = room.for_a_file();

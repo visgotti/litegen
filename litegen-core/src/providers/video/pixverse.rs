@@ -6,15 +6,15 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
 };
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::types::*;
 
 /// PixVerse's free question about a key: the account's balance. It answers a
@@ -53,9 +53,7 @@ pub struct PixverseProvider {
 
 impl PixverseProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("pixverse", "https://app-api.pixverse.ai", AuthSpec::raw_header("API-KEY"), Duration::from_secs(120)),
-        }
+        Self { api: VendorApi::new("pixverse", "https://app-api.pixverse.ai", AuthSpec::raw_header("API-KEY"), Duration::from_secs(120)) }
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -152,8 +150,17 @@ impl PixverseProvider {
             let owned = |k: &str| {
                 matches!(
                     k,
-                    "model" | "prompt" | "quality" | "duration" | "aspect_ratio" | "seed" | "img_id" | "first_frame_img" | "last_frame_img"
-                        | "image_references" | "generate_audio_switch"
+                    "model"
+                        | "prompt"
+                        | "quality"
+                        | "duration"
+                        | "aspect_ratio"
+                        | "seed"
+                        | "img_id"
+                        | "first_frame_img"
+                        | "last_frame_img"
+                        | "image_references"
+                        | "generate_audio_switch"
                 ) || (!clip_switch && k == "generate_multi_clip_switch")
             };
             for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
@@ -168,18 +175,9 @@ impl PixverseProvider {
     }
 
     /// Submit a generate call and read the job id out of PixVerse's envelope.
-    async fn submit(
-        &self,
-        model: &ModelSchema,
-        path: &str,
-        body: &Value,
-    ) -> Result<VideoGenerationHandle, ProviderError> {
+    async fn submit(&self, model: &ModelSchema, path: &str, body: &Value) -> Result<VideoGenerationHandle, ProviderError> {
         let data = send(self.request(reqwest::Method::POST, path)?.json(body), "PixVerse", Call::Billed).await?.json_unless(pixverse_refusal)?;
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_id(&data, "/Resp/video_id", "PixVerse")?,
-            provider: "pixverse".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/Resp/video_id", "PixVerse")?, provider: "pixverse".to_string(), model: model.id.clone() })
     }
 
     /// A call with its key and an Ai-trace-id of its own.
@@ -346,12 +344,7 @@ impl VideoProvider for PixverseProvider {
         let has_role = |role: &str| roles.contains(&role);
         if has_role("keyframe") {
             // The validator asked for each keyframe's time.
-            let times: Vec<f64> = base
-                .reference_images
-                .iter()
-                .filter(|r| r.role.as_deref() == Some("keyframe"))
-                .filter_map(|r| r.time_s)
-                .collect();
+            let times: Vec<f64> = base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).filter_map(|r| r.time_s).collect();
             return transitions(&times).map(drop).map_err(|why| refusal(model, &why));
         }
         let native = Self::resolve_model(&model.id);
@@ -421,10 +414,7 @@ impl VideoProvider for PixverseProvider {
         self.submit(model, path, &body).await
     }
 
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let request = self.request(reqwest::Method::GET, &format!("openapi/v2/video/result/{}", handle.provider_job_id))?;
         let data = send(request, "PixVerse", Call::Free).await?.json_unless(pixverse_refusal)?;
         // "Qualifying failed, moderated, or timed-out tasks may be refunded", and
@@ -462,13 +452,33 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> VideoExtras {
-        VideoExtras { duration_seconds: 5.0, aspect_ratio: Some("16:9".to_string()), resolution: Some("720p".to_string()), fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None }
+        VideoExtras {
+            duration_seconds: 5.0,
+            aspect_ratio: Some("16:9".to_string()),
+            resolution: Some("720p".to_string()),
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        }
     }
 
     #[tokio::test]
@@ -514,7 +524,20 @@ mod tests {
     }
 
     fn extras_without_quality_or_ratio() -> VideoExtras {
-        VideoExtras { duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None }
+        VideoExtras {
+            duration_seconds: 5.0,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        }
     }
 
     async fn mount_ok(server: &MockServer, endpoint: &str, resp: Value) {
@@ -568,19 +591,23 @@ mod tests {
             .await
             .expect("generate");
         let received = server.received_requests().await.unwrap();
-        let uploads: Vec<bool> = received.iter().filter(|r| r.url.path() == "/openapi/v2/image/upload").map(|r| r.body.windows(14).any(|w| w == b"keyframe-at-0s")).collect();
+        let uploads: Vec<bool> =
+            received.iter().filter(|r| r.url.path() == "/openapi/v2/image/upload").map(|r| r.body.windows(14).any(|w| w == b"keyframe-at-0s")).collect();
         assert_eq!(uploads, [true, false, false], "uploaded in time order");
         let submit = received.iter().find(|r| r.url.path() == "/openapi/v2/video/multi_transition/generate").expect("a submit");
         let body: Value = serde_json::from_slice(&submit.body).unwrap();
-        assert_eq!(body, json!({
-            "model": "v5",
-            "quality": "540p",
-            "multi_transition": [
-                { "img_id": 11, "duration": 2, "prompt": "the knight swings" },
-                { "img_id": 12, "duration": 3, "prompt": "the knight swings" },
-                { "img_id": 13, "duration": 0, "prompt": "" },
-            ],
-        }));
+        assert_eq!(
+            body,
+            json!({
+                "model": "v5",
+                "quality": "540p",
+                "multi_transition": [
+                    { "img_id": 11, "duration": 2, "prompt": "the knight swings" },
+                    { "img_id": 12, "duration": 3, "prompt": "the knight swings" },
+                    { "img_id": 13, "duration": 0, "prompt": "" },
+                ],
+            })
+        );
     }
 
     #[tokio::test]
@@ -608,10 +635,7 @@ mod tests {
         let schema = ref_schema("pixverse/v5");
         let base = make_base("a paper airplane gliding", "pixverse/v5");
         let materialized = MaterializedRequest { refs: vec![] };
-        provider
-            .generate(&schema, &base, &extras_without_quality_or_ratio(), &materialized)
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &extras_without_quality_or_ratio(), &materialized).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
@@ -642,16 +666,10 @@ mod tests {
                 time_s: None,
             }],
         };
-        provider
-            .generate(&schema, &base, &extras_without_quality_or_ratio(), &materialized)
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &extras_without_quality_or_ratio(), &materialized).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
-        let submit = received
-            .iter()
-            .find(|r| r.url.path() == "/openapi/v2/video/img/generate")
-            .expect("img/generate was called");
+        let submit = received.iter().find(|r| r.url.path() == "/openapi/v2/video/img/generate").expect("img/generate was called");
         let body: Value = serde_json::from_slice(&submit.body).unwrap();
         assert_eq!(body["img_id"], 99);
         assert_eq!(body["quality"], "540p");
@@ -666,7 +684,11 @@ mod tests {
                 .iter()
                 .map(|role| MaterializedRef {
                     role: role.to_string(),
-                    form: MaterializedRefForm::MultipartField { field_name: "image".into(), bytes: bytes::Bytes::from_static(b"PNG"), content_type: "image/png".into() },
+                    form: MaterializedRefForm::MultipartField {
+                        field_name: "image".into(),
+                        bytes: bytes::Bytes::from_static(b"PNG"),
+                        content_type: "image/png".into(),
+                    },
                     time_s: None,
                 })
                 .collect(),
@@ -800,17 +822,23 @@ mod tests {
     async fn a_submit_turned_away_at_the_limit_may_be_sent_again() {
         for (code, retryable) in [(500044, true), (500069, true), (712008, true), (400017, false)] {
             let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": code, "ErrMsg": "no" })))
-                .mount(&server)
-                .await;
-            let err = make_provider(&server.uri()).generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[])).await.unwrap_err();
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": code, "ErrMsg": "no" }))).mount(&server).await;
+            let err = make_provider(&server.uri())
+                .generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[]))
+                .await
+                .unwrap_err();
             assert!(matches!(err, ProviderError::RequestFailed { retryable: r, .. } if r == retryable), "{code}: {err:?}");
         }
         // "500100 | Internal error" doesn't say whether it was.
         let server = MockServer::start().await;
-        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 500100, "ErrMsg": "Internal error" }))).mount(&server).await;
-        let err = make_provider(&server.uri()).generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[])).await.unwrap_err();
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 500100, "ErrMsg": "Internal error" })))
+            .mount(&server)
+            .await;
+        let err = make_provider(&server.uri())
+            .generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[]))
+            .await
+            .unwrap_err();
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
@@ -831,7 +859,8 @@ mod tests {
         };
         let page = sent(ResponseTemplate::new(503).set_body_string("<html>busy</html>")).await;
         assert!(page.is_retryable() && page.to_string().contains("503"), "{page:?}");
-        let limited = sent(ResponseTemplate::new(429).insert_header("retry-after", "3").set_body_json(json!({ "ErrCode": 500044, "ErrMsg": "too many" }))).await;
+        let limited =
+            sent(ResponseTemplate::new(429).insert_header("retry-after", "3").set_body_json(json!({ "ErrCode": 500044, "ErrMsg": "too many" }))).await;
         assert!(matches!(limited, ProviderError::RateLimited { retry_after_ms: 3000, .. }), "{limited:?}");
         let refused = sent(ResponseTemplate::new(200).set_body_json(json!({ "ErrCode": 400013, "ErrMsg": "invalid image" }))).await;
         assert!(!refused.is_retryable() && refused.to_string().contains("invalid image"), "{refused:?}");
@@ -851,9 +880,10 @@ mod tests {
 
     async fn sent_to(server: &MockServer, endpoint: &str) -> Value {
         let received = server.received_requests().await.unwrap();
-        let submit = received.iter().find(|r| r.url.path() == endpoint).unwrap_or_else(|| {
-            panic!("nothing reached {endpoint}: {:?}", received.iter().map(|r| r.url.path().to_string()).collect::<Vec<_>>())
-        });
+        let submit = received
+            .iter()
+            .find(|r| r.url.path() == endpoint)
+            .unwrap_or_else(|| panic!("nothing reached {endpoint}: {:?}", received.iter().map(|r| r.url.path().to_string()).collect::<Vec<_>>()));
         serde_json::from_slice(&submit.body).unwrap()
     }
 
@@ -905,12 +935,19 @@ mod tests {
                     .iter()
                     .map(|name| MaterializedRef {
                         role: "reference".into(),
-                        form: MaterializedRefForm::MultipartField { field_name: "image".into(), bytes: bytes::Bytes::from(format!("PNG-{name}").into_bytes()), content_type: "image/png".into() },
+                        form: MaterializedRefForm::MultipartField {
+                            field_name: "image".into(),
+                            bytes: bytes::Bytes::from(format!("PNG-{name}").into_bytes()),
+                            content_type: "image/png".into(),
+                        },
                         time_s: None,
                     })
                     .collect(),
             };
-            let handle = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a dog plays in a room", id), &extras, &refs).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            let handle = make_provider(&server.uri())
+                .generate(&ref_schema(id), &make_base("a dog plays in a room", id), &extras, &refs)
+                .await
+                .unwrap_or_else(|e| panic!("{id}: {e:?}"));
             assert_eq!(handle.provider_job_id, "3");
             assert_eq!(
                 sent_to(&server, "/openapi/v2/video/fusion/generate").await,
@@ -1010,7 +1047,8 @@ mod tests {
             assert_eq!(quoted.is_ok(), ok, "{times:?}: {quoted:?}");
             if !ok {
                 let server = MockServer::start().await;
-                let sent = make_provider(&server.uri()).generate(&schema, &asked(times), &extras_without_quality_or_ratio(), &keyframes(times)).await.unwrap_err();
+                let sent =
+                    make_provider(&server.uri()).generate(&schema, &asked(times), &extras_without_quality_or_ratio(), &keyframes(times)).await.unwrap_err();
                 assert_eq!(sent.to_string(), quoted.unwrap_err().to_string(), "{times:?}");
                 assert!(server.received_requests().await.unwrap().is_empty(), "{times:?}: nothing uploaded");
             }
@@ -1031,7 +1069,10 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        let err = make_provider(&server.uri()).generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[])).await.unwrap_err();
+        let err = make_provider(&server.uri())
+            .generate(&ref_schema("pixverse/v6"), &make_base("x", "pixverse/v6"), &make_extras(), &uploaded(&[]))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("Field 'quality' has an unsupported value"), "{err}");
     }
 

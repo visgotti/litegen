@@ -1,6 +1,6 @@
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
-use crate::providers::auth::AuthSpec;
 use crate::providers::vendor_call::{send, with_json, Answer, Call, Refusal, Refused};
 use async_trait::async_trait;
 use reqwest::multipart::{Form, Part};
@@ -9,11 +9,8 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
+use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
 use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
-use crate::providers::{
-    BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
-};
 
 /// OpenAI's refusal of a generation that its moderation blocked. Unless it says
 /// that this was for the `input`, it may have blocked an image it had made:
@@ -34,14 +31,12 @@ fn withheld(answer: &Answer) -> Option<Refusal> {
 /// @see <https://developers.openai.com/api/docs/guides/rbac.md> (2026-12-23) — Verbatim: "if requesting /v1/models, the
 ///   API key must have api.model.read assigned to it". Its users quote the refusal as "Missing scopes: …", as a 401
 ///   and as a 403 (<https://community.openai.com/t/1378804>, <https://community.openai.com/t/1426885>)
-pub(crate) const KEY_QUESTION: Question = Question::get("OpenAI", "/models", |a| {
-    a.words().is_some_and(|w| w.contains("Missing scopes")).then(|| a.not_permitted("list models (api.model.read)"))
-});
+pub(crate) const KEY_QUESTION: Question =
+    Question::get("OpenAI", "/models", |a| a.words().is_some_and(|w| w.contains("Missing scopes")).then(|| a.not_permitted("list models (api.model.read)")));
 
 /// What litegen itself sends in an Images API body; `extra` cannot replace it.
-const OWNED_FIELDS: &[&str] = &[
-    "model", "prompt", "n", "size", "quality", "style", "response_format", "image", "image[]", "mask", "output_format", "background",
-];
+const OWNED_FIELDS: &[&str] =
+    &["model", "prompt", "n", "size", "quality", "style", "response_format", "image", "image[]", "mask", "output_format", "background"];
 
 /// OpenAI image generation provider (GPT Image family).
 ///
@@ -136,7 +131,9 @@ impl OpenAiProvider {
     /// goes as `image`.
     /// @see <https://developers.openai.com/api/docs/guides/image-generation.md> (2026-11-03)
     fn image_parts(materialized: &MaterializedRequest) -> Result<Vec<(&'static str, Part)>, ProviderError> {
-        let named = |name: &'static str| materialized.refs.iter().filter(move |r| matches!(&r.form, MaterializedRefForm::MultipartField { field_name, .. } if field_name == name));
+        let named = |name: &'static str| {
+            materialized.refs.iter().filter(move |r| matches!(&r.form, MaterializedRefForm::MultipartField { field_name, .. } if field_name == name))
+        };
         let mut images: Vec<_> = named("image").collect();
         images.sort_by_key(|r| r.role != "init");
         let field = match images.len() {
@@ -216,9 +213,9 @@ impl ImageProvider for OpenAiProvider {
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    use wiremock::{MockServer, Mock, ResponseTemplate};
-    use wiremock::matchers::{method, path};
     use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// OpenAI says at which stage its moderation blocked a request. One blocked
     /// for its `input` is a refusal like any other. "`output`: The block came
@@ -241,9 +238,13 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(400).set_body_json(&body)).mount(&server).await;
             let (provider, taken) = (make_provider_with_base(&server.uri()), std::sync::Arc::new(AtomicBool::new(false)));
-            let (model, base, extras, no_images) = (ref_schema("openai/gpt-image-2"), make_base("x", "openai/gpt-image-2"), make_extras(None, None, None), empty_materialized());
+            let (model, base, extras, no_images) =
+                (ref_schema("openai/gpt-image-2"), make_base("x", "openai/gpt-image-2"), make_extras(None, None, None), empty_materialized());
             let e = crate::providers::noting_taken_work(taken.clone(), provider.generate(&model, &base, &extras, &no_images)).await.expect_err("no image");
-            assert!(matches!(&e, ProviderError::RequestFailed { status_code: Some(400), retryable: false, message, .. } if message.contains("rejected")), "{body}: {e:?}");
+            assert!(
+                matches!(&e, ProviderError::RequestFailed { status_code: Some(400), retryable: false, message, .. } if message.contains("rejected")),
+                "{body}: {e:?}"
+            );
             assert_eq!(e.made(taken.load(SeqCst)), made, "{body}: {e:?}");
         }
     }
@@ -256,9 +257,7 @@ mod tests {
 
     #[cfg(test)]
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     /// A provider against a mock OpenAI; result URLs are on loopback, so the
@@ -296,20 +295,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: size.map(|s| s.to_string()),
-            resolution: None, aspect_ratio: None,
+            resolution: None,
+            aspect_ratio: None,
             quality: quality.map(|s| s.to_string()),
             style: style.map(|s| s.to_string()),
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "b64_json".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -344,10 +349,7 @@ mod tests {
         let output = result.unwrap();
 
         assert_eq!(output.data, b"fake-png-bytes");
-        assert_eq!(
-            output.metadata.get("revised_prompt").and_then(|v| v.as_str()),
-            Some("A beautiful landscape revised")
-        );
+        assert_eq!(output.metadata.get("revised_prompt").and_then(|v| v.as_str()), Some("A beautiful landscape revised"));
 
         // Verify the request body contained the right fields
         let received = server.received_requests().await.unwrap();
@@ -436,10 +438,7 @@ mod tests {
     fn catalog_ships_no_retired_dalle_models() {
         let r = registry();
         for dead in ["openai/dall-e-2", "openai/dall-e-3"] {
-            assert!(
-                r.get(dead).is_none(),
-                "{dead} was shut down on 2026-05-12 and must not be advertised"
-            );
+            assert!(r.get(dead).is_none(), "{dead} was shut down on 2026-05-12 and must not be advertised");
         }
     }
 
@@ -495,10 +494,7 @@ mod tests {
         let schema = ref_schema("openai/gpt-image-2");
         let base = make_base("a tide pool at dawn", "openai/gpt-image-2");
         let extras = make_extras(Some("1024x1024"), None, None);
-        provider
-            .generate(&schema, &base, &extras, &empty_materialized())
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &extras, &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
@@ -522,17 +518,11 @@ mod tests {
         let schema = ref_schema("openai/gpt-image-2");
         let base = make_base("a tide pool at dawn", "openai/gpt-image-2");
         let extras = make_extras(Some("1024x1024"), None, None);
-        provider
-            .generate(&schema, &base, &extras, &empty_materialized())
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &extras, &empty_materialized()).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
-        assert!(
-            body.get("response_format").is_none(),
-            "response_format must not be sent to GPT image models, got {body}"
-        );
+        assert!(body.get("response_format").is_none(), "response_format must not be sent to GPT image models, got {body}");
     }
 
     /// GPT image models always return base64, with no `url` variant — so the
@@ -555,10 +545,7 @@ mod tests {
         let mut extras = make_extras(Some("1024x1024"), None, None);
         extras.response_format = "url".to_string();
 
-        let out = provider
-            .generate(&schema, &base, &extras, &empty_materialized())
-            .await
-            .expect("generate");
+        let out = provider.generate(&schema, &base, &extras, &empty_materialized()).await.expect("generate");
         assert_eq!(out.data, b"gpt-image-bytes");
     }
 
@@ -573,10 +560,7 @@ mod tests {
                 other => panic!("{id} quality param is {other:?}"),
             };
             for v in values {
-                assert!(
-                    ["auto", "low", "medium", "high"].contains(&v.as_str()),
-                    "{id} allows quality {v:?}; `standard`/`hd` are dall-e-3-only"
-                );
+                assert!(["auto", "low", "medium", "high"].contains(&v.as_str()), "{id} allows quality {v:?}; `standard`/`hd` are dall-e-3-only");
             }
         }
     }
@@ -611,10 +595,7 @@ mod tests {
             }],
         };
 
-        let out = provider
-            .generate(&schema, &base, &extras, &materialized)
-            .await
-            .expect("generate");
+        let out = provider.generate(&schema, &base, &extras, &materialized).await.expect("generate");
         assert_eq!(out.data, b"edited");
 
         let received = server.received_requests().await.unwrap();
@@ -656,15 +637,20 @@ mod tests {
         let refs = |parts| crate::proxy::materializer::MaterializedRequest { refs: parts };
         let extras = make_extras(Some("1024x1024"), None, None);
         provider
-            .generate(&ref_schema(id), &make_base("a gift basket", id), &extras, &refs(vec![
-                part("reference", "image", b"REF-A"), part("init", "image", b"INIT-B"), part("mask", "mask", b"MASK"), part("reference", "image", b"REF-C"),
-            ]))
+            .generate(
+                &ref_schema(id),
+                &make_base("a gift basket", id),
+                &extras,
+                &refs(vec![
+                    part("reference", "image", b"REF-A"),
+                    part("init", "image", b"INIT-B"),
+                    part("mask", "mask", b"MASK"),
+                    part("reference", "image", b"REF-C"),
+                ]),
+            )
             .await
             .expect("generate");
-        provider
-            .generate(&ref_schema(id), &make_base("a hat", id), &extras, &refs(vec![part("init", "image", b"ONLY")]))
-            .await
-            .expect("generate");
+        provider.generate(&ref_schema(id), &make_base("a hat", id), &extras, &refs(vec![part("init", "image", b"ONLY")])).await.expect("generate");
         let received = server.received_requests().await.unwrap();
         let many = String::from_utf8_lossy(&received[0].body).to_string();
         assert_eq!(many.matches("name=\"image[]\"").count(), 3, "{many}");
@@ -778,7 +764,12 @@ mod tests {
             let server = MockServer::start().await;
             answered(&server, "/v1/images/generations").await;
             answered(&server, "/v1/images/edits").await;
-            Mock::given(method("GET")).and(path("/v1/models")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] }))).expect(1).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] })))
+                .expect(1)
+                .mount(&server)
+                .await;
             let p = make_provider_with_base(&format!("{}{base}", server.uri()));
             let schema = ref_schema("openai/gpt-image-2");
             let extras = make_extras(Some("1024x1024"), None, None);
@@ -800,7 +791,12 @@ mod tests {
         let mut p = make_provider_with_base(&format!("{}/v1", server.uri()));
         p.api.client = Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
         let err = p
-            .generate(&ref_schema("openai/gpt-image-2"), &make_base("x", "openai/gpt-image-2"), &make_extras(Some("1024x1024"), None, None), &empty_materialized())
+            .generate(
+                &ref_schema("openai/gpt-image-2"),
+                &make_base("x", "openai/gpt-image-2"),
+                &make_extras(Some("1024x1024"), None, None),
+                &empty_materialized(),
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
@@ -835,11 +831,18 @@ mod tests {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(answer).mount(&server).await;
             let err = make_provider_with_base(&format!("{}/v1", server.uri()))
-                .generate(&ref_schema("openai/gpt-image-2"), &make_base("x", "openai/gpt-image-2"), &make_extras(Some("1024x1024"), None, None), &empty_materialized())
+                .generate(
+                    &ref_schema("openai/gpt-image-2"),
+                    &make_base("x", "openai/gpt-image-2"),
+                    &make_extras(Some("1024x1024"), None, None),
+                    &empty_materialized(),
+                )
                 .await
                 .unwrap_err();
             match wait_ms {
-                Some(ms) => assert!(matches!(&err, ProviderError::RateLimited { retry_after_ms, provider_error: Some(_), .. } if *retry_after_ms == ms), "{err:?}"),
+                Some(ms) => {
+                    assert!(matches!(&err, ProviderError::RateLimited { retry_after_ms, provider_error: Some(_), .. } if *retry_after_ms == ms), "{err:?}")
+                }
                 None => assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(429), .. }), "{err:?}"),
             }
         }
@@ -852,9 +855,14 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_string("<html>Service Unavailable</html>")).mount(&server).await;
         let err = make_provider_with_base(&format!("{}/v1", server.uri()))
-                .generate(&ref_schema("openai/gpt-image-2"), &make_base("x", "openai/gpt-image-2"), &make_extras(Some("1024x1024"), None, None), &empty_materialized())
-                .await
-                .unwrap_err();
+            .generate(
+                &ref_schema("openai/gpt-image-2"),
+                &make_base("x", "openai/gpt-image-2"),
+                &make_extras(Some("1024x1024"), None, None),
+                &empty_materialized(),
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(503), .. }), "{err:?}");
     }
 
@@ -876,10 +884,26 @@ mod tests {
             &[
                 (answer(200, json!({ "object": "list", "data": [{ "id": "gpt-image-2", "object": "model" }] })), Accepted, ""),
                 // What a made-up key got on 2026-12-23.
-                (answer(401, json!({ "error": { "message": incorrect, "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } })), Refused, "Incorrect API key provided"),
-                (answer(403, json!({ "error": { "message": scoped, "type": "invalid_request_error", "param": null, "code": null } })), Accepted, "api.model.read"),
-                (answer(401, json!({ "error": { "message": scoped, "type": "invalid_request_error", "param": null, "code": null } })), Accepted, "api.model.read"),
-                (answer(403, json!({ "error": { "message": "Country, region, or territory not supported" } })), Refused, "Country, region, or territory not supported"),
+                (
+                    answer(401, json!({ "error": { "message": incorrect, "type": "invalid_request_error", "param": null, "code": "invalid_api_key" } })),
+                    Refused,
+                    "Incorrect API key provided",
+                ),
+                (
+                    answer(403, json!({ "error": { "message": scoped, "type": "invalid_request_error", "param": null, "code": null } })),
+                    Accepted,
+                    "api.model.read",
+                ),
+                (
+                    answer(401, json!({ "error": { "message": scoped, "type": "invalid_request_error", "param": null, "code": null } })),
+                    Accepted,
+                    "api.model.read",
+                ),
+                (
+                    answer(403, json!({ "error": { "message": "Country, region, or territory not supported" } })),
+                    Refused,
+                    "Country, region, or territory not supported",
+                ),
             ],
         )
         .await;

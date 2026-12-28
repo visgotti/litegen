@@ -10,19 +10,19 @@ use std::sync::Arc;
 
 use crate::api::audit::{self, Actor};
 use crate::api::errors::{error, internal, retry_later};
+use crate::api::extract::ApiJson;
 use crate::api::handlers::orgs::OrgView;
 use crate::api::middleware::address_limit::Visitor;
 use crate::api::middleware::{
-    cookies_are_secure, create_session_cookies, make_clear_session_cookies, person_required, granted_org, AppState, KeyContext, DEFAULT_ORG_ID,
+    cookies_are_secure, create_session_cookies, granted_org, make_clear_session_cookies, person_required, AppState, KeyContext, DEFAULT_ORG_ID,
 };
+use crate::api::pagination::{MOST_ROWS, ORGS_NAMED};
 use crate::auth::password::{hash_password_async, too_short_message, PasswordError};
 use crate::auth::password_check::{check_password, NotChecked};
 use crate::config::Mode;
 use crate::db::{OrgOwner, ResetConfirm};
-use crate::types::{Organization, PasswordReset, Role, User};
 use crate::management::slug::{self, default_org_name_from_email};
-use crate::api::extract::ApiJson;
-use crate::api::pagination::{MOST_ROWS, ORGS_NAMED};
+use crate::types::{Organization, PasswordReset, Role, User};
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
@@ -61,10 +61,7 @@ pub async fn create_org_for_user(
     email: &str,
     org_name: Option<String>,
 ) -> Result<Organization, sqlx::Error> {
-    let org_name = org_name
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| default_org_name_from_email(email));
+    let org_name = org_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| default_org_name_from_email(email));
     slug::new_org(db.as_ref(), &org_name, owner, None).await
 }
 
@@ -134,11 +131,7 @@ pub struct SignupRequest {
     ),
     tag = "Auth"
 )]
-pub async fn signup(
-    State(state): State<Arc<AppState>>,
-    visitor: Visitor,
-    ApiJson(body): ApiJson<SignupRequest>,
-) -> Response {
+pub async fn signup(State(state): State<Arc<AppState>>, visitor: Visitor, ApiJson(body): ApiJson<SignupRequest>) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
     }
@@ -282,11 +275,7 @@ pub struct LoginRequest {
     ),
     tag = "Auth"
 )]
-pub async fn login(
-    State(state): State<Arc<AppState>>,
-    visitor: Visitor,
-    ApiJson(body): ApiJson<LoginRequest>,
-) -> Response {
+pub async fn login(State(state): State<Arc<AppState>>, visitor: Visitor, ApiJson(body): ApiJson<LoginRequest>) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
     }
@@ -335,10 +324,7 @@ pub async fn login(
     ),
     tag = "Auth"
 )]
-pub async fn logout(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-) -> Response {
+pub async fn logout(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>) -> Response {
     if let Some(sid) = ctx.session_id {
         let _ = state.db.delete_session(&sid).await;
     }
@@ -396,12 +382,7 @@ pub struct McpEndpoints {
     tag = "Auth"
 )]
 pub async fn auth_config(State(state): State<Arc<AppState>>) -> Response {
-    let providers_enabled: Vec<String> = state
-        .oauth
-        .enabled_providers()
-        .into_iter()
-        .map(|s| s.to_string())
-        .collect();
+    let providers_enabled: Vec<String> = state.oauth.enabled_providers().into_iter().map(|s| s.to_string()).collect();
     let mcp = &state.router.config.mcp;
     // Single-tenant: the first signup, by password (OAuth makes no first
     // account), is open until an account exists. A lookup that fails says
@@ -500,10 +481,7 @@ pub struct MeOrg {
     ),
     tag = "Auth"
 )]
-pub async fn me(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-) -> Response {
+pub async fn me(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>) -> Response {
     let Some(u) = ctx.user.clone() else { return person_required(&state, &ctx) };
 
     // An app signed in through OAuth sees only the org its grant is for.
@@ -522,10 +500,7 @@ pub async fn me(
     let orgs: Vec<MeOrg> = orgs
         .into_iter()
         .map(|(org, role)| MeOrg {
-            permissions: crate::api::middleware::permissions_held_in(state.mode, &ctx, &org.id, role)
-                .iter()
-                .map(|p| p.as_str().to_string())
-                .collect(),
+            permissions: crate::api::middleware::permissions_held_in(state.mode, &ctx, &org.id, role).iter().map(|p| p.as_str().to_string()).collect(),
             outranks: [Role::Admin, Role::Member, Role::Viewer]
                 .into_iter()
                 .filter(|theirs| crate::auth::permissions::may_act_on(role, *theirs))
@@ -565,17 +540,10 @@ pub struct CsrfResponse {
     ),
     tag = "Auth"
 )]
-pub async fn csrf_token(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-) -> Response {
+pub async fn csrf_token(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>) -> Response {
     let Some(sid) = ctx.session_id.as_deref() else { return person_required(&state, &ctx) };
     match state.db.get_session(sid).await {
-        Ok(Some(sess)) => (
-            StatusCode::OK,
-            Json(json!({ "csrf_token": sess.csrf_token })),
-        )
-            .into_response(),
+        Ok(Some(sess)) => (StatusCode::OK, Json(json!({ "csrf_token": sess.csrf_token }))).into_response(),
         Ok(None) => super::account::sign_in_ended(),
         Err(e) => internal(&e),
     }
@@ -604,10 +572,7 @@ pub struct PasswordResetRequestBody {
     ),
     tag = "Auth"
 )]
-pub async fn password_reset_request(
-    State(state): State<Arc<AppState>>,
-    ApiJson(body): ApiJson<PasswordResetRequestBody>,
-) -> Response {
+pub async fn password_reset_request(State(state): State<Arc<AppState>>, ApiJson(body): ApiJson<PasswordResetRequestBody>) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
     }
@@ -638,11 +603,7 @@ pub async fn password_reset_request(
             issued_by: None,
         };
         let _ = state.db.create_password_reset(&reset).await;
-        return (
-            StatusCode::OK,
-            Json(json!({ "ok": true, "_dev_token": token })),
-        )
-            .into_response();
+        return (StatusCode::OK, Json(json!({ "ok": true, "_dev_token": token }))).into_response();
     }
 
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
@@ -672,10 +633,7 @@ pub struct PasswordResetConfirmBody {
     ),
     tag = "Auth"
 )]
-pub async fn password_reset_confirm(
-    State(state): State<Arc<AppState>>,
-    ApiJson(body): ApiJson<PasswordResetConfirmBody>,
-) -> Response {
+pub async fn password_reset_confirm(State(state): State<Arc<AppState>>, ApiJson(body): ApiJson<PasswordResetConfirmBody>) -> Response {
     if !state.allow_password {
         return password_disabled_resp();
     }
@@ -729,7 +687,10 @@ async fn audit_reset_confirmed(state: &AppState, user_id: &str, reactivated: boo
         _ => vec![crate::api::audit::audit_org(state.mode, None)],
     };
     let after = json!({ "reactivated": reactivated });
-    let entries = orgs.into_iter().map(|org_id| audit::entry(Actor::account(user_id, &email), org_id, "user.password_reset", "user", user_id, Some(after.clone()))).collect();
+    let entries = orgs
+        .into_iter()
+        .map(|org_id| audit::entry(Actor::account(user_id, &email), org_id, "user.password_reset", "user", user_id, Some(after.clone())))
+        .collect();
     let _ = audit::record(state.db.clone(), entries).await;
     use crate::api::handlers::orgs::{audit_revoked_invitations, Revoker};
     audit_revoked_invitations(state, Revoker::ResetLink { account_id: user_id, account_email: &email }, revoked, Some("inviter_reset")).await;
@@ -851,10 +812,7 @@ mod tests {
     /// production wiring in handlers/mod.rs, where these bypass the auth +
     /// CSRF middleware). Required for hosted mode, which has no dev bypass.
     fn build_unauth_signup_router(state: Arc<AppState>) -> Router {
-        Router::new()
-            .route("/v1/auth/signup", post(signup))
-            .route("/v1/auth/login", post(login))
-            .with_state(state)
+        Router::new().route("/v1/auth/signup", post(signup)).route("/v1/auth/login", post(login)).with_state(state)
     }
 
     fn json_body(v: serde_json::Value) -> Body {
@@ -879,9 +837,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK, "Signup should return 200");
 
         // Check set-cookie headers
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
+        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
         assert!(cookies.iter().any(|c| c.contains("litegen_session=")), "Should set session cookie");
         assert!(cookies.iter().any(|c| c.contains("litegen_csrf=")), "Should set CSRF cookie");
     }
@@ -1061,7 +1017,14 @@ mod tests {
 
         // Issued after it, as POST /v1/users/{id}/password-reset stores one.
         let now = chrono::Utc::now();
-        let after = PasswordReset { token: "issued-after".into(), user_id: user.id.clone(), expires_at: now + chrono::Duration::hours(1), used_at: None, created_at: now, issued_by: None };
+        let after = PasswordReset {
+            token: "issued-after".into(),
+            user_id: user.id.clone(),
+            expires_at: now + chrono::Duration::hours(1),
+            used_at: None,
+            created_at: now,
+            issued_by: None,
+        };
         state.db.create_password_reset(&after).await.unwrap();
         assert_eq!(app.oneshot(confirm_req("issued-after", "newstrongpassword123")).await.unwrap().status(), StatusCode::NO_CONTENT);
         let back = state.db.get_user_by_id(&user.id).await.unwrap().unwrap();
@@ -1093,7 +1056,14 @@ mod tests {
             created_at: now,
         };
         state.db.create_invitation(&stand_in).await.unwrap();
-        let link = PasswordReset { token: "recovery".into(), user_id: user.id.clone(), expires_at: now + chrono::Duration::hours(1), used_at: None, created_at: now, issued_by: None };
+        let link = PasswordReset {
+            token: "recovery".into(),
+            user_id: user.id.clone(),
+            expires_at: now + chrono::Duration::hours(1),
+            used_at: None,
+            created_at: now,
+            issued_by: None,
+        };
         state.db.create_password_reset(&link).await.unwrap();
         let app = build_auth_router(state.clone());
         assert_eq!(app.oneshot(confirm_req("recovery", "newstrongpassword123")).await.unwrap().status(), StatusCode::NO_CONTENT);
@@ -1210,7 +1180,14 @@ mod tests {
         let user = state.db.get_user_by_email("keeps@test.com").await.unwrap().unwrap();
         // The link an admin issued, stored as POST /v1/users/{id}/password-reset stores it.
         let now = chrono::Utc::now();
-        let issued = PasswordReset { token: "issued-token".into(), user_id: user.id.clone(), expires_at: now + chrono::Duration::hours(1), used_at: None, created_at: now, issued_by: None };
+        let issued = PasswordReset {
+            token: "issued-token".into(),
+            user_id: user.id.clone(),
+            expires_at: now + chrono::Duration::hours(1),
+            used_at: None,
+            created_at: now,
+            issued_by: None,
+        };
         state.db.create_password_reset(&issued).await.unwrap();
         let app = build_auth_router(state.clone());
         let asked = Request::builder()
@@ -1220,7 +1197,11 @@ mod tests {
             .body(json_body(json!({ "email": "keeps@test.com" })))
             .unwrap();
         assert_eq!(app.clone().oneshot(asked).await.unwrap().status(), StatusCode::OK);
-        assert_eq!(app.oneshot(confirm_req("issued-token", "newstrongpassword123")).await.unwrap().status(), StatusCode::NO_CONTENT, "the issued link still works");
+        assert_eq!(
+            app.oneshot(confirm_req("issued-token", "newstrongpassword123")).await.unwrap().status(),
+            StatusCode::NO_CONTENT,
+            "the issued link still works"
+        );
     }
 
     /// The owner email is each deployment's own setting, read once at start
@@ -1282,7 +1263,7 @@ mod tests {
                 assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{mode:?} {email:?}");
                 let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
                 let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "invalid_email", "{mode:?} {email:?}: {body}");
+                assert_eq!(body["error"]["code"], "invalid_email", "{mode:?} {email:?}: {body}");
             }
             assert_eq!(state.db.count_users().await.unwrap(), 0, "{mode:?}: no account made");
             let resp = app.oneshot(signup(" Owner@Example.com ")).await.unwrap();
@@ -1423,10 +1404,7 @@ mod tests {
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let body_str = body.to_string().to_lowercase();
-        assert!(
-            !body_str.contains("constraint"),
-            "Response must not leak constraint name, got: {body_str}"
-        );
+        assert!(!body_str.contains("constraint"), "Response must not leak constraint name, got: {body_str}");
         assert_eq!(body["error"]["code"], "email_taken", "Error code must be email_taken");
     }
 
@@ -1462,14 +1440,27 @@ mod tests {
     #[async_trait::async_trait]
     impl crate::db::GenerationStore for ResetAfterTheRead {
         async fn insert_generation(
-            &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
-            provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
+            &self,
+            id: &str,
+            key_id: Option<&uuid::Uuid>,
+            model: &str,
+            provider: &str,
+            media_type: &str,
+            provider_job_id: Option<&str>,
+            cost_usd: f64,
+            org_id: Option<&str>,
+            app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
 
         async fn update_generation_status(
-            &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
+            &self,
+            id: &str,
+            status: &str,
+            progress: i32,
+            result_url: Option<&str>,
+            error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
@@ -1489,8 +1480,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::db::IdempotencyStore for ResetAfterTheRead {
-    }
+    impl crate::db::IdempotencyStore for ResetAfterTheRead {}
 
     #[async_trait::async_trait]
     impl crate::db::RequestLogStore for ResetAfterTheRead {
@@ -1504,16 +1494,19 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::db::StatsStore for ResetAfterTheRead {
-    }
+    impl crate::db::StatsStore for ResetAfterTheRead {}
 
     #[async_trait::async_trait]
-    impl crate::db::AuditStore for ResetAfterTheRead {
-    }
+    impl crate::db::AuditStore for ResetAfterTheRead {}
 
     #[async_trait::async_trait]
     impl crate::db::ApiKeyStore for ResetAfterTheRead {
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &crate::types::UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<crate::types::ApiKey>, crate::db::KeyRefusal> {
+        async fn update_api_key(
+            &self,
+            id: &uuid::Uuid,
+            req: &crate::types::UpdateApiKeyRequest,
+            by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<crate::types::ApiKey>, crate::db::KeyRefusal> {
             self.inner.update_api_key(id, req, by).await
         }
 
@@ -1539,8 +1532,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::db::WebhookStore for ResetAfterTheRead {
-    }
+    impl crate::db::WebhookStore for ResetAfterTheRead {}
 
     #[async_trait::async_trait]
     impl crate::db::AccountStore for ResetAfterTheRead {
@@ -1568,16 +1560,13 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::db::OrgStore for ResetAfterTheRead {
-    }
+    impl crate::db::OrgStore for ResetAfterTheRead {}
 
     #[async_trait::async_trait]
-    impl crate::db::FileStore for ResetAfterTheRead {
-    }
+    impl crate::db::FileStore for ResetAfterTheRead {}
 
     #[async_trait::async_trait]
-    impl crate::db::DatabaseStore for ResetAfterTheRead {
-    }
+    impl crate::db::DatabaseStore for ResetAfterTheRead {}
 
     /// Review round 5, finding 2: login takes the account's sign-in epoch
     /// from the row it checks the password hash against. A reset that
@@ -1603,7 +1592,14 @@ mod tests {
         inner.create_user(&user).await.unwrap();
         let now = chrono::Utc::now();
         inner
-            .create_password_reset(&PasswordReset { token: "rescue".into(), user_id: user.id.clone(), expires_at: now + chrono::Duration::hours(1), used_at: None, created_at: now, issued_by: None })
+            .create_password_reset(&PasswordReset {
+                token: "rescue".into(),
+                user_id: user.id.clone(),
+                expires_at: now + chrono::Duration::hours(1),
+                used_at: None,
+                created_at: now,
+                issued_by: None,
+            })
             .await
             .unwrap();
         let state = build_state_with_db(Arc::new(ResetAfterTheRead { inner: inner.clone(), token: "rescue".into() })).await;
@@ -1641,9 +1637,7 @@ mod tests {
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "Login should return 200");
 
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
+        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
         assert!(cookies.iter().any(|c| c.contains("litegen_session=")), "Should set session cookie");
     }
 
@@ -1725,21 +1719,11 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK);
 
         // Extract session token from cookie
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
-        let session_cookie = cookies.iter()
-            .find(|c| c.starts_with("litegen_session="))
-            .unwrap();
-        let session_token = session_cookie
-            .split('=').nth(1).unwrap()
-            .split(';').next().unwrap();
-        let csrf_cookie = cookies.iter()
-            .find(|c| c.starts_with("litegen_csrf="))
-            .unwrap();
-        let csrf_token = csrf_cookie
-            .split('=').nth(1).unwrap()
-            .split(';').next().unwrap();
+        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
+        let session_cookie = cookies.iter().find(|c| c.starts_with("litegen_session=")).unwrap();
+        let session_token = session_cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        let csrf_cookie = cookies.iter().find(|c| c.starts_with("litegen_csrf=")).unwrap();
+        let csrf_token = csrf_cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
 
         // Verify session exists (stored by its token's hash)
         let stored = crate::auth::tokens::token_hash(session_token);
@@ -1762,9 +1746,7 @@ mod tests {
         assert!(sess.is_none(), "Session should be deleted after logout");
 
         // Check clear cookies
-        let clear_cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
+        let clear_cookies: Vec<_> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
         assert!(clear_cookies.iter().any(|c| c.contains("Max-Age=0")), "Should clear cookies");
     }
 
@@ -1784,22 +1766,13 @@ mod tests {
             .body(json_body(json!({ "email": "me@test.com", "password": "password12345678" })))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
-        let session_token = cookies.iter()
-            .find(|c| c.starts_with("litegen_session=")).unwrap()
-            .split('=').nth(1).unwrap()
-            .split(';').next().unwrap()
-            .to_string();
+        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
+        let session_token =
+            cookies.iter().find(|c| c.starts_with("litegen_session=")).unwrap().split('=').nth(1).unwrap().split(';').next().unwrap().to_string();
 
         // GET /v1/auth/me
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/me")
-            .header("cookie", format!("litegen_session={}", session_token))
-            .body(Body::empty())
-            .unwrap();
+        let req =
+            Request::builder().method("GET").uri("/v1/auth/me").header("cookie", format!("litegen_session={}", session_token)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
@@ -1825,11 +1798,7 @@ mod tests {
             }))
             .with_state(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/me")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/v1/auth/me").body(Body::empty()).unwrap();
 
         // In no-master-key mode, auth passes through but user is None
         let resp = app.oneshot(req).await.unwrap();
@@ -1853,21 +1822,12 @@ mod tests {
             .body(json_body(json!({ "email": "csrf@test.com", "password": "password12345678" })))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
-        let session_token = cookies.iter()
-            .find(|c| c.starts_with("litegen_session=")).unwrap()
-            .split('=').nth(1).unwrap()
-            .split(';').next().unwrap()
-            .to_string();
+        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
+        let session_token =
+            cookies.iter().find(|c| c.starts_with("litegen_session=")).unwrap().split('=').nth(1).unwrap().split(';').next().unwrap().to_string();
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/csrf")
-            .header("cookie", format!("litegen_session={}", session_token))
-            .body(Body::empty())
-            .unwrap();
+        let req =
+            Request::builder().method("GET").uri("/v1/auth/csrf").header("cookie", format!("litegen_session={}", session_token)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
@@ -1971,10 +1931,7 @@ mod tests {
         let resp = app.clone().oneshot(req).await.unwrap();
 
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let token = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["_dev_token"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let token = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["_dev_token"].as_str().unwrap().to_string();
 
         // Use token once
         let req = Request::builder()
@@ -2030,8 +1987,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Inactive account must return 401, not 403");
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["error"]["code"], "invalid_credentials",
-            "Inactive account must return invalid_credentials code, not account_inactive");
+        assert_eq!(body["error"]["code"], "invalid_credentials", "Inactive account must return invalid_credentials code, not account_inactive");
     }
 
     #[tokio::test]
@@ -2048,14 +2004,9 @@ mod tests {
             .body(json_body(json!({ "email": "revokeall@test.com", "password": "oldpassword12345" })))
             .unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
-        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter()
-            .map(|v| v.to_str().unwrap_or("").to_string())
-            .collect();
-        let session_token = cookies.iter()
-            .find(|c| c.starts_with("litegen_session=")).unwrap()
-            .split('=').nth(1).unwrap()
-            .split(';').next().unwrap()
-            .to_string();
+        let cookies: Vec<_> = resp.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap_or("").to_string()).collect();
+        let session_token =
+            cookies.iter().find(|c| c.starts_with("litegen_session=")).unwrap().split('=').nth(1).unwrap().split(';').next().unwrap().to_string();
 
         // Verify session exists (stored by its token's hash)
         let stored = crate::auth::tokens::token_hash(&session_token);
@@ -2072,10 +2023,7 @@ mod tests {
         let resp = app.clone().oneshot(req).await.unwrap();
 
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
-        let token = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["_dev_token"]
-            .as_str()
-            .unwrap()
-            .to_string();
+        let token = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["_dev_token"].as_str().unwrap().to_string();
 
         // Confirm reset
         let req = Request::builder()
@@ -2095,11 +2043,7 @@ mod tests {
     // ── Password auth disabled (OAuth-only) ─────────────────────────────────────
 
     fn build_config_router(state: Arc<AppState>) -> Router {
-        Router::new()
-            .route("/v1/auth/config", get(auth_config))
-            .route("/v1/auth/signup", post(signup))
-            .route("/v1/auth/login", post(login))
-            .with_state(state)
+        Router::new().route("/v1/auth/config", get(auth_config)).route("/v1/auth/signup", post(signup)).route("/v1/auth/login", post(login)).with_state(state)
     }
 
     #[tokio::test]
@@ -2192,20 +2136,11 @@ mod tests {
 
         // Hosted, OAuth-only, github configured.
         let mut state = build_hosted_state_no_password().await;
-        Arc::get_mut(&mut state).expect("unique Arc").oauth = OAuthConfig {
-            github: Some(ProviderConfig {
-                client_id: "gh-id".to_string(),
-                client_secret: "gh-secret".to_string(),
-            }),
-            ..Default::default()
-        };
+        Arc::get_mut(&mut state).expect("unique Arc").oauth =
+            OAuthConfig { github: Some(ProviderConfig { client_id: "gh-id".to_string(), client_secret: "gh-secret".to_string() }), ..Default::default() };
         let app = build_config_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/config")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/v1/auth/config").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -2233,11 +2168,7 @@ mod tests {
         // providers, the first signup open (follow-up item 2; it said closed).
         let state = build_state().await;
         let app = build_config_router(state);
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/config")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/v1/auth/config").body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();

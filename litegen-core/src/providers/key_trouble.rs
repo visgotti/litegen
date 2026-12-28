@@ -99,8 +99,13 @@ fn by_its_code(provider: &str, status: u16, body: &Value) -> Option<KeyTrouble> 
         "openai" => match (status, text("/error/code")) {
             (
                 _,
-                "credit_balance_exhausted" | "organization_spend_limit_exceeded" | "project_spend_limit_exceeded" | "api_key_spend_limit_exceeded"
-                | "organization_usage_limit_exceeded" | "insufficient_quota" | "billing_hard_limit_reached",
+                "credit_balance_exhausted"
+                | "organization_spend_limit_exceeded"
+                | "project_spend_limit_exceeded"
+                | "api_key_spend_limit_exceeded"
+                | "organization_usage_limit_exceeded"
+                | "insufficient_quota"
+                | "billing_hard_limit_reached",
             ) => Some(NoCredit),
             _ if text("/error/type") == "insufficient_quota" => Some(NoCredit),
             (403, "unsupported_country_region_territory") => None,
@@ -180,7 +185,9 @@ fn by_its_code(provider: &str, status: u16, body: &Value) -> Option<KeyTrouble> 
         // @see <https://docs.byteplus.com/en/docs/modelark/error-codes> (2026-12-27)
         "bytedance" => match text("/error/code") {
             "AccountOverdueError" | "OperationDenied.ServiceOverdue" => Some(NoCredit),
-            "AccessDenied" | "OperationDenied.PermissionDenied" | "OperationDenied.ServiceNotOpen" | "ModelNotOpen" | "QuotaExceeded" | "SetLimitExceeded" => Some(NotAllowed),
+            "AccessDenied" | "OperationDenied.PermissionDenied" | "OperationDenied.ServiceNotOpen" | "ModelNotOpen" | "QuotaExceeded" | "SetLimitExceeded" => {
+                Some(NotAllowed)
+            }
             code if code.starts_with("InvalidEndpointOrModel") => Some(NotAllowed),
             _ => None,
         },
@@ -399,7 +406,9 @@ mod tests {
     fn only_a_vendors_refusal_of_a_call_says_anything_of_its_key() {
         let verdict = ProviderError::Verdict { message: "m".into(), status_code: Some(401), provider_error: None };
         let lost = ProviderError::Lost { message: "m".into(), provider_error: None, unwell: true };
-        for error in [verdict, lost, ProviderError::Timeout { timeout_ms: 1 }, ProviderError::NotConfigured("openai".into()), ProviderError::InvalidRequest("m".into())] {
+        for error in
+            [verdict, lost, ProviderError::Timeout { timeout_ms: 1 }, ProviderError::NotConfigured("openai".into()), ProviderError::InvalidRequest("m".into())]
+        {
             assert_eq!(KeyTrouble::of("openai", &error), None, "{error:?}");
         }
     }

@@ -60,7 +60,11 @@ async fn end_users_come_a_page_at_a_time_with_their_limits() {
     for page in 1..=3 {
         let (s, b) = send(&app, "GET", &format!("/v1/end-users?page={page}&per_page=2"), MASTER, None, &[]).await;
         assert_eq!(s, StatusCode::OK, "{b}");
-        assert_eq!((b["total"].as_u64(), b["page"].as_u64(), b["per_page"].as_u64(), b["total_pages"].as_u64()), (Some(5), Some(page), Some(2), Some(3)), "{b}");
+        assert_eq!(
+            (b["total"].as_u64(), b["page"].as_u64(), b["per_page"].as_u64(), b["total_pages"].as_u64()),
+            (Some(5), Some(page), Some(2), Some(3)),
+            "{b}"
+        );
         for u in b["data"].as_array().unwrap() {
             let id = u["id"].as_str().unwrap().to_string();
             assert_eq!(u["limits"]["max_budget_usd"].as_f64().unwrap(), id[5..].parse::<f64>().unwrap(), "{u}");
@@ -100,7 +104,17 @@ async fn a_request_for_each_of(db: &SqliteDatabase, n: usize) {
     for i in 0..n {
         let id = format!("req-{i}");
         let who = Attribution { end_user: Some(format!("cust-{i:05}")), ..Default::default() };
-        let request = LoggedRequest { id: &id, model: "mock/image-gen", provider: "mock", status: "completed", media_type: "image", cost_usd: 0.01, latency_ms: 5, attributed: Some(&who), ..Default::default() };
+        let request = LoggedRequest {
+            id: &id,
+            model: "mock/image-gen",
+            provider: "mock",
+            status: "completed",
+            media_type: "image",
+            cost_usd: 0.01,
+            latency_ms: 5,
+            attributed: Some(&who),
+            ..Default::default()
+        };
         db.log(&request).await.unwrap();
     }
 }
@@ -164,7 +178,8 @@ async fn a_new_end_users_default_budget_is_not_written_over_another_requests() {
         let video = json!({ "model": PAID, "prompt": "a wave" });
         answers.push(send(&app, "POST", "/v1/videos/generations", &secret, Some(video), &[("x-litegen-end-user", "cust-1")]).await.0.as_u16());
     }
-    let limits = db.management().unwrap().get_limits(EntityType::EndUser, &format!("{}:cust-1", litegen::api::middleware::DEFAULT_ORG_ID)).await.unwrap().unwrap();
+    let limits =
+        db.management().unwrap().get_limits(EntityType::EndUser, &format!("{}:cust-1", litegen::api::middleware::DEFAULT_ORG_ID)).await.unwrap().unwrap();
     assert_eq!((answers, limits.spend_usd), (vec![200, 402], 1.0), "$0.50 each, under a $1 budget with $0.50 reserved");
 }
 
@@ -237,9 +252,18 @@ async fn a_months_budget_keeps_the_day_it_was_set_on() {
     let ended = async |(id, secret): &(String, String), day: &str| {
         let ran_out = format!("UPDATE entity_limits SET budget_reset_at = '{day}T09:00:00+00:00' WHERE entity_id = '{id}'");
         sqlx::query(&ran_out).execute(&side).await.unwrap();
-        let shown = async || send(&app, "GET", &format!("/v1/keys/{id}/limits"), MASTER, None, &[]).await.1["budget_reset_at"].as_str().expect("its end").parse::<chrono::DateTime<Utc>>().unwrap();
+        let shown = async || {
+            send(&app, "GET", &format!("/v1/keys/{id}/limits"), MASTER, None, &[]).await.1["budget_reset_at"]
+                .as_str()
+                .expect("its end")
+                .parse::<chrono::DateTime<Utc>>()
+                .unwrap()
+        };
         let ends = shown().await;
-        assert_eq!(send(&app, "POST", "/v1/images/generations", secret, Some(json!({ "model": "mock/image-gen", "prompt": "x" })), &[]).await.0, StatusCode::OK);
+        assert_eq!(
+            send(&app, "POST", "/v1/images/generations", secret, Some(json!({ "model": "mock/image-gen", "prompt": "x" })), &[]).await.0,
+            StatusCode::OK
+        );
         assert_eq!(shown().await, ends);
         assert!(ends > Utc::now() && ends < Utc::now() + Duration::days(32), "{ends}");
         ends
@@ -285,7 +309,11 @@ async fn a_spent_hard_budget_alerts_once_per_window() {
     let sent = hook.received_requests().await.unwrap();
     assert_eq!(sent.len(), 1, "one alert, however many requests it refuses");
     let alert: Value = serde_json::from_slice(&sent[0].body).unwrap();
-    assert_eq!((alert["type"].as_str(), alert["entity_id"].as_str(), alert["max_budget_usd"].as_f64()), (Some("budget.hard_limit_reached"), Some(id.as_str()), Some(0.75)), "{alert}");
+    assert_eq!(
+        (alert["type"].as_str(), alert["entity_id"].as_str(), alert["max_budget_usd"].as_f64()),
+        (Some("budget.hard_limit_reached"), Some(id.as_str()), Some(0.75)),
+        "{alert}"
+    );
 }
 
 /// Reads an alert as Slack and Discord read what is posted to their webhooks, by their documents: a message with no
@@ -392,12 +420,14 @@ async fn an_end_user_is_known_by_its_name_in_any_alphabet() {
     let (app, db) = gateway().await;
     let (_, secret) = key(&app, "app", json!({})).await;
     let image = || Some(json!({ "model": "mock/image-gen", "prompt": "x" }));
-    let as_user = |name: &str| Request::post("/v1/images/generations")
-        .header("authorization", format!("Bearer {secret}"))
-        .header("content-type", "application/json")
-        .header("x-litegen-end-user", axum::http::HeaderValue::from_bytes(name.as_bytes()).unwrap())
-        .body(Body::from(image().unwrap().to_string()))
-        .unwrap();
+    let as_user = |name: &str| {
+        Request::post("/v1/images/generations")
+            .header("authorization", format!("Bearer {secret}"))
+            .header("content-type", "application/json")
+            .header("x-litegen-end-user", axum::http::HeaderValue::from_bytes(name.as_bytes()).unwrap())
+            .body(Body::from(image().unwrap().to_string()))
+            .unwrap()
+    };
     let answer = |req: Request<Body>| {
         let app = app.clone();
         async move {
@@ -435,7 +465,11 @@ async fn an_end_user_or_tags_it_cannot_use_are_refused() {
     ];
     for (header, value, code) in refused {
         for path in ["/v1/images/generations", "/v1/videos/generations", "/v1/models3d/generations"] {
-            let model = match path { "/v1/images/generations" => "mock/image-gen", "/v1/videos/generations" => "mock/video-gen", _ => "mock/mesh-3d" };
+            let model = match path {
+                "/v1/images/generations" => "mock/image-gen",
+                "/v1/videos/generations" => "mock/video-gen",
+                _ => "mock/mesh-3d",
+            };
             let req = Request::post(path)
                 .header("authorization", format!("Bearer {secret}"))
                 .header("content-type", "application/json")
@@ -450,7 +484,11 @@ async fn an_end_user_or_tags_it_cannot_use_are_refused() {
         }
     }
     let (status, body) = send(&app, "POST", "/v1/end-users", MASTER, Some(json!({ "id": "a".repeat(257) })), &[]).await;
-    assert_eq!((status, body["error"]["code"].as_str(), body["error"]["param"].as_str()), (StatusCode::BAD_REQUEST, Some("param_too_long"), Some("id")), "{body}");
+    assert_eq!(
+        (status, body["error"]["code"].as_str(), body["error"]["param"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("param_too_long"), Some("id")),
+        "{body}"
+    );
 }
 
 /// `null` clears an end user's alias and metadata, as it does on the
@@ -482,7 +520,10 @@ async fn a_refusal_for_money_says_what_is_needed_and_what_is_left() {
     assert_eq!(b["error"]["message"], "this request needs $0.50, and the API key has $0.25 left of its quota of $0.75. A quota is for the key's whole life and doesn't start again: for so much a month, set a budget");
     send(&app, "PATCH", &format!("/v1/keys/{id}"), MASTER, Some(json!({ "token_quota": 0.5 })), &[]).await;
     let (_, b) = send(&app, "POST", "/v1/videos/generations", &secret, clip(), &[]).await;
-    assert_eq!(b["error"]["message"], "the API key's quota of $0.50 is used up. A quota is for the key's whole life and doesn't start again: for so much a month, set a budget");
+    assert_eq!(
+        b["error"]["message"],
+        "the API key's quota of $0.50 is used up. A quota is for the key's whole life and doesn't start again: for so much a month, set a budget"
+    );
 
     let (id, secret) = key(&app, "windowed", json!({ "limits": { "max_budget_usd": 0.75, "budget_duration": "1d" } })).await;
     let (s, b) = send(&app, "POST", "/v1/videos/generations", &secret, clip(), &[]).await;

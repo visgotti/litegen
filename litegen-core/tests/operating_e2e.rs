@@ -125,12 +125,17 @@ async fn a_failed_generation_can_be_found_by_its_id() {
     let about = lines_about(&server, id);
     let failed: Vec<_> = about.iter().filter(|line| line.contains("Image generation failed")).collect();
     let [line] = &failed[..] else { panic!("{about:#?} of\n{}", server.log()) };
-    for part in ["WARN", "request_id=their-picture", &format!("key_id={key_id}"), "model=openai/gpt-image-2.6-flare", "code=vendor_error", &format!("route={PICTURE}")] {
+    for part in
+        ["WARN", "request_id=their-picture", &format!("key_id={key_id}"), "model=openai/gpt-image-2.6-flare", "code=vendor_error", &format!("route={PICTURE}")]
+    {
         assert!(line.contains(part), "{part} isn't in {line}");
     }
     assert_eq!(lines_about(&server, "ERROR"), Vec::<String>::new(), "nothing of litegen's own failed");
     let theirs = lines_about(&server, "their-picture");
-    assert!(theirs.iter().any(|line| line.contains("a vendor call failed")) && theirs.iter().any(|line| line.contains("502") && line.contains("vendor_error")), "{theirs:#?}");
+    assert!(
+        theirs.iter().any(|line| line.contains("a vendor call failed")) && theirs.iter().any(|line| line.contains("502") && line.contains("vendor_error")),
+        "{theirs:#?}"
+    );
 }
 
 /// The log says of a call that failed which key it went out on. That is for the operator's own: on a hosted gateway a customer's is
@@ -143,13 +148,17 @@ async fn the_log_names_the_operators_vendor_keys_and_no_customers() {
         let more = [("LITEGEN__MODE", mode), ("LITEGEN__SECRETS_KEY", "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=")];
         let server = with_openai_at(dir.path(), &vendor, &more).await;
         let signed_up = ask(&server, "POST", "/v1/auth/signup", &[], Some(json!({ "email": "ann@example.com", "password": "a-long-test-password-1" }))).await;
-        let cookies: Vec<String> = signed_up.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string()).collect();
+        let cookies: Vec<String> =
+            signed_up.headers().get_all("set-cookie").iter().map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string()).collect();
         let csrf = cookies.iter().find_map(|cookie| cookie.strip_prefix("litegen_csrf=")).unwrap_or_else(|| panic!("{cookies:?}")).to_string();
         let org = signed_up.json::<Value>().await.unwrap()["org"]["id"].as_str().unwrap().to_string();
         let cookies = cookies.join("; ");
         let ann = [("cookie", cookies.as_str()), ("x-csrf-token", csrf.as_str()), ("x-litegen-org-id", org.as_str()), ("x-request-id", "anns-picture")];
 
-        for (key, name) in [(json!({ "key": "sk-saved-on-the-page-dkey" }), "…dkey"), (json!({ "key": "sk-saved-on-the-page-dkey", "label": "anns private card" }), "anns private card")] {
+        for (key, name) in [
+            (json!({ "key": "sk-saved-on-the-page-dkey" }), "…dkey"),
+            (json!({ "key": "sk-saved-on-the-page-dkey", "label": "anns private card" }), "anns private card"),
+        ] {
             let saved = json!({ "provider": "openai", "credentials": { "api_keys": [key] } });
             assert_eq!(ask(&server, "POST", &format!("/v1/orgs/{org}/provider-credentials"), &ann, Some(saved)).await.status(), 200, "{mode}");
             assert_eq!(ask(&server, "POST", PICTURE, &ann, a_picture()).await.status(), 424, "{mode}");
@@ -388,7 +397,10 @@ async fn the_metrics_say_how_generations_and_vendors_fare() {
     ] {
         assert_eq!(now.value(name, &labels), Some(value), "{name} {labels:?} of\n{}", now.0);
     }
-    assert!(now.value("litegen_generation_seconds_bucket", &[("media", "image"), ("le", "+Inf")]).is_some(), "a histogram, whose quantiles add up over replicas");
+    assert!(
+        now.value("litegen_generation_seconds_bucket", &[("media", "image"), ("le", "+Inf")]).is_some(),
+        "a histogram, whose quantiles add up over replicas"
+    );
     assert_eq!(now.value("litegen_spend_usd_total", &[]), None, "anybody can read these");
 
     // What waits is counted every 15 seconds.
@@ -500,7 +512,9 @@ async fn a_start_says_which_database_it_waits_for() {
     let log = dir.path().join("waiting.log");
     let file = std::fs::File::create(&log).unwrap();
     let mut cmd = served(dir.path(), free_port());
-    cmd.env_remove("LITEGEN__DATABASE_URL").env("RUST_LOG", "info").env("LITEGEN_DATABASE_URL", "postgres://litegen:hunter2@127.0.0.1:1/things?application_name=secret-too");
+    cmd.env_remove("LITEGEN__DATABASE_URL")
+        .env("RUST_LOG", "info")
+        .env("LITEGEN_DATABASE_URL", "postgres://litegen:hunter2@127.0.0.1:1/things?application_name=secret-too");
     let mut child = cmd.stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let line = loop {
@@ -525,13 +539,15 @@ async fn a_start_says_which_database_it_waits_for() {
 async fn a_database_that_a_newer_version_has_used_is_refused_in_words() {
     let dir = site(&[]);
     let url = format!("sqlite://{}/litegen.db?mode=rwc", dir.path().display());
-    drop(start(dir.path(), |port| {
-        let mut cmd = served(dir.path(), port);
-        cmd.env("LITEGEN__DATABASE_URL", &url);
-        cmd
-    })
-    .await
-    .up("a new database"));
+    drop(
+        start(dir.path(), |port| {
+            let mut cmd = served(dir.path(), port);
+            cmd.env("LITEGEN__DATABASE_URL", &url);
+            cmd
+        })
+        .await
+        .up("a new database"),
+    );
     let pool = sqlx::SqlitePool::connect(&url).await.unwrap();
     sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) VALUES (20991231000001, 'of tomorrow', 1, x'00', 1)")
         .execute(&pool)
@@ -557,7 +573,8 @@ async fn what_is_missing_is_said_with_how_to_make_it() {
     .await
     .up("no secrets key");
     let credentials = "/v1/orgs/00000000-0000-0000-0000-000000000001/provider-credentials";
-    let refused: Value = ask(&server, "POST", credentials, &[MASTERS], Some(json!({ "provider": "openai", "credentials": { "api_key": "sk-x" } }))).await.json().await.unwrap();
+    let refused: Value =
+        ask(&server, "POST", credentials, &[MASTERS], Some(json!({ "provider": "openai", "credentials": { "api_key": "sk-x" } }))).await.json().await.unwrap();
     assert_eq!(refused["error"]["code"], "secrets_key_missing", "{refused}");
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.contains("LITEGEN__SECRETS_KEY") && message.contains("openssl rand -base64 32"), "{message}");
@@ -583,7 +600,12 @@ async fn links_that_lead_nowhere_are_said_once() {
     }
     let lines = said();
     let [line] = &lines[..] else { panic!("{lines:?} of\n{}", server.log()) };
-    assert!(line.contains("WARN") && line.contains(&format!("LITEGEN__SERVER__PUBLIC_BASE_URL=http://{theirs}")) && line.contains(&format!("http://127.0.0.1:{port}")), "{line}");
+    assert!(
+        line.contains("WARN")
+            && line.contains(&format!("LITEGEN__SERVER__PUBLIC_BASE_URL=http://{theirs}"))
+            && line.contains(&format!("http://127.0.0.1:{port}")),
+        "{line}"
+    );
 }
 
 /// Only whoever may read the deployment is told which version it is, so that a stranger can't look up its faults.

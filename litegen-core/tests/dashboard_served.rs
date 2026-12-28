@@ -106,7 +106,7 @@ async fn an_address_nobody_has_gets_the_apis_answer() {
         ("/v1/image/generations", BROWSER), // the API's, whoever asks
         ("/.well-known/nothing", BROWSER),
         ("/assets/index-of-an-old-version.js", BROWSER), // a file, not a page
-        ("/keys", "*/*"),                               // a program, not a browser
+        ("/keys", "*/*"),                                // a program, not a browser
         ("/v1/nope", "application/json"),
     ] {
         let (status, headers, body) = get(&server, path, &[("accept", accept)]).await;
@@ -131,8 +131,16 @@ async fn nothing_beside_the_dashboard_is_served() {
     let dir = built();
     let server = start(dir.path(), |port| served(dir.path(), port)).await.up("a built dashboard");
     for path in [
-        "/../secret.txt", "/../../secret.txt", "/assets/../../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt", "/assets/..%2f..%2fsecret.txt",
-        "//secret.txt", "/./../secret.txt", "/..\\secret.txt", "/secret.txt",
+        "/../secret.txt",
+        "/../../secret.txt",
+        "/assets/../../secret.txt",
+        "/%2e%2e/secret.txt",
+        "/..%2fsecret.txt",
+        "/assets/..%2f..%2fsecret.txt",
+        "//secret.txt",
+        "/./../secret.txt",
+        "/..\\secret.txt",
+        "/secret.txt",
     ] {
         let answer = raw(&server, path);
         assert!(answer.starts_with("HTTP/1.1 ") && !answer.contains(SECRET), "{path}: {answer}");

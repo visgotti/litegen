@@ -1,9 +1,9 @@
 #[cfg(test)]
 mod tests {
+    use super::super::{BreakerStore, CircuitBreaker};
+    use async_trait::async_trait;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
-    use async_trait::async_trait;
-    use super::super::{BreakerStore, CircuitBreaker};
 
     #[tokio::test]
     async fn threshold_reached_opens_breaker() {
@@ -204,9 +204,6 @@ mod tests {
         cb.record_failure("p").await;
         assert!(!cb.is_open("p").await);
         cb.record_success("p").await;
-        assert_eq!(
-            *store.0.lock().unwrap(),
-            ["failure p 3 30000ms", "failure p 7 5000ms", "is_open p 5000ms", "success p 5000ms"]
-        );
+        assert_eq!(*store.0.lock().unwrap(), ["failure p 3 30000ms", "failure p 7 5000ms", "is_open p 5000ms", "success p 5000ms"]);
     }
 }

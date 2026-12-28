@@ -88,8 +88,6 @@ async fn call(shared: &SharedRedis, bucket: &str, rpm: u32, take: bool) -> Resul
             invocation.invoke_async(&mut connection).await
         })
         .await?;
-    let tokens = tokens
-        .parse::<f64>()
-        .map_err(|_| SharedError::Redis(format!("the rate-limit script returned {tokens:?}, not a number")))?;
+    let tokens = tokens.parse::<f64>().map_err(|_| SharedError::Redis(format!("the rate-limit script returned {tokens:?}, not a number")))?;
     Ok((allowed == 1, tokens))
 }

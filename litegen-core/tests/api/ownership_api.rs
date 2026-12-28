@@ -11,8 +11,8 @@ use axum::http::{HeaderMap, Request};
 use axum::Router;
 use litegen::config::Mode;
 use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use litegen::db::sqlite::SqliteDatabase;
+use litegen::db::testing::TestStore;
 use litegen::types::Role;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -279,7 +279,13 @@ async fn a_persons_key_lists_what_that_person_made() {
     let failures = async |who: &Caller| {
         let log = s.get(who, "/v1/spend/logs").await;
         assert_eq!((log.status, log.body["total"].as_u64()), (200, Some(7)), "what was spent is everybody's to read: {}", log.text);
-        log.body["data"].as_array().unwrap().iter().filter(|row| !row["error"].is_null()).map(|row| row["id"].as_str().unwrap().to_string()).collect::<BTreeSet<_>>()
+        log.body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| !row["error"].is_null())
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect::<BTreeSet<_>>()
     };
     let second = s.key(&t.ann).await;
     for (key, like) in [(&t.anns_key, ann), (&second, ann), (&s.key(&t.owner).await, owner), (&s.key_by(&bearer(MASTER)).await, owner)] {
@@ -395,7 +401,15 @@ async fn somebody_elses_key_is_refused_by_the_permission_it_takes() {
 #[tokio::test]
 async fn a_key_that_changes_hands_leaves_what_was_made_with_whoever_made_it() {
     let t = studio().await;
-    let key = t.s.db.list_api_keys_for_app(litegen::api::middleware::DEFAULT_APP_ID, &Default::default(), 1, 100).await.unwrap().0.into_iter().find(|k| k.owner_user_id.as_deref() == Some(t.ann.id.as_str())).unwrap();
+    let key =
+        t.s.db
+            .list_api_keys_for_app(litegen::api::middleware::DEFAULT_APP_ID, &Default::default(), 1, 100)
+            .await
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|k| k.owner_user_id.as_deref() == Some(t.ann.id.as_str()))
+            .unwrap();
     t.s.db.set_api_key_owner(&key.id, &t.bo.id).await.unwrap();
     assert_eq!(t.s.listed(&t.ann.signed_in, "/v1/generations").await.0, these(&t.anns), "Ann made both");
     assert_eq!(t.s.listed(&t.bo.signed_in, "/v1/generations").await.0, these([&t.others[1], &t.anns[1]]), "Bo's own, and his key's");

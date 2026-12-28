@@ -22,7 +22,7 @@ mod budget;
 mod credentials;
 mod row;
 mod terminal;
-pub(crate) use self::{terminal::*, credentials::*, budget::*};
+pub(crate) use self::{budget::*, credentials::*, terminal::*};
 use row::*;
 
 /// Maximum time a generation may sit in `pending`/`processing` before the

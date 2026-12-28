@@ -193,17 +193,76 @@ pub(super) const MODELS: &[Model] = &[
     Model { id: "nano-banana-2", text: "fal-ai/nano-banana-2", edit: "fal-ai/nano-banana-2/edit", ..MODEL },
     Model { id: "nano-banana-pro", text: "fal-ai/nano-banana-pro", edit: "fal-ai/nano-banana-pro/edit", ..MODEL },
     // ─── OpenAI GPT Image ─────────────────────────────────────────────────────
-    Model { id: "gpt-image-2.6-sunburst", text: "openai/gpt-image-2.6/sunburst/text-to-image", edit: "openai/gpt-image-2.6/sunburst/edit", unsized_edit: ONE_MEGAPIXEL, ..MODEL },
-    Model { id: "gpt-image-2.6-flare", text: "openai/gpt-image-2.6/flare/text-to-image", edit: "openai/gpt-image-2.6/flare/edit", unsized_edit: ONE_MEGAPIXEL, ..MODEL },
-    Model { id: "gpt-image-2.5-sunburst", text: "openai/gpt-image-2.5/sunburst/text-to-image", edit: "openai/gpt-image-2.5/sunburst/edit", unsized_edit: ONE_MEGAPIXEL, ..MODEL },
-    Model { id: "gpt-image-2.5-flare", text: "openai/gpt-image-2.5/flare/text-to-image", edit: "openai/gpt-image-2.5/flare/edit", unsized_edit: ONE_MEGAPIXEL, ..MODEL },
+    Model {
+        id: "gpt-image-2.6-sunburst",
+        text: "openai/gpt-image-2.6/sunburst/text-to-image",
+        edit: "openai/gpt-image-2.6/sunburst/edit",
+        unsized_edit: ONE_MEGAPIXEL,
+        ..MODEL
+    },
+    Model {
+        id: "gpt-image-2.6-flare",
+        text: "openai/gpt-image-2.6/flare/text-to-image",
+        edit: "openai/gpt-image-2.6/flare/edit",
+        unsized_edit: ONE_MEGAPIXEL,
+        ..MODEL
+    },
+    Model {
+        id: "gpt-image-2.5-sunburst",
+        text: "openai/gpt-image-2.5/sunburst/text-to-image",
+        edit: "openai/gpt-image-2.5/sunburst/edit",
+        unsized_edit: ONE_MEGAPIXEL,
+        ..MODEL
+    },
+    Model {
+        id: "gpt-image-2.5-flare",
+        text: "openai/gpt-image-2.5/flare/text-to-image",
+        edit: "openai/gpt-image-2.5/flare/edit",
+        unsized_edit: ONE_MEGAPIXEL,
+        ..MODEL
+    },
     Model { id: "gpt-image-2", text: "openai/gpt-image-2", edit: "openai/gpt-image-2/edit", unsized_edit: ONE_MEGAPIXEL, ..MODEL },
     // ─── ByteDance Seedream ───────────────────────────────────────────────────
-    Model { id: "seedream-5.5", text: "bytedance/seedream/v5.5/text-to-image", edit: "bytedance/seedream/v5.5/edit", tier: Tier::AutoSize, either: SIZE_OR_TIER, ..MODEL },
-    Model { id: "seedream-5-pro", text: "bytedance/seedream/v5/pro/text-to-image", edit: "bytedance/seedream/v5/pro/edit", tier: Tier::AutoSize, either: SIZE_OR_TIER, ..MODEL },
-    Model { id: "seedream-5-flash", text: "bytedance/seedream/v5/flash/text-to-image", edit: "bytedance/seedream/v5/flash/edit", tier: Tier::AutoSize, either: SIZE_OR_TIER, ..MODEL },
-    Model { id: "seedream-5-lite", text: "bytedance/seedream/v5/lite/text-to-image", edit: "bytedance/seedream/v5/lite/edit", tier: Tier::AutoSize, either: SIZE_OR_TIER, ..MODEL },
-    Model { id: "seedream-4.5", text: "fal-ai/bytedance/seedream/v4.5/text-to-image", edit: "fal-ai/bytedance/seedream/v4.5/edit", tier: Tier::AutoSize, either: SIZE_OR_TIER, ..MODEL },
+    Model {
+        id: "seedream-5.5",
+        text: "bytedance/seedream/v5.5/text-to-image",
+        edit: "bytedance/seedream/v5.5/edit",
+        tier: Tier::AutoSize,
+        either: SIZE_OR_TIER,
+        ..MODEL
+    },
+    Model {
+        id: "seedream-5-pro",
+        text: "bytedance/seedream/v5/pro/text-to-image",
+        edit: "bytedance/seedream/v5/pro/edit",
+        tier: Tier::AutoSize,
+        either: SIZE_OR_TIER,
+        ..MODEL
+    },
+    Model {
+        id: "seedream-5-flash",
+        text: "bytedance/seedream/v5/flash/text-to-image",
+        edit: "bytedance/seedream/v5/flash/edit",
+        tier: Tier::AutoSize,
+        either: SIZE_OR_TIER,
+        ..MODEL
+    },
+    Model {
+        id: "seedream-5-lite",
+        text: "bytedance/seedream/v5/lite/text-to-image",
+        edit: "bytedance/seedream/v5/lite/edit",
+        tier: Tier::AutoSize,
+        either: SIZE_OR_TIER,
+        ..MODEL
+    },
+    Model {
+        id: "seedream-4.5",
+        text: "fal-ai/bytedance/seedream/v4.5/text-to-image",
+        edit: "fal-ai/bytedance/seedream/v4.5/edit",
+        tier: Tier::AutoSize,
+        either: SIZE_OR_TIER,
+        ..MODEL
+    },
     // ─── Ideogram ─────────────────────────────────────────────────────────────
     // "Only unmasked regular edits accept named presets or custom sizes."
     Model {
@@ -233,36 +292,133 @@ pub(super) const MODELS: &[Model] = &[
     // `image_size` "Takes precedence over `aspect_ratio`."
     Model { id: "muse-image-2", text: "meta/muse-image-2", edit: "meta/muse-image-2/edit", either: Some(("size", "aspect_ratio")), ..MODEL },
     // ─── xAI Grok Imagine ─────────────────────────────────────────────────────
-    Model { id: "grok-imagine-image-2.0", text: "xai/grok-imagine-image/v2.0/text-to-image", edit: "xai/grok-imagine-image/v2.0/edit", tier: Tier::LowerCase, ..MODEL },
-    Model { id: "grok-imagine-image-quality", text: "xai/grok-imagine-image/quality/text-to-image", edit: "xai/grok-imagine-image/quality/edit", tier: Tier::LowerCase, ..MODEL },
+    Model {
+        id: "grok-imagine-image-2.0",
+        text: "xai/grok-imagine-image/v2.0/text-to-image",
+        edit: "xai/grok-imagine-image/v2.0/edit",
+        tier: Tier::LowerCase,
+        ..MODEL
+    },
+    Model {
+        id: "grok-imagine-image-quality",
+        text: "xai/grok-imagine-image/quality/text-to-image",
+        edit: "xai/grok-imagine-image/quality/edit",
+        tier: Tier::LowerCase,
+        ..MODEL
+    },
     // ─── Alibaba Qwen-Image and Wan ───────────────────────────────────────────
     Model { id: "qwen-image-3", text: "alibaba/qwen-image-3/text-to-image", edit: "alibaba/qwen-image-3/edit", unsized_edit: ONE_MEGAPIXEL, ..MODEL },
     Model { id: "wan-2.7-image", text: "fal-ai/wan/v2.7/text-to-image", edit: "fal-ai/wan/v2.7/edit", edit_only: &["enable_prompt_expansion"], ..MODEL },
-    Model { id: "wan-2.7-image-pro", text: "fal-ai/wan/v2.7/pro/text-to-image", edit: "fal-ai/wan/v2.7/pro/edit", edit_only: &["enable_prompt_expansion"], ..MODEL },
+    Model {
+        id: "wan-2.7-image-pro",
+        text: "fal-ai/wan/v2.7/pro/text-to-image",
+        edit: "fal-ai/wan/v2.7/pro/edit",
+        edit_only: &["enable_prompt_expansion"],
+        ..MODEL
+    },
     // ─── Kling ────────────────────────────────────────────────────────────────
     Model { id: "kling-image-v4", text: "kling/v4/text-to-image", edit: "kling/v4/image-to-image", ..MODEL },
-    Model { id: "kling-image-v3", text: "fal-ai/kling-image/v3/text-to-image", edit: "fal-ai/kling-image/v3/image-to-image", images: Images::Source(None), text_only: &["negative_prompt"], ..MODEL },
+    Model {
+        id: "kling-image-v3",
+        text: "fal-ai/kling-image/v3/text-to-image",
+        edit: "fal-ai/kling-image/v3/image-to-image",
+        images: Images::Source(None),
+        text_only: &["negative_prompt"],
+        ..MODEL
+    },
     Model { id: "kling-image-o3", text: "fal-ai/kling-image/o3/text-to-image", edit: "fal-ai/kling-image/o3/image-to-image", ..MODEL },
     Model { id: "kling-image-v4-long", text: "kling/v4/long-image", edit: "kling/v4/long-image", images: Images::Page, ..MODEL },
     // ─── Microsoft MAI-Image ──────────────────────────────────────────────────
-    Model { id: "mai-image-2.7", text: "microsoft/mai-image-2.7/text-to-image", edit: "microsoft/mai-image-2.7/edit", unsized_edit: ONE_MEGAPIXEL_OF_768, ..MODEL },
-    Model { id: "mai-image-2.7-flash", text: "microsoft/mai-image-2.7/flash/text-to-image", edit: "microsoft/mai-image-2.7/flash/edit", unsized_edit: ONE_MEGAPIXEL_OF_768, ..MODEL },
+    Model {
+        id: "mai-image-2.7",
+        text: "microsoft/mai-image-2.7/text-to-image",
+        edit: "microsoft/mai-image-2.7/edit",
+        unsized_edit: ONE_MEGAPIXEL_OF_768,
+        ..MODEL
+    },
+    Model {
+        id: "mai-image-2.7-flash",
+        text: "microsoft/mai-image-2.7/flash/text-to-image",
+        edit: "microsoft/mai-image-2.7/flash/edit",
+        unsized_edit: ONE_MEGAPIXEL_OF_768,
+        ..MODEL
+    },
     // ─── MiniMax H3 Image ─────────────────────────────────────────────────────
     Model { id: "minimax-h3-image", text: "minimax/h3-image/text-to-image", edit: "minimax/h3-image/edit", text_only: &["enable_prompt_expansion"], ..MODEL },
-    Model { id: "minimax-h3-image-highspeed", text: "minimax/h3-image/highspeed/text-to-image", edit: "minimax/h3-image/highspeed/edit", text_only: &["enable_prompt_expansion"], ..MODEL },
+    Model {
+        id: "minimax-h3-image-highspeed",
+        text: "minimax/h3-image/highspeed/text-to-image",
+        edit: "minimax/h3-image/highspeed/edit",
+        text_only: &["enable_prompt_expansion"],
+        ..MODEL
+    },
     // ─── Krea ─────────────────────────────────────────────────────────────────
     Model { id: "krea-3", text: "krea/v3/text-to-image", edit: "krea/v3/edit", ..MODEL },
-    Model { id: "krea-2-large", text: "krea/v2/large/text-to-image", edit: "krea/v2/large/text-to-image", images: Images::Styles("image_style_references"), ..MODEL },
-    Model { id: "krea-2-medium", text: "krea/v2/medium/text-to-image", edit: "krea/v2/medium/text-to-image", images: Images::Styles("image_style_references"), ..MODEL },
-    Model { id: "krea-2-medium-turbo", text: "krea/v2/medium/turbo/text-to-image", edit: "krea/v2/medium/turbo/text-to-image", images: Images::Styles("image_style_references"), ..MODEL },
-    Model { id: "krea-2-turbo", text: "fal-ai/krea-2/turbo", edit: "fal-ai/krea-2/turbo/style", images: Images::List("reference_image_urls"), edit_only: &["style_scale"], ..MODEL },
+    Model {
+        id: "krea-2-large",
+        text: "krea/v2/large/text-to-image",
+        edit: "krea/v2/large/text-to-image",
+        images: Images::Styles("image_style_references"),
+        ..MODEL
+    },
+    Model {
+        id: "krea-2-medium",
+        text: "krea/v2/medium/text-to-image",
+        edit: "krea/v2/medium/text-to-image",
+        images: Images::Styles("image_style_references"),
+        ..MODEL
+    },
+    Model {
+        id: "krea-2-medium-turbo",
+        text: "krea/v2/medium/turbo/text-to-image",
+        edit: "krea/v2/medium/turbo/text-to-image",
+        images: Images::Styles("image_style_references"),
+        ..MODEL
+    },
+    Model {
+        id: "krea-2-turbo",
+        text: "fal-ai/krea-2/turbo",
+        edit: "fal-ai/krea-2/turbo/style",
+        images: Images::List("reference_image_urls"),
+        edit_only: &["style_scale"],
+        ..MODEL
+    },
     // ─── Luma Uni-1 ───────────────────────────────────────────────────────────
-    Model { id: "luma-uni-1", text: "luma/agent/uni-1/v1/text-to-image", edit: "luma/agent/uni-1/v1/edit", images: Images::Source(Some("reference_image_urls")), text_references: Some("reference_image_urls"), text_only: &["aspect_ratio"], ..MODEL },
-    Model { id: "luma-uni-1-max", text: "luma/agent/uni-1/v1/max", edit: "luma/agent/uni-1/v1/max/edit", images: Images::Source(Some("reference_image_urls")), text_references: Some("reference_image_urls"), text_only: &["aspect_ratio"], ..MODEL },
+    Model {
+        id: "luma-uni-1",
+        text: "luma/agent/uni-1/v1/text-to-image",
+        edit: "luma/agent/uni-1/v1/edit",
+        images: Images::Source(Some("reference_image_urls")),
+        text_references: Some("reference_image_urls"),
+        text_only: &["aspect_ratio"],
+        ..MODEL
+    },
+    Model {
+        id: "luma-uni-1-max",
+        text: "luma/agent/uni-1/v1/max",
+        edit: "luma/agent/uni-1/v1/max/edit",
+        images: Images::Source(Some("reference_image_urls")),
+        text_references: Some("reference_image_urls"),
+        text_only: &["aspect_ratio"],
+        ..MODEL
+    },
     // ─── Tencent, Vidu and the open models ────────────────────────────────────
     // "If auto, image size will be determined by the model", and it is billed by the megapixel.
-    Model { id: "hunyuan-image-3", text: "fal-ai/hunyuan-image/v3/instruct/text-to-image", edit: "fal-ai/hunyuan-image/v3/instruct/edit", unsized_text: Some((1024, 1024)), unsized_edit: ONE_MEGAPIXEL, ..MODEL },
-    Model { id: "vidu-q2-image", text: "fal-ai/vidu/q2/text-to-image", edit: "fal-ai/vidu/q2/reference-to-image", images: Images::List("reference_image_urls"), ..MODEL },
+    Model {
+        id: "hunyuan-image-3",
+        text: "fal-ai/hunyuan-image/v3/instruct/text-to-image",
+        edit: "fal-ai/hunyuan-image/v3/instruct/edit",
+        unsized_text: Some((1024, 1024)),
+        unsized_edit: ONE_MEGAPIXEL,
+        ..MODEL
+    },
+    Model {
+        id: "vidu-q2-image",
+        text: "fal-ai/vidu/q2/text-to-image",
+        edit: "fal-ai/vidu/q2/reference-to-image",
+        images: Images::List("reference_image_urls"),
+        ..MODEL
+    },
     Model { id: "qwen-image-2512", text: "fal-ai/qwen-image-2512", ..MODEL },
     // "If None, uses the input image dimensions", billed by the megapixel.
     Model { id: "qwen-image-edit-2511", edit: "fal-ai/qwen-image-edit-2511", unsized_edit: ONE_MEGAPIXEL, ..MODEL },
@@ -278,8 +434,20 @@ pub(super) const MODELS: &[Model] = &[
         ..MODEL
     },
     Model { id: "z-image-base", text: "fal-ai/z-image/base", ..MODEL },
-    Model { id: "hidream-o1-image", text: "fal-ai/hidream-o1-image", edit: "fal-ai/hidream-o1-image/edit", images: Images::List("reference_image_urls"), ..MODEL },
-    Model { id: "hidream-o1-image-dev", text: "fal-ai/hidream-o1-image/dev", edit: "fal-ai/hidream-o1-image/dev/edit", images: Images::List("reference_image_urls"), ..MODEL },
+    Model {
+        id: "hidream-o1-image",
+        text: "fal-ai/hidream-o1-image",
+        edit: "fal-ai/hidream-o1-image/edit",
+        images: Images::List("reference_image_urls"),
+        ..MODEL
+    },
+    Model {
+        id: "hidream-o1-image-dev",
+        text: "fal-ai/hidream-o1-image/dev",
+        edit: "fal-ai/hidream-o1-image/dev/edit",
+        images: Images::List("reference_image_urls"),
+        ..MODEL
+    },
     Model { id: "ernie-image", text: "fal-ai/ernie-image", ..MODEL },
     Model { id: "ernie-image-turbo", text: "fal-ai/ernie-image/turbo", ..MODEL },
     // ─── Operations on one image ──────────────────────────────────────────────
@@ -326,12 +494,20 @@ fn sets(base: &BaseGenerationRequest, extras: &ImageExtras, field: &str) -> bool
 impl Model {
     /// The model's own endpoint: its text one, or its edit one when it only edits.
     pub(super) fn own_endpoint(&self) -> &'static str {
-        if self.text.is_empty() { self.edit } else { self.text }
+        if self.text.is_empty() {
+            self.edit
+        } else {
+            self.text
+        }
     }
 
     /// Whether a request with images in these roles is an edit.
     fn edits(&self, roles: &[&str]) -> bool {
-        if self.text_references.is_some() { roles.contains(&"init") } else { !roles.is_empty() }
+        if self.text_references.is_some() {
+            roles.contains(&"init")
+        } else {
+            !roles.is_empty()
+        }
     }
 
     /// The endpoint a request goes to, by its images' roles.
@@ -384,7 +560,9 @@ impl Model {
             }
             // "very_low renders at most 2K, so it rejects an explicit image_size larger than
             // 2048x2048 in area."
-            "ideogram-4.6" if very_low && crate::providers::image::asked_size(extras).is_some_and(|size| crate::providers::image::pixels(size) > 2048 * 2048) => {
+            "ideogram-4.6"
+                if very_low && crate::providers::image::asked_size(extras).is_some_and(|size| crate::providers::image::pixels(size) > 2048 * 2048) =>
+            {
                 Some("quality very_low makes at most 2048x2048 pixels".into())
             }
             "kling-image-v4" if roles.len() >= KLING_MANY_IMAGES && base.prompt.chars().count() > KLING_MANY_IMAGES_PROMPT => {
@@ -406,7 +584,13 @@ impl Model {
 
     /// The body `endpoint` takes: the request's own fields under fal's names,
     /// and the row's vendor-only ones, which can't replace them.
-    pub(super) fn body(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, refs: &[MaterializedRef]) -> Result<Value, ProviderError> {
+    pub(super) fn body(
+        &self,
+        model: &ModelSchema,
+        base: &BaseGenerationRequest,
+        extras: &ImageExtras,
+        refs: &[MaterializedRef],
+    ) -> Result<Value, ProviderError> {
         let refuse = |why: String| ProviderError::InvalidRequest(format!("{}: {why}", model.id));
         let mut body: Map<String, Value> =
             crate::providers::extra_fields(extras.extra.as_ref(), |k| super::OWNED_FIELDS.contains(&k)).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -485,7 +669,9 @@ impl Model {
         // its shape, for an edit that names no size.
         let shown = || {
             let image = source.or_else(|| refs.iter().find(|r| r.role != "mask"));
-            image.and_then(|r| r.form.shown_size()).ok_or_else(|| refuse("the image's size could not be read: send it as png, jpeg, webp or gif, or name a size".into()))
+            image
+                .and_then(|r| r.form.shown_size())
+                .ok_or_else(|| refuse("the image's size could not be read: send it as png, jpeg, webp or gif, or name a size".into()))
         };
         let area = |(w, h): (u32, u32)| u64::from(w) * u64::from(h);
         if let Some(most) = self.most_pixels {

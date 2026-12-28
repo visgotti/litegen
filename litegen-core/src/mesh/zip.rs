@@ -204,9 +204,7 @@ impl<'a> Archive<'a> {
         // field holds a real value it IS the value — assimp writes a ZIP64
         // record into every archive, however small — so only saturated fields
         // are taken from the record.
-        let saturated = [disk, cd_disk, count].contains(&SATURATED16)
-            || cd_size == SATURATED32
-            || cd_offset == SATURATED32;
+        let saturated = [disk, cd_disk, count].contains(&SATURATED16) || cd_size == SATURATED32 || cd_offset == SATURATED32;
         if saturated {
             let locator = eocd
                 .checked_sub(20)
@@ -244,10 +242,7 @@ impl<'a> Archive<'a> {
         if count > MAX_ENTRIES {
             return Err(unsupported(format!("{count} entries exceeds the {MAX_ENTRIES}-entry limit")));
         }
-        let cd_end = cd_offset
-            .checked_add(cd_size)
-            .filter(|e| *e <= eocd)
-            .ok_or_else(|| malformed("central directory lies outside the archive"))?;
+        let cd_end = cd_offset.checked_add(cd_size).filter(|e| *e <= eocd).ok_or_else(|| malformed("central directory lies outside the archive"))?;
 
         let mut entries = Vec::with_capacity(count);
         let mut places = HashMap::with_capacity(count);
@@ -266,15 +261,12 @@ impl<'a> Archive<'a> {
             let extra_len = u16_at(bytes, pos + 30).unwrap_or(0) as usize;
             let comment_len = u16_at(bytes, pos + 32).unwrap_or(0) as usize;
             let mut local = u32_at(bytes, pos + 42).map_or(0, u64::from);
-            let raw_name = bytes
-                .get(pos + 46..pos + 46 + name_len)
-                .ok_or_else(|| malformed(format!("entry {n} name is truncated")))?;
+            let raw_name = bytes.get(pos + 46..pos + 46 + name_len).ok_or_else(|| malformed(format!("entry {n} name is truncated")))?;
             let extra = bytes.get(pos + 46 + name_len..pos + 46 + name_len + extra_len).unwrap_or(&[]);
             // Saturated sizes and offset continue in the ZIP64 block, as
             // 64-bit values, in exactly this order and only those saturated.
             if [uncompressed, compressed, local].contains(&SATURATED32) {
-                let wide = zip64_extra(extra)
-                    .ok_or_else(|| malformed(format!("entry {n} has saturated sizes and no zip64 field")))?;
+                let wide = zip64_extra(extra).ok_or_else(|| malformed(format!("entry {n} has saturated sizes and no zip64 field")))?;
                 let mut at = 0usize;
                 for field in [&mut uncompressed, &mut compressed, &mut local] {
                     if *field == SATURATED32 {
@@ -297,13 +289,11 @@ impl<'a> Archive<'a> {
             }
             // Within `MAX_INPUT_BYTES`, an honest size or offset is far below
             // 4 GiB whatever field it was written in.
-            let (Ok(compressed), Ok(uncompressed), Ok(local)) =
-                (usize::try_from(compressed), usize::try_from(uncompressed), usize::try_from(local))
-            else {
+            let (Ok(compressed), Ok(uncompressed), Ok(local)) = (usize::try_from(compressed), usize::try_from(uncompressed), usize::try_from(local)) else {
                 return Err(malformed(format!("entry {n} declares a size or offset past the address space")));
             };
-            let name = package::normalize_relative(&name_text)
-                .ok_or_else(|| malformed(format!("entry name {:?} escapes the archive", truncate(&name_text, 80))))?;
+            let name =
+                package::normalize_relative(&name_text).ok_or_else(|| malformed(format!("entry name {:?} escapes the archive", truncate(&name_text, 80))))?;
             if places.insert(name.clone(), entries.len()).is_some() {
                 // Two readers can disagree about which duplicate wins; that is
                 // the ambiguity smuggling attacks are built on.
@@ -317,9 +307,7 @@ impl<'a> Archive<'a> {
             }
             total = total.saturating_add(uncompressed as u64);
             if total > MAX_TOTAL_UNCOMPRESSED {
-                return Err(unsupported(format!(
-                    "entries inflate to more than {MAX_TOTAL_UNCOMPRESSED} bytes"
-                )));
+                return Err(unsupported(format!("entries inflate to more than {MAX_TOTAL_UNCOMPRESSED} bytes")));
             }
             // The local header has its own name and extra lengths, which may
             // legitimately differ from the central copy (alignment padding).
@@ -360,12 +348,7 @@ impl<'a> Archive<'a> {
                 let out = miniz_oxide::inflate::decompress_to_vec_with_limit(raw, e.uncompressed)
                     .map_err(|err| malformed(format!("entry {:?} does not inflate: {err:?}", e.name)))?;
                 if out.len() != e.uncompressed {
-                    return Err(malformed(format!(
-                        "entry {:?} inflates to {} bytes, not the declared {}",
-                        e.name,
-                        out.len(),
-                        e.uncompressed
-                    )));
+                    return Err(malformed(format!("entry {:?} inflates to {} bytes, not the declared {}", e.name, out.len(), e.uncompressed)));
                 }
                 out
             }
@@ -430,7 +413,10 @@ impl<'a> PackedFiles<'a> {
     fn unpack(&self, e: &Entry) -> Result<Vec<u8>, MeshError> {
         let all = self.unpacked.get().saturating_add(e.uncompressed);
         if all > MAX_INPUT_BYTES {
-            return Err(unsupported(format!("with {}, the files the model names come to {all} bytes, over the {MAX_INPUT_BYTES}-byte limit", super::names::quoted(&e.name))));
+            return Err(unsupported(format!(
+                "with {}, the files the model names come to {all} bytes, over the {MAX_INPUT_BYTES}-byte limit",
+                super::names::quoted(&e.name)
+            )));
         }
         self.budget.room(e.uncompressed, format_args!("{} in the package", super::names::quoted(&e.name)))?;
         self.unpacked.set(all);
@@ -468,7 +454,9 @@ fn truncate(s: &str, max: usize) -> &str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Store {
     /// Uncompressed, data aligned to `align` bytes (1 = no alignment).
-    Stored { align: usize },
+    Stored {
+        align: usize,
+    },
     Deflated,
 }
 
@@ -510,9 +498,7 @@ impl Writer {
         let crc = crc32(data);
         let (method, payload): (u16, std::borrow::Cow<[u8]>) = match how {
             Store::Stored { .. } => (METHOD_STORED, std::borrow::Cow::Borrowed(data)),
-            Store::Deflated => {
-                (METHOD_DEFLATE, std::borrow::Cow::Owned(miniz_oxide::deflate::compress_to_vec(data, DEFLATE_LEVEL)))
-            }
+            Store::Deflated => (METHOD_DEFLATE, std::borrow::Cow::Owned(miniz_oxide::deflate::compress_to_vec(data, DEFLATE_LEVEL))),
         };
         let name_bytes = name.as_bytes();
         let header_offset = self.out.len();
@@ -614,10 +600,7 @@ pub fn write_package(package: &package::Package) -> Result<Vec<u8>, MeshError> {
     let mut w = Writer::new();
     for f in &package.files {
         if package::normalize_relative(&f.path).as_deref() != Some(f.path.as_str()) {
-            return Err(malformed(format!(
-                "package path {:?} is not a plain relative path inside the package",
-                truncate(&f.path, 80)
-            )));
+            return Err(malformed(format!("package path {:?} is not a plain relative path inside the package", truncate(&f.path, 80))));
         }
         if !folded.insert(f.path.to_lowercase()) {
             return Err(malformed(format!(
@@ -625,10 +608,7 @@ pub fn write_package(package: &package::Package) -> Result<Vec<u8>, MeshError> {
                 truncate(&f.path, 80)
             )));
         }
-        let text = f
-            .path
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| TEXT_EXTENSIONS.iter().any(|t| ext.eq_ignore_ascii_case(t)));
+        let text = f.path.rsplit_once('.').is_some_and(|(_, ext)| TEXT_EXTENSIONS.iter().any(|t| ext.eq_ignore_ascii_case(t)));
         w.add(&f.path, &f.bytes, if text { Store::Deflated } else { Store::Stored { align: 1 } })?;
     }
     Ok(w.finish())
@@ -878,17 +858,12 @@ mod tests {
     const PACKAGED: [MeshFormat; 5] = [MeshFormat::Obj, MeshFormat::Dae, MeshFormat::Usda, MeshFormat::Usdc, MeshFormat::Gltf];
 
     fn package_of(scene: &Scene, fmt: MeshFormat) -> Package {
-        write_scene(scene, fmt, WriteOptions { self_contained: false, ..Default::default() })
-            .unwrap_or_else(|e| panic!("write {fmt}: {e}"))
-            .package
+        write_scene(scene, fmt, WriteOptions { self_contained: false, ..Default::default() }).unwrap_or_else(|e| panic!("write {fmt}: {e}")).package
     }
 
     fn unzip(bytes: &[u8]) -> Vec<PackageFile> {
         let a = Archive::parse(bytes).expect("a package zip parses");
-        a.entries
-            .iter()
-            .map(|e| PackageFile { path: e.name.clone(), bytes: a.read(e).expect("every entry inflates and passes its CRC") })
-            .collect()
+        a.entries.iter().map(|e| PackageFile { path: e.name.clone(), bytes: a.read(e).expect("every entry inflates and passes its CRC") }).collect()
     }
 
     /// How many texture bindings `scene`'s materials make, and the image
@@ -955,10 +930,7 @@ mod tests {
                 assert_eq!(drawn_triangles(&got), drawn_triangles(&want), "{name} {fmt}: triangles");
                 assert_eq!(bound_images(&got), bound_images(&want), "{name} {fmt}: every texture binding reaches the same image");
                 if name == "textured" {
-                    assert!(
-                        got.materials.iter().any(|m| m.base_color_texture.is_some()),
-                        "{name} {fmt}: the base-colour texture survives the package"
-                    );
+                    assert!(got.materials.iter().any(|m| m.base_color_texture.is_some()), "{name} {fmt}: the base-colour texture survives the package");
                 }
             }
         }
@@ -1022,7 +994,9 @@ mod tests {
             assert!(refused.to_string().contains(why), "{name}: {refused}");
         }
         // The memory there is says no before that, and how much it would take.
-        let within = |memory| super::super::read_package(&zip, MeshFormat::Gltf, str::to_string, super::super::ReadOptions { memory: Some(memory), ..Default::default() });
+        let within = |memory| {
+            super::super::read_package(&zip, MeshFormat::Gltf, str::to_string, super::super::ReadOptions { memory: Some(memory), ..Default::default() })
+        };
         let needs = within(20_000).unwrap_err().memory_needed().expect("refused for the memory");
         assert!(needs > 20_000, "{needs}");
         assert!(within(1 << 20).is_ok());
@@ -1032,7 +1006,13 @@ mod tests {
     /// supplied.
     #[test]
     fn a_broken_file_of_a_package_breaks_the_model() {
-        for (fmt, name) in [(MeshFormat::Obj, "model.mtl"), (MeshFormat::Gltf, "model.bin"), (MeshFormat::Dae, "textures/"), (MeshFormat::Usda, "textures/"), (MeshFormat::Usdc, "textures/")] {
+        for (fmt, name) in [
+            (MeshFormat::Obj, "model.mtl"),
+            (MeshFormat::Gltf, "model.bin"),
+            (MeshFormat::Dae, "textures/"),
+            (MeshFormat::Usda, "textures/"),
+            (MeshFormat::Usdc, "textures/"),
+        ] {
             let package = package_of(&fixtures::textured(), fmt);
             let mut zip = write_package(&package).unwrap();
             let a = Archive::parse(&zip).unwrap();

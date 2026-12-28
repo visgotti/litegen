@@ -26,6 +26,7 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 
 use crate::api::errors::error;
+use crate::api::extract::ApiQuery;
 use crate::api::middleware::body::{BodyBudget, BodyError, Buffered};
 use crate::api::middleware::validator::err_body;
 use crate::api::middleware::AppState;
@@ -35,7 +36,6 @@ use crate::proxy::model3d_convert::{derivable_formats, read_sent};
 use crate::proxy::model3d_source::max_mesh_bytes;
 use crate::types::ErrorResponse;
 use crate::util::heavy;
-use crate::api::extract::ApiQuery;
 
 /// Containers with no units or up axis of their own, whose numbers mean what
 /// the caller says they mean: `units`/`up` (writing) and
@@ -169,10 +169,7 @@ pub struct Model3dConvertFormats {
     tag = "Utilities"
 )]
 pub async fn list_model3d_convert_formats() -> Json<Model3dConvertFormats> {
-    Json(Model3dConvertFormats {
-        formats: derivable_formats(),
-        max_input_bytes: max_mesh_bytes(),
-    })
+    Json(Model3dConvertFormats { formats: derivable_formats(), max_input_bytes: max_mesh_bytes() })
 }
 
 /// POST /v1/utils/models3d/convert — Convert a mesh between containers without generating anything.
@@ -229,11 +226,7 @@ pub async fn list_model3d_convert_formats() -> Json<Model3dConvertFormats> {
     ),
     tag = "Utilities"
 )]
-pub async fn convert_model3d(
-    State(state): State<Arc<AppState>>,
-    ApiQuery(pairs): ApiQuery<Vec<(String, String)>>,
-    body: Body,
-) -> Response {
+pub async fn convert_model3d(State(state): State<Arc<AppState>>, ApiQuery(pairs): ApiQuery<Vec<(String, String)>>, body: Body) -> Response {
     convert(&pairs, body, state.router.config.mesh.draco.options()).await
 }
 
@@ -288,12 +281,7 @@ async fn convert_in(slots: Arc<Semaphore>, converted: &BodyBudget, pairs: &[(Str
 
     let failed = |detail: &dyn std::fmt::Display| {
         tracing::error!(from = %from, to = %to, input_bytes = input_len, error = %detail, "mesh conversion failed");
-        reject(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "conversion_failed",
-            "the converter failed on this file".into(),
-            None,
-        )
+        reject(StatusCode::INTERNAL_SERVER_ERROR, "conversion_failed", "the converter failed on this file".into(), None)
     };
     let (written, warnings) = match result {
         Ok(Ok(w)) => w,
@@ -370,7 +358,21 @@ const LOSSES_HEADER: &str = "x-litegen-conversion-losses";
 /// no more than so many bytes of `memory` beside the input, or is
 /// [`MeshError::Memory`].
 fn convert_bytes(bytes: &[u8], query: &ConvertQuery, draco: mesh::DracoOptions, memory: Option<usize>) -> Result<(mesh::SceneWrite, Vec<String>), MeshError> {
-    let ConvertQuery { from, to, read_as, write_as, fbx_colors, fbx_light_units, fbx_encoding, usd_light_units, dae_morphs, usdz_root, usd_clips, package, ktx2_textures } = *query;
+    let ConvertQuery {
+        from,
+        to,
+        read_as,
+        write_as,
+        fbx_colors,
+        fbx_light_units,
+        fbx_encoding,
+        usd_light_units,
+        dae_morphs,
+        usdz_root,
+        usd_clips,
+        package,
+        ktx2_textures,
+    } = *query;
     let read = read_sent(bytes, from, mesh::ReadOptions { fbx_color_space: fbx_colors, fbx_light_units, usd_light_units, draco, memory })?;
     let warnings = read.warnings;
     let mut scene = read.scene;
@@ -386,7 +388,18 @@ fn convert_bytes(bytes: &[u8], query: &ConvertQuery, draco: mesh::DracoOptions, 
     let mut written = mesh::write_scene(
         &scene,
         to,
-        mesh::WriteOptions { self_contained, fbx_color_space: fbx_colors, fbx_light_units, fbx_encoding, usd_light_units, dae_morphs, usdz_root, usd_clips, memory, ..Default::default() },
+        mesh::WriteOptions {
+            self_contained,
+            fbx_color_space: fbx_colors,
+            fbx_light_units,
+            fbx_encoding,
+            usd_light_units,
+            dae_morphs,
+            usdz_root,
+            usd_clips,
+            memory,
+            ..Default::default()
+        },
     )?;
     // The zip is a copy of what was written, in the scene's place.
     drop(scene);
@@ -449,9 +462,8 @@ fn parse_query(pairs: &[(String, String)]) -> Result<ConvertQuery, Response> {
         }
         let metres = match u {
             None => 1.0,
-            Some(v) => mesh::normalize::metres_per_unit(v).ok_or_else(|| {
-                reject(StatusCode::BAD_REQUEST, "param_invalid", format!("`{units}` is {v:?}; it takes m, cm, mm, in or ft"), Some(units))
-            })?,
+            Some(v) => mesh::normalize::metres_per_unit(v)
+                .ok_or_else(|| reject(StatusCode::BAD_REQUEST, "param_invalid", format!("`{units}` is {v:?}; it takes m, cm, mm, in or ft"), Some(units)))?,
         };
         let z_up = match a.map(|v| v.trim().to_ascii_lowercase()) {
             None => false,
@@ -473,12 +485,16 @@ fn parse_query(pairs: &[(String, String)]) -> Result<ConvertQuery, Response> {
         to,
         read_as,
         write_as,
-        fbx_colors: word(pairs, "fbx_color_space", fbx_end, &[("srgb", mesh::FbxColorSpace::Srgb), ("linear", mesh::FbxColorSpace::Linear)])?.unwrap_or_default(),
+        fbx_colors: word(pairs, "fbx_color_space", fbx_end, &[("srgb", mesh::FbxColorSpace::Srgb), ("linear", mesh::FbxColorSpace::Linear)])?
+            .unwrap_or_default(),
         fbx_light_units: word(pairs, "fbx_light_units", fbx_end, &light_units)?.unwrap_or_default(),
-        fbx_encoding: word(pairs, "fbx_encoding", (writes_fbx, "`to` is fbx"), &[("binary", mesh::FbxEncoding::Binary), ("ascii", mesh::FbxEncoding::Ascii)])?.unwrap_or_default(),
+        fbx_encoding: word(pairs, "fbx_encoding", (writes_fbx, "`to` is fbx"), &[("binary", mesh::FbxEncoding::Binary), ("ascii", mesh::FbxEncoding::Ascii)])?
+            .unwrap_or_default(),
         usd_light_units: word(pairs, "usd_light_units", usd_end, &light_units)?.unwrap_or_default(),
-        dae_morphs: word(pairs, "dae_morphs", (to == MeshFormat::Dae, "`to` is dae"), &[("bake", mesh::DaeMorphs::Bake), ("keep", mesh::DaeMorphs::Keep)])?.unwrap_or_default(),
-        usdz_root: word(pairs, "usdz_root", (to == MeshFormat::Usdz, "`to` is usdz"), &[("usda", mesh::UsdzRoot::Usda), ("usdc", mesh::UsdzRoot::Usdc)])?.unwrap_or_default(),
+        dae_morphs: word(pairs, "dae_morphs", (to == MeshFormat::Dae, "`to` is dae"), &[("bake", mesh::DaeMorphs::Bake), ("keep", mesh::DaeMorphs::Keep)])?
+            .unwrap_or_default(),
+        usdz_root: word(pairs, "usdz_root", (to == MeshFormat::Usdz, "`to` is usdz"), &[("usda", mesh::UsdzRoot::Usda), ("usdc", mesh::UsdzRoot::Usdc)])?
+            .unwrap_or_default(),
         usd_clips: word(pairs, "usd_clips", (writes_usd, "`to` is usda, usdc or usdz"), &[("all", mesh::UsdClips::All), ("first", mesh::UsdClips::First)])?,
         package: word(pairs, "package", always, &[("file", Packaging::File), ("zip", Packaging::Zip)])?.unwrap_or(Packaging::File),
         ktx2_textures: word(pairs, "ktx2_textures", always, &[("png", Ktx2Textures::Png), ("keep", Ktx2Textures::Keep)])?.unwrap_or(Ktx2Textures::Png),
@@ -537,7 +553,11 @@ fn in_transit() -> u64 {
 /// until it is downloaded. One larger than all of that has all of it, and a few
 /// KB hold nothing.
 fn at_rest(len: usize) -> usize {
-    if len <= paced::CHUNK { 0 } else { len }
+    if len <= paced::CHUNK {
+        0
+    } else {
+        len
+    }
 }
 
 /// The upload, up to [`max_mesh_bytes`], within [`BODY_TIMEOUT`], each
@@ -572,20 +592,10 @@ fn loss_kinds(losses: &[mesh::Loss]) -> String {
 fn parse_format(value: Option<&str>, param: &str) -> Result<MeshFormat, Response> {
     let supported = || derivable_formats().join(", ");
     let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
-        return Err(reject(
-            StatusCode::BAD_REQUEST,
-            "param_required",
-            format!("`{param}` is required; one of: {}", supported()),
-            Some(param),
-        ));
+        return Err(reject(StatusCode::BAD_REQUEST, "param_required", format!("`{param}` is required; one of: {}", supported()), Some(param)));
     };
     MeshFormat::parse(raw).ok_or_else(|| {
-        reject(
-            StatusCode::BAD_REQUEST,
-            "format_unsupported",
-            format!("`{param}` '{raw}' cannot be converted; supported: {}", supported()),
-            Some(param),
-        )
+        reject(StatusCode::BAD_REQUEST, "format_unsupported", format!("`{param}` '{raw}' cannot be converted; supported: {}", supported()), Some(param))
     })
 }
 
@@ -595,12 +605,9 @@ fn parse_format(value: Option<&str>, param: &str) -> Result<MeshFormat, Response
 fn mesh_error_response(e: MeshError, from: MeshFormat) -> Response {
     let message = e.to_string();
     match e {
-        MeshError::NotThisFormat { .. } => reject(
-            StatusCode::BAD_REQUEST,
-            "format_mismatch",
-            format!("{message}; check that `from` ({from}) matches the file"),
-            Some("from"),
-        ),
+        MeshError::NotThisFormat { .. } => {
+            reject(StatusCode::BAD_REQUEST, "format_mismatch", format!("{message}; check that `from` ({from}) matches the file"), Some("from"))
+        }
         MeshError::Malformed(_) => reject(StatusCode::UNPROCESSABLE_ENTITY, "mesh_malformed", message, None),
         MeshError::Unsupported(_) | MeshError::Memory { .. } => reject(StatusCode::UNPROCESSABLE_ENTITY, "mesh_unsupported", message, None),
         MeshError::Empty => reject(StatusCode::UNPROCESSABLE_ENTITY, "mesh_empty", message, None),
@@ -648,8 +655,7 @@ mod tests {
         assert_eq!(loss_kinds(&[]), "", "empty, so the handler omits the header");
     }
 
-    const TRIANGLE_STL: &str =
-        "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
+    const TRIANGLE_STL: &str = "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n";
 
     fn stl_to_obj() -> Vec<(String, String)> {
         vec![("from".into(), "stl".into()), ("to".into(), "obj".into())]
@@ -731,7 +737,9 @@ mod tests {
         });
         let stalled = {
             let (slots, query) = (slots.clone(), query());
-            tokio::spawn(async move { convert_in(slots, &room_of(1024), &query, Body::from_stream(first.chain(futures::stream::pending())), mesh::DracoOptions::default()).await })
+            tokio::spawn(async move {
+                convert_in(slots, &room_of(1024), &query, Body::from_stream(first.chain(futures::stream::pending())), mesh::DracoOptions::default()).await
+            })
         };
         polled_rx.await.unwrap();
         let resp = within_5s(convert_in(slots.clone(), &room_of(1024), &query(), Body::from(glb), mesh::DracoOptions::default())).await;
@@ -835,10 +843,7 @@ mod tests {
             "/f",
             axum::routing::get(move || {
                 let permit = slots.clone().try_acquire_owned().expect("one request per server");
-                async move {
-                    ([(header::CONTENT_LENGTH, len.to_string())], paced::body(vec![1u8; len], permit, limit))
-                        .into_response()
-                }
+                async move { ([(header::CONTENT_LENGTH, len.to_string())], paced::body(vec![1u8; len], permit, limit)).into_response() }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -861,11 +866,7 @@ mod tests {
         }
         let head_end = got.windows(4).position(|w| w == b"\r\n\r\n").expect("a response head") + 4;
         let head = String::from_utf8_lossy(&got[..head_end]).to_ascii_lowercase();
-        let declared = head
-            .lines()
-            .find_map(|l| l.strip_prefix("content-length: "))
-            .and_then(|v| v.trim().parse().ok())
-            .expect("a content-length");
+        let declared = head.lines().find_map(|l| l.strip_prefix("content-length: ")).and_then(|v| v.trim().parse().ok()).expect("a content-length");
         (declared, got.len() - head_end)
     }
 
@@ -954,7 +955,11 @@ mod tests {
         for word in ["gamma", "", "ktx2", "png,keep"] {
             let (status, body) = refusal(with_ktx2_textures(Some(word))).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{word:?}");
-            assert_eq!((&body["error"]["code"], &body["error"]["param"]), (&serde_json::json!("param_invalid"), &serde_json::json!("ktx2_textures")), "{word:?}: {body}");
+            assert_eq!(
+                (&body["error"]["code"], &body["error"]["param"]),
+                (&serde_json::json!("param_invalid"), &serde_json::json!("ktx2_textures")),
+                "{word:?}: {body}"
+            );
         }
         let mut twice = with_ktx2_textures(Some("keep"));
         twice.push(("ktx2_textures".into(), "png".into()));

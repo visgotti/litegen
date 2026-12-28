@@ -723,7 +723,8 @@ mod tests {
     async fn the_budget_counts_the_bytes_that_arrived_not_the_declared_length() {
         let budget = Arc::new(BodyBudget::new(1, MAX_GENERATION_BODY, LONG));
         let polled = Arc::new(AtomicBool::new(false));
-        let declared = Declared { declared: MAX_GENERATION_BODY as u64, first: Some(Bytes::from_static(b"0123456789")), then_stall: true, polled: polled.clone() };
+        let declared =
+            Declared { declared: MAX_GENERATION_BODY as u64, first: Some(Bytes::from_static(b"0123456789")), then_stall: true, polled: polled.clone() };
         let stalled_read = {
             let budget = budget.clone();
             tokio::spawn(async move { budget.read(Body::new(declared), MAX_GENERATION_BODY).await })
@@ -760,10 +761,7 @@ mod tests {
     #[tokio::test]
     async fn a_body_that_breaks_off_is_400_body_unreadable() {
         let budget = BodyBudget::new(1, MAX_GENERATION_BODY, LONG);
-        let chunks = vec![
-            Ok(Bytes::from_static(b"{\"model\":")),
-            Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "the client went away")),
-        ];
+        let chunks = vec![Ok(Bytes::from_static(b"{\"model\":")), Err(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "the client went away"))];
         let read = budget.read(Body::from_stream(futures::stream::iter(chunks)), MAX_GENERATION_BODY).await;
         assert!(matches!(&read, Err(BodyError::Unreadable(why)) if why.contains("the client went away")), "{read:?}");
     }

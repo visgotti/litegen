@@ -5,15 +5,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{cause, job_id, passing, send, with_json, Call};
-use crate::providers::auth::AuthSpec;
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 
 /// Leonardo's free question about a key: whose it is.
 /// @see <https://docs.leonardo.ai/v1.0/reference/getuserself.md> (2026-12-23) — `GET /me`
@@ -44,12 +41,7 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Leonardo", "/me", |a| m
 /// be a public address before anything is sent there (an IP literal never
 /// reaches `upload_client`'s public-only resolver), and `upload_client` must be
 /// a public-only client that follows no redirect (SEC-LEONARDO).
-pub(crate) async fn upload_init_image(
-    api: &VendorApi,
-    upload_client: &Client,
-    public_only: bool,
-    bytes: &[u8],
-) -> Result<String, ProviderError> {
+pub(crate) async fn upload_init_image(api: &VendorApi, upload_client: &Client, public_only: bool, bytes: &[u8]) -> Result<String, ProviderError> {
     let (extension, mime) = match crate::proxy::materializer::sniff_image_mime(bytes) {
         Some("image/png") => ("png", "image/png"),
         Some("image/jpeg") => ("jpg", "image/jpeg"),
@@ -104,10 +96,12 @@ pub(crate) async fn upload_init_image(
     }
     form = form.part(
         "file",
-        Part::bytes(bytes.to_vec())
-            .file_name(format!("image.{extension}"))
-            .mime_str(mime)
-            .map_err(|e| ProviderError::RequestFailed { message: format!("leonardo ref mime: {e}"), status_code: None, provider_error: None, retryable: false })?,
+        Part::bytes(bytes.to_vec()).file_name(format!("image.{extension}")).mime_str(mime).map_err(|e| ProviderError::RequestFailed {
+            message: format!("leonardo ref mime: {e}"),
+            status_code: None,
+            provider_error: None,
+            retryable: false,
+        })?,
     );
     let stored = upload_client.post(s3_url).multipart(form).send().await.map_err(|e| ProviderError::RequestFailed {
         // Without the URL, whose query is signed.
@@ -130,8 +124,17 @@ pub(crate) async fn upload_init_image(
 
 /// What litegen itself sends to `POST /generations`; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "modelId", "width", "height", "num_images", "negative_prompt", "seed", "init_image_id", "init_strength",
-    "guidance_scale", "num_inference_steps",
+    "prompt",
+    "modelId",
+    "width",
+    "height",
+    "num_images",
+    "negative_prompt",
+    "seed",
+    "init_image_id",
+    "init_strength",
+    "guidance_scale",
+    "num_inference_steps",
 ];
 
 /// Leonardo.Ai image generation provider.
@@ -239,7 +242,8 @@ impl ImageProvider for LeonardoImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let model_id = self.resolve_model_id(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "leonardo".into() })?;
+        let model_id =
+            self.resolve_model_id(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "leonardo".into() })?;
 
         // Upload the first reference image (if any) -> init_image_id.
         let mut init_image_id: Option<String> = None;
@@ -316,7 +320,6 @@ impl ImageProvider for LeonardoImageProvider {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,40 +360,53 @@ mod tests {
         let cdn = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/expired.png"))
-            .respond_with(
-                ResponseTemplate::new(403)
-                    .set_body_string("<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"),
-            )
+            .respond_with(ResponseTemplate::new(403).set_body_string("<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"))
             .mount(&cdn)
             .await;
 
         let p = make_provider("http://unused.invalid");
         let result = super::super::fetch_result(&p.asset_client, &format!("{}/expired.png", cdn.uri()), p.public_assets_only, "Leonardo").await;
-        assert!(
-            result.is_err(),
-            "an HTTP 403 is no image, got {:?} bytes",
-            result.map(|b| b.len())
-        );
+        assert!(result.is_err(), "an HTTP 403 is no image, got {:?} bytes", result.map(|b| b.len()));
     }
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: Some("1024x768".to_string()), resolution: None, aspect_ratio: None, quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(),
-            output_format: None, background: None,
+            size: Some("1024x768".to_string()),
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -447,10 +463,7 @@ mod tests {
     #[test]
     fn diffusion_xl_resolves_to_the_diffusion_xl_uuid() {
         let p = make_provider("http://unused.invalid");
-        assert_eq!(
-            p.resolve_model_id("leonardo/diffusion-xl").as_deref(),
-            Some("1e60896f-3c26-4296-8ecc-53e2afecc132")
-        );
+        assert_eq!(p.resolve_model_id("leonardo/diffusion-xl").as_deref(), Some("1e60896f-3c26-4296-8ecc-53e2afecc132"));
     }
 
     // ─── Leonardo audit, 2026-10-30 ─────────────────────────────────────────
@@ -538,7 +551,9 @@ mod tests {
         extras.guidance_scale = Some(9.5);
         extras.steps = Some(40);
         extras.extra = Some(json!({ "guidance_scale": 2, "num_inference_steps": 10 }));
-        let _ = make_provider(&server.uri()).generate(&ref_schema("leonardo/diffusion-xl"), &make_base("a quiet harbour", "leonardo/diffusion-xl"), &extras, &no_refs()).await;
+        let _ = make_provider(&server.uri())
+            .generate(&ref_schema("leonardo/diffusion-xl"), &make_base("a quiet harbour", "leonardo/diffusion-xl"), &extras, &no_refs())
+            .await;
         let body = created_body(&server).await;
         assert_eq!((body["guidance_scale"].as_f64(), body["num_inference_steps"].as_u64()), (Some(9.5), Some(40)), "{body}");
     }
@@ -616,7 +631,8 @@ mod tests {
                 }],
             };
             let extras = ImageExtras { strength: asked, ..make_extras() };
-            let _ = make_provider(&server.uri()).generate(&ref_schema("leonardo/diffusion-xl"), &make_base("x", "leonardo/diffusion-xl"), &extras, &photo).await;
+            let _ =
+                make_provider(&server.uri()).generate(&ref_schema("leonardo/diffusion-xl"), &make_base("x", "leonardo/diffusion-xl"), &extras, &photo).await;
             assert_eq!(created_body(&server).await["init_strength"], sent, "{asked:?}");
         }
     }
@@ -653,10 +669,7 @@ mod tests {
         let schema = ref_schema("leonardo/diffusion-xl");
         let err = provider.generate(&schema, &make_base("x", "leonardo/diffusion-xl"), &make_extras(), &jpeg).await.unwrap_err();
         assert!(s3.received_requests().await.unwrap().is_empty(), "the reference went to an internal address");
-        assert!(
-            matches!(&err, ProviderError::RequestFailed { retryable: false, status_code: None, message, .. } if message.contains("upload URL")),
-            "{err:?}"
-        );
+        assert!(matches!(&err, ProviderError::RequestFailed { retryable: false, status_code: None, message, .. } if message.contains("upload URL")), "{err:?}");
         let received = server.received_requests().await.unwrap();
         assert!(received.iter().all(|r| r.url.path() != "/generations"), "a job was created after a refused upload");
     }
@@ -699,10 +712,7 @@ mod tests {
         let base = make_base("x", "leonardo/diffusion-xl");
         for (status, retryable) in [(429, true), (503, true), (400, false)] {
             let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "error": "no" })))
-                .mount(&server)
-                .await;
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_json(json!({ "error": "no" }))).mount(&server).await;
             let err = make_provider(&server.uri()).generate(&schema, &base, &make_extras(), &no_refs()).await.unwrap_err();
             assert!(
                 matches!(err, ProviderError::RequestFailed { status_code: Some(s), retryable: r, .. } if s == status && r == retryable),
@@ -763,10 +773,8 @@ mod tests {
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(vec![0xFF, 0xD8, 0xFF])).mount(&cdn).await;
         let mut provider = make_provider(&server.uri());
         provider.public_assets_only = true;
-        let err = provider
-            .generate(&ref_schema("leonardo/diffusion-xl"), &make_base("x", "leonardo/diffusion-xl"), &make_extras(), &no_refs())
-            .await
-            .unwrap_err();
+        let err =
+            provider.generate(&ref_schema("leonardo/diffusion-xl"), &make_base("x", "leonardo/diffusion-xl"), &make_extras(), &no_refs()).await.unwrap_err();
         assert!(matches!(err, ProviderError::Lost { unwell: false, .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }

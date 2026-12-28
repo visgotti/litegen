@@ -397,11 +397,9 @@ mod tests {
         let same_app = ctx(Some(sibling), Some("a"), Some("o"));
         let same_org = ctx(Some(stranger), Some("b"), Some("o"));
         let other_org = ctx(Some(stranger), Some("c"), Some("p"));
-        for (scope, expect) in [
-            (OwnerScope::Key, [true, false, false, false]),
-            (OwnerScope::App, [true, true, false, false]),
-            (OwnerScope::Org, [true, true, true, false]),
-        ] {
+        for (scope, expect) in
+            [(OwnerScope::Key, [true, false, false, false]), (OwnerScope::App, [true, true, false, false]), (OwnerScope::Org, [true, true, true, false])]
+        {
             let got = [&maker_ctx, &same_app, &same_org, &other_org].map(|c| in_owner_scope(scope, Some(c), &owner));
             assert_eq!(got, expect, "{scope:?}");
         }
@@ -410,11 +408,7 @@ mod tests {
         assert!(in_owner_scope(OwnerScope::Key, None, &owner));
         // A dashboard session: the route already held it to its read rights.
         let session = KeyContext {
-            user: Some(crate::api::middleware::UserContext {
-                user_id: "u".into(),
-                email: "u@example.com".into(),
-                role: crate::types::Role::Viewer,
-            }),
+            user: Some(crate::api::middleware::UserContext { user_id: "u".into(), email: "u@example.com".into(), role: crate::types::Role::Viewer }),
             session_id: Some("s".into()),
             ..ctx(None, None, Some("o"))
         };
@@ -488,13 +482,15 @@ mod tests {
     /// read as if they stayed for good.
     #[tokio::test]
     async fn a_row_without_its_metadata_says_that_it_cannot_tell_until_when() {
-        let kept = |left_out: &[&str]| Generation {
+        let kept = |left_out: &[&str]| {
+            Generation {
             result_url: Some("http://old.example/v1/models3d/assets/litegen/3d/g1/model.glb".into()),
             left_out: left_out.iter().map(|name| name.to_string()).collect(),
             ..serde_json::from_value(serde_json::json!({
                 "id": "g1", "model": "m", "provider": "p", "media_type": "model3d", "status": "completed", "progress": 100, "cost_usd": 0.0, "created_at": "2026-12-27T10:00:00.5Z",
             }))
             .unwrap()
+        }
         };
         let presented = async |keeping: Keeping, mut gen: Generation| {
             Presenter { keeping, ..presenter(AccessMode::Public) }.present_row(&mut gen).await;
@@ -519,9 +515,8 @@ mod tests {
             config,
         ));
         let presenting = Presenting { router, db, secrets_key: None, mode: crate::config::Mode::default() };
-        let rows: Vec<FileOwner> = (0..10)
-            .map(|i| FileOwner { generation_id: format!("g{i}"), key_id: None, app_id: Some("app-1".into()), org_id: Some("org".into()) })
-            .collect();
+        let rows: Vec<FileOwner> =
+            (0..10).map(|i| FileOwner { generation_id: format!("g{i}"), key_id: None, app_id: Some("app-1".into()), org_id: Some("org".into()) }).collect();
         let before = super::super::policy_lookups();
         let mut cache = PresenterCache::default();
         for owner in &rows {

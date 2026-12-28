@@ -72,11 +72,9 @@ async fn a_stored_key_that_cannot_be_opened_is_never_replaced_by_the_gateways() 
         assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), [THEIRS]);
         for (secrets_key, which) in [(None, "none"), (Some([9u8; 32]), "another")] {
             let later = restarted(g, &uri, secrets_key).await;
-            for (verb, at, body) in [
-                ("POST", "/v1/images/generations", a_fox()),
-                ("POST", "/v1/images/cost", a_fox()),
-                ("POST", &*format!("{}/openai/check", keys_of(&ann)), None),
-            ] {
+            for (verb, at, body) in
+                [("POST", "/v1/images/generations", a_fox()), ("POST", "/v1/images/cost", a_fox()), ("POST", &*format!("{}/openai/check", keys_of(&ann)), None)]
+            {
                 let answer = if at.starts_with("/v1/orgs") { later.person(&ann, verb, at, body).await } else { later.bearer(&key, verb, at, body).await };
                 assert_eq!(answer.said(), (500, "internal_error"), "{which}, {at}: {}", answer.body);
                 assert!(answer.message().contains("the key stored for this provider can't be opened any more"), "{which}, {at}: {}", answer.message());
@@ -89,8 +87,17 @@ async fn a_stored_key_that_cannot_be_opened_is_never_replaced_by_the_gateways() 
                 assert_eq!((health.status, saved.len()), (200, 0), "{which}, a customer's: {}", health.body);
             } else {
                 assert_eq!((health.status, saved.len()), (503, 1), "{which}: {}", health.body);
-                assert_eq!((saved[0]["provider"].as_str(), saved[0]["healthy"].as_bool(), saved[0]["key"].as_str()), (Some("openai"), Some(false), Some("unknown")), "{}", saved[0]);
-                assert!(saved[0]["message"].as_str().is_some_and(|said| said.starts_with("Saved under Providers: ") && said.contains("can't be opened any more")), "{}", saved[0]);
+                assert_eq!(
+                    (saved[0]["provider"].as_str(), saved[0]["healthy"].as_bool(), saved[0]["key"].as_str()),
+                    (Some("openai"), Some(false), Some("unknown")),
+                    "{}",
+                    saved[0]
+                );
+                assert!(
+                    saved[0]["message"].as_str().is_some_and(|said| said.starts_with("Saved under Providers: ") && said.contains("can't be opened any more")),
+                    "{}",
+                    saved[0]
+                );
             }
             // Nor is it said that this organization has no way to the model.
             let models = later.bearer(&key, "GET", "/v1/models?provider=openai", None).await.ok();
@@ -113,15 +120,19 @@ async fn a_stored_key_that_cannot_be_opened_is_never_replaced_by_the_gateways() 
 #[tokio::test]
 async fn a_gateway_without_a_secrets_key_and_without_stored_keys_goes_on() {
     let (vendor, asked) = openai().await;
-    on_each_database(Mode::Hosted, |c| on_our_key(c, &vendor.uri()), async |g| {
-        let (ann, bob) = (g.sign_up("ann@example.com").await, g.sign_up("bob@example.com").await);
-        g.person(&ann, "POST", &keys_of(&ann), Some(json!({ "provider": "openai", "credentials": { "api_key": THEIRS } }))).await.ok();
-        let (_, key) = g.key_of(&bob).await;
-        let later = restarted(g, &vendor.uri(), None).await;
-        later.bearer(&key, "POST", "/v1/images/generations", a_fox()).await.ok();
-        assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), [OURS], "another organization's stored key is none of theirs");
-        assert_eq!(later.person(&bob, "POST", &format!("{}/openai/check", keys_of(&bob)), None).await.said(), (404, "credential_not_found"));
-        harness::stop_replica(&later.state);
-    })
+    on_each_database(
+        Mode::Hosted,
+        |c| on_our_key(c, &vendor.uri()),
+        async |g| {
+            let (ann, bob) = (g.sign_up("ann@example.com").await, g.sign_up("bob@example.com").await);
+            g.person(&ann, "POST", &keys_of(&ann), Some(json!({ "provider": "openai", "credentials": { "api_key": THEIRS } }))).await.ok();
+            let (_, key) = g.key_of(&bob).await;
+            let later = restarted(g, &vendor.uri(), None).await;
+            later.bearer(&key, "POST", "/v1/images/generations", a_fox()).await.ok();
+            assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), [OURS], "another organization's stored key is none of theirs");
+            assert_eq!(later.person(&bob, "POST", &format!("{}/openai/check", keys_of(&bob)), None).await.said(), (404, "credential_not_found"));
+            harness::stop_replica(&later.state);
+        },
+    )
     .await;
 }

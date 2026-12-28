@@ -7,15 +7,17 @@ macro_rules! webhook_store {
         #[async_trait]
         impl WebhookStore for $store {
             async fn insert_webhook_delivery(&self, delivery: &WebhookDelivery) -> Result<(), sqlx::Error> {
-                sqlx::query(
-                    concat!(r#"
+                sqlx::query(concat!(
+                    r#"
                     INSERT INTO webhook_deliveries
                         (id, key_id, generation_id, url, attempt_number, status_code, success,
                          response_body, error_message, payload_json, created_at, delivery_id, org_id, app_id)
-                    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, "#, $now, r#", $11, k.org_id, k.app_id
+                    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, "#,
+                    $now,
+                    r#", $11, k.org_id, k.app_id
                     FROM api_keys k WHERE k.id = $2
-                    "#),
-                )
+                    "#
+                ))
                 .bind(&delivery.id)
                 .bind(&delivery.key_id)
                 .bind(&delivery.generation_id)
@@ -36,12 +38,7 @@ macro_rules! webhook_store {
                 self.webhook_delivery_by_itself(key_id, id).await
             }
 
-            async fn list_webhook_deliveries(
-                &self,
-                key_id: &str,
-                page: u32,
-                per_page: u32,
-            ) -> Result<(Vec<WebhookDelivery>, i64), sqlx::Error> {
+            async fn list_webhook_deliveries(&self, key_id: &str, page: u32, per_page: u32) -> Result<(Vec<WebhookDelivery>, i64), sqlx::Error> {
                 self.webhook_deliveries_page(key_id, page, per_page).await
             }
 
@@ -52,7 +49,13 @@ macro_rules! webhook_store {
                 true
             }
 
-            async fn queue_webhook_alert(&self, id: &str, org_id: Option<&str>, alert: &crate::db::OutboxAlert, after: chrono::Duration) -> Result<bool, sqlx::Error> {
+            async fn queue_webhook_alert(
+                &self,
+                id: &str,
+                org_id: Option<&str>,
+                alert: &crate::db::OutboxAlert,
+                after: chrono::Duration,
+            ) -> Result<bool, sqlx::Error> {
                 <$store>::queue_webhook_alert(self, id, org_id, alert, after).await
             }
 
@@ -104,7 +107,12 @@ macro_rules! webhook_store {
                 <$store>::finish_webhook_attempt(self, id, claimant, attempt).await
             }
 
-            async fn redeliver_webhook_delivery(&self, key_id: &str, delivery_id: &str, cooldown: chrono::Duration) -> Result<crate::db::Redelivery, sqlx::Error> {
+            async fn redeliver_webhook_delivery(
+                &self,
+                key_id: &str,
+                delivery_id: &str,
+                cooldown: chrono::Duration,
+            ) -> Result<crate::db::Redelivery, sqlx::Error> {
                 <$store>::redeliver_webhook_delivery(self, key_id, delivery_id, cooldown).await
             }
 

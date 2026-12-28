@@ -4,10 +4,10 @@
 //! camera's position around +Y, measured from the subject's front (+Z) towards
 //! +X: front 0, left 90, back 180, right 270.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use wiremock::matchers::{method, path};
@@ -20,11 +20,7 @@ async fn post(app: &axum::Router, body: Value) -> (StatusCode, Value) {
 }
 
 async fn post_to(app: &axum::Router, at: &str, body: Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -50,10 +46,8 @@ async fn one_image_comes_back_per_view_named_and_placed_by_yaw() {
     let (status, resp) = post(&app, multiview(Some(vec!["front", "left", "back", "right", "front-left"]))).await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     let data = resp["data"].as_array().unwrap();
-    let placed: Vec<(&str, f64, u64)> = data
-        .iter()
-        .map(|d| (d["view"].as_str().unwrap(), d["yaw_deg"].as_f64().unwrap(), d["index"].as_u64().unwrap()))
-        .collect();
+    let placed: Vec<(&str, f64, u64)> =
+        data.iter().map(|d| (d["view"].as_str().unwrap(), d["yaw_deg"].as_f64().unwrap(), d["index"].as_u64().unwrap())).collect();
     assert_eq!(placed, [("front", 0.0, 0), ("left", 90.0, 1), ("back", 180.0, 2), ("right", 270.0, 3), ("front-left", 45.0, 4)]);
     let distinct: std::collections::HashSet<&str> = data.iter().map(|d| d["b64_json"].as_str().unwrap()).collect();
     assert_eq!(distinct.len(), 5, "a different image for each view");
@@ -80,11 +74,9 @@ async fn omitted_views_are_the_models_default_set() {
 #[tokio::test]
 async fn views_the_model_does_not_make_or_repeat_are_refused() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    for (views, code) in [
-        (vec!["front", "upside-down"], "param_enum_mismatch"),
-        (vec!["front", "front"], "param_enum_mismatch"),
-        (vec![], "param_out_of_range"),
-    ] {
+    for (views, code) in
+        [(vec!["front", "upside-down"], "param_enum_mismatch"), (vec!["front", "front"], "param_enum_mismatch"), (vec![], "param_out_of_range")]
+    {
         let (status, resp) = post(&app, multiview(Some(views.clone()))).await;
         assert_eq!((status, resp["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some(code)), "{views:?}: {resp}");
     }
@@ -121,10 +113,15 @@ async fn views_reach_tripo_on_fal_in_tripos_order_whatever_order_they_were_sent_
         .mount(&server)
         .await;
     let (app, _db) = app_with_fal(&server).await;
-    let (status, resp) = post_to(&app, "/v1/models3d/generations", json!({
-        "model": "fal/tripo-h3.1-multiview",
-        "reference_images": [view_ref("back"), view_ref("left"), view_ref("front")],
-    })).await;
+    let (status, resp) = post_to(
+        &app,
+        "/v1/models3d/generations",
+        json!({
+            "model": "fal/tripo-h3.1-multiview",
+            "reference_images": [view_ref("back"), view_ref("left"), view_ref("front")],
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     let sent: Vec<_> = server.received_requests().await.unwrap().into_iter().filter(|r| r.url.path() == "/tripo3d/h3.1/multiview-to-3d").collect();
     let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
@@ -142,10 +139,15 @@ async fn views_reach_rodin_on_fal_front_first_and_at_most_five() {
         .mount(&server)
         .await;
     let (app, _db) = app_with_fal(&server).await;
-    let (status, resp) = post_to(&app, "/v1/models3d/generations", json!({
-        "model": "fal/hyper3d-rodin",
-        "reference_images": [view_ref("right"), view_ref("front"), view_ref("top")],
-    })).await;
+    let (status, resp) = post_to(
+        &app,
+        "/v1/models3d/generations",
+        json!({
+            "model": "fal/hyper3d-rodin",
+            "reference_images": [view_ref("right"), view_ref("front"), view_ref("top")],
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     let sent: Vec<_> = server.received_requests().await.unwrap().into_iter().filter(|r| r.url.path() == "/fal-ai/hyper3d/rodin").collect();
     let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
@@ -165,7 +167,11 @@ async fn views_a_multiview_model_cannot_take_are_refused_before_billing() {
         // Tripo reads them by position: right without back would be read as back.
         ("fal/tripo-h3.1-multiview", vec![view_ref("front"), view_ref("left"), view_ref("right")], "ref_role_required"),
         ("fal/hunyuan3d-v3.1-pro", vec![view_ref("back"), view_ref("left")], "ref_role_required"),
-        ("fal/hunyuan3d-v3.1-pro", vec![json!({ "type": "url", "value": "https://example.com/a.png", "role": "init" }), view_ref("front")], "ref_role_conflict"),
+        (
+            "fal/hunyuan3d-v3.1-pro",
+            vec![json!({ "type": "url", "value": "https://example.com/a.png", "role": "init" }), view_ref("front")],
+            "ref_role_conflict",
+        ),
     ] {
         let (status, resp) = post_to(&app, "/v1/models3d/generations", json!({ "model": model, "reference_images": refs })).await;
         assert_eq!((status, resp["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some(code)), "{model}: {resp}");

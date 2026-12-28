@@ -13,14 +13,12 @@ mod options;
 
 pub use detect::detect_format;
 pub use error::{Error, ErrorCode};
-pub use format::{formats, Format, FormatInfo, Keeps, MaterialLayer, MaterialSupport, StoredFrame};
+pub use format::{Format, FormatInfo, Keeps, MaterialLayer, MaterialSupport, StoredFrame, formats};
 pub use info::{AnimationInfo, BindPose, Bounds, Humanoid, HumanoidBone, HumanoidNaming, MaterialInfo, ModelInfo, SkinInfo, TextureMap, VrmBone};
-pub use input::{check_input_size, FileRole, Input, InputFile, InputFileInfo};
+pub use input::{FileRole, Input, InputFile, InputFileInfo, check_input_size};
 pub use loss::{Loss, LossKind};
-pub use model::{convert, Conversion, Model, OutputFile};
-pub use options::{
-    DaeMorphs, FbxColorSpace, FbxEncoding, LightUnits, OptionName, Packaging, ReadOptions, Unit, UpAxis, UsdClips, UsdzRoot, WriteOptions,
-};
+pub use model::{Conversion, Model, OutputFile, convert};
+pub use options::{DaeMorphs, FbxColorSpace, FbxEncoding, LightUnits, OptionName, Packaging, ReadOptions, Unit, UpAxis, UsdClips, UsdzRoot, WriteOptions};
 
 /// Largest input the converter reads, in bytes: mesh's own cap.
 pub const MAX_INPUT_BYTES: usize = litegen_mesh::MAX_INPUT_BYTES;

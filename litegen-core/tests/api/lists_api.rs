@@ -193,9 +193,23 @@ async fn a_text_that_is_too_long_is_refused_by_name_on_every_route() {
 async fn a_body_is_no_larger_than_its_route_needs() {
     let s = server().await;
     for (method, path, _) in bodies(&document()) {
-        let an_operators = ["/v1/admin/models", "/v1/admin/models/{id}", "/v1/admin/providers/{name}", "/v1/admin/providers/import-keys", "/v1/admin/routes", "/v1/admin/settings"].contains(&path.as_str());
+        let an_operators = [
+            "/v1/admin/models",
+            "/v1/admin/models/{id}",
+            "/v1/admin/providers/{name}",
+            "/v1/admin/providers/import-keys",
+            "/v1/admin/routes",
+            "/v1/admin/settings",
+        ]
+        .contains(&path.as_str());
         let sign_in = path.starts_with("/v1/auth/");
-        let most = if an_operators { 2048 * KIB } else if sign_in { 16 * KIB } else { 128 * KIB };
+        let most = if an_operators {
+            2048 * KIB
+        } else if sign_in {
+            16 * KIB
+        } else {
+            128 * KIB
+        };
         for (len, refused) in [(most, false), (most + 1, true)] {
             let body = format!("{{{}}}", " ".repeat(len - 2));
             let r = s.send(method.clone(), &concrete(&path), Some(body)).await;
@@ -225,17 +239,37 @@ async fn a_list_leaves_a_large_request_out_of_its_row_and_says_so() {
         let metadata = metadata.to_string();
         s.insert(
             "generations",
-            &[("id", id), ("model", "mock/v"), ("provider", "mock"), ("media_type", "video"), ("status", "completed"), ("metadata", &metadata), ("error_message", error), ("org_id", ORG), ("app_id", APP)],
+            &[
+                ("id", id),
+                ("model", "mock/v"),
+                ("provider", "mock"),
+                ("media_type", "video"),
+                ("status", "completed"),
+                ("metadata", &metadata),
+                ("error_message", error),
+                ("org_id", ORG),
+                ("app_id", APP),
+            ],
         )
         .await;
     }
     let row = s.row("/v1/generations", "large").await;
     assert_eq!(row["left_out"], json!(["metadata.request"]), "{row}");
-    assert_eq!((&row["metadata"]["end_user"], &row["metadata"]["assets"][0]["kind"], &row["metadata"]["request"]), (&json!("ann"), &json!("video"), &Value::Null), "the rest of it is there");
+    assert_eq!(
+        (&row["metadata"]["end_user"], &row["metadata"]["assets"][0]["kind"], &row["metadata"]["request"]),
+        (&json!("ann"), &json!("video"), &Value::Null),
+        "the rest of it is there"
+    );
     let row = s.row("/v1/generations", "small").await;
-    assert_eq!((row["metadata"]["request"]["prompt"].as_str().map(str::len), row.get("left_out"), &row["error_message"]), (Some(10 * KIB), None, &json!("vendor said no")));
+    assert_eq!(
+        (row["metadata"]["request"]["prompt"].as_str().map(str::len), row.get("left_out"), &row["error_message"]),
+        (Some(10 * KIB), None, &json!("vendor said no"))
+    );
     let row = s.row("/v1/generations", "other").await;
-    assert_eq!((&row["left_out"], &row["metadata"], &row["error_message"]), (&json!(["error_message", "files_kept_until", "metadata"]), &Value::Null, &Value::Null));
+    assert_eq!(
+        (&row["left_out"], &row["metadata"], &row["error_message"]),
+        (&json!(["error_message", "files_kept_until", "metadata"]), &Value::Null, &Value::Null)
+    );
     for (id, metadata) in [("large", &large), ("other", &other)] {
         let one = s.get(&format!("/v1/generations/{id}")).await.body;
         assert_eq!((&one["metadata"]["request"], one.get("left_out")), (&metadata["request"], None), "{id} by itself is whole");
@@ -248,31 +282,85 @@ async fn a_list_leaves_a_large_request_out_of_its_row_and_says_so() {
 async fn a_list_leaves_out_every_text_that_is_large_and_one_row_has_it() {
     let s = server().await;
     let (large, small) = (json!({ "note": text(20) }).to_string(), r#"{"note":"x"}"#);
-    s.insert("audit_log", &[("id", "a1"), ("actor_label", "ann@example.com"), ("action", "end_user.update"), ("target_type", "end_user"), ("target_id", "e1"), ("before_json", &large), ("after_json", small), ("org_id", ORG)]).await;
+    s.insert(
+        "audit_log",
+        &[
+            ("id", "a1"),
+            ("actor_label", "ann@example.com"),
+            ("action", "end_user.update"),
+            ("target_type", "end_user"),
+            ("target_id", "e1"),
+            ("before_json", &large),
+            ("after_json", small),
+            ("org_id", ORG),
+        ],
+    )
+    .await;
     let row = s.row("/v1/audit", "a1").await;
     assert_eq!((&row["left_out"], &row["before_json"], &row["after_json"]), (&json!(["before_json"]), &Value::Null, &json!(small)));
     let one = s.get("/v1/audit/a1").await;
-    assert_eq!((one.status, &one.body["before_json"], &one.body["after_json"], one.body.get("left_out")), (200, &json!(large), &json!(small), None), "{}", one.text);
+    assert_eq!(
+        (one.status, &one.body["before_json"], &one.body["after_json"], one.body.get("left_out")),
+        (200, &json!(large), &json!(small), None),
+        "{}",
+        one.text
+    );
     assert_eq!(s.get("/v1/audit/nobodys").await.said().0, 404);
 
-    s.insert("request_logs", &[("id", "r1"), ("model", "mock/v"), ("provider", "mock"), ("status", "failed"), ("media_type", "video"), ("error", &large), ("org_id", ORG), ("app_id", APP)]).await;
+    s.insert(
+        "request_logs",
+        &[
+            ("id", "r1"),
+            ("model", "mock/v"),
+            ("provider", "mock"),
+            ("status", "failed"),
+            ("media_type", "video"),
+            ("error", &large),
+            ("org_id", ORG),
+            ("app_id", APP),
+        ],
+    )
+    .await;
     let row = s.row("/v1/logs", "r1").await;
     assert_eq!((&row["left_out"], row.get("error")), (&json!(["error"]), None));
     let one = s.get("/v1/logs/r1").await.body;
     assert_eq!((&one["error"], one.get("left_out")), (&json!(large), None));
 
     s.insert("api_keys", &[("id", KEY), ("name", "ci"), ("key_hash", "h"), ("key_prefix", "lg-x"), ("org_id", ORG), ("app_id", APP)]).await;
-    s.insert("generations", &[("id", "g1"), ("model", "mock/v"), ("provider", "mock"), ("media_type", "video"), ("status", "completed"), ("org_id", ORG), ("app_id", APP)]).await;
+    s.insert(
+        "generations",
+        &[("id", "g1"), ("model", "mock/v"), ("provider", "mock"), ("media_type", "video"), ("status", "completed"), ("org_id", ORG), ("app_id", APP)],
+    )
+    .await;
     s.insert(
         "webhook_deliveries",
-        &[("id", "w1"), ("key_id", KEY), ("generation_id", "g1"), ("url", "https://hooks.example"), ("attempt_number", "1"), ("success", "1"), ("response_body", &large), ("error_message", &large), ("payload_json", &large)],
+        &[
+            ("id", "w1"),
+            ("key_id", KEY),
+            ("generation_id", "g1"),
+            ("url", "https://hooks.example"),
+            ("attempt_number", "1"),
+            ("success", "1"),
+            ("response_body", &large),
+            ("error_message", &large),
+            ("payload_json", &large),
+        ],
     )
     .await;
     let row = s.row(&format!("/v1/keys/{KEY}/webhook-deliveries"), "w1").await;
-    assert_eq!((&row["response_body"], &row["error_message"], &row["left_out"]), (&Value::Null, &Value::Null, &json!(["error_message", "payload_json", "response_body"])), "{row}");
+    assert_eq!(
+        (&row["response_body"], &row["error_message"], &row["left_out"]),
+        (&Value::Null, &Value::Null, &json!(["error_message", "payload_json", "response_body"])),
+        "{row}"
+    );
     // What was sent is kept nowhere else: the generation is as it is today.
     let one = s.get(&format!("/v1/keys/{KEY}/webhook-deliveries/w1")).await;
-    assert_eq!((one.status, &one.body["payload_json"], &one.body["response_body"], &one.body["error_message"], one.body.get("left_out")), (200, &json!(large), &json!(large), &json!(large), None), "{}", &one.text[..one.text.len().min(300)]);
+    assert_eq!(
+        (one.status, &one.body["payload_json"], &one.body["response_body"], &one.body["error_message"], one.body.get("left_out")),
+        (200, &json!(large), &json!(large), &json!(large), None),
+        "{}",
+        &one.text[..one.text.len().min(300)]
+    );
     let (nobodys, anothers) = (format!("/v1/keys/{KEY}/webhook-deliveries/w2"), "/v1/keys/22222222-2222-4222-8222-222222222222/webhook-deliveries/w1");
     assert_eq!((s.get(&nobodys).await.said().1, s.get(anothers).await.said().1), ("delivery_not_found", "key_not_found"));
 }
@@ -303,7 +391,8 @@ async fn a_row_that_leaves_something_out_is_not_taken_for_all_of_it() {
 
     // A client that knows the fields of the request, and nothing of `left_out`,
     // sends those: that closes the key, and opens it to nothing.
-    const OF_THE_REQUEST: [&str; 7] = ["max_budget_usd", "soft_budget_usd", "budget_duration", "allowed_models", "max_parallel_requests", "rpm_limit", "metadata"];
+    const OF_THE_REQUEST: [&str; 7] =
+        ["max_budget_usd", "soft_budget_usd", "budget_duration", "allowed_models", "max_parallel_requests", "rpm_limit", "metadata"];
     let sent: serde_json::Map<String, Value> = OF_THE_REQUEST.iter().map(|field| (field.to_string(), row[*field].clone())).collect();
     let r = s.send(Method::PUT, &limits, Some(Value::Object(sent).to_string())).await;
     assert_eq!((r.status, &r.body["rpm_limit"], &r.body["allowed_models"]), (200, &json!(7), &json!([])), "{}", r.text);
@@ -350,18 +439,42 @@ async fn what_a_list_cuts_is_named_like_what_it_leaves_out() {
     let long = "n".repeat(300);
     let url = format!("https://hooks.example/{}", "u".repeat(2100));
     let times = [("created_at", "2026-01-01T00:00:00+00:00"), ("updated_at", "2026-01-01T00:00:00+00:00")];
-    s.insert("api_keys", &[("id", KEY), ("name", &long), ("key_hash", "h"), ("key_prefix", "lg-x"), ("scopes", &long), ("webhook_url", &url), ("org_id", ORG), ("app_id", APP)]).await;
+    s.insert(
+        "api_keys",
+        &[("id", KEY), ("name", &long), ("key_hash", "h"), ("key_prefix", "lg-x"), ("scopes", &long), ("webhook_url", &url), ("org_id", ORG), ("app_id", APP)],
+    )
+    .await;
     // Behind the default organization, in which the Owner acts.
-    s.insert("organizations", &[("id", "o1"), ("name", &*long), ("slug", &long), ("created_at", "2099-01-01T00:00:00+00:00"), ("updated_at", "2099-01-01T00:00:00+00:00")]).await;
+    s.insert(
+        "organizations",
+        &[("id", "o1"), ("name", &*long), ("slug", &long), ("created_at", "2099-01-01T00:00:00+00:00"), ("updated_at", "2099-01-01T00:00:00+00:00")],
+    )
+    .await;
     s.insert("organization_members", &[("org_id", "o1"), ("user_id", &me), ("role", "owner")]).await;
     s.insert("applications", &[&[("id", "p1"), ("org_id", ORG), ("name", &*long), ("slug", &long)][..], &times[..]].concat()).await;
     s.insert("users", &[&[("id", "u1"), ("email", &*long), ("role", "member")][..], &times[..]].concat()).await;
     s.insert("organization_members", &[("org_id", ORG), ("user_id", "u1"), ("role", "member")]).await;
-    s.insert("invitations", &[("id", "i1"), ("email", &long), ("role", "member"), ("token", "t"), ("org_id", ORG), ("expires_at", "2099-01-01T00:00:00+00:00"), ("created_at", "2026-01-01T00:00:00+00:00")]).await;
+    s.insert(
+        "invitations",
+        &[
+            ("id", "i1"),
+            ("email", &long),
+            ("role", "member"),
+            ("token", "t"),
+            ("org_id", ORG),
+            ("expires_at", "2099-01-01T00:00:00+00:00"),
+            ("created_at", "2026-01-01T00:00:00+00:00"),
+        ],
+    )
+    .await;
     s.insert("end_users", &[&[("org_id", ORG), ("end_user_id", "e1"), ("alias", &*long)][..], &times[..]].concat()).await;
     s.insert("entity_limits", &[&[("entity_type", "key"), ("entity_id", KEY), ("org_id", ORG), ("budget_duration", &*long)][..], &times[..]].concat()).await;
     s.insert("audit_log", &[("id", "a1"), ("actor_label", &long), ("action", "x"), ("target_type", "x"), ("target_id", &long), ("org_id", ORG)]).await;
-    s.insert("webhook_deliveries", &[("id", "w1"), ("key_id", KEY), ("generation_id", "g1"), ("url", &url), ("attempt_number", "1"), ("success", "1"), ("payload_json", "{}")]).await;
+    s.insert(
+        "webhook_deliveries",
+        &[("id", "w1"), ("key_id", KEY), ("generation_id", "g1"), ("url", &url), ("attempt_number", "1"), ("success", "1"), ("payload_json", "{}")],
+    )
+    .await;
 
     let deliveries = format!("/v1/keys/{KEY}/webhook-deliveries");
     let row = async |list: &str, id: &str| {
@@ -408,12 +521,37 @@ async fn no_row_of_any_list_is_large_whatever_is_stored() {
     let s = server().await;
     let huge = text(300);
     let notes = json!({ "note": huge }).to_string();
-    s.insert("organizations", &[("id", "o1"), ("name", &huge), ("slug", &huge), ("created_at", "2099-01-01 00:00:00"), ("updated_at", "2026-01-01 00:00:00")]).await;
-    s.insert("applications", &[("id", "p1"), ("org_id", ORG), ("name", &huge), ("slug", &huge), ("created_at", "2026-01-01 00:00:00"), ("updated_at", "2026-01-01 00:00:00")]).await;
-    s.insert("users", &[("id", "u1"), ("email", &huge), ("role", "member"), ("created_at", "2026-01-01T00:00:00+00:00"), ("updated_at", "2026-01-01T00:00:00+00:00")]).await;
+    s.insert("organizations", &[("id", "o1"), ("name", &huge), ("slug", &huge), ("created_at", "2099-01-01 00:00:00"), ("updated_at", "2026-01-01 00:00:00")])
+        .await;
+    s.insert(
+        "applications",
+        &[("id", "p1"), ("org_id", ORG), ("name", &huge), ("slug", &huge), ("created_at", "2026-01-01 00:00:00"), ("updated_at", "2026-01-01 00:00:00")],
+    )
+    .await;
+    s.insert(
+        "users",
+        &[("id", "u1"), ("email", &huge), ("role", "member"), ("created_at", "2026-01-01T00:00:00+00:00"), ("updated_at", "2026-01-01T00:00:00+00:00")],
+    )
+    .await;
     s.insert("organization_members", &[("org_id", ORG), ("user_id", "u1"), ("role", "member")]).await;
-    s.insert("invitations", &[("id", "i1"), ("email", &huge), ("role", "member"), ("token", "t"), ("org_id", ORG), ("expires_at", "2099-01-01T00:00:00+00:00"), ("created_at", "2026-01-01T00:00:00+00:00")]).await;
-    s.insert("api_keys", &[("id", KEY), ("name", &huge), ("key_hash", "h"), ("key_prefix", "lg-x"), ("scopes", &huge), ("webhook_url", &huge), ("org_id", ORG), ("app_id", APP)]).await;
+    s.insert(
+        "invitations",
+        &[
+            ("id", "i1"),
+            ("email", &huge),
+            ("role", "member"),
+            ("token", "t"),
+            ("org_id", ORG),
+            ("expires_at", "2099-01-01T00:00:00+00:00"),
+            ("created_at", "2026-01-01T00:00:00+00:00"),
+        ],
+    )
+    .await;
+    s.insert(
+        "api_keys",
+        &[("id", KEY), ("name", &huge), ("key_hash", "h"), ("key_prefix", "lg-x"), ("scopes", &huge), ("webhook_url", &huge), ("org_id", ORG), ("app_id", APP)],
+    )
+    .await;
     let times = [("created_at", "2026-01-01T00:00:00+00:00"), ("updated_at", "2026-01-01T00:00:00+00:00")];
     for (kind, id) in [("key", KEY.to_string()), ("end_user", format!("{ORG}:e1")), ("org_cap", "o1".to_string())] {
         let row = [("entity_type", kind), ("entity_id", &id), ("org_id", ORG), ("budget_duration", &huge), ("allowed_models", &notes), ("metadata", &notes)];
@@ -423,18 +561,63 @@ async fn no_row_of_any_list_is_large_whatever_is_stored() {
     let request = json!({ "request": { "prompt": huge }, "assets": [] }).to_string();
     s.insert(
         "generations",
-        &[("id", "g1"), ("model", "mock/v"), ("provider", "mock"), ("media_type", "video"), ("status", "completed"), ("provider_job_id", &huge), ("result_url", &huge), ("error_message", &huge), ("metadata", &request), ("org_id", ORG), ("app_id", APP)],
+        &[
+            ("id", "g1"),
+            ("model", "mock/v"),
+            ("provider", "mock"),
+            ("media_type", "video"),
+            ("status", "completed"),
+            ("provider_job_id", &huge),
+            ("result_url", &huge),
+            ("error_message", &huge),
+            ("metadata", &request),
+            ("org_id", ORG),
+            ("app_id", APP),
+        ],
     )
     .await;
-    s.insert("request_logs", &[("id", "r1"), ("model", "mock/v"), ("provider", "mock"), ("status", "failed"), ("media_type", "video"), ("error", &huge), ("metadata", &notes), ("org_id", ORG), ("app_id", APP)]).await;
+    s.insert(
+        "request_logs",
+        &[
+            ("id", "r1"),
+            ("model", "mock/v"),
+            ("provider", "mock"),
+            ("status", "failed"),
+            ("media_type", "video"),
+            ("error", &huge),
+            ("metadata", &notes),
+            ("org_id", ORG),
+            ("app_id", APP),
+        ],
+    )
+    .await;
     s.insert(
         "audit_log",
-        &[("id", "a1"), ("actor_label", &huge), ("action", "end_user.update"), ("target_type", "end_user"), ("target_id", &huge), ("before_json", &notes), ("after_json", &notes), ("org_id", ORG)],
+        &[
+            ("id", "a1"),
+            ("actor_label", &huge),
+            ("action", "end_user.update"),
+            ("target_type", "end_user"),
+            ("target_id", &huge),
+            ("before_json", &notes),
+            ("after_json", &notes),
+            ("org_id", ORG),
+        ],
     )
     .await;
     s.insert(
         "webhook_deliveries",
-        &[("id", "w1"), ("key_id", KEY), ("generation_id", "g1"), ("url", &huge), ("attempt_number", "1"), ("success", "1"), ("response_body", &huge), ("error_message", &huge), ("payload_json", &request)],
+        &[
+            ("id", "w1"),
+            ("key_id", KEY),
+            ("generation_id", "g1"),
+            ("url", &huge),
+            ("attempt_number", "1"),
+            ("success", "1"),
+            ("response_body", &huge),
+            ("error_message", &huge),
+            ("payload_json", &request),
+        ],
     )
     .await;
 
@@ -458,7 +641,11 @@ async fn no_row_of_any_list_is_large_whatever_is_stored() {
     for list in lists {
         let r = s.get(list).await;
         assert_eq!(r.status, 200, "{list}: {}", &r.text[..r.text.len().min(400)]);
-        assert!(["g1", "r1", "a1", KEY, "w1", "e1", "u1", "i1", "p1", "o1"].iter().any(|id| r.text.contains(id)), "{list} has the row: {}", &r.text[..r.text.len().min(400)]);
+        assert!(
+            ["g1", "r1", "a1", KEY, "w1", "e1", "u1", "i1", "p1", "o1"].iter().any(|id| r.text.contains(id)),
+            "{list} has the row: {}",
+            &r.text[..r.text.len().min(400)]
+        );
         assert!(r.text.len() < 64 * KIB, "{list} brings {} KiB", r.text.len() / KIB);
     }
 }
@@ -525,7 +712,11 @@ async fn an_export_is_read_and_sent_a_batch_at_a_time() {
         let mut text = pieces.next().await.unwrap().unwrap().to_vec();
         // Newer than all of them, and as old as one that is still to come.
         for (id, at) in [("new", "2026-10-01 11:00:00"), ("r00050-", "2026-10-01 10:00:00")] {
-            let more = if table == "audit_log" { "actor_label, action, target_type, target_id) SELECT 'x', 'x', 'x', 'x'" } else { "model, provider, status) SELECT 'x', 'x', 'completed'" };
+            let more = if table == "audit_log" {
+                "actor_label, action, target_type, target_id) SELECT 'x', 'x', 'x', 'x'"
+            } else {
+                "model, provider, status) SELECT 'x', 'x', 'completed'"
+            };
             s.sql(&format!("INSERT INTO {table} (org_id, id, created_at, {}", more.replace("SELECT ", &format!("SELECT '{ORG}', '{id}', '{at}', ")))).await;
         }
         s.sql(&format!("UPDATE {table} SET {column} = 'changed' WHERE id = 'r00001'")).await;
@@ -593,7 +784,9 @@ async fn a_list_that_is_read_whole_brings_ten_thousand_rows_at_the_most() {
             each.extend(ids);
         }
         assert_eq!(each.iter().collect::<std::collections::HashSet<_>>().len(), all, "{list}: a row is on two pages");
-        for (query, from, holds, more) in [("per_page=100&page=2", 100, 100, true), ("per_page=100&page=101", 10_000, all - 10_000, false), ("per_page=20000", 0, 10_000, true)] {
+        for (query, from, holds, more) in
+            [("per_page=100&page=2", 100, 100, true), ("per_page=100&page=101", 10_000, all - 10_000, false), ("per_page=20000", 0, 10_000, true)]
+        {
             let (ids, says) = read(query).await;
             assert_eq!((ids.as_slice(), says), (&each[from..from + holds], more.then(|| format!("{holds} of {all}"))), "{list}?{query}");
         }

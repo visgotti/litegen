@@ -181,7 +181,11 @@ fn value_of(text: &str, mut stands_for: impl FnMut(&str) -> Option<String>) -> R
             _ => value.push(c),
         }
     }
-    if quote.is_some() { Err(UNCLOSED) } else { Ok((value, text.len())) }
+    if quote.is_some() {
+        Err(UNCLOSED)
+    } else {
+        Ok((value, text.len()))
+    }
 }
 
 /// Whether `line` sets something. `QUJD=`, the last line of a key in base64,
@@ -265,7 +269,10 @@ mod tests {
             ("'two' swords", "blank"),
         ] {
             let refused = read(&format!("FIRST=1\n\nLITEGEN__MASTER_KEY={lost}\n# a $comment\nLAST=2\n")).expect_err(lost);
-            assert!(refused.contains(".env, line 3: LITEGEN__MASTER_KEY has a ") && refused.contains(says) && refused.contains("single quotes"), "{lost}: {refused}");
+            assert!(
+                refused.contains(".env, line 3: LITEGEN__MASTER_KEY has a ") && refused.contains(says) && refused.contains("single quotes"),
+                "{lost}: {refused}"
+            );
             assert!(!refused.contains("sword"), "{lost}: {refused}");
         }
         for no_setting in ["a secret by itself", "=a secret", "my-secret=1", "2SECRETS=1", "export SECRET"] {
@@ -299,7 +306,10 @@ mod tests {
             for between in ["LITEGEN__MASTER_KEY=the-master-key\nLAST=", "LITEGEN__MASTER_KEY=the-master-key\n# isn't it\nLAST=", "# isn't it\nLAST="] {
                 for close in ["it's", "the other half\"", "'", "\"it's\"", "4"] {
                     let refused = read(&format!("FIRST={open}\n{between}{close}\n"));
-                    assert!(refused.as_ref().is_err_and(|why| why.contains("line 1: FIRST has a quote") && !why.contains("secret")), "{open} {between} {close}: {refused:?}");
+                    assert!(
+                        refused.as_ref().is_err_and(|why| why.contains("line 1: FIRST has a quote") && !why.contains("secret")),
+                        "{open} {between} {close}: {refused:?}"
+                    );
                 }
             }
         }

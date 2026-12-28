@@ -39,8 +39,11 @@ async fn a_turned_vendor_mesh_is_delivered_facing_z_with_the_vendors_file_kept()
     assert_eq!(meshes.iter().map(|m| m["format"].as_str().unwrap()).collect::<Vec<_>>(), ["glb", "obj"], "{done}");
     for m in &meshes {
         let s = &m["scene"];
-        assert_eq!((s["units"].as_str(), s["up"].as_str(), s["front"].as_str(), s["oriented_by"].as_str()),
-            (Some("m"), Some("+y"), Some("+z"), Some("litegen")), "{m}");
+        assert_eq!(
+            (s["units"].as_str(), s["up"].as_str(), s["front"].as_str(), s["oriented_by"].as_str()),
+            (Some("m"), Some("+y"), Some("+z"), Some("litegen")),
+            "{m}"
+        );
         // The nose is on the front: +Z once delivered.
         assert!(s["bounds"]["max"][2].as_f64().unwrap() > 0.15, "{m}");
     }

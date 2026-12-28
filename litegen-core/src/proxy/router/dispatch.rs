@@ -113,7 +113,13 @@ impl ProxyRouter {
     /// breaker that is open, a rate limit that is reached, a row that can't run
     /// the request, or a job whose vendor says itself that it came to nothing;
     /// never once a vendor may have made what was asked for.
-    pub(super) async fn dispatch<'p, C: VendorCall>(&self, call: &C, asked: &ModelSchema, plan: &'p Plan<C::Request>, creds: &OrgCredentials) -> Result<Served<'p, C>, ProxyError> {
+    pub(super) async fn dispatch<'p, C: VendorCall>(
+        &self,
+        call: &C,
+        asked: &ModelSchema,
+        plan: &'p Plan<C::Request>,
+        creds: &OrgCredentials,
+    ) -> Result<Served<'p, C>, ProxyError> {
         let begun = Instant::now();
         let mut attempts = Attempts::default();
         'next: for place in self.in_order(plan, &asked.id, true) {
@@ -128,7 +134,9 @@ impl ProxyRouter {
             let row = own_row.map_or(asked, |reading| &*reading.schema);
             let said = |why: &Skip| match why {
                 // Such a limit is there to be reached.
-                Skip::AtItsLimit(_) => debug!(provider = %provider, model = %row.id, makes = C::MAKES, why = %why.named(provider), "a deployment is passed over"),
+                Skip::AtItsLimit(_) => {
+                    debug!(provider = %provider, model = %row.id, makes = C::MAKES, why = %why.named(provider), "a deployment is passed over")
+                }
                 _ => warn!(provider = %provider, model = %row.id, makes = C::MAKES, why = %why.named(provider), "a deployment is passed over"),
             };
             if creds.closed_to(provider) {
@@ -277,7 +285,12 @@ impl ProxyRouter {
     /// What `deployment` is called through with `credential` (`None`: the
     /// gateway's own), for a request for `asked`. `Err` is why it is passed
     /// over.
-    async fn adapter_for<C: VendorCall>(&self, asked: &ModelSchema, deployment: &Deployment<C::Request>, credential: Option<ProviderCredentials>) -> Result<Arc<C::Adapter>, Skip> {
+    async fn adapter_for<C: VendorCall>(
+        &self,
+        asked: &ModelSchema,
+        deployment: &Deployment<C::Request>,
+        credential: Option<ProviderCredentials>,
+    ) -> Result<Arc<C::Adapter>, Skip> {
         let row = match &deployment.row {
             None => asked,
             Some(Ok(own)) => &*own.schema,
@@ -298,7 +311,12 @@ impl ProxyRouter {
     /// `provider`'s adapter for a call that runs `row`, on `credential` (`None`:
     /// the gateway's own). `Err` when there is none, or the key has nothing of
     /// what the row needs beside it, or something that can't work.
-    pub(super) async fn adapter_on<C: VendorCall>(&self, provider: &str, row: &ModelSchema, credential: Option<ProviderCredentials>) -> Result<Arc<C::Adapter>, Skip> {
+    pub(super) async fn adapter_on<C: VendorCall>(
+        &self,
+        provider: &str,
+        row: &ModelSchema,
+        credential: Option<ProviderCredentials>,
+    ) -> Result<Arc<C::Adapter>, Skip> {
         let missing = self.missing_setting(provider, &row.id, row.needs_setting.as_deref(), credential.as_ref()).await;
         let Some(adapter) = C::adapter(&self.registry, provider, credential).await else {
             return Err(self.no_adapter(provider).await);

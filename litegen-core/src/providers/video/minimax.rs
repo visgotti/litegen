@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ParamSpec};
-use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, Made, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
 };
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// MiniMax's free question about a key: one of the account's video tasks, on
@@ -40,9 +40,8 @@ pub(crate) fn v2_base(api_base: &str) -> String {
 ///   Verbatim: "Currently available: `MiniMax-H3`, `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`,
 ///   `MiniMax-H3-Max`, `MiniMax-H3-Max-Turbo`, `MiniMax-H3-MG`, `MiniMax-H3-NC`." — all seven
 ///   are carried (a new one needs its id here, or it is sent to v1).
-const V2_MODELS: &[&str] = &[
-    "MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max", "MiniMax-H3-Max-Turbo", "MiniMax-H3-MG", "MiniMax-H3-NC",
-];
+const V2_MODELS: &[&str] =
+    &["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-Max", "MiniMax-H3-Max-Turbo", "MiniMax-H3-MG", "MiniMax-H3-NC"];
 
 /// The V2 models with no `adaptive` ratio, which a reference request that names
 /// none would ride on.
@@ -82,9 +81,7 @@ pub struct MiniMaxVideoProvider {
 
 impl MiniMaxVideoProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("minimax", "https://api.minimax.io/v1", AuthSpec::bearer(), Duration::from_secs(120)),
-        }
+        Self { api: VendorApi::new("minimax", "https://api.minimax.io/v1", AuthSpec::bearer(), Duration::from_secs(120)) }
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -152,11 +149,7 @@ impl MiniMaxVideoProvider {
         if let Some(d) = duration {
             body["duration"] = d;
         }
-        let resolution = extras
-            .resolution
-            .clone()
-            .map(Value::String)
-            .or_else(|| Self::param_default(model, "resolution"));
+        let resolution = extras.resolution.clone().map(Value::String).or_else(|| Self::param_default(model, "resolution"));
         if let Some(r) = resolution {
             body["resolution"] = r;
         }
@@ -165,9 +158,7 @@ impl MiniMaxVideoProvider {
         // not error but is ignored and treated as `adaptive`".
         // @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-create.md> (2026-12-23)
         let needs_ratio = text_only || NO_ADAPTIVE_RATIO.contains(&Self::resolve_model(&model.id));
-        let ratio = extras.aspect_ratio.clone().map(Value::String).or_else(|| {
-            if needs_ratio { Self::param_default(model, "aspect_ratio") } else { None }
-        });
+        let ratio = extras.aspect_ratio.clone().map(Value::String).or_else(|| if needs_ratio { Self::param_default(model, "aspect_ratio") } else { None });
         if let Some(r) = ratio {
             body["ratio"] = r;
         }
@@ -195,11 +186,7 @@ impl MiniMaxVideoProvider {
         // Errors are OpenAI-style: the real HTTP status, and
         // `{type: "error", error: {type, message, http_code}, request_id}`.
         let data = send(request, "MiniMax", Call::Billed).await?.json()?;
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_id(&data, "/task_id", "MiniMax")?,
-            provider: "minimax".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/task_id", "MiniMax")?, provider: "minimax".to_string(), model: model.id.clone() })
     }
 
     /// V2 poll: `GET /v2/query/video_generation/{task_id}` -> `{task}`.
@@ -210,10 +197,7 @@ impl MiniMaxVideoProvider {
     /// @see <https://platform.minimax.io/docs/api-reference/video-generation-v2-query.md> (2026-09-11)
     ///   Verbatim: "enum: - queued - running - succeeded - failed - cancelled"
     ///   Verbatim: "Once the task succeeds (`status=succeeded`), retrieve video output from `content.url`"
-    async fn poll_status_v2(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status_v2(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let url = format!("{}/query/video_generation/{}", self.v2_base(), handle.provider_job_id);
         let data = send(self.api.request_to(reqwest::Method::GET, &url)?, "MiniMax", Call::Free).await?.json()?;
 
@@ -229,10 +213,7 @@ impl MiniMaxVideoProvider {
         let video_url = task["content"]["url"].as_str().filter(|u| !u.is_empty()).map(String::from);
         let (status, error) = match task["status"].as_str() {
             Some("succeeded") if video_url.is_some() => (GenerationStatus::Completed, None),
-            Some("succeeded") => (
-                GenerationStatus::Failed,
-                Some("MiniMax V2 task succeeded but returned no content.url".into()),
-            ),
+            Some("succeeded") => (GenerationStatus::Failed, Some("MiniMax V2 task succeeded but returned no content.url".into())),
             Some(s @ ("failed" | "cancelled")) => {
                 let msg = task["error"]["message"]
                     .as_str()
@@ -264,15 +245,12 @@ impl MiniMaxVideoProvider {
     async fn retrieve_file_url(&self, file_id: &str) -> Result<String, ProviderError> {
         let builder = self.api.get(&format!("files/retrieve?file_id={}", file_id))?;
         let data = send(builder, "MiniMax", Call::Free).await?.json_unless(minimax_refusal)?;
-        data["file"]["download_url"]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| ProviderError::RequestFailed {
-                message: "MiniMax files/retrieve missing file.download_url".to_string(),
-                status_code: None,
-                provider_error: Some(data),
-                retryable: false,
-            })
+        data["file"]["download_url"].as_str().map(String::from).ok_or_else(|| ProviderError::RequestFailed {
+            message: "MiniMax files/retrieve missing file.download_url".to_string(),
+            status_code: None,
+            provider_error: Some(data),
+            retryable: false,
+        })
     }
 }
 
@@ -283,7 +261,11 @@ impl MiniMaxVideoProvider {
 /// @see <https://platform.minimax.io/docs/api-reference/errorcode.md> (2026-12-26)
 pub(crate) fn made_of(task: &Value) -> Made {
     let withheld = task["base_resp"]["status_code"] == 1027 || task["error"]["code"] == "1027";
-    if withheld { Made::Maybe } else { Made::Nothing }
+    if withheld {
+        Made::Maybe
+    } else {
+        Made::Nothing
+    }
 }
 
 /// MiniMax's own refusal, by `base_resp.status_code` in its answer's body; 0 is
@@ -396,9 +378,7 @@ impl VideoProvider for MiniMaxVideoProvider {
                 // required. `image_file` is the *image* API's field; the
                 // video schema has no such property.
                 // @see <https://platform.minimax.io/docs/api-reference/video-generation-s2v.md>
-                "subject" | "reference" => {
-                    body["subject_reference"] = json!([{ "type": "character", "image": [image] }])
-                }
+                "subject" | "reference" => body["subject_reference"] = json!([{ "type": "character", "image": [image] }]),
                 _ => body["first_frame_image"] = Value::String(image),
             }
         }
@@ -418,17 +398,10 @@ impl VideoProvider for MiniMaxVideoProvider {
 
         let builder = with_json(self.api.post("video_generation")?, body);
         let data = send(builder, "MiniMax", Call::Billed).await?.json_unless(minimax_refusal)?;
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_id(&data, "/task_id", "MiniMax")?,
-            provider: "minimax".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/task_id", "MiniMax")?, provider: "minimax".to_string(), model: model.id.clone() })
     }
 
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         if Self::is_v2(&handle.model) {
             return self.poll_status_v2(handle).await;
         }
@@ -448,20 +421,14 @@ impl VideoProvider for MiniMaxVideoProvider {
             "Success" => match data["file_id"].as_str().filter(|f| !f.is_empty()) {
                 Some(file_id) => match self.retrieve_file_url(file_id).await {
                     Ok(url) => (GenerationStatus::Completed, Some(url), None),
-                    Err(ProviderError::RequestFailed { retryable: false, message, .. }) => (
-                        GenerationStatus::Failed,
-                        None,
-                        Some(format!("MiniMax finished the job, but its file could not be fetched: {message}").into()),
-                    ),
+                    Err(ProviderError::RequestFailed { retryable: false, message, .. }) => {
+                        (GenerationStatus::Failed, None, Some(format!("MiniMax finished the job, but its file could not be fetched: {message}").into()))
+                    }
                     Err(e) => return Err(e),
                 },
                 None => (GenerationStatus::Failed, None, Some("MiniMax reported Success without a file_id".into())),
             },
-            "Fail" => (
-                GenerationStatus::Failed,
-                None,
-                Some(Failure::new(data["base_resp"]["status_msg"].as_str().unwrap_or("failed"), made_of(&data))),
-            ),
+            "Fail" => (GenerationStatus::Failed, None, Some(Failure::new(data["base_resp"]["status_msg"].as_str().unwrap_or("failed"), made_of(&data)))),
             // "Preparing", "Queueing", "Processing", "Success", "Fail".
             "Preparing" | "Queueing" | "Processing" => (GenerationStatus::Processing, None, None),
             other => return Ok(super::unknown_state("minimax", Some(other).filter(|s| !s.is_empty()))),
@@ -486,8 +453,8 @@ impl VideoProvider for MiniMaxVideoProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::proxy::materializer::MaterializedRef;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -506,13 +473,33 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> VideoExtras {
-        VideoExtras { duration_seconds: 6.0, aspect_ratio: None, resolution: Some("1080P".to_string()), fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None }
+        VideoExtras {
+            duration_seconds: 6.0,
+            aspect_ratio: None,
+            resolution: Some("1080P".to_string()),
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        }
     }
 
     #[tokio::test]
@@ -574,7 +561,20 @@ mod tests {
         let provider = make_provider(&server.uri());
         let schema = ref_schema("minimax/S2V-01");
         let base = make_base("the same character waves", "minimax/S2V-01");
-        let extras = VideoExtras { duration_seconds: 6.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None };
+        let extras = VideoExtras {
+            duration_seconds: 6.0,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        };
         let materialized = MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef {
                 role: "subject".to_string(),
@@ -611,16 +611,25 @@ mod tests {
     }
 
     fn url_ref(role: &str, url: &str) -> crate::proxy::materializer::MaterializedRef {
-        crate::proxy::materializer::MaterializedRef {
-            role: role.to_string(),
-            form: MaterializedRefForm::Url(url.to_string()),
-            time_s: None,
-        }
+        crate::proxy::materializer::MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None }
     }
 
     fn default_extras() -> VideoExtras {
         // The gateway's default duration (5 s); no resolution or ratio given.
-        VideoExtras { duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None }
+        VideoExtras {
+            duration_seconds: 5.0,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        }
     }
 
     async fn sent_body(server: &MockServer) -> Value {
@@ -673,7 +682,10 @@ mod tests {
             let server = MockServer::start().await;
             mount_v2_submit(&server, "h3-variant").await;
             let materialized = MaterializedRequest { refs: vec![] };
-            make_v2_provider(&server).generate(&ref_schema(id), &make_base("a lighthouse", id), &default_extras(), &materialized).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            make_v2_provider(&server)
+                .generate(&ref_schema(id), &make_base("a lighthouse", id), &default_extras(), &materialized)
+                .await
+                .unwrap_or_else(|e| panic!("{id}: {e:?}"));
             let body = sent_body(&server).await;
             assert_eq!(body["model"], id.trim_start_matches("minimax/"), "{body}");
             assert_eq!(body["resolution"], "768P", "{body}");
@@ -698,7 +710,10 @@ mod tests {
             let server = MockServer::start().await;
             mount_v2_submit(&server, "h3-ref").await;
             let materialized = MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/r.png")] };
-            make_v2_provider(&server).generate(&ref_schema(id), &make_base("a lighthouse", id), &default_extras(), &materialized).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            make_v2_provider(&server)
+                .generate(&ref_schema(id), &make_base("a lighthouse", id), &default_extras(), &materialized)
+                .await
+                .unwrap_or_else(|e| panic!("{id}: {e:?}"));
             let body = sent_body(&server).await;
             assert_eq!(body["ratio"].as_str(), want, "{id}: {body}");
         }
@@ -712,7 +727,20 @@ mod tests {
         let provider = make_v2_provider(&server);
         let schema = ref_schema("minimax/MiniMax-H3-Max");
         let base = make_base("a little girl grows up", "minimax/MiniMax-H3-Max");
-        let extras = VideoExtras { duration_seconds: 6.0, aspect_ratio: None, resolution: Some("480P".to_string()), fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None };
+        let extras = VideoExtras {
+            duration_seconds: 6.0,
+            aspect_ratio: None,
+            resolution: Some("480P".to_string()),
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        };
         let materialized = MaterializedRequest {
             refs: vec![
                 url_ref("first_frame", "https://img.test/start.png"),
@@ -751,9 +779,7 @@ mod tests {
         let provider = make_v2_provider(&server);
         let schema = ref_schema("minimax/MiniMax-H3");
         let base = make_base("the character follows reference image 1", "minimax/MiniMax-H3");
-        let materialized = MaterializedRequest {
-            refs: vec![url_ref("reference", "https://img.test/a.png"), url_ref("reference", "https://img.test/b.png")],
-        };
+        let materialized = MaterializedRequest { refs: vec![url_ref("reference", "https://img.test/a.png"), url_ref("reference", "https://img.test/b.png")] };
 
         provider.generate(&schema, &base, &default_extras(), &materialized).await.unwrap();
 
@@ -822,14 +848,20 @@ mod tests {
         let tasks = [
             ("t-queued", json!({ "task": { "id": "t-queued", "model": "MiniMax-H3", "status": "queued" } })),
             ("t-running", json!({ "task": { "id": "t-running", "model": "MiniMax-H3", "status": "running" } })),
-            ("t-failed", json!({ "task": {
+            (
+                "t-failed",
+                json!({ "task": {
                 "id": "t-failed", "model": "MiniMax-H3", "status": "failed",
                 "error": { "code": "1026", "message": "video description contains sensitive content" }
-            } })),
-            ("t-done", json!({ "task": {
+            } }),
+            ),
+            (
+                "t-done",
+                json!({ "task": {
                 "id": "t-done", "model": "MiniMax-H3", "status": "succeeded",
                 "content": { "url": "https://cdn.minimax/h3.mp4" }, "task_type": "generation", "modality": "video"
-            } })),
+            } }),
+            ),
         ];
         for (id, resp) in &tasks {
             Mock::given(method("GET"))
@@ -886,12 +918,27 @@ mod tests {
     /// @see <https://platform.minimax.io/docs/api-reference/errorcode.md> (2026-12-26)
     #[tokio::test]
     async fn a_submit_that_ended_in_an_error_of_minimaxs_own_may_have_been_taken() {
-        for (code, lost) in [(1001, true), (1024, true), (1033, true), (2066, true), (1002, false), (1045, false), (2045, false), (2064, false), (1041, false), (2046, false), (2047, false)] {
+        for (code, lost) in [
+            (1001, true),
+            (1024, true),
+            (1033, true),
+            (2066, true),
+            (1002, false),
+            (1045, false),
+            (2045, false),
+            (2064, false),
+            (1041, false),
+            (2046, false),
+            (2047, false),
+        ] {
             let server = MockServer::start().await;
             let answer = json!({ "base_resp": { "status_code": code, "status_msg": "no" } });
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
             let id = "minimax/MiniMax-Hailuo-02";
-            let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+            let err = make_provider(&server.uri())
+                .generate(&ref_schema(id), &make_base("x", id), &make_extras(), &MaterializedRequest { refs: vec![] })
+                .await
+                .unwrap_err();
             assert_eq!((matches!(err, ProviderError::Lost { .. }), err.is_retryable()), (lost, !lost), "{code}: {err:?}");
         }
     }
@@ -1028,7 +1075,10 @@ mod tests {
         };
         let mut extras = make_extras();
         extras.extra = Some(json!({ "fast_pretreatment": true }));
-        make_provider(&server.uri()).generate(&ref_schema("minimax/MiniMax-Hailuo-02"), &make_base("x", "minimax/MiniMax-Hailuo-02"), &extras, &refs).await.unwrap();
+        make_provider(&server.uri())
+            .generate(&ref_schema("minimax/MiniMax-Hailuo-02"), &make_base("x", "minimax/MiniMax-Hailuo-02"), &extras, &refs)
+            .await
+            .unwrap();
         let body = submitted(&server).await;
         assert!(body["first_frame_image"].as_str().unwrap().starts_with("data:image/jpeg;base64,"), "{body}");
         assert!(body.get("fast_pretreatment").is_none(), "{body}");
@@ -1045,7 +1095,10 @@ mod tests {
         accept(&v1).await;
         let mut extras = make_extras();
         extras.extra = extra.clone();
-        make_provider(&v1.uri()).generate(&ref_schema("minimax/MiniMax-Hailuo-2.3"), &make_base("x", "minimax/MiniMax-Hailuo-2.3"), &extras, &none()).await.unwrap();
+        make_provider(&v1.uri())
+            .generate(&ref_schema("minimax/MiniMax-Hailuo-2.3"), &make_base("x", "minimax/MiniMax-Hailuo-2.3"), &extras, &none())
+            .await
+            .unwrap();
         let v2 = MockServer::start().await;
         mount_v2_submit(&v2, "t").await;
         let mut extras = default_extras();
@@ -1068,7 +1121,15 @@ mod tests {
             .await;
         let mut p = make_provider(&server.uri());
         p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let err = p.generate(&ref_schema("minimax/MiniMax-Hailuo-02"), &make_base("x", "minimax/MiniMax-Hailuo-02"), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+        let err = p
+            .generate(
+                &ref_schema("minimax/MiniMax-Hailuo-02"),
+                &make_base("x", "minimax/MiniMax-Hailuo-02"),
+                &make_extras(),
+                &MaterializedRequest { refs: vec![] },
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
@@ -1080,8 +1141,19 @@ mod tests {
     #[tokio::test]
     async fn a_query_turned_away_is_asked_again_not_failed() {
         for (code, retryable) in [
-            (1002, true), (1001, true), (1024, true), (1033, true), (2066, true), (2064, true), (1045, true), (2045, true), (1004, false), (2013, false),
-            (1041, true), (2046, true), (2047, true),
+            (1002, true),
+            (1001, true),
+            (1024, true),
+            (1033, true),
+            (2066, true),
+            (2064, true),
+            (1045, true),
+            (2045, true),
+            (1004, false),
+            (2013, false),
+            (1041, true),
+            (2046, true),
+            (2047, true),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("GET"))
@@ -1129,16 +1201,16 @@ mod tests {
             let server = MockServer::start().await;
             mount_v2_submit(&server, "h3").await;
             let none = MaterializedRequest { refs: vec![] };
-            make_v2_provider(&server).generate(m, &make_base("a lighthouse", &m.id), &default_extras(), &none).await.unwrap_or_else(|e| panic!("{}: {e:?}", m.id));
+            make_v2_provider(&server)
+                .generate(m, &make_base("a lighthouse", &m.id), &default_extras(), &none)
+                .await
+                .unwrap_or_else(|e| panic!("{}: {e:?}", m.id));
             let body = sent_body(&server).await;
             assert_eq!((body["model"].as_str(), body["resolution"].as_str()), (Some(native), Some("768P")), "{body}");
             v2.push(native.to_string());
         }
         v2.sort();
-        assert_eq!(
-            v2,
-            ["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-MG", "MiniMax-H3-Max", "MiniMax-H3-Max-Turbo", "MiniMax-H3-NC"]
-        );
+        assert_eq!(v2, ["MiniMax-H3", "MiniMax-H3-Highspeed", "MiniMax-H3-Lite", "MiniMax-H3-MG", "MiniMax-H3-Max", "MiniMax-H3-Max-Turbo", "MiniMax-H3-NC"]);
     }
 
     /// "Use the optional `generate_audio` parameter to control whether the
@@ -1250,7 +1322,14 @@ mod tests {
                 (answer(200, json!({ "items": [], "total": 0 })), Accepted, ""),
                 // What a made-up key got on 2026-12-23: the words for a missing one.
                 (
-                    answer(401, error("authorized_error", "login fail: Please carry the API secret key in the 'Authorization' field of the request header (1004)", "401")),
+                    answer(
+                        401,
+                        error(
+                            "authorized_error",
+                            "login fail: Please carry the API secret key in the 'Authorization' field of the request header (1004)",
+                            "401",
+                        ),
+                    ),
                     Refused,
                     "login fail",
                 ),

@@ -146,14 +146,20 @@ impl SentBack {
             // it doesn't have is somebody's own.
             let same = match &set_by {
                 None => is_same(sent, now),
-                Some((_, its)) => (sent.is_null() || sent.is_object() && !its.has_a_stranger(sent)) && its.names().into_iter().filter(|name| !is_left_out(sent, name)).all(|name| is_same(&sent[name], &now[name])),
+                Some((_, its)) => {
+                    (sent.is_null() || sent.is_object() && !its.has_a_stranger(sent))
+                        && its.names().into_iter().filter(|name| !is_left_out(sent, name)).all(|name| is_same(&sent[name], &now[name]))
+                }
             };
             if !same {
                 others.push((field, set_by.map(|(route, _)| route)));
             }
         }
         let Some((first, _)) = others.first() else { return Ok(()) };
-        let named: Vec<String> = others.iter().map(|(field, set_by)| format!("`{field}`{}", set_by.as_ref().map(|route| format!(" (set with {route})")).unwrap_or_default())).collect();
+        let named: Vec<String> = others
+            .iter()
+            .map(|(field, set_by)| format!("`{field}`{}", set_by.as_ref().map(|route| format!(" (set with {route})")).unwrap_or_default()))
+            .collect();
         let message = format!("not a field of this request, and not as it is now: {}. It takes: {}", named.join(", "), takes.names().join(", "));
         Err(field_error(StatusCode::BAD_REQUEST, "unknown_field", &message, Some(first.as_str())))
     }
@@ -172,7 +178,9 @@ fn is_same(sent: &Value, now: &Value) -> bool {
         (Value::Number(sent), Value::Number(now)) => sent.as_f64() == now.as_f64(),
         (Value::String(sent), Value::String(now)) => sent == now || moment(sent).zip(moment(now)).is_some_and(|(sent, now)| is_same_moment(sent, now)),
         (Value::Array(sent), Value::Array(now)) => sent.len() == now.len() && sent.iter().zip(now).all(|(sent, now)| is_same(sent, now)),
-        (Value::Object(sent), Value::Object(now)) => sent.keys().chain(now.keys()).all(|name| is_same(sent.get(name).unwrap_or(&Value::Null), now.get(name).unwrap_or(&Value::Null))),
+        (Value::Object(sent), Value::Object(now)) => {
+            sent.keys().chain(now.keys()).all(|name| is_same(sent.get(name).unwrap_or(&Value::Null), now.get(name).unwrap_or(&Value::Null)))
+        }
         _ => sent == now,
     }
 }
@@ -240,7 +248,9 @@ where
         match &e {
             PathRejection::FailedToDeserializePathParams(e) if e.status().is_client_error() => {
                 let param = match e.kind() {
-                    ErrorKind::ParseErrorAtKey { key, .. } | ErrorKind::DeserializeError { key, .. } | ErrorKind::InvalidUtf8InPathParam { key } => Some(key.as_str()),
+                    ErrorKind::ParseErrorAtKey { key, .. } | ErrorKind::DeserializeError { key, .. } | ErrorKind::InvalidUtf8InPathParam { key } => {
+                        Some(key.as_str())
+                    }
                     _ => None,
                 };
                 Err(field_error(StatusCode::BAD_REQUEST, "malformed_request", &e.body_text(), param))

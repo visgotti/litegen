@@ -69,21 +69,14 @@ mod tests {
         // Record a test counter so there is at least one metric
         metrics::counter!("litegen_test_counter_total").increment(1);
 
-        let app = axum::Router::new()
-            .route("/metrics", axum::routing::get(metrics_handler));
+        let app = axum::Router::new().route("/metrics", axum::routing::get(metrics_handler));
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/metrics")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/metrics").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
 
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body = String::from_utf8(bytes.to_vec()).unwrap();
 
         // Prometheus text format always has lines like "# TYPE ..." or "# HELP ..."

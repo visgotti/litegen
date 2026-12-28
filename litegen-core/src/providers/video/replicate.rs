@@ -11,14 +11,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::providers::auth::AuthSpec;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, CancelOutcome, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, CancelOutcome, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::types::*;
 
 /// Replicate video generation provider.
@@ -106,9 +106,7 @@ fn flux_3_images(refs: &[MaterializedRef]) -> Vec<String> {
 
 impl ReplicateVideoProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("replicate", "https://api.replicate.com/v1", AuthSpec::bearer(), Duration::from_secs(600)),
-        }
+        Self { api: VendorApi::new("replicate", "https://api.replicate.com/v1", AuthSpec::bearer(), Duration::from_secs(600)) }
     }
 }
 
@@ -138,8 +136,7 @@ impl VideoProvider for ReplicateVideoProvider {
         if native_model(&model.id) != Some(Native::Flux3) {
             return Ok(());
         }
-        let times: Vec<Option<f64>> =
-            base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
+        let times: Vec<Option<f64>> = base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
         check_flux_3(&model.id, extras, roles, &times)
     }
 
@@ -159,8 +156,7 @@ impl VideoProvider for ReplicateVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let native = native_model(&model.id)
-            .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "replicate".into() })?;
+        let native = native_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "replicate".into() })?;
         // The operator's `model_mapping` names another version
         // ("owner/name:version", or for AnimateDiff a bare hash) or, for an
         // official model, another model ("owner/name").
@@ -247,21 +243,14 @@ impl VideoProvider for ReplicateVideoProvider {
         // whatever host the response chose.
         let job_data = json!({ "prediction_id": prediction_id });
 
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_data.to_string(),
-            provider: "replicate".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_data.to_string(), provider: "replicate".to_string(), model: model.id.clone() })
     }
 
     /// Poll a prediction (`GET {api_base}/predictions/{id}`), reading `status`
     /// (`succeeded`/`failed`/`processing`/`starting`) and the `output` URL(s).
     ///
     /// @see <https://replicate.com/docs/reference/http#predictions.get> — get a prediction
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         // Rows stored before 2026-10-30 also carry a `poll_url`; it is ignored.
         let prediction_id = serde_json::from_str::<Value>(&handle.provider_job_id)
             .ok()
@@ -305,16 +294,8 @@ impl VideoProvider for ReplicateVideoProvider {
         };
 
         // Video URL from output (string or array of strings)
-        let video_url = data["output"]
-            .as_str()
-            .map(String::from)
-            .or_else(|| {
-                data["output"]
-                    .as_array()
-                    .and_then(|a| a.first())
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-            });
+        let video_url =
+            data["output"].as_str().map(String::from).or_else(|| data["output"].as_array().and_then(|a| a.first()).and_then(|v| v.as_str()).map(String::from));
 
         // A success with nothing to deliver is a failure, not an empty result.
         if status == GenerationStatus::Completed && video_url.is_none() {
@@ -381,8 +362,8 @@ impl VideoProvider for ReplicateVideoProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::{MockServer, Mock, ResponseTemplate};
     use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn ref_schema(id: &str) -> crate::capabilities::ModelSchema {
         let r = crate::capabilities::CapabilityRegistry::shipped();
@@ -390,9 +371,7 @@ mod tests {
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn make_provider(api_base: &str) -> ReplicateVideoProvider {
@@ -430,8 +409,13 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -546,10 +530,8 @@ mod tests {
             .mount(&server)
             .await;
         let provider = make_provider(&server.uri());
-        let handle = provider
-            .generate(&ref_schema("replicate/video"), &make_base("clouds", "replicate/video"), &make_extras(), &empty_materialized())
-            .await
-            .unwrap();
+        let handle =
+            provider.generate(&ref_schema("replicate/video"), &make_base("clouds", "replicate/video"), &make_extras(), &empty_materialized()).await.unwrap();
         provider.poll_status(&handle).await.unwrap();
         assert!(elsewhere.received_requests().await.unwrap().is_empty(), "the key went to the host the response named");
         assert_eq!(server.received_requests().await.unwrap().iter().filter(|r| r.method.as_str() == "GET").count(), 1);
@@ -624,10 +606,7 @@ mod tests {
     #[tokio::test]
     async fn extra_cannot_replace_what_litegen_sends() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" }))).mount(&server).await;
         let mut base = make_base("waves", "replicate/video");
         base.seed = Some(5);
         let mut extras = make_extras();
@@ -692,7 +671,8 @@ mod tests {
         extras.aspect_ratio = Some("2:1".into());
         extras.resolution = Some("1080p".into());
         extras.audio = Some(false);
-        extras.extra = Some(json!({ "safety_tolerance": 1, "images": ["other"], "start_video": "other", "duration": "20", "generate_audio": true, "resolution": "720p" }));
+        extras.extra =
+            Some(json!({ "safety_tolerance": 1, "images": ["other"], "start_video": "other", "duration": "20", "generate_audio": true, "resolution": "720p" }));
         assert_eq!(
             flux_3_input(&extras, &[("last_frame", None), ("first_frame", None)]).await,
             json!({
@@ -719,7 +699,11 @@ mod tests {
         for (extras, roles, words) in [
             (with(Some("1080p"), json!({ "draft": true })), vec![], "replicate/flux-3-video: a draft renders at 720p only, not 1080p"),
             (with(None, json!({ "safety_tolerance": 3 })), vec![("first_frame", None)], "replicate/flux-3-video: safety_tolerance is at most 2 with an image"),
-            (with(None, json!({})), vec![("keyframe", Some(2.0))], "replicate/flux-3-video: one image opens the clip; send it as a first_frame, or at least two keyframes"),
+            (
+                with(None, json!({})),
+                vec![("keyframe", Some(2.0))],
+                "replicate/flux-3-video: one image opens the clip; send it as a first_frame, or at least two keyframes",
+            ),
         ] {
             let server = MockServer::start().await;
             let provider = make_provider(&server.uri());
@@ -745,10 +729,7 @@ mod tests {
     /// another name, that model. Its request stays the row's.
     #[tokio::test]
     async fn a_mapped_flux_3_keeps_its_own_fields() {
-        for (mapped, at, version) in [
-            ("acme/tuned", "/models/acme/tuned/predictions", None),
-            ("acme/tuned:abc123", "/predictions", Some("abc123")),
-        ] {
+        for (mapped, at, version) in [("acme/tuned", "/models/acme/tuned/predictions", None), ("acme/tuned:abc123", "/predictions", Some("abc123"))] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "p1" }))).mount(&server).await;
             let mut provider = make_provider(&server.uri());

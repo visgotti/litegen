@@ -3,10 +3,10 @@
 //! it at an unguessable litegen URL that answers for an hour and outlives the
 //! request; one that takes `data:` URIs keeps getting them.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 use wiremock::matchers::{method, path};
@@ -19,11 +19,7 @@ fn png() -> Vec<u8> {
 }
 
 async fn post(app: &axum::Router, at: &str, body: Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -112,16 +108,20 @@ async fn fal_trellis_still_receives_the_upload_inline_as_a_data_uri() {
         cfg.providers.insert("fal".into(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": uri })).unwrap());
     })
     .await;
-    let (status, resp) = post(&app, "/v1/models3d/generations", json!({
-        "model": "fal/trellis",
-        "reference_images": [{ "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(png()), "role": "init" }],
-    })).await;
+    let (status, resp) = post(
+        &app,
+        "/v1/models3d/generations",
+        json!({
+            "model": "fal/trellis",
+            "reference_images": [{ "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(png()), "role": "init" }],
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{resp}");
     let sent: Vec<_> = server.received_requests().await.unwrap().into_iter().filter(|r| r.url.path() == "/fal-ai/trellis").collect();
     let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
     assert!(body["image_url"].as_str().is_some_and(|u| u.starts_with("data:image/png;base64,")), "{body}");
 }
-
 
 /// A published reference is never reachable through the asset route, which
 /// checks no expiry; and that route serves only litegen's own result files,
@@ -190,7 +190,12 @@ async fn a_data_uri_under_url_is_recorded_as_the_picture_it_is() {
     let row = Request::get(format!("/v1/generations/{}", made["id"].as_str().unwrap())).body(Body::empty()).unwrap();
     let row: Value = serde_json::from_slice(&axum::body::to_bytes(app.oneshot(row).await.unwrap().into_body(), 1 << 20).await.unwrap()).unwrap();
     let kept = &row["metadata"]["request"]["reference_images"][0];
-    assert_eq!((kept["type"].as_str(), kept["bytes"].as_u64(), kept.get("url")), (Some("base64"), Some(image.len() as u64), None), "{}", &row.to_string()[..row.to_string().len().min(800)]);
+    assert_eq!(
+        (kept["type"].as_str(), kept["bytes"].as_u64(), kept.get("url")),
+        (Some("base64"), Some(image.len() as u64), None),
+        "{}",
+        &row.to_string()[..row.to_string().len().min(800)]
+    );
 }
 
 // ─── A link of litegen's own, given back to it ───────────────────────────────
@@ -237,7 +242,11 @@ async fn a_link_to_a_file_litegen_keeps_is_refused_with_the_way_to_name_it() {
             };
             let (status, refused) = post(&app, "/v1/images/generations", edit(&json!({ "type": "url", "value": link }))).await;
             let error = &refused["error"];
-            assert_eq!((status, &error["code"], &error["param"]), (StatusCode::BAD_REQUEST, &json!("validation_error"), &json!("reference_images")), "{mode:?}, {model}: {refused}");
+            assert_eq!(
+                (status, &error["code"], &error["param"]),
+                (StatusCode::BAD_REQUEST, &json!("validation_error"), &json!("reference_images")),
+                "{mode:?}, {model}: {refused}"
+            );
             let instead = way_out(error["message"].as_str().unwrap());
             assert_eq!(instead, json!({ "type": "generation", "value": id }), "{mode:?}, {model}: {refused}");
             let (status, made) = post(&app, "/v1/images/generations", edit(&instead)).await;
@@ -247,7 +256,13 @@ async fn a_link_to_a_file_litegen_keeps_is_refused_with_the_way_to_name_it() {
         let clip = finished(&app, "/v1/videos/generations", json!({ "model": "mock/sprite-video", "prompt": "a knight walks", "duration_seconds": 2 })).await;
         let mesh = finished(&app, "/v1/models3d/generations", json!({ "model": "mock/mesh-3d", "prompt": "a crate" })).await;
         for (at, param, link, id, body) in [
-            ("/v1/videos/generations", "source_video", &clip["video_url"], &clip["id"], json!({ "model": "mock/extend-video", "prompt": "he walks on", "direction": "forward", "duration_seconds": 1 })),
+            (
+                "/v1/videos/generations",
+                "source_video",
+                &clip["video_url"],
+                &clip["id"],
+                json!({ "model": "mock/extend-video", "prompt": "he walks on", "direction": "forward", "duration_seconds": 1 }),
+            ),
             ("/v1/models3d/generations", "source_model", &mesh["assets"][0]["url"], &mesh["id"], json!({ "model": "mock/rig-3d" })),
         ] {
             let with = |source: Value| {
@@ -258,7 +273,11 @@ async fn a_link_to_a_file_litegen_keeps_is_refused_with_the_way_to_name_it() {
             let format = if param == "source_video" { "gif" } else { "glb" };
             let (status, refused) = post(&app, at, with(json!({ "type": "url", "value": link, "format": format }))).await;
             let error = &refused["error"];
-            assert_eq!((status, &error["code"], &error["param"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("source_unreachable"), &json!(param)), "{mode:?}: {refused}");
+            assert_eq!(
+                (status, &error["code"], &error["param"]),
+                (StatusCode::UNPROCESSABLE_ENTITY, &json!("source_unreachable"), &json!(param)),
+                "{mode:?}: {refused}"
+            );
             let instead = way_out(error["message"].as_str().unwrap());
             assert_eq!(instead, json!({ "type": "generation", "value": id }), "{mode:?}: {refused}");
             let (status, made) = post(&app, at, with(instead)).await;

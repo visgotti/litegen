@@ -15,10 +15,10 @@ pub mod registry;
 mod replace;
 pub mod schema;
 pub mod server;
-pub mod wait;
-mod words;
 #[cfg(test)]
 mod tests;
+pub mod wait;
+mod words;
 
 use std::sync::{Arc, OnceLock};
 
@@ -86,8 +86,21 @@ impl Surface {
         match self {
             Surface::Ai => &["images", "videos", "models3d", "catalog", "generations", "account"],
             Surface::Admin => &[
-                "keys", "budgets", "end_users", "spend", "logs", "audit", "orgs", "members", "apps", "users",
-                "gateway", "catalog", "system", "account", "oauth",
+                "keys",
+                "budgets",
+                "end_users",
+                "spend",
+                "logs",
+                "audit",
+                "orgs",
+                "members",
+                "apps",
+                "users",
+                "gateway",
+                "catalog",
+                "system",
+                "account",
+                "oauth",
             ],
         }
     }
@@ -190,25 +203,14 @@ fn mount(routes: axum::Router, surface: Surface, svc: StreamableHttpService<serv
     routes.route_service(surface.path(), svc.clone()).route_service(&format!("{}/", surface.path()), svc)
 }
 
-fn service(
-    surface: Surface,
-    shared: Arc<McpShared>,
-    hosts: Option<Vec<String>>,
-) -> StreamableHttpService<server::LiteGenMcp, NeverSessionManager> {
+fn service(surface: Surface, shared: Arc<McpShared>, hosts: Option<Vec<String>>) -> StreamableHttpService<server::LiteGenMcp, NeverSessionManager> {
     // Stateless: no session ids, so any replica can serve any request, and
     // plain JSON responses unless a tool streams progress. Origin is checked by
     // `auth::mcp_auth`, so rmcp's own Origin check stays off.
-    let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(false)
-        .with_json_response(true)
-        .with_max_request_body_bytes(MAX_BODY_BYTES);
+    let config = StreamableHttpServerConfig::default().with_legacy_session_mode(false).with_json_response(true).with_max_request_body_bytes(MAX_BODY_BYTES);
     let config = match hosts {
         Some(hosts) => config.with_allowed_hosts(hosts),
         None => config.disable_allowed_hosts(),
     };
-    StreamableHttpService::new(
-        move || Ok(server::LiteGenMcp { surface, shared: shared.clone() }),
-        Arc::new(NeverSessionManager::default()),
-        config,
-    )
+    StreamableHttpService::new(move || Ok(server::LiteGenMcp { surface, shared: shared.clone() }), Arc::new(NeverSessionManager::default()), config)
 }

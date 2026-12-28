@@ -6,14 +6,14 @@
 // error, or says why in an `expect`; tests may unwrap. CI refuses warnings.
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 
+pub mod access;
 pub mod api;
 pub mod auth;
 pub mod background;
 pub mod capabilities;
-pub mod access;
 pub mod config;
-pub mod hooks;
 pub mod db;
+pub mod hooks;
 pub mod management;
 pub mod mcp;
 pub mod measures;

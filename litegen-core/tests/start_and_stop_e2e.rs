@@ -108,7 +108,11 @@ async fn what_a_start_sets_going_needs_no_one_to_ask() {
         assert!(
             Instant::now() < deadline,
             "still to do: collect the job {}, give back what was held {}, delete the deleted app's file {}, delete the old file {}\n{}",
-            left.0, left.1, left.2, left.3, server.log()
+            left.0,
+            left.1,
+            left.2,
+            left.3,
+            server.log()
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }

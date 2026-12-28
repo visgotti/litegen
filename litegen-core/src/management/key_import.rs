@@ -77,9 +77,9 @@ pub fn allowed_file(listed: &[String], wanted: Option<&str>) -> Result<PathBuf, 
         (None, many) => return Err(bad("key_file_required", format!("name the file to import, from: {}", many.join(", ")))),
     };
     let resolved = |path: &str| std::fs::canonicalize(from_home(path)).ok();
-    resolved(wanted).filter(|file| listed.iter().filter_map(|l| resolved(l)).any(|l| file.starts_with(l))).ok_or_else(|| {
-        forbidden("key_file_not_allowed", format!("'{wanted}' is not a file provider_key_files allows. It allows: {}", listed.join(", ")))
-    })
+    resolved(wanted)
+        .filter(|file| listed.iter().filter_map(|l| resolved(l)).any(|l| file.starts_with(l)))
+        .ok_or_else(|| forbidden("key_file_not_allowed", format!("'{wanted}' is not a file provider_key_files allows. It allows: {}", listed.join(", "))))
 }
 
 /// `path`, with a leading `~/` as the home directory of litegen's user.
@@ -324,11 +324,8 @@ fn takes_a_pair(provider: &str) -> bool {
 
 /// Why `secrets` can't call `provider`, or None when they can.
 fn missing(provider: &str, secrets: &ProviderSecrets, reference: Option<&str>) -> Option<String> {
-    let complete = if takes_a_pair(provider) {
-        secrets.key_id.is_some() && secrets.key_secret.is_some()
-    } else {
-        secrets.api_key.is_some() || secrets.api_keys.is_some()
-    };
+    let complete =
+        if takes_a_pair(provider) { secrets.key_id.is_some() && secrets.key_secret.is_some() } else { secrets.api_key.is_some() || secrets.api_keys.is_some() };
     if complete {
         return None;
     }
@@ -347,7 +344,10 @@ fn mapped_target(target: &str) -> Result<(String, String), Refusal> {
         return Err(bad("unknown_provider", format!("litegen has no provider '{provider}'. It has: {}", runtime::all_provider_names().join(", "))));
     }
     if target == provider && takes_a_pair(provider) {
-        return Err(bad("unknown_provider_field", format!("{provider} takes a key pair: map one variable to {provider}.key_id and one to {provider}.key_secret")));
+        return Err(bad(
+            "unknown_provider_field",
+            format!("{provider} takes a key pair: map one variable to {provider}.key_id and one to {provider}.key_secret"),
+        ));
     }
     if !is_field(field) {
         return Err(bad("unknown_provider_field", format!("'{field}' is not a field a key file sets. It sets: {}", FIELDS.join(", "))));
@@ -451,7 +451,16 @@ mod tests {
 
     #[test]
     fn litegens_own_settings_go_by_every_name_they_have() {
-        for own in ["LITEGEN__MASTER_KEY", "litegen__auth__allow_password", "LITEGEN_DATABASE_URL", "master_key", "Master_Key", "SECRETS_KEY", "database_url", "server.host"] {
+        for own in [
+            "LITEGEN__MASTER_KEY",
+            "litegen__auth__allow_password",
+            "LITEGEN_DATABASE_URL",
+            "master_key",
+            "Master_Key",
+            "SECRETS_KEY",
+            "database_url",
+            "server.host",
+        ] {
             assert!(is_litegens_own(own), "{own}");
         }
         for other in ["LITEGEN__PROVIDERS__FAL__API_KEY", "providers.fal.api_key", "MY_FAL_TOKEN", "master_key_2", "IMAGES"] {
@@ -474,6 +483,10 @@ mod tests {
     #[test]
     fn of_one_name_set_twice_the_first_counts_as_at_startup() {
         assert_eq!(api_key(&matched(&[("OPENAI_API_KEY", "sk-first"), ("OPENAI_API_KEY", "sk-second")]), "openai").as_deref(), Some("sk-first"));
-        assert_eq!(api_key(&matched(&[("OPENAI_API_KEY", " "), ("OPENAI_API_KEY", "sk-second")]), "openai").as_deref(), Some("sk-second"), "a blank one is none");
+        assert_eq!(
+            api_key(&matched(&[("OPENAI_API_KEY", " "), ("OPENAI_API_KEY", "sk-second")]), "openai").as_deref(),
+            Some("sk-second"),
+            "a blank one is none"
+        );
     }
 }

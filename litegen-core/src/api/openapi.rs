@@ -549,7 +549,8 @@ const PUBLIC_OPERATIONS: [(&str, &str); 14] = [
 fn refused_around(method: &str, path: &str) -> Vec<(&'static str, &'static str)> {
     const FOR_ANY_KEY: [&str; 3] = ["/v1/auth/key", "/v1/auth/logout", "/v1/limits/me"];
     const NO_ORG: (&str, &str) = ("`no_active_org`", "`no_active_org`: the caller acts in no organization");
-    const NOT_THAT_ROLE: (&str, &str) = ("`forbidden_permission`", "`forbidden_permission`: a person's role that doesn't allow it; the message names what it takes");
+    const NOT_THAT_ROLE: (&str, &str) =
+        ("`forbidden_permission`", "`forbidden_permission`: a person's role that doesn't allow it; the message names what it takes");
     const NO_SCOPE: (&str, &str) = ("`forbidden_scope`", "`forbidden_scope`: the key lacks the scope that this takes; the message names it");
     if FOR_ANY_KEY.contains(&path) {
         vec![]
@@ -558,7 +559,11 @@ fn refused_around(method: &str, path: &str) -> Vec<(&'static str, &'static str)>
     } else if path.starts_with("/v1/orgs/") {
         vec![("`forbidden`", "`forbidden`: not an organization whose limits the caller manages")]
     } else if path.starts_with("/v1/end-users") {
-        if method == "get" { vec![NO_SCOPE, NO_ORG] } else { vec![NO_SCOPE, NOT_THAT_ROLE, NO_ORG] }
+        if method == "get" {
+            vec![NO_SCOPE, NO_ORG]
+        } else {
+            vec![NO_SCOPE, NOT_THAT_ROLE, NO_ORG]
+        }
     } else if ["/v1/uploads", "/v1/utils/models3d/convert"].contains(&path) {
         vec![NO_SCOPE, NOT_THAT_ROLE, NO_ORG]
     } else {
@@ -589,7 +594,9 @@ impl utoipa::Modify for Credentials {
             .build();
         let master_key = HttpBuilder::new()
             .scheme(HttpAuthScheme::Bearer)
-            .description(Some("The gateway's master key (`LITEGEN__MASTER_KEY`), where no API key will do, whatever its scopes: `Authorization: Bearer <key>`."))
+            .description(Some(
+                "The gateway's master key (`LITEGEN__MASTER_KEY`), where no API key will do, whatever its scopes: `Authorization: Bearer <key>`.",
+            ))
             .build();
         let session = ApiKeyValue::with_description(
             "litegen_session",
@@ -602,7 +609,8 @@ impl utoipa::Modify for Credentials {
         let any_of = |schemes: &[&str]| Some(schemes.iter().map(|scheme| SecurityRequirement::new(*scheme, [] as [&str; 0])).collect::<Vec<_>>());
         openapi.security = any_of(&["api_key", "session"]);
         for (path, item) in &mut openapi.paths.paths {
-            let operations = [("get", &mut item.get), ("post", &mut item.post), ("put", &mut item.put), ("patch", &mut item.patch), ("delete", &mut item.delete)];
+            let operations =
+                [("get", &mut item.get), ("post", &mut item.post), ("put", &mut item.put), ("patch", &mut item.patch), ("delete", &mut item.delete)];
             for (method, operation) in operations {
                 let Some(operation) = operation else { continue };
                 if PUBLIC_OPERATIONS.contains(&(method, path.as_str())) {
@@ -613,7 +621,9 @@ impl utoipa::Modify for Credentials {
                 answers.entry("401".into()).or_insert_with(|| refusal("`authentication_error`: the key or the sign-in is missing, wrong, expired or revoked"));
                 let (takes, says): (&[&str], _) = match FOR_PEOPLE.contains(&(method, path.as_str())) {
                     true => (&["session"], "`session_required`: an API key asked, and this is for a signed-in person"),
-                    false if refuses_every_key(path) => (&["master_key", "session"], "`session_required`: an API key asked, and this takes the master key or the sign-in of a person"),
+                    false if refuses_every_key(path) => {
+                        (&["master_key", "session"], "`session_required`: an API key asked, and this takes the master key or the sign-in of a person")
+                    }
                     false => {
                         told(answers, "429", "`rate_limit_exceeded`", TOO_MANY.trim_end_matches('.'));
                         for (code, says) in refused_around(method, path) {
@@ -760,7 +770,8 @@ impl utoipa::Modify for SharedAnswers {
                 match operation.responses.responses.get_mut(status) {
                     // The route's own words stay, and what they leave out follows.
                     Some(RefOr::T(Response { description, .. })) => {
-                        let missing: Vec<&str> = said.split_inclusive(". ").filter(|s| s.split('`').nth(1).is_some_and(|code| !description.contains(code))).collect();
+                        let missing: Vec<&str> =
+                            said.split_inclusive(". ").filter(|s| s.split('`').nth(1).is_some_and(|code| !description.contains(code))).collect();
                         if !missing.is_empty() {
                             *description = format!("{}. {}", description.trim_end_matches('.'), missing.concat().trim_end());
                         }
@@ -791,7 +802,11 @@ struct EditsAsGenerations;
 impl utoipa::Modify for EditsAsGenerations {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         let paths = &mut openapi.paths.paths;
-        let Some((takes, answers)) = paths.get("/v1/images/generations").and_then(|item| item.post.as_ref()).map(|made| (made.parameters.clone(), made.responses.clone())) else { return };
+        let Some((takes, answers)) =
+            paths.get("/v1/images/generations").and_then(|item| item.post.as_ref()).map(|made| (made.parameters.clone(), made.responses.clone()))
+        else {
+            return;
+        };
         if let Some(edit) = paths.get_mut(crate::api::middleware::openai_edit::ROUTE).and_then(|item| item.post.as_mut()) {
             (edit.parameters, edit.responses) = (takes, answers);
         }
@@ -807,7 +822,8 @@ struct UnreadBodies;
 impl utoipa::Modify for UnreadBodies {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
         use utoipa::openapi::{Content, Ref, RefOr, ResponseBuilder};
-        const TOO_LONG: &str = "`param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have";
+        const TOO_LONG: &str =
+            "`param_too_long`: a text is longer than its field may be, or free JSON larger; `param` names it, and the message says how much it may have";
         const REFUSALS: [(&str, &str); 6] = [
             ("400", "The body isn't valid JSON (`malformed_request`), or a string in it holds the character U+0000 (`nul_character`, with `param`)"),
             ("408", "The body took too long to arrive (`body_timeout`)"),
@@ -823,7 +839,12 @@ impl utoipa::Modify for UnreadBodies {
                     continue;
                 }
                 for (status, description) in REFUSALS {
-                    let refusal = || ResponseBuilder::new().description(description).content("application/json", Content::new(Some(Ref::from_schema_name("ErrorResponse")))).build();
+                    let refusal = || {
+                        ResponseBuilder::new()
+                            .description(description)
+                            .content("application/json", Content::new(Some(Ref::from_schema_name("ErrorResponse"))))
+                            .build()
+                    };
                     operation.responses.responses.entry(status.to_string()).or_insert_with(|| refusal().into());
                 }
                 // A model's row has its own rules. Elsewhere this follows whatever the route says.
@@ -874,7 +895,8 @@ impl utoipa::Modify for NamesInQueries {
         use utoipa::openapi::RefOr;
         let said = "`unknown_field`: the query has a parameter that this operation doesn't take; the message lists those it does";
         for (path, item) in &mut openapi.paths.paths {
-            let operations = [("get", &mut item.get), ("post", &mut item.post), ("put", &mut item.put), ("patch", &mut item.patch), ("delete", &mut item.delete)];
+            let operations =
+                [("get", &mut item.get), ("post", &mut item.post), ("put", &mut item.put), ("patch", &mut item.patch), ("delete", &mut item.delete)];
             for (method, operation) in operations {
                 let Some(operation) = operation.as_mut().filter(|_| !TAKE_ANY_NAME.contains(&(method, path.as_str()))) else { continue };
                 match operation.responses.responses.get_mut("400") {
@@ -939,8 +961,7 @@ pub(crate) struct TooLong {
 }
 
 /// The request schemas whose fields the validator knows (E2).
-pub(crate) const REQUEST_SCHEMAS: [&str; 4] =
-    ["ImageGenerationRequest", "VideoGenerationRequest", "Model3dGenerationRequest", "ImageSegmentationRequest"];
+pub(crate) const REQUEST_SCHEMAS: [&str; 4] = ["ImageGenerationRequest", "VideoGenerationRequest", "Model3dGenerationRequest", "ImageSegmentationRequest"];
 
 /// The published document, built once: what `/openapi.json` serves and the
 /// MCP tools are made from. A field is known when its request schema here
@@ -955,7 +976,11 @@ fn document() -> &'static serde_json::Value {
 
 /// What the document calls `method`. A route that takes GET answers HEAD.
 fn listed_as(method: &axum::http::Method) -> String {
-    if method == axum::http::Method::HEAD { "get".to_string() } else { method.as_str().to_ascii_lowercase() }
+    if method == axum::http::Method::HEAD {
+        "get".to_string()
+    } else {
+        method.as_str().to_ascii_lowercase()
+    }
 }
 
 /// The address of every documented route that takes `method`, as the document writes it: `/v1/generations/{id}`.
@@ -1041,7 +1066,11 @@ impl QueryNames {
     /// All of them, in a sentence.
     pub(crate) fn told(&self) -> String {
         let names: Vec<String> = self.0.iter().map(|(name, map)| if *map { format!("{name}[<key>]") } else { name.to_string() }).collect();
-        if names.is_empty() { "It takes none".to_string() } else { format!("It takes: {}", names.join(", ")) }
+        if names.is_empty() {
+            "It takes none".to_string()
+        } else {
+            format!("It takes: {}", names.join(", "))
+        }
     }
 }
 
@@ -1143,8 +1172,7 @@ impl BodyFields {
     fn came_back(&self, body: &serde_json::Value, view: &'static serde_json::Value) -> bool {
         let (Some(sent), own, always) = (body.as_object(), self.names(), self.only_in(view)) else { return false };
         let whole = sent.get(LEFT_OUT).and_then(serde_json::Value::as_array).is_none_or(Vec::is_empty);
-        whole
-            && own.iter().any(|name| sent.contains_key(*name)) && !always.is_empty() && always.iter().all(|name| sent.contains_key(*name))
+        whole && own.iter().any(|name| sent.contains_key(*name)) && !always.is_empty() && always.iter().all(|name| sent.contains_key(*name))
     }
 
     /// The fields an answer of `view`'s shape always has and the request takes
@@ -1483,7 +1511,11 @@ mod tests {
             match v {
                 Value::Object(fields) => {
                     for (name, field) in fields.get("properties").and_then(Value::as_object).into_iter().flatten() {
-                        let inside = ["oneOf", "anyOf", "allOf"].iter().filter_map(|k| field[*k].as_array()).flatten().any(|m| m["$ref"].is_string() && m["description"].is_string());
+                        let inside = ["oneOf", "anyOf", "allOf"]
+                            .iter()
+                            .filter_map(|k| field[*k].as_array())
+                            .flatten()
+                            .any(|m| m["$ref"].is_string() && m["description"].is_string());
                         if inside {
                             out.push(format!("{at}.{name}"));
                         }
@@ -1519,16 +1551,10 @@ mod tests {
     fn the_3d_vocabularies_are_named_enum_schemas() {
         let d = doc();
         let s = &d["components"]["schemas"];
-        assert_eq!(
-            s["Model3dFormat"]["enum"],
-            json!(["glb", "gltf", "obj", "stl", "ply", "fbx", "usdz", "usda", "usdc", "3mf", "dae"]),
-        );
+        assert_eq!(s["Model3dFormat"]["enum"], json!(["glb", "gltf", "obj", "stl", "ply", "fbx", "usdz", "usda", "usdc", "3mf", "dae"]),);
         assert_eq!(s["Model3dTopology"]["enum"], json!(["triangle", "quad"]));
         assert_eq!(s["Model3dSymmetry"]["enum"], json!(["off", "auto", "on"]));
-        assert_eq!(
-            s["Model3dSkeleton"]["enum"],
-            json!(["humanoid", "quadruped", "hexapod", "octopod", "avian", "serpentine", "aquatic", "other"]),
-        );
+        assert_eq!(s["Model3dSkeleton"]["enum"], json!(["humanoid", "quadruped", "hexapod", "octopod", "avian", "serpentine", "aquatic", "other"]),);
         assert_eq!(s["Model3dJointNaming"]["enum"], json!(["vendor", "vrm", "mixamo", "unity", "unreal"]));
     }
 
@@ -1902,10 +1928,7 @@ mod tests {
     fn multiview_documents_its_views_and_the_view_each_image_shows() {
         let d = doc();
         let s = &d["components"]["schemas"];
-        assert_eq!(
-            s["ImageView"]["enum"],
-            json!(["front", "front-left", "left", "back-left", "back", "back-right", "right", "front-right", "top", "bottom"]),
-        );
+        assert_eq!(s["ImageView"]["enum"], json!(["front", "front-left", "left", "back-left", "back", "back-right", "right", "front-right", "top", "bottom"]),);
         let view = "#/components/schemas/ImageView";
         assert!(mentions(property(&s["ImageGenerationRequest"], "views"), view), "{}", property(&s["ImageGenerationRequest"], "views"));
         assert!(mentions(property(&s["ImageResult"], "view"), view), "{}", property(&s["ImageResult"], "view"));
@@ -1936,8 +1959,15 @@ mod tests {
         let d = doc();
         let s = &d["components"]["schemas"];
         for name in [
-            "ModelSchema", "CapabilityModelPricing", "ModelCapabilityFlags", "PromptSpec", "RefInputSpec", "RefRoleSpec",
-            "NativeOrientation", "AnimationPresetSpec", "TextToMotionSpec",
+            "ModelSchema",
+            "CapabilityModelPricing",
+            "ModelCapabilityFlags",
+            "PromptSpec",
+            "RefInputSpec",
+            "RefRoleSpec",
+            "NativeOrientation",
+            "AnimationPresetSpec",
+            "TextToMotionSpec",
         ] {
             assert_eq!(s[name]["additionalProperties"], json!(false), "{name}: {}", s[name]);
         }
@@ -2106,8 +2136,7 @@ mod tests {
         let s = &d["components"]["schemas"];
         assert_eq!(
             s["ModelTask"]["enum"],
-            json!(["generate", "rig", "animate", "texture", "remesh", "segment",
-                   "multiview", "background_swap", "extend", "retake", "video_edit"]),
+            json!(["generate", "rig", "animate", "texture", "remesh", "segment", "multiview", "background_swap", "extend", "retake", "video_edit"]),
         );
         assert!(mentions(&s["ModelCapabilities"]["properties"]["task"], "#/components/schemas/ModelTask"), "{}", s["ModelCapabilities"]);
         assert!(mentions(&s["ModelSchema"]["properties"]["task"], "#/components/schemas/ModelTask"), "{}", s["ModelSchema"]);
@@ -2120,9 +2149,15 @@ mod tests {
         assert_eq!(s["Model3dAssetKind"]["enum"], json!(["mesh", "texture", "preview", "original", "package"]));
         assert!(mentions(property(&s["Model3dAsset"], "scene"), "#/components/schemas/SceneManifest"), "{}", s["Model3dAsset"]);
         for (schema, field) in [
-            ("SceneManifest", "front"), ("SceneManifest", "oriented_by"), ("SceneManifest", "extensions_used"),
-            ("SceneSkin", "humanoid"), ("SceneSkin", "bind_pose"), ("SceneAnimation", "in_place"),
-            ("SceneAnimation", "root_travel_m"), ("SceneBounds", "max"), ("SceneMaterial", "maps"),
+            ("SceneManifest", "front"),
+            ("SceneManifest", "oriented_by"),
+            ("SceneManifest", "extensions_used"),
+            ("SceneSkin", "humanoid"),
+            ("SceneSkin", "bind_pose"),
+            ("SceneAnimation", "in_place"),
+            ("SceneAnimation", "root_travel_m"),
+            ("SceneBounds", "max"),
+            ("SceneMaterial", "maps"),
         ] {
             property(&s[schema], field);
         }
@@ -2313,8 +2348,12 @@ mod tests {
         property(&s["VideoGenerationResponse"], "video_url_expires_at");
         assert!(mentions(property(&s["AccessSettings"], "signed_links"), "#/components/schemas/SignedLinks"));
         for f in [
-            "storage_access_mode", "storage_access_owner_scope", "storage_access_signed_url_ttl_seconds",
-            "storage_access_keep_outputs", "storage_access_retention_days", "storage_access_signed_links",
+            "storage_access_mode",
+            "storage_access_owner_scope",
+            "storage_access_signed_url_ttl_seconds",
+            "storage_access_keep_outputs",
+            "storage_access_retention_days",
+            "storage_access_signed_links",
         ] {
             property(&s["GatewaySettings"], f);
         }
@@ -2370,9 +2409,17 @@ mod tests {
         let d = doc();
         let s = &d["components"]["schemas"];
         for f in [
-            "cache_enabled", "cache_ttl_seconds", "cache_max_items", "cache_max_bytes", "cache_charge_hits",
-            "retry_max_retries", "retry_backoff_ms", "retry_max_backoff_ms",
-            "vendor_timeout_seconds", "circuit_breaker_threshold", "circuit_breaker_open_for_seconds",
+            "cache_enabled",
+            "cache_ttl_seconds",
+            "cache_max_items",
+            "cache_max_bytes",
+            "cache_charge_hits",
+            "retry_max_retries",
+            "retry_backoff_ms",
+            "retry_max_backoff_ms",
+            "vendor_timeout_seconds",
+            "circuit_breaker_threshold",
+            "circuit_breaker_open_for_seconds",
         ] {
             property(&s["GatewaySettings"], f);
         }
@@ -2674,7 +2721,11 @@ mod tests {
                         continue;
                     }
                     told += 1;
-                    assert!(!takes.only_in(view).is_empty(), "{method} {path}: an answer needn't have any of {:?}", shown.keys().filter(|field| !own.contains(field)).collect::<Vec<_>>());
+                    assert!(
+                        !takes.only_in(view).is_empty(),
+                        "{method} {path}: an answer needn't have any of {:?}",
+                        shown.keys().filter(|field| !own.contains(field)).collect::<Vec<_>>()
+                    );
                 }
             }
         }
@@ -2722,7 +2773,12 @@ mod tests {
         for path in super::GENERATES.iter().chain(&super::QUOTES) {
             let said = |status: &str| d["paths"][*path]["post"]["responses"][status]["description"].as_str().unwrap_or_default().to_string();
             // A key's requests a minute stand before every route, a quote's too.
-            assert!(said("503").contains("`rate_limit_unverifiable`") && said("429").contains("`rate_limit_exceeded`"), "{path}: {} {}", said("503"), said("429"));
+            assert!(
+                said("503").contains("`rate_limit_unverifiable`") && said("429").contains("`rate_limit_exceeded`"),
+                "{path}: {} {}",
+                said("503"),
+                said("429")
+            );
             assert_eq!(said("409").contains("`source_not_ready`"), super::READ_INPUTS.contains(path), "{path}: {}", said("409"));
         }
     }
@@ -2740,7 +2796,11 @@ mod tests {
                 let post = &d["paths"][*path]["post"];
                 for (status, said) in shared_answers(path) {
                     let answer = &post["responses"][status];
-                    assert_eq!(answer["content"]["application/json"]["schema"]["$ref"], json!("#/components/schemas/ErrorResponse"), "{path} {status}: {answer}");
+                    assert_eq!(
+                        answer["content"]["application/json"]["schema"]["$ref"],
+                        json!("#/components/schemas/ErrorResponse"),
+                        "{path} {status}: {answer}"
+                    );
                     let words = answer["description"].as_str().unwrap_or_default();
                     for code in said.split(". ").filter_map(|s| s.split('`').nth(1)) {
                         assert_eq!(words.matches(&format!("`{code}`")).count(), 1, "{path} {status} names {code} once: {words}");

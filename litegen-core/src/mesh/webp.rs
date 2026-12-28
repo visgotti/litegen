@@ -80,7 +80,11 @@ fn tables_of(file: &mut impl Read, name: &[u8], size: (u32, u32)) -> io::Result<
             let mut how = [0];
             file.read_exact(&mut how)?;
             // Its pixels as they are, or as a lossless picture.
-            if how[0] & 3 == 1 { vp8l::tables_of_transparency(file, size, MOST_TABLES) } else { Ok(0) }
+            if how[0] & 3 == 1 {
+                vp8l::tables_of_transparency(file, size, MOST_TABLES)
+            } else {
+                Ok(0)
+            }
         }
         _ => Ok(0),
     }

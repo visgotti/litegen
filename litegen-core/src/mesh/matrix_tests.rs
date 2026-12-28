@@ -136,33 +136,20 @@ fn every_format_converts_to_every_other_format() {
         // Materialise the fixture in the source container first, so each row
         // starts from real bytes of that format rather than from the IR — a
         // reader bug cannot be masked by a writer that never ran.
-        let encoded = write(&source, from)
-            .unwrap_or_else(|e| panic!("failed to write the fixture as {from}: {e}"));
-        let decoded = read(&encoded, from)
-            .unwrap_or_else(|e| panic!("failed to re-read our own {from}: {e}"));
-        assert_eq!(
-            decoded.triangle_count(), source.triangle_count(),
-            "{from} round-trip changed the triangle count",
-        );
+        let encoded = write(&source, from).unwrap_or_else(|e| panic!("failed to write the fixture as {from}: {e}"));
+        let decoded = read(&encoded, from).unwrap_or_else(|e| panic!("failed to re-read our own {from}: {e}"));
+        assert_eq!(decoded.triangle_count(), source.triangle_count(), "{from} round-trip changed the triangle count",);
         assert_bounds_match(&source, &decoded, &format!("{from} round-trip"));
-        assert_eq!(
-            triangle_set(&decoded), triangle_set(&source),
-            "{from} round-trip changed the geometry",
-        );
+        assert_eq!(triangle_set(&decoded), triangle_set(&source), "{from} round-trip changed the geometry",);
 
         for to in MeshFormat::ALL {
             let ctx = format!("{from} -> {to}");
-            let out = convert(&encoded, from, to)
-                .unwrap_or_else(|e| panic!("{ctx}: conversion failed: {e}"));
+            let out = convert(&encoded, from, to).unwrap_or_else(|e| panic!("{ctx}: conversion failed: {e}"));
             assert!(!out.is_empty(), "{ctx}: produced no bytes");
 
-            let back = read(&out, to)
-                .unwrap_or_else(|e| panic!("{ctx}: output does not parse as {to}: {e}"));
+            let back = read(&out, to).unwrap_or_else(|e| panic!("{ctx}: output does not parse as {to}: {e}"));
 
-            assert_eq!(
-                back.triangle_count(), source.triangle_count(),
-                "{ctx}: triangle count changed",
-            );
+            assert_eq!(back.triangle_count(), source.triangle_count(), "{ctx}: triangle count changed",);
             assert_bounds_match(&source, &back, &ctx);
             assert_eq!(triangle_set(&back), triangle_set(&source), "{ctx}: geometry changed");
         }
@@ -191,9 +178,11 @@ fn conversion_keeps_every_attribute_the_target_can_carry() {
         // the container bakes it into them (OBJ alone, PLY), which the flat
         // view does not show.
         let scene = read_scene(&out, to, &NoSidecars).unwrap().scene;
-        let coloured = scene.meshes.iter().flat_map(|m| &m.primitives).any(|p| {
-            p.colors.is_some() || p.material.and_then(|i| scene.materials.get(i)).is_some_and(|m| m.base_color != [1.0; 4])
-        });
+        let coloured = scene
+            .meshes
+            .iter()
+            .flat_map(|m| &m.primitives)
+            .any(|p| p.colors.is_some() || p.material.and_then(|i| scene.materials.get(i)).is_some_and(|m| m.base_color != [1.0; 4]));
         assert_eq!(to.keeps_color(), coloured, "{ctx}: colour disagrees with keeps_color()");
     }
 }
@@ -202,16 +191,11 @@ fn conversion_keeps_every_attribute_the_target_can_carry() {
 fn a_mesh_with_no_optional_attributes_still_converts_everywhere() {
     // Positions and indices only — what an STL-sourced mesh looks like, and the
     // input most likely to make a writer index into a `None`.
-    let bare = Mesh {
-        positions: fixture().positions,
-        indices: fixture().indices,
-        ..Default::default()
-    };
+    let bare = Mesh { positions: fixture().positions, indices: fixture().indices, ..Default::default() };
     for from in MeshFormat::ALL {
         let encoded = write(&bare, from).unwrap_or_else(|e| panic!("write {from}: {e}"));
         for to in MeshFormat::ALL {
-            let out = convert(&encoded, from, to)
-                .unwrap_or_else(|e| panic!("{from} -> {to}: {e}"));
+            let out = convert(&encoded, from, to).unwrap_or_else(|e| panic!("{from} -> {to}: {e}"));
             let back = read(&out, to).unwrap_or_else(|e| panic!("{from} -> {to} reparse: {e}"));
             assert_eq!(back.triangle_count(), bare.triangle_count(), "{from} -> {to}");
             assert_bounds_match(&bare, &back, &format!("{from} -> {to}"));
@@ -252,10 +236,7 @@ fn every_reader_rejects_every_other_formats_bytes() {
             if matches!((from, to), (MeshFormat::Usda, MeshFormat::Usdc) | (MeshFormat::Usdc, MeshFormat::Usda)) {
                 continue;
             }
-            assert!(
-                read(&bytes, to).is_err(),
-                "the {to} reader accepted {from} bytes",
-            );
+            assert!(read(&bytes, to).is_err(), "the {to} reader accepted {from} bytes",);
         }
     }
 }
@@ -302,10 +283,7 @@ fn an_empty_mesh_is_an_error_in_both_directions() {
 fn an_input_over_the_size_cap_is_refused_before_parsing() {
     let huge = vec![0u8; MAX_INPUT_BYTES + 1];
     for f in MeshFormat::ALL {
-        assert!(
-            matches!(read(&huge, f), Err(MeshError::Unsupported(_))),
-            "{f} must refuse an oversized input rather than parse it",
-        );
+        assert!(matches!(read(&huge, f), Err(MeshError::Unsupported(_))), "{f} must refuse an oversized input rather than parse it",);
     }
 }
 
@@ -343,10 +321,7 @@ fn a_header_line_that_never_ends_is_refused_without_scanning_the_file() {
     bytes.extend(std::iter::repeat_n(b'C', 8 * 1024 * 1024));
     let started = std::time::Instant::now();
     let err = read(&bytes, MeshFormat::Ply).unwrap_err();
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(500),
-        "took {:?} — the header cap is not bounding the work", started.elapsed(),
-    );
+    assert!(started.elapsed() < std::time::Duration::from_millis(500), "took {:?} — the header cap is not bounding the work", started.elapsed(),);
     assert!(matches!(err, MeshError::Malformed(_)), "{err:?}");
 }
 
@@ -360,11 +335,7 @@ fn an_error_message_never_quotes_an_unbounded_amount_of_input() {
     for f in MeshFormat::ALL {
         if let Err(e) = read(&blob, f) {
             let rendered = e.to_string();
-            assert!(
-                rendered.len() < 4096,
-                "{f} rendered a {}-byte error for a {}-byte input",
-                rendered.len(), blob.len(),
-            );
+            assert!(rendered.len() < 4096, "{f} rendered a {}-byte error for a {}-byte input", rendered.len(), blob.len(),);
         }
     }
 }
@@ -386,10 +357,7 @@ end_header\n0 0 0\n1 0 0\n0 1 0\n3 0.9 1.9 2.9\n";
 fn obj_rejects_a_junk_token_on_a_vertex_line() {
     // `tokens.count()` consumed the iterator without parsing it, so this was
     // the one place in the OBJ reader where garbage returned Ok.
-    for src in [
-        &b"v 0 0 0 xyzzy\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"[..],
-        &b"v 0 0 0 1..2\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"[..],
-    ] {
+    for src in [&b"v 0 0 0 xyzzy\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"[..], &b"v 0 0 0 1..2\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"[..]] {
         assert!(read(src, MeshFormat::Obj).is_err(), "accepted {:?}", String::from_utf8_lossy(src));
     }
     // The legitimate 4th component still works: `w` is a rational-surface
@@ -408,22 +376,14 @@ fn every_writer_produces_a_file_its_own_reader_accepts_for_any_mesh_name() {
     // A glTF node name is arbitrary vendor-supplied UTF-8. A Windows path used
     // as one ends in a backslash, which OBJ reads as a line continuation — so
     // `convert(glb, obj)` emitted a file our own reader then refused.
-    let base = Mesh {
-        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        indices: vec![0, 1, 2],
-        ..Default::default()
-    };
-    let names = [
-        r"C:\models\thing\", "\\", "foo\\ ", "a#b", "with\ttab", "with\nnewline",
-        "  padded  ", "", "ünïcødé", "end_header", "solid", "ply",
-    ];
+    let base = Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
+    let names = [r"C:\models\thing\", "\\", "foo\\ ", "a#b", "with\ttab", "with\nnewline", "  padded  ", "", "ünïcødé", "end_header", "solid", "ply"];
     for name in names {
         let mut m = base.clone();
         m.name = Some(name.to_string());
         for f in MeshFormat::ALL {
             let bytes = write(&m, f).unwrap_or_else(|e| panic!("write {f} with name {name:?}: {e}"));
-            let back = read(&bytes, f)
-                .unwrap_or_else(|e| panic!("{f} refused its own output for name {name:?}: {e}"));
+            let back = read(&bytes, f).unwrap_or_else(|e| panic!("{f} refused its own output for name {name:?}: {e}"));
             assert_eq!(back.triangle_count(), 1, "{f} / {name:?}");
         }
     }
@@ -523,19 +483,13 @@ fn a_tiny_file_cannot_make_us_allocate_without_bound() {
     assert!(bytes.len() < 1024, "the point is that the INPUT is tiny: {}", bytes.len());
     let started = std::time::Instant::now();
     assert!(read(&bytes, MeshFormat::Glb).is_err(), "20M zero-filled vertices were accepted");
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(250),
-        "took {:?} — it allocated before rejecting", started.elapsed(),
-    );
+    assert!(started.elapsed() < std::time::Duration::from_millis(250), "took {:?} — it allocated before rejecting", started.elapsed(),);
 
     // The same defect reached through a real bufferView: a count far larger
     // than the view's bytes.
     let mut doc = triangle_doc();
     doc["accessors"][0]["count"] = serde_json::json!(500_000_000u64);
-    assert!(
-        read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(),
-        "a count larger than its bufferView was accepted",
-    );
+    assert!(read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(), "a count larger than its bufferView was accepted",);
 }
 
 #[test]
@@ -565,17 +519,12 @@ fn instancing_cannot_amplify_a_small_file_without_bound() {
     // multiply the vertex count by N from a file that never grows. Measured at
     // 484x before the cap.
     let mut doc = triangle_doc();
-    doc["nodes"] = serde_json::Value::Array(
-        (0..4000).map(|_| serde_json::json!({ "mesh": 0 })).collect(),
-    );
+    doc["nodes"] = serde_json::Value::Array((0..4000).map(|_| serde_json::json!({ "mesh": 0 })).collect());
     doc["scenes"] = serde_json::json!([{ "nodes": (0..4000).collect::<Vec<_>>() }]);
     let bytes = glb_bytes(&doc, Some(&triangle_bin()));
     // Either it refuses, or it stays proportionate — but it must not blow up.
     if let Ok(m) = read(&bytes, MeshFormat::Glb) {
-        assert!(
-            m.positions.len() <= 4000 * 3,
-            "read {} positions from {} bytes", m.positions.len(), bytes.len(),
-        );
+        assert!(m.positions.len() <= 4000 * 3, "read {} positions from {} bytes", m.positions.len(), bytes.len(),);
     }
 }
 
@@ -586,10 +535,7 @@ fn an_accessor_may_not_read_past_its_own_buffer_view() {
     // plausible wrong geometry instead of an error.
     let mut doc = triangle_doc();
     doc["bufferViews"][0]["byteLength"] = serde_json::json!(12); // one vertex, not three
-    assert!(
-        read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(),
-        "an accessor read 24 bytes past its declared view",
-    );
+    assert!(read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(), "an accessor read 24 bytes past its declared view",);
 }
 
 #[test]
@@ -601,10 +547,7 @@ fn a_present_but_unreadable_field_is_an_error_not_a_default() {
     // The worst instance: a float `indices` made the reader ignore the index
     // accessor and synthesise a sequential list, so a file saying [2,1,0] read
     // as [0,1,2] — reversed winding, model inside out.
-    let cases: &[(&str, serde_json::Value)] = &[
-        ("indices", serde_json::json!(1.0)),
-        ("mesh", serde_json::json!(0.0)),
-    ];
+    let cases: &[(&str, serde_json::Value)] = &[("indices", serde_json::json!(1.0)), ("mesh", serde_json::json!(0.0))];
     for (field, bad) in cases {
         let mut doc = triangle_doc();
         match *field {
@@ -612,20 +555,14 @@ fn a_present_but_unreadable_field_is_an_error_not_a_default() {
             "mesh" => doc["nodes"][0]["mesh"] = bad.clone(),
             _ => unreachable!(),
         }
-        assert!(
-            read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(),
-            "a float `{field}` was treated as absent",
-        );
+        assert!(read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(), "a float `{field}` was treated as absent",);
     }
 
     // byteStride is the other dangerous one: read as packed, an interleaved
     // view hands back normals where positions should be.
     let mut doc = triangle_doc();
     doc["bufferViews"][0]["byteStride"] = serde_json::json!(12.0);
-    assert!(
-        read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(),
-        "a float byteStride was treated as absent",
-    );
+    assert!(read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(), "a float byteStride was treated as absent",);
 }
 
 #[test]
@@ -635,17 +572,12 @@ fn a_required_extension_is_refused_however_it_is_spelled() {
     // As an array, it refuses an extension litegen doesn't implement:
     // `EXT_litegen_mock_undecodable`, an extension nothing implements or
     // ever will (mesh-gaps item 2, Ruling B17).
-    for value in [
-        serde_json::json!("KHR_draco_mesh_compression"),
-        serde_json::json!("EXT_meshopt_compression"),
-        serde_json::json!(["EXT_litegen_mock_undecodable"]),
-    ] {
+    for value in
+        [serde_json::json!("KHR_draco_mesh_compression"), serde_json::json!("EXT_meshopt_compression"), serde_json::json!(["EXT_litegen_mock_undecodable"])]
+    {
         let mut doc = triangle_doc();
         doc["extensionsRequired"] = value.clone();
-        assert!(
-            read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(),
-            "extensionsRequired {value} was ignored",
-        );
+        assert!(read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(), "extensionsRequired {value} was ignored",);
     }
 
     // And a bufferView whose meshopt extension doesn't describe the view (no
@@ -655,12 +587,8 @@ fn a_required_extension_is_refused_however_it_is_spelled() {
     // `a_bin_chunk_fallback_is_never_read_as_geometry`.
     let mut doc = triangle_doc();
     doc["extensionsUsed"] = serde_json::json!(["EXT_meshopt_compression"]);
-    doc["bufferViews"][0]["extensions"] =
-        serde_json::json!({ "EXT_meshopt_compression": { "buffer": 0, "byteLength": 36, "mode": "ATTRIBUTES" } });
-    assert!(
-        read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(),
-        "a meshopt view with no byteStride or count was read",
-    );
+    doc["bufferViews"][0]["extensions"] = serde_json::json!({ "EXT_meshopt_compression": { "buffer": 0, "byteLength": 36, "mode": "ATTRIBUTES" } });
+    assert!(read(&glb_bytes(&doc, Some(&triangle_bin())), MeshFormat::Glb).is_err(), "a meshopt view with no byteStride or count was read",);
 }
 
 #[test]
@@ -760,9 +688,7 @@ fn every_written_gltf_skeleton_is_an_ancestor_or_self_of_its_joints() {
             for from in MeshFormat::ALL.into_iter().filter(|f| f.capabilities(opts).skinning) {
                 let w = write_scene(scene, from, opts).unwrap_or_else(|e| panic!("{name}{variant}: write {from}: {e}"));
                 let side = package::MemorySidecars { files: &w.package.files };
-                let back = read_scene(&w.package.files[0].bytes, from, &side)
-                    .unwrap_or_else(|e| panic!("{name}{variant}: read {from}: {e}"))
-                    .scene;
+                let back = read_scene(&w.package.files[0].bytes, from, &side).unwrap_or_else(|e| panic!("{name}{variant}: read {from}: {e}")).scene;
                 sources.push((format!("{name}{variant}, via {from}"), back));
             }
         }

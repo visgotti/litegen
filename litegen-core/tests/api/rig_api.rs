@@ -3,10 +3,10 @@
 //! vendor's free preflight refuses a mesh it cannot rig before anything is
 //! billed; the delivered mesh's manifest describes the skin it got.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -37,9 +37,9 @@ async fn source(app: &axum::Router) -> String {
 }
 
 fn skin(done: &Value) -> Value {
-    done["assets"].as_array().unwrap().iter()
-        .find(|a| a["kind"] == "mesh" && a["format"] == "glb")
-        .unwrap_or_else(|| panic!("no glb mesh: {done}"))["scene"]["skin"].clone()
+    done["assets"].as_array().unwrap().iter().find(|a| a["kind"] == "mesh" && a["format"] == "glb").unwrap_or_else(|| panic!("no glb mesh: {done}"))["scene"]
+        ["skin"]
+        .clone()
 }
 
 #[tokio::test]
@@ -49,23 +49,34 @@ async fn the_mock_rig_reports_its_skeleton_exactly() {
     let done = finished(&app, json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": src } })).await;
     let skin = skin(&done);
     assert_eq!(skin["joints"], json!(["hips", "torso", "head", "arm_l", "arm_r", "leg_l", "leg_r"]), "{skin}");
-    assert_eq!((skin["joint_count"].as_u64(), skin["root"].as_str(), skin["bind_pose"].as_str(), skin["skeleton"].as_str()),
-        (Some(7), Some("hips"), Some("t"), Some("humanoid")), "{skin}");
-    assert_eq!(skin["humanoid"], json!({
-        "hips": "hips", "spine": "torso", "head": "head",
-        "leftUpperArm": "arm_l", "rightUpperArm": "arm_r",
-        "leftUpperLeg": "leg_l", "rightUpperLeg": "leg_r",
-    }), "{skin}");
+    assert_eq!(
+        (skin["joint_count"].as_u64(), skin["root"].as_str(), skin["bind_pose"].as_str(), skin["skeleton"].as_str()),
+        (Some(7), Some("hips"), Some("t"), Some("humanoid")),
+        "{skin}"
+    );
+    assert_eq!(
+        skin["humanoid"],
+        json!({
+            "hips": "hips", "spine": "torso", "head": "head",
+            "leftUpperArm": "arm_l", "rightUpperArm": "arm_r",
+            "leftUpperLeg": "leg_l", "rightUpperLeg": "leg_r",
+        }),
+        "{skin}"
+    );
 }
 
 #[tokio::test]
 async fn vrm_joint_naming_delivers_vrm_bone_names() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
-    let done = finished(&app, json!({
-        "model": "mock/rig-3d", "joint_naming": "vrm",
-        "source_model": { "type": "generation", "value": src },
-    })).await;
+    let done = finished(
+        &app,
+        json!({
+            "model": "mock/rig-3d", "joint_naming": "vrm",
+            "source_model": { "type": "generation", "value": src },
+        }),
+    )
+    .await;
     let skin = skin(&done);
     let vrm = ["hips", "spine", "head", "leftUpperArm", "rightUpperArm", "leftUpperLeg", "rightUpperLeg"];
     assert_eq!(skin["joints"], json!(vrm), "{skin}");
@@ -78,10 +89,14 @@ async fn vrm_joint_naming_delivers_vrm_bone_names() {
 async fn height_m_sets_the_rigged_characters_height() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
-    let done = finished(&app, json!({
-        "model": "mock/rig-3d", "height_m": 1.4,
-        "source_model": { "type": "generation", "value": src },
-    })).await;
+    let done = finished(
+        &app,
+        json!({
+            "model": "mock/rig-3d", "height_m": 1.4,
+            "source_model": { "type": "generation", "value": src },
+        }),
+    )
+    .await;
     let mesh = done["assets"].as_array().unwrap().iter().find(|a| a["kind"] == "mesh").unwrap().clone();
     let top = mesh["scene"]["bounds"]["max"][1].as_f64().unwrap();
     assert!((top - 1.4).abs() < 1e-3, "{mesh}");
@@ -96,10 +111,14 @@ fn flat_quad_obj() -> String {
 async fn a_source_the_vendor_cannot_rig_is_refused_before_anything_is_billed() {
     let (app, db) = harness::app_with_mock_3d().await;
     let obj = base64::engine::general_purpose::STANDARD.encode(flat_quad_obj());
-    let (status, body) = post(&app, json!({
-        "model": "mock/rig-3d",
-        "source_model": { "type": "base64", "value": obj, "format": "obj" },
-    })).await;
+    let (status, body) = post(
+        &app,
+        json!({
+            "model": "mock/rig-3d",
+            "source_model": { "type": "base64", "value": obj, "format": "obj" },
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"]["code"], "not_riggable", "{body}");
     assert_eq!(body["error"]["param"], "source_model", "{body}");

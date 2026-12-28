@@ -112,11 +112,7 @@ fn a_billed_request_in_flight_at_the_stop_leaves_no_reservation_behind() {
     checking.block_on(async {
         let db = SqliteDatabase::connect(&url).await.unwrap();
         let (tokens, spend) = held(&db, &key_id).await;
-        assert_eq!(
-            (tokens, spend),
-            (0.0, 0.0),
-            "a request in flight at the stop left {tokens} USD reserved on the key's quota and {spend} on its budget"
-        );
+        assert_eq!((tokens, spend), (0.0, 0.0), "a request in flight at the stop left {tokens} USD reserved on the key's quota and {spend} on its budget");
         assert_eq!(deliverer(&db, "litegen-3d-stop").await, None, "the stopped poll still holds the job's delivery");
     });
 }

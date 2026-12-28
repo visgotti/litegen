@@ -9,10 +9,7 @@ where
 {
     type Rejection = std::convert::Infallible;
 
-    fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+    fn from_request_parts(parts: &mut axum::http::request::Parts, _state: &S) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
         let ctx = parts.extensions.get::<KeyContext>().cloned();
         async move { Ok(OptionalKeyContext(ctx)) }
     }

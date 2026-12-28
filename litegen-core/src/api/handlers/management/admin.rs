@@ -15,16 +15,16 @@ use serde::Deserialize;
 use super::{audit, bad_request, ctx_of, err, internal, not_found, require_gateway_admin, store, DeletedResponse};
 use crate::api::audit::Change;
 use crate::api::errors::field_error;
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery, SentBack};
 use crate::api::handlers::WebhookTestResult;
 use crate::api::middleware::{AppState, KeyContext};
+use crate::api::narrow::{self, said};
 use crate::capabilities::schema::ModelSchema;
-use crate::management::{key_import, runtime};
 use crate::management::store::ManagementStore;
 use crate::management::types::*;
+use crate::management::{key_import, runtime};
 use crate::shared::events::SharedEvent;
 use crate::types::ErrorResponse;
-use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery, SentBack};
-use crate::api::narrow::{self, said};
 
 fn admin(state: &AppState, ctx: Option<Extension<KeyContext>>) -> Result<(KeyContext, &dyn ManagementStore), Response> {
     let ctx = ctx_of(ctx)?;
@@ -148,7 +148,10 @@ async fn save_model(state: &AppState, ctx: &KeyContext, store: &dyn ManagementSt
     if let Err(msg) = runtime::validate_runtime_model(state, &m) {
         return bad_request("invalid_model", &msg);
     }
-    let json = match serde_json::to_string(&m) { Ok(j) => j, Err(e) => return internal(e) };
+    let json = match serde_json::to_string(&m) {
+        Ok(j) => j,
+        Err(e) => return internal(e),
+    };
     if let Err(e) = store.upsert_runtime_model(&m.id, &json, Some(&crate::api::audit::Actor::of(ctx).label)).await {
         return internal(e);
     }
@@ -181,13 +184,12 @@ async fn save_model(state: &AppState, ctx: &KeyContext, store: &dyn ManagementSt
     ),
     tag = "Gateway"
 )]
-pub async fn create_model(
-    State(state): State<Arc<AppState>>,
-    ctx: Option<Extension<KeyContext>>,
-    ApiJson(body): ApiJson<serde_json::Value>,
-) -> Response {
+pub async fn create_model(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiJson(body): ApiJson<serde_json::Value>) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
-    let m = match parse_model(body) { Ok(m) => m, Err(r) => return r };
+    let m = match parse_model(body) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
     if state.registry.is_catalog(&m.id) || state.registry.runtime_model(&m.id).is_some() {
         return super::err(StatusCode::CONFLICT, "model_exists", &format!("model '{}' already exists", m.id));
     }
@@ -222,7 +224,10 @@ pub async fn replace_model(
     if state.registry.runtime_model(&id).is_none() {
         return not_found("model_not_found", &format!("runtime model '{id}' not found"));
     }
-    let m = match parse_model(body) { Ok(m) => m, Err(r) => return r };
+    let m = match parse_model(body) {
+        Ok(m) => m,
+        Err(r) => return r,
+    };
     if m.id != id {
         return bad_request("invalid_model", "the body's id must match the path; delete and re-create to rename");
     }
@@ -254,7 +259,9 @@ pub async fn patch_model(
     let Some(now) = model_view(&state, &id) else {
         return not_found("model_not_found", &format!("model '{id}' not found"));
     };
-    if let Err(r) = sent_back.still(serde_json::json!(now)) { return r; }
+    if let Err(r) = sent_back.still(serde_json::json!(now)) {
+        return r;
+    }
     if let Err(e) = store.set_model_state(&id, body.disabled).await {
         return internal(e);
     }
@@ -366,7 +373,9 @@ pub async fn list_providers(State(state): State<Arc<AppState>>, ctx: Option<Exte
 )]
 pub async fn get_provider(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(name): ApiPath<String>) -> Response {
     let (_ctx, store) = admin_or_return!(state, ctx);
-    if let Err(r) = known_or_stored(store, &name).await { return r; }
+    if let Err(r) = known_or_stored(store, &name).await {
+        return r;
+    }
     match runtime::provider_view(&state, store, &name).await {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => internal(e),
@@ -461,11 +470,20 @@ pub async fn put_provider(
     ApiChange(body, sent_back): ApiChange<PutProviderConfigRequest>,
 ) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
-    if let Err(r) = known_or_404(&name) { return r; }
-    if let Err(r) = nothing_else_changed(&state, store, &name, &sent_back, true).await { return r; }
-    if let Err(r) = check_sent(body.settings.api_base.as_deref(), body.settings.extra_headers.as_ref()) { return r; }
+    if let Err(r) = known_or_404(&name) {
+        return r;
+    }
+    if let Err(r) = nothing_else_changed(&state, store, &name, &sent_back, true).await {
+        return r;
+    }
+    if let Err(r) = check_sent(body.settings.api_base.as_deref(), body.settings.extra_headers.as_ref()) {
+        return r;
+    }
     let incoming = keys_sent(body.api_key, body.api_keys, body.key_id, body.key_secret);
-    let (existing, previous, stored) = match opened_row(&state, store, &name).await { Ok(o) => o, Err(r) => return r };
+    let (existing, previous, stored) = match opened_row(&state, store, &name).await {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     let mut settings = match meant_settings(body.settings, &in_force_urls(&state, &name, &stored)) {
         Ok(s) => s,
         Err(e) => return bad_request("invalid_provider_config", &e),
@@ -480,7 +498,9 @@ pub async fn put_provider(
             settings.extra_headers.get_or_insert_default().extend(kept);
         }
     }
-    if let Err(r) = check_settings(&state, &name, &stored, &settings) { return r; }
+    if let Err(r) = check_settings(&state, &name, &stored, &settings) {
+        return r;
+    }
     let kept = keys_kept(&incoming, previous);
     store_provider(&state, &ctx, store, &name, existing.as_ref(), &incoming.or(&kept), &settings).await
 }
@@ -489,11 +509,7 @@ pub async fn put_provider(
 /// are two ways to set the same thing, and a pool is used first, so a stored
 /// pool left beside a new key would go on serving while the page shows the key.
 fn keys_kept(sent: &ProviderSecrets, stored: ProviderSecrets) -> ProviderSecrets {
-    ProviderSecrets {
-        api_key: stored.api_key.filter(|_| sent.api_keys.is_none()),
-        api_keys: stored.api_keys.filter(|_| sent.api_key.is_none()),
-        ..stored
-    }
+    ProviderSecrets { api_key: stored.api_key.filter(|_| sent.api_keys.is_none()), api_keys: stored.api_keys.filter(|_| sent.api_key.is_none()), ..stored }
 }
 
 /// POST /v1/admin/providers/import-keys — Copy provider API keys from a file
@@ -683,8 +699,13 @@ async fn ask_vendor(state: &AppState, plan: &ImportPlan) -> Option<VendorKeyChec
 )]
 pub async fn check_provider(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(name): ApiPath<String>) -> Response {
     let (_ctx, store) = admin_or_return!(state, ctx);
-    if let Err(r) = known_or_404(&name) { return r; }
-    let (_, keys, settings) = match opened_row(&state, store, &name).await { Ok(o) => o, Err(r) => return r };
+    if let Err(r) = known_or_404(&name) {
+        return r;
+    }
+    let (_, keys, settings) = match opened_row(&state, store, &name).await {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     let effective = runtime::effective_config(runtime::env_config(&state, &name).as_ref(), &keys, &settings);
     let instance = crate::proxy::registry::build_instance_config(&effective);
     let asked = if crate::proxy::registry::has_a_key(&name, &instance) { crate::proxy::registry::check_keys(&name, &instance, usize::MAX).await } else { None };
@@ -772,17 +793,28 @@ pub async fn patch_provider(
     ApiChange(body, sent_back): ApiChange<PatchProviderConfigRequest>,
 ) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
-    if let Err(r) = known_or_404(&name) { return r; }
-    if let Err(r) = nothing_else_changed(&state, store, &name, &sent_back, body.extra_headers.is_some()).await { return r; }
+    if let Err(r) = known_or_404(&name) {
+        return r;
+    }
+    if let Err(r) = nothing_else_changed(&state, store, &name, &sent_back, body.extra_headers.is_some()).await {
+        return r;
+    }
     let sent = body.sent_settings();
-    if let Err(r) = check_sent(sent.api_base.as_deref(), sent.extra_headers.as_ref()) { return r; }
-    let (existing, previous, stored) = match opened_row(&state, store, &name).await { Ok(o) => o, Err(r) => return r };
+    if let Err(r) = check_sent(sent.api_base.as_deref(), sent.extra_headers.as_ref()) {
+        return r;
+    }
+    let (existing, previous, stored) = match opened_row(&state, store, &name).await {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
     let sent = match meant_settings(sent, &in_force_urls(&state, &name, &stored)) {
         Ok(s) => s,
         Err(e) => return bad_request("invalid_provider_config", &e),
     };
     let settings = body.applied_to(stored.clone(), sent);
-    if let Err(r) = check_settings(&state, &name, &stored, &settings) { return r; }
+    if let Err(r) = check_settings(&state, &name, &stored, &settings) {
+        return r;
+    }
     store_provider(&state, &ctx, store, &name, existing.as_ref(), &patched_keys(&body, previous), &settings).await
 }
 
@@ -872,13 +904,10 @@ fn meant_option_urls(sent: &mut serde_json::Value, in_force: Option<&serde_json:
     use serde_json::Value;
     match sent {
         Value::String(s) => meant_url(s, in_force.and_then(Value::as_str), path),
-        Value::Array(items) => items
-            .iter_mut()
-            .enumerate()
-            .try_for_each(|(i, item)| meant_option_urls(item, in_force.and_then(|v| v.get(i)), &format!("{path}[{i}]"))),
-        Value::Object(fields) => fields
-            .iter_mut()
-            .try_for_each(|(k, v)| meant_option_urls(v, in_force.and_then(|f| f.get(k)), &format!("{path}.{k}"))),
+        Value::Array(items) => {
+            items.iter_mut().enumerate().try_for_each(|(i, item)| meant_option_urls(item, in_force.and_then(|v| v.get(i)), &format!("{path}[{i}]")))
+        }
+        Value::Object(fields) => fields.iter_mut().try_for_each(|(k, v)| meant_option_urls(v, in_force.and_then(|f| f.get(k)), &format!("{path}.{k}"))),
         _ => Ok(()),
     }
 }
@@ -985,7 +1014,9 @@ async fn save_provider(
             }
         }
         Ok(_) => {}
-        Err(e) => tracing::warn!(provider = %name, error = %e, "could not read encrypt_provider_credentials after a provider save; its row stays as saved until the next save of the gateway settings"),
+        Err(e) => {
+            tracing::warn!(provider = %name, error = %e, "could not read encrypt_provider_credentials after a provider save; its row stays as saved until the next save of the gateway settings")
+        }
     }
     runtime::announce(state, SharedEvent::Reload).await;
     runtime::apply_provider(state, store, name).await.map_err(internal)?;
@@ -1008,7 +1039,9 @@ async fn save_provider(
 )]
 pub async fn delete_provider(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(name): ApiPath<String>) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
-    if let Err(r) = known_or_stored(store, &name).await { return r; }
+    if let Err(r) = known_or_stored(store, &name).await {
+        return r;
+    }
     let before = match store.get_provider_config(&name).await {
         Ok(row) => audited_config(row.as_ref()),
         Err(e) => return internal(e),
@@ -1034,10 +1067,7 @@ pub async fn delete_provider(State(state): State<Arc<AppState>>, ctx: Option<Ext
 fn routes_doc(state: &AppState) -> RoutesDocument {
     let overrides = state.router.overrides();
     let source = if overrides.model_routes.is_some() { "runtime" } else { "config" };
-    RoutesDocument {
-        source: Some(source.to_string()),
-        routes: state.router.model_routes().iter().map(runtime::route_config_to_spec).collect(),
-    }
+    RoutesDocument { source: Some(source.to_string()), routes: state.router.model_routes().iter().map(runtime::route_config_to_spec).collect() }
 }
 
 /// The stored routes, or with none those in effect: what a change replaces.
@@ -1074,11 +1104,7 @@ pub async fn get_routes(State(state): State<Arc<AppState>>, ctx: Option<Extensio
     ),
     tag = "Gateway"
 )]
-pub async fn put_routes(
-    State(state): State<Arc<AppState>>,
-    ctx: Option<Extension<KeyContext>>,
-    ApiJson(body): ApiJson<RoutesDocument>,
-) -> Response {
+pub async fn put_routes(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiJson(body): ApiJson<RoutesDocument>) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
     if let Err(msg) = runtime::validate_routes("routes", &body.routes) {
         return bad_request("invalid_routes", &msg);
@@ -1089,7 +1115,10 @@ pub async fn put_routes(
             return bad_request("invalid_routes", &format!("routes[{i}] ('{}'): {why}", route.model));
         }
     }
-    let json = match serde_json::to_string(&body.routes) { Ok(j) => j, Err(e) => return internal(e) };
+    let json = match serde_json::to_string(&body.routes) {
+        Ok(j) => j,
+        Err(e) => return internal(e),
+    };
     let before = audited_routes(&state, store).await;
     if let Err(e) = store.set_setting(runtime::ROUTES_KEY, &json).await {
         return internal(e);
@@ -1173,10 +1202,7 @@ pub async fn get_settings(State(state): State<Arc<AppState>>, ctx: Option<Extens
     ),
     tag = "Gateway"
 )]
-pub async fn revoke_links(
-    State(state): State<Arc<AppState>>,
-    ctx: Option<Extension<KeyContext>>,
-) -> Response {
+pub async fn revoke_links(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>) -> Response {
     let (ctx, _store) = admin_or_return!(state, ctx);
     let revoked = match crate::access::revoke_links(&*state.db, "gateway", "").await {
         Ok(revoked) => revoked,
@@ -1226,11 +1252,7 @@ pub async fn test_alert(State(state): State<Arc<AppState>>, ctx: Option<Extensio
     ),
     tag = "Gateway"
 )]
-pub async fn put_settings(
-    State(state): State<Arc<AppState>>,
-    ctx: Option<Extension<KeyContext>>,
-    ApiJson(mut body): ApiJson<GatewaySettings>,
-) -> Response {
+pub async fn put_settings(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiJson(mut body): ApiJson<GatewaySettings>) -> Response {
     let (ctx, store) = admin_or_return!(state, ctx);
     if let Err(msg) = runtime::validate_gateway_settings(&body) {
         return bad_request("invalid_settings", &msg);
@@ -1241,7 +1263,8 @@ pub async fn put_settings(
     match runtime::window_without_an_amount(store, &body).await {
         Ok(None) => {}
         Ok(Some((window, amount))) => {
-            let message = format!("{window} is the window of {amount}, and no such amount is saved: send both (one in litegen.yaml keeps the window it has there)");
+            let message =
+                format!("{window} is the window of {amount}, and no such amount is saved: send both (one in litegen.yaml keeps the window it has there)");
             return field_error(StatusCode::BAD_REQUEST, "invalid_settings", &message, Some(amount));
         }
         Err(e) => return internal(e),
@@ -1254,7 +1277,10 @@ pub async fn put_settings(
     }
     // What this replica held before the save, to say when the setting switches.
     let was_encrypting = runtime::encrypts_credentials(&state.router.overrides().gateway);
-    let json = match serde_json::to_string(&body) { Ok(j) => j, Err(e) => return internal(e) };
+    let json = match serde_json::to_string(&body) {
+        Ok(j) => j,
+        Err(e) => return internal(e),
+    };
     // Read before the row is written: once it is, a refresh on this replica
     // can apply it at any moment, and the cache would then look as if it had
     // been off all along.
@@ -1334,7 +1360,11 @@ pub async fn put_settings(
                 "the settings were saved, but the runtime provider configs could not all be stored again as encrypt_provider_credentials says ({e}): save the settings again"
             ));
         }
-        None => return internal("the server is stopping: the runtime provider configs may not all be stored as encrypt_provider_credentials says; save the settings again"),
+        None => {
+            return internal(
+                "the server is stopping: the runtime provider configs may not all be stored as encrypt_provider_credentials says; save the settings again",
+            )
+        }
     }
     runtime::warn_of_sign_ups_without_a_budget(&state).await;
     (StatusCode::OK, Json(settings_view(&state).await)).into_response()
@@ -1379,10 +1409,9 @@ mod tests {
         let settings = ProviderSettings {
             api_base: Some("https://gateway.example/v1".into()),
             model_mapping: Some([("openai/gpt-image-2".to_string(), "my-deployment".to_string())].into()),
-            extra_headers: Some([
-                ("cf-aig-authorization".to_string(), "Bearer cf-token-123".to_string()),
-                ("OpenAI-Organization".to_string(), "org-123".to_string()),
-            ].into()),
+            extra_headers: Some(
+                [("cf-aig-authorization".to_string(), "Bearer cf-token-123".to_string()), ("OpenAI-Organization".to_string(), "org-123".to_string())].into(),
+            ),
             options: Some(serde_json::json!({ "platform_api_base": "https://gateway.example/fal-platform" })),
             region: Some("us-east-1".into()),
             credentials_extra: Some([("workspace_id".to_string(), "llm-1".to_string())].into()),

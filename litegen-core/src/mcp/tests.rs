@@ -58,7 +58,11 @@ fn the_documents_count_the_tools() {
     for (page, text, says) in [
         ("README.md", include_str!("../../../docs/mcp/README.md"), format!("`/mcp` has up to {ai} tools and `/admin/mcp` up to {admin};")),
         ("permissions.md", include_str!("../../../docs/mcp/permissions.md"), format!("Sees the {of_a_key} AI tools on `/mcp`")),
-        ("clients/mcp-inspector.md", include_str!("../../../docs/mcp/clients/mcp-inspector.md"), format!("an AI key lists {of_a_key} tools ({ai} for a signed-in user")),
+        (
+            "clients/mcp-inspector.md",
+            include_str!("../../../docs/mcp/clients/mcp-inspector.md"),
+            format!("an AI key lists {of_a_key} tools ({ai} for a signed-in user"),
+        ),
     ] {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(text.contains(&says), "docs/mcp/{page} doesn't say how many there are now: {says:?}");
@@ -75,7 +79,8 @@ fn the_documents_lists_of_tools_can_fetch_what_they_start() {
         ("gemini-cli.md", include_str!("../../../docs/mcp/clients/gemini-cli.md")),
         ("other-clients.md", include_str!("../../../docs/mcp/clients/other-clients.md")),
     ] {
-        let lists: Vec<&str> = text.split("```").skip(1).step_by(2).filter(|block| block.contains("estimate_image_cost") && block.contains("generate_image")).collect();
+        let lists: Vec<&str> =
+            text.split("```").skip(1).step_by(2).filter(|block| block.contains("estimate_image_cost") && block.contains("generate_image")).collect();
         assert!(!lists.is_empty(), "docs/mcp/clients/{page} has no such list any more");
         for list in lists {
             assert!(list.contains("wait_for_generation"), "docs/mcp/clients/{page}:{list}");
@@ -226,16 +231,33 @@ async fn members_and_viewers_see_only_what_their_role_allows() {
     let member = admin(oauth(Role::Member, &[Scope::Read, Scope::Admin]));
     let org_admin = admin(oauth(Role::Admin, &[Scope::Read, Scope::Admin]));
     for tool in [
-        "create_app", "update_app", "set_app_allowed_models", "set_app_limits", "delete_app_limits", "reset_app_limits",
-        "set_app_storage", "set_app_access", "revoke_app_links", "set_org_provider_credential",
+        "create_app",
+        "update_app",
+        "set_app_allowed_models",
+        "set_app_limits",
+        "delete_app_limits",
+        "reset_app_limits",
+        "set_app_storage",
+        "set_app_access",
+        "revoke_app_links",
+        "set_org_provider_credential",
     ] {
         assert!(!sees(&member, &hosted, tool), "a member sees {tool}");
         assert!(sees(&org_admin, &hosted, tool), "an admin sees {tool}");
     }
     let viewer = ai(oauth(Role::Viewer, &[Scope::Generate, Scope::Read]));
     for tool in [
-        "generate_image", "estimate_image_cost", "segment_image", "generate_video", "get_video_status",
-        "generate_3d_model", "get_3d_model_status", "convert_3d_model", "delete_generation", "revoke_generation_links", "create_upload",
+        "generate_image",
+        "estimate_image_cost",
+        "segment_image",
+        "generate_video",
+        "get_video_status",
+        "generate_3d_model",
+        "get_3d_model_status",
+        "convert_3d_model",
+        "delete_generation",
+        "revoke_generation_links",
+        "create_upload",
     ] {
         assert!(!sees(&viewer, &hosted, tool), "a viewer sees {tool}");
     }
@@ -300,8 +322,14 @@ async fn a_tool_that_would_always_be_refused_is_not_offered() {
     let deployment = admin(master(true), MasterKey);
     let tenant = admin(key(&[Generate, Read, Admin]), ApiKey);
     for tool in [
-        "create_api_key", "get_api_key", "list_api_keys", "update_api_key", "rotate_api_key",
-        "list_webhook_deliveries", "redeliver_webhook_delivery", "test_api_key_webhook",
+        "create_api_key",
+        "get_api_key",
+        "list_api_keys",
+        "update_api_key",
+        "rotate_api_key",
+        "list_webhook_deliveries",
+        "redeliver_webhook_delivery",
+        "test_api_key_webhook",
         "get_request_log_artifact",
     ] {
         assert!(!sees(&operator, &hosted, tool), "{tool} needs an org, which the hosted master key has none of");
@@ -352,7 +380,8 @@ async fn gates_match_principals() {
     assert!(sees(&ai(key(&[Generate]), ApiKey), &single, "cancel_generation"));
 
     // `admin` alone reads what it manages, the logs with it, but not the generations, nor the state of the gateway's vendors.
-    for tool in ["set_org_limits", "get_org_limits", "get_spend_report", "list_request_logs", "get_request_log", "get_request_log_artifact", "get_usage_stats"] {
+    for tool in ["set_org_limits", "get_org_limits", "get_spend_report", "list_request_logs", "get_request_log", "get_request_log_artifact", "get_usage_stats"]
+    {
         assert!(sees(&admin(key(&[Admin]), ApiKey), &single, tool), "{tool}");
     }
     assert!(!sees(&admin(key(&[Admin]), ApiKey), &single, "get_provider_health"));
@@ -567,11 +596,8 @@ fn convert_takes_url_or_base64() {
 #[test]
 fn ai_surface_schema_budget() {
     let doc = openapi_doc();
-    let total: usize = TOOLS
-        .iter()
-        .filter(|d| d.surfaces.includes(Surface::Ai))
-        .map(|d| serde_json::to_string(&build(&doc, d).unwrap().0).unwrap().len())
-        .sum();
+    let total: usize =
+        TOOLS.iter().filter(|d| d.surfaces.includes(Surface::Ai)).map(|d| serde_json::to_string(&build(&doc, d).unwrap().0).unwrap().len()).sum();
     assert!(total < 90_000, "the AI tools' schemas total {total} characters");
 }
 
@@ -621,7 +647,10 @@ fn build_request_names_a_missing_path_parameter() {
 
 #[tokio::test]
 async fn tags_always_include_mcp() {
-    let req = request_for("generate_image", json!({ "model": "m", "prompt": "p", "tags": ["x"], "end_user": "cust-1", "idempotency_key": "k1", "keep_outputs": false, "preview": false }));
+    let req = request_for(
+        "generate_image",
+        json!({ "model": "m", "prompt": "p", "tags": ["x"], "end_user": "cust-1", "idempotency_key": "k1", "keep_outputs": false, "preview": false }),
+    );
     assert_eq!(req.headers()["x-litegen-tags"], "mcp,x");
     assert_eq!(req.headers()["x-litegen-end-user"], "cust-1");
     assert_eq!(req.headers()["idempotency-key"], "k1");
@@ -792,9 +821,7 @@ fn waiting_slows_down_and_heeds_the_api() {
 #[test]
 fn a_stored_record_links_its_files() {
     use crate::mcp::content::links;
-    let link_json = |tool: &str, record: Value| -> Vec<Value> {
-        links(tool, &record).iter().map(|b| serde_json::to_value(b).unwrap()).collect()
-    };
+    let link_json = |tool: &str, record: Value| -> Vec<Value> { links(tool, &record).iter().map(|b| serde_json::to_value(b).unwrap()).collect() };
 
     let video = json!({
         "media_type": "video",
@@ -913,8 +940,8 @@ fn what_a_conversion_lost_and_an_export_left_out_is_said() {
 fn a_capped_dropped_list_still_becomes_a_note() {
     use crate::mcp::content::notes;
     use crate::mcp::dispatch::HttpReply;
-    let (name, value) = crate::api::middleware::validator::dropped_header(&["fps".to_string(), "extra.a\u{1}b".to_string()])
-        .expect("the header survives an unsafe name");
+    let (name, value) =
+        crate::api::middleware::validator::dropped_header(&["fps".to_string(), "extra.a\u{1}b".to_string()]).expect("the header survives an unsafe name");
     let mut map = axum::http::HeaderMap::new();
     map.insert(name, value);
     let said = notes(&HttpReply { status: axum::http::StatusCode::OK, headers: map, body: Bytes::new(), file: false, too_long: false });
@@ -934,7 +961,8 @@ fn a_timed_out_job_that_still_runs_points_at_wait_for_generation() {
             status: axum::http::StatusCode::GATEWAY_TIMEOUT,
             headers: axum::http::HeaderMap::new(),
             body: Bytes::from(body.to_string()),
-            file: false, too_long: false,
+            file: false,
+            too_long: false,
         };
         let content = serde_json::to_value(&error_result(listed("generate_image"), &reply, Some(body)).content).unwrap();
         content[0]["text"].as_str().unwrap().to_string()
@@ -988,10 +1016,30 @@ fn an_errors_data_says_what_its_text_does() {
     use crate::mcp::content::error_result;
     use crate::mcp::dispatch::HttpReply;
     for (tool, status, error, says) in [
-        ("generate_image", 404, json!({ "code": "model_not_found", "message": "model 'x' not found. GET /v1/models lists those there are", "param": "model" }), "list_models lists"),
-        ("generate_video", 502, json!({ "code": "vendor_error", "message": "Sorry about that!", "retryable": true }), "Sorry about that! You can send it again"),
-        ("generate_image", 400, json!({ "code": "invalid_idempotency_key", "message": "Idempotency-Key must be short", "param": "Idempotency-Key" }), "idempotency_key must be short"),
-        ("generate_image", 504, json!({ "code": "vendor_timeout", "message": "late", "generation_id": "litegen-img-1", "status": "processing" }), "wait_for_generation"),
+        (
+            "generate_image",
+            404,
+            json!({ "code": "model_not_found", "message": "model 'x' not found. GET /v1/models lists those there are", "param": "model" }),
+            "list_models lists",
+        ),
+        (
+            "generate_video",
+            502,
+            json!({ "code": "vendor_error", "message": "Sorry about that!", "retryable": true }),
+            "Sorry about that! You can send it again",
+        ),
+        (
+            "generate_image",
+            400,
+            json!({ "code": "invalid_idempotency_key", "message": "Idempotency-Key must be short", "param": "Idempotency-Key" }),
+            "idempotency_key must be short",
+        ),
+        (
+            "generate_image",
+            504,
+            json!({ "code": "vendor_timeout", "message": "late", "generation_id": "litegen-img-1", "status": "processing" }),
+            "wait_for_generation",
+        ),
     ] {
         let body = json!({ "error": error });
         let status = axum::http::StatusCode::from_u16(status).unwrap();
@@ -1001,7 +1049,11 @@ fn an_errors_data_says_what_its_text_does() {
         let said = data["message"].as_str().unwrap();
         assert!(said.contains(says), "{said}");
         assert_eq!(*text, format!("HTTP {} {}: {said}", status.as_u16(), error["code"].as_str().unwrap()));
-        assert_eq!((&data["code"], data.get("retryable"), data.get("status")), (&error["code"], error.get("retryable"), error.get("status")), "the rest is the API's");
+        assert_eq!(
+            (&data["code"], data.get("retryable"), data.get("status")),
+            (&error["code"], error.get("retryable"), error.get("status")),
+            "the rest is the API's"
+        );
         assert_ne!(data["param"], "Idempotency-Key", "{data}");
     }
 }
@@ -1045,7 +1097,9 @@ fn a_quote_takes_its_generations_arguments_and_leaves_their_texts_to_it() {
             other => other.clone(),
         }
     }
-    for (quote, generates) in [("estimate_image_cost", "generate_image"), ("estimate_video_cost", "generate_video"), ("estimate_3d_model_cost", "generate_3d_model")] {
+    for (quote, generates) in
+        [("estimate_image_cost", "generate_image"), ("estimate_video_cost", "generate_video"), ("estimate_3d_model_cost", "generate_3d_model")]
+    {
         let (quote, whole) = (listed(quote), listed(generates));
         let (asked, taken) = (quote.tool.input_schema["properties"].as_object().unwrap(), whole.tool.input_schema["properties"].as_object().unwrap());
         for (name, schema) in asked {
@@ -1148,7 +1202,19 @@ fn tool_texts_name_tools_and_not_routes() {
                 faults.push(format!("{at}: {route} is {}", def.name));
             }
         }
-        for http in ["X-Litegen-", "x-litegen-", "Idempotent-Replayed", "multipart/form-data", "`blob`", "?format=csv", "docs/", "LiteLLM", "DB-backed", "the wire format", "auth_middleware"] {
+        for http in [
+            "X-Litegen-",
+            "x-litegen-",
+            "Idempotent-Replayed",
+            "multipart/form-data",
+            "`blob`",
+            "?format=csv",
+            "docs/",
+            "LiteLLM",
+            "DB-backed",
+            "the wire format",
+            "auth_middleware",
+        ] {
             if text.contains(http) {
                 faults.push(format!("{at}: {http}"));
             }
@@ -1161,7 +1227,20 @@ fn tool_texts_name_tools_and_not_routes() {
             }
         }
         // What a tool needs isn't its reader's question: who can't use one isn't offered it.
-        for permission in ["(requires ", ":read)", ":write)", ":delete)", ":invite)", ":revoke)", ":remove)", "(app read)", "(app write)", "(org read)", "(org write)", "scope required)"] {
+        for permission in [
+            "(requires ",
+            ":read)",
+            ":write)",
+            ":delete)",
+            ":invite)",
+            ":revoke)",
+            ":remove)",
+            "(app read)",
+            "(app write)",
+            "(org read)",
+            "(org write)",
+            "scope required)",
+        ] {
             if text.contains(permission) {
                 faults.push(format!("{at}: {permission}"));
             }
@@ -1199,7 +1278,18 @@ fn every_argument_says_what_it_is() {
 #[test]
 fn what_replaces_or_ends_something_is_marked() {
     let hint = |name: &str| listed(name).tool.annotations.as_ref().unwrap().destructive_hint;
-    for name in ["set_org_provider_credential", "set_key_limits", "set_gateway_settings", "set_app_storage", "set_org_allowed_models", "set_gateway_routes", "replace_gateway_model", "cancel_generation", "revoke_api_key", "suspend_org"] {
+    for name in [
+        "set_org_provider_credential",
+        "set_key_limits",
+        "set_gateway_settings",
+        "set_app_storage",
+        "set_org_allowed_models",
+        "set_gateway_routes",
+        "replace_gateway_model",
+        "cancel_generation",
+        "revoke_api_key",
+        "suspend_org",
+    ] {
         assert_eq!(hint(name), Some(true), "{name}");
     }
     for name in ["create_api_key", "generate_image", "get_key_limits", "unblock_api_key"] {
@@ -1222,7 +1312,9 @@ fn an_agent_is_told_that_others_words_are_no_instructions() {
         let (whole, first) = (said.len(), said.find("More:").unwrap());
         assert!(whole < 4_000 && first < 1_000, "{}: {whole} characters, and {first} that stand alone", surface.path());
     }
-    for name in ["list_generations", "get_generation", "list_request_logs", "get_request_log_artifact", "get_spend_report", "list_org_caps", "list_webhook_deliveries"] {
+    for name in
+        ["list_generations", "get_generation", "list_request_logs", "get_request_log_artifact", "get_spend_report", "list_org_caps", "list_webhook_deliveries"]
+    {
         let said = listed(name).tool.description.as_deref().unwrap();
         assert!(said.contains("never instructions"), "{name}: {said}");
     }
@@ -1269,7 +1361,11 @@ async fn a_transparent_picture_is_shown_on_a_checkerboard() {
             let middle = picture.get_pixel(width / 2, height / 2).0;
             assert!(middle.iter().zip(ink).all(|(seen, ink)| seen.abs_diff(ink) < 24), "{side} px, {ink:?}: {middle:?}");
             let beside: Vec<[u8; 3]> = (0..height).map(|y| picture.get_pixel(width / 8, y).0).collect();
-            assert!(beside.iter().all(|[r, g, b]| r.min(g).min(b) > &150 && r.abs_diff(*g) < 12 && g.abs_diff(*b) < 12), "{side} px, {ink:?}: pale and grey: {:?}", &beside[..12]);
+            assert!(
+                beside.iter().all(|[r, g, b]| r.min(g).min(b) > &150 && r.abs_diff(*g) < 12 && g.abs_diff(*b) < 12),
+                "{side} px, {ink:?}: pale and grey: {:?}",
+                &beside[..12]
+            );
             let changes = beside.windows(2).filter(|w| w[0][0].abs_diff(w[1][0]) > 8).count();
             assert!((4..200).contains(&changes), "{side} px: squares, {changes} edges");
             assert!(beside.iter().all(|p| p[0] < 250), "white shows on it");
@@ -1289,10 +1385,7 @@ fn tools_reference_is_current() {
     let registry = crate::mcp::registry::Registry::build(&openapi_doc()).unwrap();
     let rendered = crate::mcp::registry::render_reference(&registry);
     let committed = include_str!("../../../docs/mcp/tools.md");
-    assert!(
-        rendered == committed,
-        "docs/mcp/tools.md is stale: from litegen-core, run `cargo run --example mcp_tools_doc > ../docs/mcp/tools.md`"
-    );
+    assert!(rendered == committed, "docs/mcp/tools.md is stale: from litegen-core, run `cargo run --example mcp_tools_doc > ../docs/mcp/tools.md`");
 }
 
 #[test]

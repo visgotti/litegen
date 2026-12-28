@@ -9,10 +9,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use litegen::config::Mode;
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -86,14 +86,7 @@ impl Session {
 async fn app() -> (Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
-    let app = harness::app_over_with(
-        db,
-        dir.path(),
-        |c| c.dev.expose_invite_tokens = true,
-        Some(MASTER_KEY),
-        Mode::SingleTenant,
-    )
-    .await;
+    let app = harness::app_over_with(db, dir.path(), |c| c.dev.expose_invite_tokens = true, Some(MASTER_KEY), Mode::SingleTenant).await;
     (app, dir)
 }
 
@@ -106,9 +99,7 @@ async fn owner(app: &Router) -> Session {
 async fn member(app: &Router, owner: &Session) -> Session {
     let orgs = owner.call(app, "GET", "/v1/orgs", None).await;
     let org_id = orgs.body[0]["id"].as_str().expect("owner's org").to_string();
-    let invite = owner
-        .call(app, "POST", &format!("/v1/orgs/{org_id}/members"), Some(json!({ "email": "member@example.com", "role": "member" })))
-        .await;
+    let invite = owner.call(app, "POST", &format!("/v1/orgs/{org_id}/members"), Some(json!({ "email": "member@example.com", "role": "member" }))).await;
     assert_eq!(invite.status, StatusCode::OK, "invite: {:?}", invite.body);
     let token = invite.body["_dev_token"].as_str().expect("dev invite token").to_string();
     let accept = send(app, "POST", &format!("/v1/auth/invitations/{token}/accept"), Some(json!({ "password": PASSWORD })), &[]).await;
@@ -207,7 +198,14 @@ async fn admin_only_key_reads_the_logs_and_the_statistics() {
     let owner = owner(&app).await;
     let (_, maker) = owner.create_key(&app, "generate").await;
     let (_, key) = owner.create_key(&app, "admin").await;
-    let made = send(&app, "POST", "/v1/images/generations", Some(json!({ "model": "mock/image-gen", "prompt": "a fox" })), &[("authorization", &format!("Bearer {maker}"))]).await;
+    let made = send(
+        &app,
+        "POST",
+        "/v1/images/generations",
+        Some(json!({ "model": "mock/image-gen", "prompt": "a fox" })),
+        &[("authorization", &format!("Bearer {maker}"))],
+    )
+    .await;
     assert_eq!(made.status, StatusCode::OK, "{:?}", made.body);
     let log = format!("/v1/logs/{}", made.body["id"].as_str().unwrap());
     for path in MANAGEMENT_READS.iter().copied().chain(["/v1/logs?format=csv", &log, &format!("{log}/artifact")]) {
@@ -231,14 +229,9 @@ async fn read_only_key_unchanged() {
         let r = get_with_key(&app, &key, path).await;
         assert_eq!(r.status, StatusCode::OK, "{path}: {:?}", r.body);
     }
-    let generate = send(
-        &app,
-        "POST",
-        "/v1/images/generations",
-        Some(json!({ "model": "mock/image", "prompt": "x" })),
-        &[("authorization", &format!("Bearer {key}"))],
-    )
-    .await;
+    let generate =
+        send(&app, "POST", "/v1/images/generations", Some(json!({ "model": "mock/image", "prompt": "x" })), &[("authorization", &format!("Bearer {key}"))])
+            .await;
     assert_eq!(generate.status, StatusCode::FORBIDDEN, "{:?}", generate.body);
 }
 
@@ -246,7 +239,14 @@ async fn read_only_key_unchanged() {
 
 /// A `mock/held-video` job made with `key`: it stays `processing` until cancelled.
 async fn held_job(app: &Router, key: &str) -> String {
-    let r = send(app, "POST", "/v1/videos/generations", Some(json!({ "model": "mock/held-video", "prompt": "a wave" })), &[("authorization", &format!("Bearer {key}"))]).await;
+    let r = send(
+        app,
+        "POST",
+        "/v1/videos/generations",
+        Some(json!({ "model": "mock/held-video", "prompt": "a wave" })),
+        &[("authorization", &format!("Bearer {key}"))],
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK, "submit: {:?}", r.body);
     r.body["id"].as_str().expect("job id").to_string()
 }
@@ -284,7 +284,14 @@ async fn a_read_only_key_reads_a_jobs_row_but_not_its_status_route() {
     let (_, maker) = owner.create_key(&app, "generate").await;
     let (_, reader) = owner.create_key(&app, "read").await;
     let video = held_job(&app, &maker).await;
-    let mesh = send(&app, "POST", "/v1/models3d/generations", Some(json!({ "model": "mock/mesh-3d", "prompt": "a cube" })), &[("authorization", &format!("Bearer {maker}"))]).await;
+    let mesh = send(
+        &app,
+        "POST",
+        "/v1/models3d/generations",
+        Some(json!({ "model": "mock/mesh-3d", "prompt": "a cube" })),
+        &[("authorization", &format!("Bearer {maker}"))],
+    )
+    .await;
     assert_eq!(mesh.status, StatusCode::OK, "submit: {:?}", mesh.body);
     let mesh = mesh.body["id"].as_str().expect("job id").to_string();
     for path in [format!("/v1/videos/{video}"), format!("/v1/models3d/{mesh}")] {
@@ -352,7 +359,14 @@ async fn arrivals(server: &wiremock::MockServer, at: &str) -> usize {
 /// first poll ends it): its id. The poll that ends it hands the job's webhook
 /// to the process's dispatcher.
 async fn finished_video(app: &Router, key: &str) -> String {
-    let job = send(app, "POST", "/v1/videos/generations", Some(json!({ "model": "mock/video-gen", "prompt": "a wave" })), &[("authorization", &format!("Bearer {key}"))]).await;
+    let job = send(
+        app,
+        "POST",
+        "/v1/videos/generations",
+        Some(json!({ "model": "mock/video-gen", "prompt": "a wave" })),
+        &[("authorization", &format!("Bearer {key}"))],
+    )
+    .await;
     assert_eq!(job.status, StatusCode::OK, "{:?}", job.body);
     let id = job.body["id"].as_str().unwrap().to_string();
     for _ in 0..20 {
@@ -384,11 +398,15 @@ async fn a_demoted_admins_internal_webhook_stops_at_dispatch() {
     let owner = owner(&app).await;
     let (admin, admin_id) = invited(&app, &owner, "admin@example.com", "admin").await;
     let hook = internal_hook().await;
-    let made = admin.call(&app, "POST", "/v1/keys", Some(json!({ "name": "ops", "scopes": "generate,read", "webhook_url": format!("{}/ops-hook", hook.uri()) }))).await;
+    let made = admin
+        .call(&app, "POST", "/v1/keys", Some(json!({ "name": "ops", "scopes": "generate,read", "webhook_url": format!("{}/ops-hook", hook.uri()) })))
+        .await;
     assert_eq!(made.status, StatusCode::CREATED, "an admin's key may: {:?}", made.body);
     let (key_id, secret) = (made.body["id"].as_str().unwrap().to_string(), made.body["key"].as_str().unwrap().to_string());
     // The control: the Owner's key, with a webhook to the same receiver.
-    let control = owner.call(&app, "POST", "/v1/keys", Some(json!({ "name": "owner-ops", "scopes": "generate,read", "webhook_url": format!("{}/owner-hook", hook.uri()) }))).await;
+    let control = owner
+        .call(&app, "POST", "/v1/keys", Some(json!({ "name": "owner-ops", "scopes": "generate,read", "webhook_url": format!("{}/owner-hook", hook.uri()) })))
+        .await;
     assert_eq!(control.status, StatusCode::CREATED, "the owner's key may: {:?}", control.body);
     let control_secret = control.body["key"].as_str().unwrap().to_string();
     let org = owner.call(&app, "GET", "/v1/orgs", None).await.body[0]["id"].as_str().unwrap().to_string();
@@ -468,7 +486,9 @@ async fn with_internal_targets_everyone_a_members_webhook_reaches_inside_as_befo
     let owner = owner(&app).await;
     let member = member(&app, &owner).await;
     let hook = internal_hook().await;
-    let made = member.call(&app, "POST", "/v1/keys", Some(json!({ "name": "hooked", "scopes": "generate,read", "webhook_url": format!("{}/member-hook", hook.uri()) }))).await;
+    let made = member
+        .call(&app, "POST", "/v1/keys", Some(json!({ "name": "hooked", "scopes": "generate,read", "webhook_url": format!("{}/member-hook", hook.uri()) })))
+        .await;
     assert_eq!(made.status, StatusCode::CREATED, "{:?}", made.body);
     let tested = member.call(&app, "POST", &format!("/v1/keys/{}/test-webhook", made.body["id"].as_str().unwrap()), None).await;
     assert_eq!((tested.status, tested.body["delivered"].as_bool()), (StatusCode::OK, Some(true)), "{:?}", tested.body);
@@ -484,9 +504,24 @@ const DEPLOYMENT: [&str; 6] = ["system:config", "user:read:any", "user:write:any
 
 /// The permissions [`probe`] has a request for.
 const PROBED: [&str; 18] = [
-    "system:config", "user:read:any", "user:write:any", "user:delete:any", "system:transfer_owner", "cache:clear",
-    "audit:read", "generation:create", "invitation:send", "key:write:own", "key:write:any",
-    "org:write", "org:transfer_owner", "member:invite", "member:write", "member:remove", "app:write", "provider_cred:write",
+    "system:config",
+    "user:read:any",
+    "user:write:any",
+    "user:delete:any",
+    "system:transfer_owner",
+    "cache:clear",
+    "audit:read",
+    "generation:create",
+    "invitation:send",
+    "key:write:own",
+    "key:write:any",
+    "org:write",
+    "org:transfer_owner",
+    "member:invite",
+    "member:write",
+    "member:remove",
+    "app:write",
+    "provider_cred:write",
 ];
 
 /// A request the check for `perm` refuses with 403 before anything else, and
@@ -541,11 +576,8 @@ async fn assert_served_as_checked(app: &Router, who: &str, session: &Session, or
         .iter()
         .map(|p| p.as_str().expect("a permission name").to_string())
         .collect();
-    let granted: std::collections::BTreeSet<String> = permissions_for(role)
-        .iter()
-        .map(|p| p.as_str().to_string())
-        .filter(|p| deployment || !DEPLOYMENT.contains(&p.as_str()))
-        .collect();
+    let granted: std::collections::BTreeSet<String> =
+        permissions_for(role).iter().map(|p| p.as_str().to_string()).filter(|p| deployment || !DEPLOYMENT.contains(&p.as_str())).collect();
     assert_eq!(served, granted, "{who}: served in {org}");
     let apps = send(app, "GET", &format!("/v1/orgs/{org}/apps"), None, &[("cookie", &session.cookie)]).await;
     let app_id = apps.body[0]["id"].as_str().unwrap_or_else(|| panic!("{who}: an app of {org}: {:?}", apps.body)).to_string();
@@ -583,7 +615,9 @@ async fn me_serves_each_roles_permissions_as_the_server_checks_them() {
     let (member, _) = invited(&app, &owner, "perm-member@example.com", "member").await;
     let (viewer, _) = invited(&app, &owner, "perm-viewer@example.com", "viewer").await;
     let org = litegen::api::middleware::DEFAULT_ORG_ID;
-    for (who, session, role) in [("owner", &owner, Role::Owner), ("admin", &admin, Role::Admin), ("member", &member, Role::Member), ("viewer", &viewer, Role::Viewer)] {
+    for (who, session, role) in
+        [("owner", &owner, Role::Owner), ("admin", &admin, Role::Admin), ("member", &member, Role::Member), ("viewer", &viewer, Role::Viewer)]
+    {
         assert_served_as_checked(&app, who, session, org, role, true).await;
     }
     let side = owner.call(&app, "POST", "/v1/orgs", Some(json!({ "name": "Side" }))).await;
@@ -605,7 +639,9 @@ async fn me_serves_no_deployment_permission_to_a_hosted_role() {
     let (admin, _) = invited(&app, &owner, "hosted-admin@example.com", "admin").await;
     let (member, _) = invited(&app, &owner, "hosted-member@example.com", "member").await;
     let (viewer, _) = invited(&app, &owner, "hosted-viewer@example.com", "viewer").await;
-    for (who, session, role) in [("owner", &owner, Role::Owner), ("admin", &admin, Role::Admin), ("member", &member, Role::Member), ("viewer", &viewer, Role::Viewer)] {
+    for (who, session, role) in
+        [("owner", &owner, Role::Owner), ("admin", &admin, Role::Admin), ("member", &member, Role::Member), ("viewer", &viewer, Role::Viewer)]
+    {
         assert_served_as_checked(&app, who, session, &org, role, false).await;
     }
 }
@@ -650,7 +686,11 @@ async fn null_clears_a_keys_quota_limit_webhook_and_expiry_and_absent_keeps_them
     );
 
     let renamed = patched(&app, &owner, &id, json!({ "name": "renamed" })).await;
-    assert_eq!((&renamed["token_quota"], &renamed["rpm_limit"], &renamed["webhook_url"]), (&json!(5.0), &json!(30), &json!("https://8.8.8.8/hook")), "absent fields stay: {renamed}");
+    assert_eq!(
+        (&renamed["token_quota"], &renamed["rpm_limit"], &renamed["webhook_url"]),
+        (&json!(5.0), &json!(30), &json!("https://8.8.8.8/hook")),
+        "absent fields stay: {renamed}"
+    );
     assert!(renamed["expires_at"].is_string(), "absent fields stay: {renamed}");
 
     patched(&app, &owner, &id, json!({ "token_quota": null, "rpm_limit": null, "webhook_url": null, "expires_at": null })).await;
@@ -723,9 +763,12 @@ async fn ended_delivery(db: &SqliteDatabase, key_id: &str, outcome: litegen::db:
     use litegen::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
     let generation = format!("g-{}", uuid::Uuid::new_v4().simple());
     let key = uuid::Uuid::parse_str(key_id).unwrap();
-    db.insert_generation(&generation, Some(&key), "mock/video-gen", "mock", "video", Some("job"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
+    db.insert_generation(&generation, Some(&key), "mock/video-gen", "mock", "video", Some("job"), 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
+        .await
+        .unwrap();
     db.update_generation_if_active(&generation, "completed", 100, None, None, Some(chrono::Utc::now()), None).await.unwrap();
-    let claimed = db.claim_webhook_delivery_of(&generation, "test-sender", chrono::Duration::seconds(60)).await.unwrap().expect("its terminal write recorded it");
+    let claimed =
+        db.claim_webhook_delivery_of(&generation, "test-sender", chrono::Duration::seconds(60)).await.unwrap().expect("its terminal write recorded it");
     let attempt = litegen::db::OutboxAttempt { attempts: 1, outcome, status_code: Some(500), error: None, payload_json: None };
     assert!(db.finish_webhook_attempt(&claimed.id, "test-sender", &attempt).await.unwrap());
     claimed.id
@@ -756,7 +799,12 @@ async fn an_ended_delivery_is_sent_again_under_its_id_once_asked() {
 
     let r = owner.call(&app, "POST", &path, None).await;
     assert_eq!(r.status, StatusCode::ACCEPTED, "{:?}", r.body);
-    assert_eq!((r.body["delivery_id"].as_str(), r.body["status"].as_str(), &r.body["attempts"]), (Some(delivery.as_str()), Some("pending"), &json!(0)), "{:?}", r.body);
+    assert_eq!(
+        (r.body["delivery_id"].as_str(), r.body["status"].as_str(), &r.body["attempts"]),
+        (Some(delivery.as_str()), Some("pending"), &json!(0)),
+        "{:?}",
+        r.body
+    );
     assert!(r.body["redelivered_at"].is_string() && r.body["finished_at"].is_null() && r.body["last_status_code"].is_null(), "{:?}", r.body);
     let busy = owner.call(&app, "POST", &path, None).await;
     assert_eq!((busy.status, code(&busy)), (StatusCode::CONFLICT, "delivery_pending"), "{:?}", busy.body);
@@ -854,7 +902,9 @@ async fn a_refused_webhook_is_listed_and_redelivered_once_its_cause_is_fixed() {
     let owner = owner(&app).await;
     let (admin, admin_id) = invited(&app, &owner, "refused-admin@example.com", "admin").await;
     let hook = internal_hook().await;
-    let made = admin.call(&app, "POST", "/v1/keys", Some(json!({ "name": "ops", "scopes": "generate,read", "webhook_url": format!("{}/ops-hook", hook.uri()) }))).await;
+    let made = admin
+        .call(&app, "POST", "/v1/keys", Some(json!({ "name": "ops", "scopes": "generate,read", "webhook_url": format!("{}/ops-hook", hook.uri()) })))
+        .await;
     assert_eq!(made.status, StatusCode::CREATED, "an admin's key may: {:?}", made.body);
     let (key_id, secret) = (made.body["id"].as_str().unwrap().to_string(), made.body["key"].as_str().unwrap().to_string());
     let org = owner.call(&app, "GET", "/v1/orgs", None).await.body[0]["id"].as_str().unwrap().to_string();
@@ -906,7 +956,9 @@ async fn a_keys_scopes_may_be_sent_as_a_list() {
     let (app, _dir) = app().await;
     let owner = owner(&app).await;
     let mut id = String::new();
-    for (sent, kept) in [(json!(["generate", "read"]), "generate,read"), (json!("generate,read"), "generate,read"), (json!(["admin"]), "admin"), (Value::Null, "generate,read")] {
+    for (sent, kept) in
+        [(json!(["generate", "read"]), "generate,read"), (json!("generate,read"), "generate,read"), (json!(["admin"]), "admin"), (Value::Null, "generate,read")]
+    {
         let r = owner.call(&app, "POST", "/v1/keys", Some(json!({ "name": "k", "scopes": sent }))).await;
         assert_eq!((r.status, r.body["scopes"].as_str()), (StatusCode::CREATED, Some(kept)), "{sent}: {:?}", r.body);
         id = r.body["id"].as_str().unwrap().to_string();
@@ -922,7 +974,12 @@ async fn a_keys_scopes_may_be_sent_as_a_list() {
         }
         for wrong in [json!(7), json!([1]), json!({ "generate": true })] {
             let r = owner.call(&app, method, &path, Some(json!({ "name": "k", "scopes": wrong }))).await;
-            assert_eq!((r.status, r.body["error"]["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("malformed_request")), "{method} {wrong}: {:?}", r.body);
+            assert_eq!(
+                (r.status, r.body["error"]["code"].as_str()),
+                (StatusCode::UNPROCESSABLE_ENTITY, Some("malformed_request")),
+                "{method} {wrong}: {:?}",
+                r.body
+            );
             assert!(r.body["error"]["param"].as_str().is_some_and(|p| p.starts_with("scopes")), "{method} {wrong}: {:?}", r.body);
         }
     }

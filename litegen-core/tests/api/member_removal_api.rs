@@ -9,8 +9,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use litegen::db::prelude::*;
 use litegen::config::Mode;
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -110,9 +110,7 @@ async fn owner(app: &Router) -> Session {
 async fn member(app: &Router, owner: &Session) -> (Session, String, String) {
     let orgs = owner.call(app, "GET", "/v1/orgs", None).await;
     let org_id = orgs.body[0]["id"].as_str().expect("owner's org").to_string();
-    let invite = owner
-        .call(app, "POST", &format!("/v1/orgs/{org_id}/members"), Some(json!({ "email": MEMBER_EMAIL, "role": "member" })))
-        .await;
+    let invite = owner.call(app, "POST", &format!("/v1/orgs/{org_id}/members"), Some(json!({ "email": MEMBER_EMAIL, "role": "member" }))).await;
     assert_eq!(invite.status, StatusCode::OK, "invite: {:?}", invite.body);
     let token = invite.body["_dev_token"].as_str().expect("dev invite token").to_string();
     let accept = send(app, "POST", &format!("/v1/auth/invitations/{token}/accept"), Some(json!({ "password": PASSWORD })), &[]).await;
@@ -363,16 +361,8 @@ async fn a_secret_an_admin_rotated_ends_with_them() {
 
     remove(&app, &owner, &org_id, &admin_id).await;
 
-    assert_eq!(
-        key_can(&app, &rotated_service).await,
-        (StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED),
-        "the deployment's key, rotated by the Admin"
-    );
-    assert_eq!(
-        key_can(&app, &rotated_owners).await,
-        (StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED),
-        "the Owner's key, rotated by the Admin"
-    );
+    assert_eq!(key_can(&app, &rotated_service).await, (StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED), "the deployment's key, rotated by the Admin");
+    assert_eq!(key_can(&app, &rotated_owners).await, (StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED), "the Owner's key, rotated by the Admin");
 }
 
 /// The same through a key: a rotation by a person's key counts as theirs.
@@ -712,10 +702,6 @@ async fn a_deactivation_whose_invitations_cannot_be_revoked_changes_nothing() {
 
     let r = owner.call(&app, "PATCH", &format!("/v1/users/{member_id}"), Some(json!({ "role": "viewer", "is_active": false }))).await;
     assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{:?}", r.body);
-    assert_eq!(
-        db.get_membership(&org_id, &member_id).await.unwrap(),
-        Some(litegen::types::Role::Member),
-        "the PATCH failed, but their role changed"
-    );
+    assert_eq!(db.get_membership(&org_id, &member_id).await.unwrap(), Some(litegen::types::Role::Member), "the PATCH failed, but their role changed");
     assert!(db.get_user_by_id(&member_id).await.unwrap().expect("the account").is_active, "the PATCH failed, but the account was deactivated");
 }

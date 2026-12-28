@@ -11,7 +11,7 @@
 
 use super::math::{self, Mat4};
 use super::package::MemorySidecars;
-use super::scene::{Animation, AnimPath, Channel, Interpolation, Material, MorphTarget, Node, Primitive, Scene, SceneMesh, Skin, SkinWeights, Transform};
+use super::scene::{AnimPath, Animation, Channel, Interpolation, Material, MorphTarget, Node, Primitive, Scene, SceneMesh, Skin, SkinWeights, Transform};
 use super::{pose, read_scene, write_scene, MeshFormat, SceneRead, SceneWrite, UsdClips, WriteOptions};
 
 /// What is drawn, summed up so that nothing about it depends on the order a
@@ -101,11 +101,7 @@ fn shape(s: &Scene, at: Option<(usize, f32)>, only: Option<&str>) -> Shape {
 fn solid(lo: [f32; 3], hi: [f32; 3]) -> Primitive {
     let at = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
     let faces = [[0u32, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
-    Primitive {
-        positions: (0..8).map(at).collect(),
-        indices: faces.iter().flat_map(|f| [f[0], f[1], f[2], f[0], f[2], f[3]]).collect(),
-        ..Default::default()
-    }
+    Primitive { positions: (0..8).map(at).collect(), indices: faces.iter().flat_map(|f| [f[0], f[1], f[2], f[0], f[2], f[3]]).collect(), ..Default::default() }
 }
 
 fn moved(translation: [f64; 3]) -> Transform {
@@ -149,7 +145,8 @@ const HAT: usize = 4;
 fn rig(armature: Transform) -> Scene {
     let mut column = solid([-0.2, 0.0, -0.3], [0.2, 2.0, 0.3]);
     let upper: Vec<bool> = column.positions.iter().map(|p| p[1] > 1.0).collect();
-    column.skin = Some(SkinWeights { influences: 4, joints: upper.iter().flat_map(|&u| [u16::from(u), 0, 0, 0]).collect(), weights: [1.0, 0.0, 0.0, 0.0].repeat(8) });
+    column.skin =
+        Some(SkinWeights { influences: 4, joints: upper.iter().flat_map(|&u| [u16::from(u), 0, 0, 0]).collect(), weights: [1.0, 0.0, 0.0, 0.0].repeat(8) });
     column.material = Some(0);
     let mut brim = solid([-0.4, 0.0, -0.4], [0.4, 0.2, 0.5]);
     brim.material = Some(1);
@@ -167,14 +164,24 @@ fn rig(armature: Transform) -> Scene {
             node("hat", moved([0.0, 0.5, 0.0]), vec![]),
         ],
         roots: vec![ARMATURE],
-        skins: vec![Skin { joints: vec![HIP, HAND], inverse_bind_matrices: vec![math::translation([0.0, -0.5, 0.0]), math::translation([0.0, -1.5, 0.0])], ..Default::default() }],
+        skins: vec![Skin {
+            joints: vec![HIP, HAND],
+            inverse_bind_matrices: vec![math::translation([0.0, -0.5, 0.0]), math::translation([0.0, -1.5, 0.0])],
+            ..Default::default()
+        }],
         ..Default::default()
     };
     (s.nodes[BODY].mesh, s.nodes[BODY].skin, s.nodes[HAT].mesh) = (Some(0), Some(0), Some(1));
     let clip = |name: &str, channels: Vec<Channel>| Animation { name: Some(name.into()), channels };
     s.animations = vec![
         clip("wave", vec![turns(HAND, [0.0, 0.0, 1.0], &[(0.0, 0.0), (1.0, 60.0)])]),
-        clip("nod", vec![turns(HIP, [1.0, 0.0, 0.0], &[(0.0, 0.0), (1.0, 40.0)]), slides(HIP, AnimPath::Translation, &[(0.0, [0.0, 0.5, 0.0]), (1.0, [0.6, 0.5, 0.0])])]),
+        clip(
+            "nod",
+            vec![
+                turns(HIP, [1.0, 0.0, 0.0], &[(0.0, 0.0), (1.0, 40.0)]),
+                slides(HIP, AnimPath::Translation, &[(0.0, [0.0, 0.5, 0.0]), (1.0, [0.6, 0.5, 0.0])]),
+            ],
+        ),
     ];
     s.validate().unwrap();
     s
@@ -278,7 +285,12 @@ fn a_part_on_a_joint_follows_it_in_every_clip() {
     let mut s = rig(Transform::default());
     // Under a group, mirrored, in two parts, and one straight on a joint.
     s.nodes[HAND].children = vec![5];
-    s.nodes.push(Node { name: Some("socket".into()), transform: Transform::Trs { translation: [0.0, 0.1, 0.2], rotation: math::quat_from_axis_angle([0.0, 1.0, 0.0], 0.5), scale: [1.0; 3] }, children: vec![HAT], ..Default::default() });
+    s.nodes.push(Node {
+        name: Some("socket".into()),
+        transform: Transform::Trs { translation: [0.0, 0.1, 0.2], rotation: math::quat_from_axis_angle([0.0, 1.0, 0.0], 0.5), scale: [1.0; 3] },
+        children: vec![HAT],
+        ..Default::default()
+    });
     s.nodes[HAT].transform = scaled([0.0, 0.5, 0.0], [-1.0, 1.5, 1.0]);
     let mut feather = solid([0.3, 0.2, -0.05], [0.4, 0.9, 0.05]);
     feather.material = Some(0);
@@ -302,9 +314,17 @@ fn a_skeleton_on_a_joint_of_another_follows_it_in_every_clip() {
     s.nodes.extend([node("socket", [0.0, 0.7, 0.0], vec![6, 7]), node("ear_l", [-0.3, 0.0, 0.0], vec![]), node("ear_r", [0.3, 0.0, 0.0], vec![])]);
     s.nodes[HAND].children.push(5);
     let mut ears = solid([-0.4, 2.2, -0.1], [0.4, 2.6, 0.1]);
-    ears.skin = Some(SkinWeights { influences: 4, joints: ears.positions.iter().flat_map(|p| [u16::from(p[0] > 0.0), 0, 0, 0]).collect(), weights: [1.0, 0.0, 0.0, 0.0].repeat(8) });
+    ears.skin = Some(SkinWeights {
+        influences: 4,
+        joints: ears.positions.iter().flat_map(|p| [u16::from(p[0] > 0.0), 0, 0, 0]).collect(),
+        weights: [1.0, 0.0, 0.0, 0.0].repeat(8),
+    });
     s.meshes.push(SceneMesh { name: Some("ears".into()), primitives: vec![ears], ..Default::default() });
-    s.skins.push(Skin { joints: vec![6, 7], inverse_bind_matrices: vec![math::translation([0.3, -2.2, 0.0]), math::translation([-0.3, -2.2, 0.0])], ..Default::default() });
+    s.skins.push(Skin {
+        joints: vec![6, 7],
+        inverse_bind_matrices: vec![math::translation([0.3, -2.2, 0.0]), math::translation([-0.3, -2.2, 0.0])],
+        ..Default::default()
+    });
     s.nodes.push(Node { name: Some("ears".into()), mesh: Some(2), skin: Some(1), ..Default::default() });
     s.nodes[ARMATURE].children.push(8);
     s.animations[1].channels.push(turns(7, [1.0, 0.0, 0.0], &[(0.0, 0.0), (1.0, 30.0)]));
@@ -323,7 +343,13 @@ fn a_part_on_a_joint_keeps_its_blend_shapes() {
     s.meshes[1].primitives[0].targets = vec![MorphTarget { positions: flap, normals: None }];
     s.meshes[1].target_names = vec!["flap".into()];
     s.meshes[1].weights = vec![0.25];
-    s.animations[1].channels.push(Channel { node: HAT, path: AnimPath::Weights, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: vec![0.0, 1.0] });
+    s.animations[1].channels.push(Channel {
+        node: HAT,
+        path: AnimPath::Weights,
+        interpolation: Interpolation::Linear,
+        times: vec![0.0, 1.0],
+        values: vec![0.0, 1.0],
+    });
     for format in [MeshFormat::Glb, MeshFormat::Fbx, MeshFormat::Usda, MeshFormat::Usdz] {
         assert_looks_alike(&s, format, "a hat with a flap");
     }
@@ -376,7 +402,12 @@ fn a_mirrored_rig_shows_its_outside() {
     };
     let volume = |s: &Scene, name: &str| shape(s, None, Some(name)).volume;
     assert!(volume(&under, "body") > 0.0 && volume(&beside, "body") < 0.0);
-    for (what, s) in [("under the mirror", under.clone()), ("beside it", beside.clone()), ("bound in the world, under it", in_world(under)), ("bound in the world, beside it", in_world(beside))] {
+    for (what, s) in [
+        ("under the mirror", under.clone()),
+        ("beside it", beside.clone()),
+        ("bound in the world, under it", in_world(under)),
+        ("bound in the world, beside it", in_world(beside)),
+    ] {
         for format in RIGGED.into_iter().chain(POSED) {
             assert_looks_alike(&s, format, what);
         }
@@ -443,7 +474,10 @@ fn a_rig_scaled_to_nothing_is_written() {
     };
     let mut pops_in = grouped();
     pops_in.animations.truncate(1);
-    pops_in.animations[0].channels = vec![slides(HIP, AnimPath::Scale, &[(0.0, [0.0; 3]), (1.0, [1.0; 3])]), slides(5, AnimPath::Translation, &[(0.0, [0.0, 0.2, 0.0]), (1.0, [0.0, 0.4, 0.0])])];
+    pops_in.animations[0].channels = vec![
+        slides(HIP, AnimPath::Scale, &[(0.0, [0.0; 3]), (1.0, [1.0; 3])]),
+        slides(5, AnimPath::Translation, &[(0.0, [0.0, 0.2, 0.0]), (1.0, [0.0, 0.4, 0.0])]),
+    ];
     let mut hidden = grouped();
     hidden.nodes[HIP].transform = scaled([0.0, 0.5, 0.0], [0.0; 3]);
     hidden.animations.clear();
@@ -549,7 +583,11 @@ impl Models {
     /// Where the file places a model in the world.
     fn world(&self, model: i64) -> Mat4 {
         let (_, parent, local) = &self.placed[&model];
-        if *parent == 0 { *local } else { math::mat_mul(&self.world(*parent), local) }
+        if *parent == 0 {
+            *local
+        } else {
+            math::mat_mul(&self.world(*parent), local)
+        }
     }
 }
 
@@ -670,19 +708,40 @@ fn blend_shapes_named_alike_in_ascii_keep_their_own_weights() {
         let pushed = |k: usize, p: &[f32; 3]| [0, 1, 2].map(|i| if i == k && p[k] > 0.0 { 0.3 + 0.2 * k as f32 } else { 0.0 });
         face.targets = (0..3).map(|k| MorphTarget { positions: face.positions.iter().map(|p| pushed(k, p)).collect(), normals: None }).collect();
         let mut s = Scene {
-            meshes: vec![SceneMesh { name: Some("face".into()), primitives: vec![face], weights: vec![0.0, 0.0, 1.0], target_names: names.map(String::from).to_vec() }],
+            meshes: vec![SceneMesh {
+                name: Some("face".into()),
+                primitives: vec![face],
+                weights: vec![0.0, 0.0, 1.0],
+                target_names: names.map(String::from).to_vec(),
+            }],
             ..Default::default()
         };
         s.add_root(Node { name: Some("one".into()), mesh: Some(0), ..Default::default() });
-        s.add_root(Node { name: Some("two".into()), mesh: Some(0), transform: moved([2.0, 0.0, 0.0]), weights: Some(vec![0.5, 0.25, 0.0]), ..Default::default() });
+        s.add_root(Node {
+            name: Some("two".into()),
+            mesh: Some(0),
+            transform: moved([2.0, 0.0, 0.0]),
+            weights: Some(vec![0.5, 0.25, 0.0]),
+            ..Default::default()
+        });
         s.animations = vec![Animation {
             name: Some("talk".into()),
-            channels: vec![Channel { node: 0, path: AnimPath::Weights, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: vec![0.0, 0.0, 1.0, 1.0, 0.5, 0.0] }],
+            channels: vec![Channel {
+                node: 0,
+                path: AnimPath::Weights,
+                interpolation: Interpolation::Linear,
+                times: vec![0.0, 1.0],
+                values: vec![0.0, 0.0, 1.0, 1.0, 0.5, 0.0],
+            }],
         }];
         for format in [MeshFormat::Glb, MeshFormat::Fbx, MeshFormat::Usda, MeshFormat::Usdc, MeshFormat::Usdz] {
             let (_, read) = assert_looks_alike(&s, format, &format!("a face with {names:?}"));
             if format != MeshFormat::Fbx {
-                assert!(read.scene.meshes.iter().all(|m| m.target_names == names), "{format}: {:?}", read.scene.meshes.iter().map(|m| &m.target_names).collect::<Vec<_>>());
+                assert!(
+                    read.scene.meshes.iter().all(|m| m.target_names == names),
+                    "{format}: {:?}",
+                    read.scene.meshes.iter().map(|m| &m.target_names).collect::<Vec<_>>()
+                );
             }
         }
     }
@@ -765,9 +824,15 @@ fn pictures_whose_names_differ_in_case_are_two_files() {
 fn a_part_has_its_nodes_name_in_obj_and_3mf() {
     let car = |meshes: [Option<&str>; 2], nodes: [Option<&str>; 3]| {
         let mesh = |name: Option<&str>, p: Primitive| SceneMesh { name: name.map(Into::into), primitives: vec![p], ..Default::default() };
-        let mut s = Scene { meshes: vec![mesh(meshes[0], solid([0.0; 3], [0.2, 0.5, 0.5])), mesh(meshes[1], solid([0.0; 3], [1.0, 0.5, 2.0]))], ..Default::default() };
+        let mut s =
+            Scene { meshes: vec![mesh(meshes[0], solid([0.0; 3], [0.2, 0.5, 0.5])), mesh(meshes[1], solid([0.0; 3], [1.0, 0.5, 2.0]))], ..Default::default() };
         for (i, name) in nodes.into_iter().enumerate() {
-            s.add_root(Node { name: name.map(Into::into), mesh: Some(usize::from(i == 2)), transform: moved([i as f64 * 1.5, 0.0, 0.0]), ..Default::default() });
+            s.add_root(Node {
+                name: name.map(Into::into),
+                mesh: Some(usize::from(i == 2)),
+                transform: moved([i as f64 * 1.5, 0.0, 0.0]),
+                ..Default::default()
+            });
         }
         s
     };
@@ -954,4 +1019,3 @@ fn a_part_without_normals_is_flat_beside_one_that_has_them() {
         assert_eq!(faces, 12, "{format}");
     }
 }
-

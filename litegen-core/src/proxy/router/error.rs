@@ -19,21 +19,13 @@ pub enum ProxyError {
     /// provider missing), or one refused it after another was skipped.
     /// `last_error` says why each did not serve it.
     #[error("All deployments failed for model {model}{}", last_error.as_ref().map(|e| format!(": {e}")).unwrap_or_default())]
-    AllDeploymentsFailed {
-        model: String,
-        last_error: Option<String>,
-    },
+    AllDeploymentsFailed { model: String, last_error: Option<String> },
 
     /// Every vendor the request may go to is being left alone for now, so
     /// nothing was asked (handlers review #5). The same request may work once
     /// the first of them may be asked again, `retry_after_secs` from now.
     #[error("Model {model} can't be served right now ({skipped}); retry in {retry_after_secs} s")]
-    CoolingDown {
-        model: String,
-        retry_after_secs: u64,
-        skipped: String,
-        why: LeftAlone,
-    },
+    CoolingDown { model: String, retry_after_secs: u64, skipped: String, why: LeftAlone },
 
     /// The adapter refused the request before calling its vendor (E9): a
     /// combination the vendor can't make, a model it doesn't serve, a price
@@ -54,11 +46,7 @@ pub enum ProxyError {
     /// The vendor's free preflight (3D doc §3B) failed: nothing was
     /// submitted, so nothing was billed.
     #[error("{provider} preflight failed: {error}")]
-    PreflightFailed {
-        provider: String,
-        error: String,
-        retryable: bool,
-    },
+    PreflightFailed { provider: String, error: String, retryable: bool },
 
     /// The vendor refused the request (its 4xx, PixelGenie L15), or the account
     /// it came on: sending it unchanged again will not help.
@@ -103,11 +91,7 @@ pub enum ProxyError {
     /// The vendor did not answer in time. Never re-sent: it may still run the
     /// job, and bill it. Carries the vendor's job id when it had accepted one.
     #[error("{} did not answer for model {model} in time{}", provider, vendor_job_id.as_ref().map(|j| format!(" (vendor job {j})")).unwrap_or_default())]
-    VendorTimeout {
-        model: String,
-        provider: String,
-        vendor_job_id: Option<String>,
-    },
+    VendorTimeout { model: String, provider: String, vendor_job_id: Option<String> },
 }
 
 /// The account at a vendor that a call went out on, and what is wrong with it.
@@ -245,7 +229,11 @@ impl ProxyError {
             Self::CoolingDown { .. } => 503,
             Self::AllDeploymentsFailed { .. } => 502,
             Self::ProviderError { retryable, .. } | Self::PreflightFailed { retryable, .. } => {
-                if *retryable { 502 } else { 400 }
+                if *retryable {
+                    502
+                } else {
+                    400
+                }
             }
             Self::Internal(_) => 500,
             Self::NotFound(_) => 404,
@@ -379,10 +367,7 @@ impl ProxyError {
             // Built only when no vendor was called: deployments skipped (a
             // breaker open, a provider missing) or refused before any call.
             Self::AllDeploymentsFailed { .. } | Self::CoolingDown { .. } | Self::PreflightFailed { .. } => false,
-            Self::ProviderError { .. }
-            | Self::VendorTimeout { .. }
-            | Self::VendorRejected { .. }
-            | Self::VendorFailed { .. } => true,
+            Self::ProviderError { .. } | Self::VendorTimeout { .. } | Self::VendorRejected { .. } | Self::VendorFailed { .. } => true,
             // litegen stopped at what a vendor had handed over.
             Self::Internal(_) => true,
             Self::NotFound(_) => false,
@@ -609,7 +594,9 @@ impl Attempts {
         if could_run.is_empty() {
             return match (self.last_refused, self.skipped.into_iter().next()) {
                 (Some((provider, err)), _) => failure(model, &provider, Some(err), None, false),
-                (None, Some((provider, _))) => ProxyError::Refused { model: model.to_string(), provider, message: format!("no vendor of model {model} can make this: {named}") },
+                (None, Some((provider, _))) => {
+                    ProxyError::Refused { model: model.to_string(), provider, message: format!("no vendor of model {model} can make this: {named}") }
+                }
                 (None, None) => ProxyError::AllDeploymentsFailed { model: model.to_string(), last_error: None },
             };
         }
@@ -687,10 +674,7 @@ pub(super) fn not_configured_route(model: &str, skipped: Vec<(String, Skip)>) ->
         [(_, why)] => why.clone(),
         several => {
             let named: Vec<String> = several.iter().map(|(p, why)| why.as_ref().map_or(p.clone(), |w| format!("{p}: {w}"))).collect();
-            Some(format!(
-                "no deployment of model {model}'s route is configured ({}); add a provider credential in the dashboard",
-                named.join(", ")
-            ))
+            Some(format!("no deployment of model {model}'s route is configured ({}); add a provider credential in the dashboard", named.join(", ")))
         }
     };
     ProxyError::ProviderNotConfigured { provider: providers.into_iter().next().map(|(p, _)| p).unwrap_or_default(), detail }

@@ -4,13 +4,13 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ModelTask, ParamSpec};
-use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::providers::image::alibaba::{task_state, vendor_fields, ModelStudio, TaskState, GONE};
 use crate::providers::key_check::KeyCheck;
 use crate::providers::{
-    BaseGenerationRequest, CancelOutcome, Failure, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider, VideoSource,
+    BaseGenerationRequest, CancelOutcome, Failure, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider, VideoSource,
 };
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::types::*;
 
 /// Every video model's one endpoint. "HTTP requests support only asynchronous
@@ -18,8 +18,7 @@ use crate::types::*;
 const VIDEO_TASK: &str = "/services/aigc/video-generation/video-synthesis";
 
 /// The `parameters` litegen sends itself; `extra` can't replace them.
-const OWNED: &[&str] =
-    &["resolution", "size", "ratio", "duration", "seed", "audio", "reference_task_type", "output_format", "return_last_frame"];
+const OWNED: &[&str] = &["resolution", "size", "ratio", "duration", "seed", "audio", "reference_task_type", "output_format", "return_last_frame"];
 
 /// The ids a row sends: to make a video from text, from a first frame, from a
 /// first and last one, and from reference images. HappyHorse 1.1, Wan 2.7 and
@@ -206,7 +205,8 @@ impl AlibabaVideoProvider {
         // resolution and length it was quoted at. Alibaba's own length can be
         // "-1", as long as the model likes.
         let resolution = extras.resolution.as_deref().or(model.string_default("resolution"));
-        let size = resolution.zip(extras.aspect_ratio.as_deref().or(model.string_default("aspect_ratio"))).and_then(|(tier, ratio)| listed_size(native, tier, ratio));
+        let size =
+            resolution.zip(extras.aspect_ratio.as_deref().or(model.string_default("aspect_ratio"))).and_then(|(tier, ratio)| listed_size(native, tier, ratio));
         if let Some(size) = size {
             parameters.insert("size".into(), json!(size));
         }
@@ -360,8 +360,7 @@ impl VideoProvider for AlibabaVideoProvider {
         // "`served_model`: The model that actually provides the service, used for
         // metering and billing": a Prime task run as the standard model.
         // @see <https://www.alibabacloud.com/help/en/model-studio/wan3-video-generation-api-reference> (2026-12-23)
-        let metadata: HashMap<String, Value> =
-            answer["usage"]["served_model"].as_str().map(|m| ("served_model".to_string(), json!(m))).into_iter().collect();
+        let metadata: HashMap<String, Value> = answer["usage"]["served_model"].as_str().map(|m| ("served_model".to_string(), json!(m))).into_iter().collect();
         Ok(VideoGenerationPollResult {
             status,
             progress: match status {
@@ -390,8 +389,8 @@ impl VideoProvider for AlibabaVideoProvider {
 mod tests {
     use super::*;
     use crate::capabilities::{CapabilityRegistry, MediaType};
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::providers::ProviderCredentials;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -437,8 +436,17 @@ mod tests {
     fn extras(model: &ModelSchema) -> VideoExtras {
         VideoExtras {
             duration_seconds: crate::capabilities::resolve_duration_seconds(model, None),
-            aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -529,9 +537,7 @@ mod tests {
 
     /// A clip of `bytes`, typed.
     fn clip(bytes: &[u8], content_type: &str) -> VideoSource {
-        VideoSource {
-            bytes: bytes.to_vec().into(), content_type: content_type.into(), duration_s: 5.0, fps: Some(24.0), width: Some(1280), height: Some(720),
-        }
+        VideoSource { bytes: bytes.to_vec().into(), content_type: content_type.into(), duration_s: 5.0, fps: Some(24.0), width: Some(1280), height: Some(720) }
     }
 
     /// Alibaba, answering the upload form its page shows, storing at its own
@@ -616,14 +622,24 @@ mod tests {
             let key = sent_form.split("name=\"key\"\r\n\r\n").nth(1).and_then(|rest| rest.split("\r\n").next()).expect("a key").to_string();
             assert!(key.starts_with("dashscope-instant/acct/2026-12-23/d1/") && key.ends_with(".mov"), "{key}");
             for (name, value) in [
-                ("OSSAccessKeyId", "LTA1"), ("Signature", "sig-secret"), ("policy", "eyJl"), ("x-oss-object-acl", "private"),
-                ("x-oss-forbid-overwrite", "true"), ("success_action_status", "200"),
+                ("OSSAccessKeyId", "LTA1"),
+                ("Signature", "sig-secret"),
+                ("policy", "eyJl"),
+                ("x-oss-object-acl", "private"),
+                ("x-oss-forbid-overwrite", "true"),
+                ("success_action_status", "200"),
             ] {
                 assert!(sent_form.contains(&format!("name=\"{name}\"\r\n\r\n{value}\r\n")), "{name}: {sent_form}");
             }
-            assert!(sent_form.split("; name=\"file\"").nth(1).is_some_and(|file| file.contains("MOV") && !file.contains("; name=")), "the file goes last: {sent_form}");
+            assert!(
+                sent_form.split("; name=\"file\"").nth(1).is_some_and(|file| file.contains("MOV") && !file.contains("; name=")),
+                "the file goes last: {sent_form}"
+            );
 
-            assert_eq!((&task.headers["x-dashscope-async"], &task.headers["x-dashscope-ossresourceresolve"]), (&"enable".parse().unwrap(), &"enable".parse().unwrap()));
+            assert_eq!(
+                (&task.headers["x-dashscope-async"], &task.headers["x-dashscope-ossresourceresolve"]),
+                (&"enable".parse().unwrap(), &"enable".parse().unwrap())
+            );
             let mut all = vec![json!({ "type": "reference_video", "url": format!("oss://{key}") })];
             all.extend(media.as_array().unwrap().clone());
             assert_eq!(
@@ -648,10 +664,7 @@ mod tests {
             }
         };
         let mp4 = || Some(clip(b"MP4", "video/mp4"));
-        for (source, says) in [
-            (None, "needs a source_video to work on"),
-            (Some(clip(b"GIF8", "image/gif")), "takes an MP4 or MOV source, not image/gif"),
-        ] {
+        for (source, says) in [(None, "needs a source_video to work on"), (Some(clip(b"GIF8", "image/gif")), "takes an MP4 or MOV source, not image/gif")] {
             let err = ask(make_provider("http://127.0.0.1:9"), source).await;
             assert!(matches!(&err, ProviderError::InvalidRequest(why) if why == &format!("{id}: {says}")), "{err:?}");
         }
@@ -670,7 +683,10 @@ mod tests {
         // Larger than this key's form allows.
         let server = storing().await;
         let err = ask(make_provider(&server.uri()), Some(clip(&vec![0; 100_000_001], "video/mp4"))).await;
-        assert!(matches!(&err, ProviderError::RequestFailed { message, .. } if message.contains("at most 100 MB for a request; this one is 101 MB")), "{err:?}");
+        assert!(
+            matches!(&err, ProviderError::RequestFailed { message, .. } if message.contains("at most 100 MB for a request; this one is 101 MB")),
+            "{err:?}"
+        );
         assert_eq!(sent(&server).await.len(), 1, "only the form was asked for");
     }
 
@@ -854,7 +870,9 @@ mod tests {
         let mut seen = 0;
         for m in reg.for_provider("alibaba").filter(|m| m.media_type == MediaType::Video) {
             let native = vendor_models(&m.id)[3];
-            let (Some(ParamSpec::String(tiers)), Some(ParamSpec::AspectRatio(ratios))) = (m.params.get("resolution"), m.params.get("aspect_ratio")) else { continue };
+            let (Some(ParamSpec::String(tiers)), Some(ParamSpec::AspectRatio(ratios))) = (m.params.get("resolution"), m.params.get("aspect_ratio")) else {
+                continue;
+            };
             for (tier, ratio) in tiers.enum_values.iter().flat_map(|t| ratios.allowed.iter().map(move |r| (t, r))) {
                 let Some(size) = listed_size(native, tier, ratio) else {
                     assert!(!native.contains('/'), "{} {tier} {ratio}", m.id);
@@ -898,10 +916,7 @@ mod tests {
         let refs = vec![MaterializedRef { role: "first_frame".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None }];
         let id = "alibaba/wan3.0-video";
         let model = row(id);
-        make_provider(&server.uri())
-            .generate(&model, &base(id, "x"), &extras(&model), &MaterializedRequest { refs })
-            .await
-            .unwrap();
+        make_provider(&server.uri()).generate(&model, &base(id, "x"), &extras(&model), &MaterializedRequest { refs }).await.unwrap();
         let sent: Value = serde_json::from_slice(&sent(&server).await[0].body).unwrap();
         assert!(sent["input"]["media"][0]["url"].as_str().unwrap().starts_with("data:image/jpeg;base64,"), "{sent}");
     }
@@ -965,7 +980,12 @@ mod tests {
             (json!({ "task_status": "RUNNING" }), Processing, 50, None),
             (json!({ "task_status": "SUCCEEDED", "video_url": url }), Completed, 100, None),
             (json!({ "task_status": "SUCCEEDED" }), Failed, 100, Some("no video")),
-            (json!({ "task_status": "FAILED", "code": "DataInspectionFailed", "message": "Output data may contain inappropriate content." }), Failed, 100, Some("inappropriate content")),
+            (
+                json!({ "task_status": "FAILED", "code": "DataInspectionFailed", "message": "Output data may contain inappropriate content." }),
+                Failed,
+                100,
+                Some("inappropriate content"),
+            ),
             (json!({ "task_status": "CANCELED" }), Failed, 100, Some("canceled")),
             (json!({ "task_status": "UNKNOWN" }), Failed, 100, Some("24 hours")),
             (json!({ "task_status": "SUSPENDED" }), Failed, 0, Some("SUSPENDED")),
@@ -981,7 +1001,8 @@ mod tests {
     /// Prime's tasks may run, and bill, as the standard model; the answer says.
     #[tokio::test]
     async fn a_downgraded_prime_task_says_which_model_served_it() {
-        let answer = json!({ "output": { "task_status": "SUCCEEDED", "video_url": "https://cdn/v.mp4" }, "usage": { "served_model": "wan3.0-video", "duration": 5.0 } });
+        let answer =
+            json!({ "output": { "task_status": "SUCCEEDED", "video_url": "https://cdn/v.mp4" }, "usage": { "served_model": "wan3.0-video", "duration": 5.0 } });
         let poll = polled(ResponseTemplate::new(200).set_body_json(answer)).await.unwrap();
         assert_eq!(poll.metadata["served_model"], "wan3.0-video");
     }
@@ -1025,7 +1046,11 @@ mod tests {
     async fn a_submit_is_only_sent_again_when_nothing_was_queued() {
         for (answer, retryable, says) in [
             (ResponseTemplate::new(200).set_body_json(json!({ "output": {} })), false, "names no job"),
-            (ResponseTemplate::new(400).set_body_json(json!({ "code": "InvalidParameter", "message": "duration must be within [2, 45]" })), false, "duration must be"),
+            (
+                ResponseTemplate::new(400).set_body_json(json!({ "code": "InvalidParameter", "message": "duration must be within [2, 45]" })),
+                false,
+                "duration must be",
+            ),
             (ResponseTemplate::new(429).set_body_json(json!({ "code": "Throttling.RateQuota", "message": "too many" })), true, "too many"),
         ] {
             let server = MockServer::start().await;

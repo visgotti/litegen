@@ -47,7 +47,9 @@ pub fn open(secrets_key: Option<[u8; 32]>, ciphertext: &str, nonce: &str) -> Res
         let said = "the key stored for this provider can't be opened any more: litegen was started without the secrets key that it takes. Whoever runs it has to set that again";
         return Err(unopened(said, &"LITEGEN__SECRETS_KEY isn't set"));
     };
-    let text = crate::auth::secrets::decrypt(&secrets_key, ciphertext, nonce).map_err(|e| unopened("the key stored for this provider can't be opened any more: store it again", &e))?;
-    let credentials: serde_json::Value = serde_json::from_slice(&text).map_err(|e| unopened("the key stored for this provider can't be read: store it again", &e))?;
+    let text = crate::auth::secrets::decrypt(&secrets_key, ciphertext, nonce)
+        .map_err(|e| unopened("the key stored for this provider can't be opened any more: store it again", &e))?;
+    let credentials: serde_json::Value =
+        serde_json::from_slice(&text).map_err(|e| unopened("the key stored for this provider can't be read: store it again", &e))?;
     Ok(ProviderCredentials::from_json(&credentials))
 }

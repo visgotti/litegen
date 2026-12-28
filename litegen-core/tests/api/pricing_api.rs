@@ -3,20 +3,16 @@
 //! and the charge alike, so a request away from the default costs what the
 //! vendor will bill for it — before, during and after.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use crate::harness;
 
 async fn post(app: &axum::Router, at: &str, body: Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(at).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -75,7 +71,10 @@ async fn a_long_prompt_is_quoted_held_and_charged_alike() {
         let request = Request::post("/v1/images/generations").header("content-type", "application/json").header("x-litegen-end-user", "cust-1");
         app.clone().oneshot(request.body(Body::from(ask(bytes).to_string())).unwrap())
     };
-    let limits = Request::post("/v1/end-users").header("content-type", "application/json").body(Body::from(json!({ "id": "cust-1", "limits": { "max_budget_usd": 0.10 } }).to_string())).unwrap();
+    let limits = Request::post("/v1/end-users")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({ "id": "cust-1", "limits": { "max_budget_usd": 0.10 } }).to_string()))
+        .unwrap();
     let made = app.clone().oneshot(limits).await.unwrap().status();
     assert!(made.is_success(), "{made}");
     assert_eq!(spends(44_000).await.unwrap().status(), StatusCode::PAYMENT_REQUIRED);
@@ -85,7 +84,8 @@ async fn a_long_prompt_is_quoted_held_and_charged_alike() {
 #[tokio::test]
 async fn a_video_is_priced_by_its_seconds_at_its_resolution() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (quote, charge) = quote_and_charge(&app, "videos", json!({ "model": "mock/priced-video", "prompt": "x", "duration_seconds": 8.0, "resolution": "1080p" })).await;
+    let (quote, charge) =
+        quote_and_charge(&app, "videos", json!({ "model": "mock/priced-video", "prompt": "x", "duration_seconds": 8.0, "resolution": "1080p" })).await;
     assert!(close(quote, 1.60) && close(charge, 1.60), "8 s × $0.20: quote {quote}, charge {charge}");
 }
 
@@ -176,9 +176,19 @@ async fn a_text_to_video_request_with_no_prompt_is_refused_before_it_is_quoted_o
     // The rows whose vendor refuses text-to-video without a prompt: Runway's
     // `t2v_needs_prompt` table, TokenHub's "文生视频必选".
     for model in [
-        "runway/veo3.1", "runway/veo3.1_fast", "runway/gemini_omni_flash", "runway/kling_4", "runway/kling_4_flash",
-        "runway/seedance2", "runway/seedance2_fast", "runway/seedance2_mini", "runway/grok_imagine_1_5",
-        "runway/grok_imagine_1_5_lite", "runway/happyhorse_1_0", "tokenhub/hy-video-v1.5", "tokenhub/minimax-video-v2.3",
+        "runway/veo3.1",
+        "runway/veo3.1_fast",
+        "runway/gemini_omni_flash",
+        "runway/kling_4",
+        "runway/kling_4_flash",
+        "runway/seedance2",
+        "runway/seedance2_fast",
+        "runway/seedance2_mini",
+        "runway/grok_imagine_1_5",
+        "runway/grok_imagine_1_5_lite",
+        "runway/happyhorse_1_0",
+        "tokenhub/hy-video-v1.5",
+        "tokenhub/minimax-video-v2.3",
     ] {
         for at in ["/v1/videos/cost", "/v1/videos/generations"] {
             let (s, resp) = post(&app, at, json!({ "model": model })).await;
@@ -295,7 +305,9 @@ async fn a_last_frame_without_a_first_is_refused_before_it_is_quoted_or_reserved
     assert_eq!(db.count_generations().await.unwrap(), 0, "nothing reserved or stored");
     // Guards: a first and a last frame are quoted; a vendor that ends a clip
     // on a last frame alone keeps it (above, every Luma, MiniMax and mock row).
-    let (s, resp) = post(&app, "/v1/videos/cost", json!({ "model": "runway/veo3.1", "prompt": "x", "reference_images": [frame("first_frame"), frame("last_frame")] })).await;
+    let (s, resp) =
+        post(&app, "/v1/videos/cost", json!({ "model": "runway/veo3.1", "prompt": "x", "reference_images": [frame("first_frame"), frame("last_frame")] }))
+            .await;
     assert_eq!(s, StatusCode::OK, "a first and a last frame: {resp}");
 }
 
@@ -378,7 +390,11 @@ async fn a_request_the_vendor_refuses_across_two_fields_is_refused_at_the_quote_
     let body = json!({ "model": "tokenhub/kling-video-v2.6", "prompt": "a lighthouse at dusk", "audio": true });
     for at in ["/v1/videos/cost", "/v1/videos/generations"] {
         let (s, resp) = post(&app, at, body.clone()).await;
-        assert_eq!((s, resp["error"]["code"].as_str(), resp["error"]["retryable"].as_bool()), (StatusCode::BAD_REQUEST, Some("request_unsupported"), Some(false)), "at {at}: {resp}");
+        assert_eq!(
+            (s, resp["error"]["code"].as_str(), resp["error"]["retryable"].as_bool()),
+            (StatusCode::BAD_REQUEST, Some("request_unsupported"), Some(false)),
+            "at {at}: {resp}"
+        );
         assert_eq!(resp["error"]["message"], "tokenhub/kling-video-v2.6: native audio needs resolution 1080p, and no last frame", "at {at}");
     }
     let (s, resp) = post(&app, "/v1/videos/cost", json!({ "model": "tokenhub/kling-video-v2.6", "prompt": "x", "audio": true, "resolution": "1080p" })).await;
@@ -481,7 +497,11 @@ async fn an_xai_request_is_quoted_at_xais_price_or_refused_before_anything_is_re
         ),
         ("videos", json!({ "model": "xai/grok-imagine-video-1.5", "prompt": prompt, "reference_images": [image("last_frame")] }), 0.65),
         ("videos", json!({ "model": "xai/grok-imagine-video-1.5-lite", "resolution": "1080p", "reference_images": [image("first_frame")] }), 1.13),
-        ("videos", json!({ "model": "xai/grok-imagine-video", "prompt": prompt, "resolution": "720p", "reference_images": vec![image("reference"); 7] }), 0.574),
+        (
+            "videos",
+            json!({ "model": "xai/grok-imagine-video", "prompt": prompt, "resolution": "720p", "reference_images": vec![image("reference"); 7] }),
+            0.574,
+        ),
     ] {
         let (s, quote) = post(&app, &format!("/v1/{media}/cost"), body.clone()).await;
         assert_eq!(s, StatusCode::OK, "{}: {quote}", body["model"]);
@@ -574,9 +594,19 @@ async fn an_alibaba_request_is_quoted_at_alibabas_price_or_refused_before_anythi
     }
     let chinese = "猫".repeat(2501);
     for (media, body, code, words) in [
-        ("images", ask("qwen-image-3.0", &["init"], json!({ "extra": { "prompt_extend_mode": "agent" } })), "request_unsupported", "prompt_extend_mode agent is for text-to-image only"),
+        (
+            "images",
+            ask("qwen-image-3.0", &["init"], json!({ "extra": { "prompt_extend_mode": "agent" } })),
+            "request_unsupported",
+            "prompt_extend_mode agent is for text-to-image only",
+        ),
         ("images", ask("wan2.7-image-pro", &["init"], json!({ "resolution": "4K" })), "request_unsupported", "with images it makes at most 2048x2048 pixels"),
-        ("images", ask("z-image-turbo", &[], json!({ "size": "1024x1024", "aspect_ratio": "1:1" })), "request_unsupported", "send an exact size, or resolution and/or aspect_ratio"),
+        (
+            "images",
+            ask("z-image-turbo", &[], json!({ "size": "1024x1024", "aspect_ratio": "1:1" })),
+            "request_unsupported",
+            "send an exact size, or resolution and/or aspect_ratio",
+        ),
         ("videos", ask("happywan-prime", &[], json!({ "extra": { "dynamic_range": "hdr" } })), "request_unsupported", "dynamic_range hdr needs resolution 4K"),
         ("videos", ask("happyhorse-1.1", &[], json!({ "prompt": chinese })), "request_unsupported", "a Chinese one counts as two"),
         ("videos", ask("pixverse-v6", &["reference"], json!({ "prompt": "a".repeat(2049) })), "request_unsupported", "at most 2048 characters"),
@@ -748,10 +778,7 @@ async fn an_image_rule_the_catalog_cant_say_is_refused_at_the_quote_in_its_words
             json!({ "model": "runway/bria_fibo_edit_1_5", "prompt": prompt, "aspect_ratio": "16:9", "reference_images": [image("init")] }),
             "runway/bria_fibo_edit_1_5 keeps a single image's framing: an aspect_ratio needs at least 2 images",
         ),
-        (
-            json!({ "model": "fal/flux-pro-fill", "prompt": prompt, "reference_images": [image("init")] }),
-            "fal/flux-pro-fill: send a mask, or a region to edit",
-        ),
+        (json!({ "model": "fal/flux-pro-fill", "prompt": prompt, "reference_images": [image("init")] }), "fal/flux-pro-fill: send a mask, or a region to edit"),
         // Moved on reading bfl.rs (no sweep size reached it before): a guard
         // that FLUX 3 Image's smaller ceiling with an image stays at the quote.
         (
@@ -923,7 +950,8 @@ async fn a_multi_transition_clip_of_an_unlisted_length_bills_the_next_tier_up() 
     // "with 3-7 images use 1-5 seconds per transition", so a long clip needs
     // its keyframes at most 5 s apart.
     let body = |times: &[f64]| {
-        let keyframes: Vec<Value> = times.iter().map(|t| json!({ "type": "url", "value": format!("https://x/{t}.png"), "role": "keyframe", "time_s": t })).collect();
+        let keyframes: Vec<Value> =
+            times.iter().map(|t| json!({ "type": "url", "value": format!("https://x/{t}.png"), "role": "keyframe", "time_s": t })).collect();
         json!({ "model": "pixverse/v5-multi-transition", "prompt": "x", "resolution": "1080p", "reference_images": keyframes })
     };
     let (s, q) = post(&app, "/v1/videos/cost", body(&[0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 29.0])).await;

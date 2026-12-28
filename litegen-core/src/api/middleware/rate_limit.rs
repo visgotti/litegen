@@ -73,21 +73,13 @@ pub struct RateLimiter {
 
 impl RateLimiter {
     pub fn new() -> Self {
-        Self {
-            buckets: RwLock::new(HashMap::new()),
-            shared: None,
-            outage_warning: Throttle::new(),
-            last_fallback: Mutex::new(None),
-        }
+        Self { buckets: RwLock::new(HashMap::new()), shared: None, outage_warning: Throttle::new(), last_fallback: Mutex::new(None) }
     }
 
     /// Buckets shared through `shared`, falling back to local ones while
     /// Redis cannot be reached (or refusing, if `shared.fail_closed()`).
     pub fn with_shared(shared: Arc<SharedRedis>) -> Self {
-        Self {
-            shared: Some(shared),
-            ..Self::new()
-        }
+        Self { shared: Some(shared), ..Self::new() }
     }
 
     /// The Redis the buckets live in, if any.
@@ -272,16 +264,9 @@ fn snapshot_of(tokens: f64, rpm: u32) -> RateLimitSnapshot {
     let refill_rate = capacity / 60.0; // tokens per second
     let remaining = tokens.floor() as u32;
     let deficit = (capacity - tokens).max(0.0);
-    let reset_in_secs = if deficit <= 0.0 || refill_rate <= 0.0 {
-        0.0
-    } else {
-        deficit / refill_rate
-    };
+    let reset_in_secs = if deficit <= 0.0 || refill_rate <= 0.0 { 0.0 } else { deficit / refill_rate };
 
-    RateLimitSnapshot {
-        remaining,
-        reset_in: Duration::from_secs_f64(reset_in_secs),
-    }
+    RateLimitSnapshot { remaining, reset_in: Duration::from_secs_f64(reset_in_secs) }
 }
 
 impl Default for RateLimiter {
@@ -311,11 +296,7 @@ mod tests {
 
         // First rpm requests should succeed (bucket capacity = rpm)
         for i in 0..rpm {
-            assert!(
-                limiter.try_take(id, rpm).await.is_ok(),
-                "request {} should succeed",
-                i + 1
-            );
+            assert!(limiter.try_take(id, rpm).await.is_ok(), "request {} should succeed", i + 1);
         }
 
         // rpm+1 th should fail with retry_after > 0
@@ -335,16 +316,10 @@ mod tests {
 
         // Exhaust id_a (rpm=1)
         let _ = limiter.try_take(id_a, 1).await;
-        assert!(
-            limiter.try_take(id_a, 1).await.is_err(),
-            "id_a should be exhausted"
-        );
+        assert!(limiter.try_take(id_a, 1).await.is_err(), "id_a should be exhausted");
 
         // id_b should still work
-        assert!(
-            limiter.try_take(id_b, 1).await.is_ok(),
-            "id_b should have its own independent bucket"
-        );
+        assert!(limiter.try_take(id_b, 1).await.is_ok(), "id_b should have its own independent bucket");
     }
 
     /// What the response's headers say comes from the take itself: the tokens
@@ -541,9 +516,7 @@ mod tests {
         for _ in 0..3 {
             assert!(a.try_take(k, 3).await.is_ok());
         }
-        let Err(LimitRefusal::Exceeded { retry_after_secs }) = b.try_take(k, 3).await else {
-            panic!("the bucket should be empty")
-        };
+        let Err(LimitRefusal::Exceeded { retry_after_secs }) = b.try_take(k, 3).await else { panic!("the bucket should be empty") };
         assert!((19..=20).contains(&retry_after_secs), "got {retry_after_secs}");
     }
 
@@ -650,10 +623,7 @@ mod tests {
         // flap must not hand the key a fresh bucket each time.
         proxy.cut();
         wait_for_outage(&l).await;
-        assert!(
-            matches!(l.try_take(k, 2).await, Err(LimitRefusal::Exceeded { .. })),
-            "the local bucket was reset by the one answer from Redis"
-        );
+        assert!(matches!(l.try_take(k, 2).await, Err(LimitRefusal::Exceeded { .. })), "the local bucket was reset by the one answer from Redis");
     }
 
     #[test]

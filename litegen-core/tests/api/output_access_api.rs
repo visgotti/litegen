@@ -6,10 +6,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use base64::Engine;
-use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use litegen::access::signing::LinkSigner;
 use litegen::api::middleware::DEFAULT_APP_ID;
+use litegen::db::prelude::*;
+use litegen::db::testing::TestStore;
 use litegen::types::AppFileAccessUpsert;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -103,7 +103,10 @@ async fn a_generations_id_does_not_tell_its_files_addresses() {
         (answer["id"].as_str().unwrap().to_string(), path_of(answer["data"][0]["url"].as_str().unwrap()).to_string())
     };
     let video = async || {
-        let id = post_json_as(&app, "/v1/videos/generations", "", serde_json::json!({ "model": "mock/video-gen", "prompt": "a wave" })).await["id"].as_str().unwrap().to_string();
+        let id = post_json_as(&app, "/v1/videos/generations", "", serde_json::json!({ "model": "mock/video-gen", "prompt": "a wave" })).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let done = async || get_json_as(&app, &format!("/v1/videos/{id}"), None).await.1;
         let mut answer = done().await;
         while answer["status"] != "completed" {
@@ -164,7 +167,10 @@ async fn a_tampered_link_is_not_found() {
     for (what, uri) in [
         ("another file's signature", format!("{}?expires={expires}&signature={sig}", asset_uri(&other))),
         ("a later expiry", format!("{}?expires={}&signature={sig}", asset_uri(&key), expires + 3600)),
-        ("a changed signature", format!("{}?expires={expires}&signature={}", asset_uri(&key), sig.replace(&sig[..2], if &sig[..2] == "00" { "11" } else { "00" }))),
+        (
+            "a changed signature",
+            format!("{}?expires={expires}&signature={}", asset_uri(&key), sig.replace(&sig[..2], if &sig[..2] == "00" { "11" } else { "00" })),
+        ),
         ("a signature from another secrets key", signed_uri(&LinkSigner::from_secrets_key(None), &key, expires)),
         ("no expiry", format!("{}?signature={sig}", asset_uri(&key))),
         ("an expiry that is not a number", format!("{}?expires=soon&signature={sig}", asset_uri(&key))),
@@ -436,10 +442,7 @@ async fn switching_an_app_to_private_applies_to_files_made_before() {
 #[tokio::test]
 async fn the_webhook_carries_links_in_the_apps_mode() {
     let server = wiremock::MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::method("POST"))
-        .respond_with(wiremock::ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
+    wiremock::Mock::given(wiremock::matchers::method("POST")).respond_with(wiremock::ResponseTemplate::new(200)).mount(&server).await;
     let (app, db) = keyed_app(|_| {}).await;
     set_access(&db, DEFAULT_APP_ID, Some("signed"), None, Some(900)).await;
     let key = new_key(&app, "hooked", Some(&format!("{}/hook", server.uri()))).await;
@@ -534,7 +537,9 @@ async fn another_keys_webhook_deliveries_hold_no_working_link_to_its_files() {
     use litegen::api::middleware::DEFAULT_ORG_ID;
     let elsewhere = new_app(&db, DEFAULT_ORG_ID, "elsewhere").await;
     let kp = litegen::auth::secrets::generate_key_pair();
-    db.create_api_key_scoped(DEFAULT_ORG_ID, &elsewhere, &kp.public_id, "ops", &kp.secret_hash, &kp.prefix, None, None, "read,admin", None, None).await.unwrap();
+    db.create_api_key_scoped(DEFAULT_ORG_ID, &elsewhere, &kp.public_id, "ops", &kp.secret_hash, &kp.prefix, None, None, "read,admin", None, None)
+        .await
+        .unwrap();
     for (mode, scope, told) in [("signed", "key", false), ("public", "key", false), ("private", "app", false), ("signed", "org", true)] {
         set_access(&db, DEFAULT_APP_ID, Some(mode), Some(scope), Some(900)).await;
         let (status, page) = get_json_as(&app, &format!("/v1/keys/{hooked_id}/webhook-deliveries"), Some(&kp.secret)).await;
@@ -550,9 +555,7 @@ async fn another_keys_webhook_deliveries_hold_no_working_link_to_its_files() {
 /// An API key of `app_id` in `org_id`, minted straight into the database.
 async fn key_in(db: &litegen::db::sqlite::SqliteDatabase, org_id: &str, app_id: &str, name: &str) -> String {
     let kp = litegen::auth::secrets::generate_key_pair();
-    db.create_api_key_scoped(org_id, app_id, &kp.public_id, name, &kp.secret_hash, &kp.prefix, None, None, "generate,read", None, None)
-        .await
-        .unwrap();
+    db.create_api_key_scoped(org_id, app_id, &kp.public_id, name, &kp.secret_hash, &kp.prefix, None, None, "generate,read", None, None).await.unwrap();
     kp.secret
 }
 
@@ -643,14 +646,22 @@ async fn chaining_a_stored_file_follows_the_owner_scope() {
     let (app, db) = keyed_app(|_| {}).await;
     let a1 = key_in(&db, DEFAULT_ORG_ID, DEFAULT_APP_ID, "a1").await;
     let a2 = key_in(&db, DEFAULT_ORG_ID, DEFAULT_APP_ID, "a2").await;
-    let image = post_json_as(&app, "/v1/images/generations", &a1, serde_json::json!({ "model": "mock/image-gen", "prompt": "a hero", "response_format": "b64_json" })).await;
+    let image =
+        post_json_as(&app, "/v1/images/generations", &a1, serde_json::json!({ "model": "mock/image-gen", "prompt": "a hero", "response_format": "b64_json" }))
+            .await;
     let mesh = finished_3d(&app, &a1).await;
     let clip = finished_clip(&app, &a1).await;
     // Each way a job takes an earlier generation's file as its input.
     let chains = [
-        ("/v1/images/generations", serde_json::json!({ "model": "mock/base64-refs-image", "prompt": "the hero, waving", "reference_images": [{ "type": "generation", "value": image["id"], "role": "init" }] })),
+        (
+            "/v1/images/generations",
+            serde_json::json!({ "model": "mock/base64-refs-image", "prompt": "the hero, waving", "reference_images": [{ "type": "generation", "value": image["id"], "role": "init" }] }),
+        ),
         ("/v1/models3d/generations", serde_json::json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": mesh["id"] } })),
-        ("/v1/videos/generations", serde_json::json!({ "model": "mock/extend-video", "prompt": "he keeps walking", "source_video": { "type": "generation", "value": clip["id"] }, "direction": "forward", "duration_seconds": 1 })),
+        (
+            "/v1/videos/generations",
+            serde_json::json!({ "model": "mock/extend-video", "prompt": "he keeps walking", "source_video": { "type": "generation", "value": clip["id"] }, "direction": "forward", "duration_seconds": 1 }),
+        ),
     ];
     // Where files are kept to their owners, a key outside the owner scope
     // can't feed one into a job; under `public` the stored URL is open anyway.
@@ -724,7 +735,11 @@ async fn app_access_settings_round_trip_and_show_effective_values() {
 
     let (s, v) = put_json_as(&app, &uri, MASTER, serde_json::json!({ "mode": "private", "signed_url_ttl_seconds": 900 })).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["overrides"], serde_json::json!({ "mode": "private", "owner_scope": null, "signed_url_ttl_seconds": 900, "keep_outputs": null, "retention_days": null, "signed_links": null }), "{v}");
+    assert_eq!(
+        v["overrides"],
+        serde_json::json!({ "mode": "private", "owner_scope": null, "signed_url_ttl_seconds": 900, "keep_outputs": null, "retention_days": null, "signed_links": null }),
+        "{v}"
+    );
     assert_eq!(v["effective"], effective_json("private", "key", 900), "{v}");
     assert!(v["updated_at"].is_string(), "{v}");
     assert_eq!(get_json_as(&app, &uri, Some(MASTER)).await.1["overrides"], v["overrides"], "it was stored");
@@ -776,7 +791,13 @@ async fn app_access_takes_keep_retention_and_signed_links() {
 
     // The gateway's values apply to an app without its own, and 0 (keep until
     // deleted) is an app value of its own, not "unset".
-    let (s, g) = put_json_as(&app, "/v1/admin/settings", MASTER, serde_json::json!({ "storage_access_retention_days": 90, "storage_access_keep_outputs": false, "storage_access_signed_links": "litegen" })).await;
+    let (s, g) = put_json_as(
+        &app,
+        "/v1/admin/settings",
+        MASTER,
+        serde_json::json!({ "storage_access_retention_days": 90, "storage_access_keep_outputs": false, "storage_access_signed_links": "litegen" }),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{g}");
     assert_eq!(g["settings"]["storage_access_retention_days"], 90, "{g}");
     assert_eq!(g["effective_storage_access"]["retention_days"], 90, "{g}");
@@ -935,7 +956,9 @@ async fn a_file_no_store_can_sign_gets_a_litegen_link_in_signed_mode() {
     // a link that works without credentials, not the credentialed file route.
     let (app, db) = keyed_app(|c| c.storage_access.mode = litegen::access::AccessMode::Signed).await;
     let id = "litegen-vid-elsewhere";
-    db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
+    db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
+        .await
+        .unwrap();
     let assets = serde_json::json!({ "assets": [{ "index": 0, "kind": "video", "format": "mp4", "url": "https://bucket.example/v.mp4" }] });
     db.update_generation_if_active(id, "completed", 100, Some("https://bucket.example/v.mp4"), None, Some(chrono::Utc::now()), Some(&assets)).await.unwrap();
     let (s, v) = get_json_as(&app, &format!("/v1/generations/{id}"), Some(MASTER)).await;
@@ -1111,7 +1134,13 @@ async fn a_logged_image_goes_out_only_inside_the_owner_scope() {
         set_access(&db, DEFAULT_APP_ID, Some(mode), None, None).await;
         let maker = new_key(&app, "maker", None).await;
         let other = new_key(&app, "other", None).await;
-        let made = post_json_as(&app, "/v1/images/generations", &maker, serde_json::json!({ "model": "mock/image-gen", "prompt": "a fox", "response_format": "b64_json" })).await;
+        let made = post_json_as(
+            &app,
+            "/v1/images/generations",
+            &maker,
+            serde_json::json!({ "model": "mock/image-gen", "prompt": "a fox", "response_format": "b64_json" }),
+        )
+        .await;
         let id = made["id"].as_str().unwrap().to_string();
         let image = base64::engine::general_purpose::STANDARD.decode(made["data"][0]["b64_json"].as_str().expect("asked for inline")).unwrap();
         let uri = format!("/v1/logs/{id}/artifact");

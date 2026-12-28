@@ -4,8 +4,8 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use litegen::db::sqlite::SqliteDatabase;
+use litegen::db::testing::TestStore;
 use litegen::db::GenerationWrite;
 use litegen::proxy::model3d_convert::{deliverable_formats, derivable_formats};
 use litegen::types::{GenerationStatus, MediaType, RequestLog};
@@ -19,12 +19,16 @@ async fn submit_poll_and_complete_yields_exactly_one_absolute_mesh_asset() {
     let (app, _db) = harness::app_with_mock_3d().await;
 
     // Submit.
-    let resp = app.clone().oneshot(
-        Request::post("/v1/models3d/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a low-poly fox"}"#))
-            .unwrap(),
-    ).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/models3d/generations")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a low-poly fox"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let submitted: serde_json::Value = harness::json_body(resp).await;
     assert_eq!(submitted["status"], "pending");
@@ -36,12 +40,12 @@ async fn submit_poll_and_complete_yields_exactly_one_absolute_mesh_asset() {
     // Poll to terminal.
     let mut last = serde_json::Value::Null;
     for _ in 0..10 {
-        let resp = app.clone().oneshot(
-            Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-        ).await.unwrap();
+        let resp = app.clone().oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         last = harness::json_body(resp).await;
-        if last["status"] == "completed" || last["status"] == "failed" { break; }
+        if last["status"] == "completed" || last["status"] == "failed" {
+            break;
+        }
     }
 
     assert_eq!(last["status"], "completed");
@@ -73,19 +77,18 @@ async fn the_mesh_url_actually_downloads_a_glb() {
 async fn lax_mode_drops_unsupported_params_and_reports_them_in_the_header() {
     // The single most important behaviour in the aipix contract.
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app.oneshot(
-        Request::post("/v1/models3d/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(
-                r#"{"model":"mock/mesh-3d","prompt":"a fox","strict":false,"rig":true,"symmetry":"on"}"#,
-            ))
-            .unwrap(),
-    ).await.unwrap();
+    let resp = app
+        .oneshot(
+            Request::post("/v1/models3d/generations")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox","strict":false,"rig":true,"symmetry":"on"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK, "lax must not error on unsupported params");
-    let dropped = resp.headers().get("x-litegen-dropped-params")
-        .expect("X-Litegen-Dropped-Params must be set")
-        .to_str().unwrap().to_string();
+    let dropped = resp.headers().get("x-litegen-dropped-params").expect("X-Litegen-Dropped-Params must be set").to_str().unwrap().to_string();
     assert!(dropped.contains("rig"), "got {dropped}");
     assert!(dropped.contains("symmetry"), "got {dropped}");
 }
@@ -93,12 +96,15 @@ async fn lax_mode_drops_unsupported_params_and_reports_them_in_the_header() {
 #[tokio::test]
 async fn strict_mode_rejects_the_same_request() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app.oneshot(
-        Request::post("/v1/models3d/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox","rig":true}"#))
-            .unwrap(),
-    ).await.unwrap();
+    let resp = app
+        .oneshot(
+            Request::post("/v1/models3d/generations")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox","rig":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let body: serde_json::Value = harness::json_body(resp).await;
     assert_eq!(body["error"]["code"], "param_unsupported");
@@ -107,12 +113,15 @@ async fn strict_mode_rejects_the_same_request() {
 #[tokio::test]
 async fn cost_endpoint_returns_a_cost_estimate() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app.oneshot(
-        Request::post("/v1/models3d/cost")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
-            .unwrap(),
-    ).await.unwrap();
+    let resp = app
+        .oneshot(
+            Request::post("/v1/models3d/cost")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body: serde_json::Value = harness::json_body(resp).await;
     for key in ["base_cost_usd", "markup_usd", "total_cost_usd", "tokens_required", "cost_source"] {
@@ -128,8 +137,7 @@ async fn generation_row_records_media_type_model3d_and_the_asset_metadata() {
 
     let row = db.get_generation(&id).await.unwrap().unwrap();
     assert_eq!(row.media_type, "model3d", "aipix discriminates on this exact string");
-    assert!(row.result_url.as_deref().is_some_and(|u| u.ends_with(".glb")),
-        "result_url is the primary mesh: {:?}", row.result_url);
+    assert!(row.result_url.as_deref().is_some_and(|u| u.ends_with(".glb")), "result_url is the primary mesh: {:?}", row.result_url);
     let meta = row.metadata.expect("assets are persisted for the gallery");
     let assets = meta["assets"].as_array().expect("metadata.assets");
     assert!(assets.iter().any(|a| a["kind"] == "mesh"));
@@ -138,9 +146,7 @@ async fn generation_row_records_media_type_model3d_and_the_asset_metadata() {
 #[tokio::test]
 async fn list_models_exposes_the_3d_model_and_filters_by_media_type() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app.clone().oneshot(
-        Request::get("/v1/models?media_type=model3d").body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::get("/v1/models?media_type=model3d").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body: serde_json::Value = harness::json_body(resp).await;
     let models = body["data"].as_array().unwrap();
@@ -154,9 +160,7 @@ async fn list_models_exposes_the_3d_model_and_filters_by_media_type() {
 #[tokio::test]
 async fn model_schema_endpoint_serves_a_populated_params_map_for_3d() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app.oneshot(
-        Request::get("/v1/models/mock/all-params-3d").body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.oneshot(Request::get("/v1/models/mock/all-params-3d").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let schema: serde_json::Value = harness::json_body(resp).await;
     assert_eq!(schema["media_type"], "model3d");
@@ -197,12 +201,7 @@ async fn failing_model_terminates_failed_with_an_error_and_no_assets() {
 // posted to `/v1/images/generations`, dispatched — by the image provider.
 
 async fn post_json(app: &axum::Router, path: &str, body: serde_json::Value) -> (StatusCode, serde_json::Value) {
-    let resp = app.clone().oneshot(
-        Request::post(path)
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     (status, harness::json_body(resp).await)
 }
@@ -210,9 +209,7 @@ async fn post_json(app: &axum::Router, path: &str, body: serde_json::Value) -> (
 #[tokio::test]
 async fn image_cost_rejects_a_3d_model_as_a_media_type_mismatch() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (status, body) = post_json(
-        &app, "/v1/images/cost", json!({ "model": "mock/mesh-3d", "prompt": "a fox" }),
-    ).await;
+    let (status, body) = post_json(&app, "/v1/images/cost", json!({ "model": "mock/mesh-3d", "prompt": "a fox" })).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["type"], "validation_error");
@@ -226,9 +223,7 @@ async fn image_cost_rejects_a_3d_model_as_a_media_type_mismatch() {
 #[tokio::test]
 async fn models3d_generation_rejects_an_image_model_as_a_media_type_mismatch() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (status, body) = post_json(
-        &app, "/v1/models3d/generations", json!({ "model": "mock/image-gen", "prompt": "a fox" }),
-    ).await;
+    let (status, body) = post_json(&app, "/v1/models3d/generations", json!({ "model": "mock/image-gen", "prompt": "a fox" })).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["type"], "validation_error");
@@ -268,11 +263,7 @@ async fn a_media_type_mismatch_is_reported_before_param_validation() {
     // `size` is not a param of mock/mesh-3d, so strict image-param validation
     // alone would answer `param_unsupported` — which hides the real problem.
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (status, body) = post_json(
-        &app,
-        "/v1/images/generations",
-        json!({ "model": "mock/mesh-3d", "prompt": "a fox", "size": "1024x1024" }),
-    ).await;
+    let (status, body) = post_json(&app, "/v1/images/generations", json!({ "model": "mock/mesh-3d", "prompt": "a fox", "size": "1024x1024" })).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"]["code"], "model_media_type_mismatch", "{body}");
@@ -299,14 +290,24 @@ async fn the_quote_runs_the_generations_request_validation() {
     // `prompt_required`.
     let rows = [
         ("models3d", "source_model_required", "source_model", json!({ "model": "mock/rig-3d" })),
-        ("models3d", "ref_role_required", "reference_images", json!({
-            "model": "mock/all-params-3d", "prompt": "a fox", "reference_images": [url("left", "view-left")],
-        })),
+        (
+            "models3d",
+            "ref_role_required",
+            "reference_images",
+            json!({
+                "model": "mock/all-params-3d", "prompt": "a fox", "reference_images": [url("left", "view-left")],
+            }),
+        ),
         ("models3d", "param_out_of_range", "height_m", json!({ "model": "mock/mesh-3d", "prompt": "a fox", "height_m": 0 })),
-        ("images", "param_out_of_range", "mask_grow_px", json!({
-            "model": "mock/region-image", "prompt": "make it glow", "mask_grow_px": 101,
-            "reference_images": [url("init", "init"), url("mask", "mask")],
-        })),
+        (
+            "images",
+            "param_out_of_range",
+            "mask_grow_px",
+            json!({
+                "model": "mock/region-image", "prompt": "make it glow", "mask_grow_px": 101,
+                "reference_images": [url("init", "init"), url("mask", "mask")],
+            }),
+        ),
         ("images", "param_out_of_range", "n", json!({ "model": "mock/visual-image-gen", "prompt": "a fox", "n": 2 })),
         ("videos", "source_video_required", "source_video", json!({ "model": "mock/extend-video", "prompt": "a fox" })),
     ];
@@ -394,12 +395,16 @@ fn assert_usage_triple(resp: &serde_json::Value, ctx: &str) {
 async fn a_completed_3d_poll_carries_the_usage_triple() {
     let (app, _db) = harness::app_with_mock_3d().await;
 
-    let resp = app.clone().oneshot(
-        Request::post("/v1/models3d/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
-            .unwrap(),
-    ).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::post("/v1/models3d/generations")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"model":"mock/mesh-3d","prompt":"a fox"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
     let submitted = harness::json_body(resp).await;
     assert_usage_triple(&submitted, "submit");
     let id = submitted["id"].as_str().unwrap().to_string();
@@ -407,10 +412,7 @@ async fn a_completed_3d_poll_carries_the_usage_triple() {
     let last = harness::poll_until_terminal(&app, &id).await;
     assert_eq!(last["status"], "completed", "{last}");
     assert_usage_triple(&last, "the completed poll");
-    assert_eq!(
-        last["usage"]["cost_usd"], submitted["usage"]["cost_usd"],
-        "the poll must report the same cost the submit quoted: {last}",
-    );
+    assert_eq!(last["usage"]["cost_usd"], submitted["usage"]["cost_usd"], "the poll must report the same cost the submit quoted: {last}",);
 }
 
 #[tokio::test]
@@ -422,9 +424,7 @@ async fn the_db_answered_poll_after_completion_still_carries_usage() {
     let id = harness::submit(&app, "mock/mesh-3d", "a fox").await;
     assert_eq!(harness::poll_until_terminal(&app, &id).await["status"], "completed");
 
-    let resp = app.clone().oneshot(
-        Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let again = harness::json_body(resp).await;
     assert_eq!(again["status"], "completed", "a terminal row must not be re-polled: {again}");
@@ -435,19 +435,22 @@ async fn the_db_answered_poll_after_completion_still_carries_usage() {
 /// Every mock 3D model is priced $0, and `usage.cost_usd` == 0.0 would pass an
 /// "is populated" assertion whether or not the cost actually came from the row.
 async fn seed_terminal_row(db: &SqliteDatabase, id: &str, cost_usd: f64, status: &str) {
-    db.insert_generation(
-        id, None, "mock/mesh-3d", "mock", "model3d", Some("provider-job-1"),
-        cost_usd, Some(litegen::api::middleware::DEFAULT_ORG_ID), None,
-    ).await.unwrap();
-    db.update_generation_status(id, status, 100, None, None, Some(chrono::Utc::now()))
-        .await.unwrap();
+    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some("provider-job-1"), cost_usd, Some(litegen::api::middleware::DEFAULT_ORG_ID), None)
+        .await
+        .unwrap();
+    db.update_generation_status(id, status, 100, None, None, Some(chrono::Utc::now())).await.unwrap();
     if status == "completed" {
         // A `completed` row ALWAYS carries a mesh — `model3d_response_from_row`
         // reports a mesh-less completed row as `failed` (Ruling R21), so a row
         // seeded to exercise the cost path has to be a legitimate one.
-        db.update_generation_metadata(id, &json!({
-            "assets": [ { "kind": "mesh", "url": "https://example.test/model.glb", "format": "glb" } ]
-        })).await.unwrap();
+        db.update_generation_metadata(
+            id,
+            &json!({
+                "assets": [ { "kind": "mesh", "url": "https://example.test/model.glb", "format": "glb" } ]
+            }),
+        )
+        .await
+        .unwrap();
     }
 }
 
@@ -486,20 +489,19 @@ async fn a_failed_3d_poll_carries_usage_too() {
 // cancelled row. Cancellation has to be final in both places.
 
 async fn cancel(app: &axum::Router, id: &str) -> (StatusCode, serde_json::Value) {
-    let resp = app.clone().oneshot(
-        Request::patch(format!("/v1/generations/{id}"))
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"status":"cancelled"}"#))
-            .unwrap(),
-    ).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::patch(format!("/v1/generations/{id}")).header("content-type", "application/json").body(Body::from(r#"{"status":"cancelled"}"#)).unwrap(),
+        )
+        .await
+        .unwrap();
     let status = resp.status();
     (status, harness::json_body(resp).await)
 }
 
 async fn get_3d(app: &axum::Router, id: &str) -> serde_json::Value {
-    let resp = app.clone().oneshot(
-        Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     harness::json_body(resp).await
 }
@@ -528,10 +530,7 @@ async fn cancelling_an_in_flight_3d_job_survives_every_later_poll() {
     let row = db.get_generation(&id).await.unwrap().unwrap();
     assert_eq!(row.status, GenerationStatus::Cancelled, "the row must stay cancelled");
     assert_eq!(row.result_url, None, "no mesh may be persisted for a cancelled generation");
-    let has_assets = row.metadata.as_ref()
-        .and_then(|m| m.get("assets"))
-        .and_then(|a| a.as_array())
-        .is_some_and(|a| !a.is_empty());
+    let has_assets = row.metadata.as_ref().and_then(|m| m.get("assets")).and_then(|a| a.as_array()).is_some_and(|a| !a.is_empty());
     assert!(!has_assets, "no assets may be re-hosted for a cancelled generation: {:?}", row.metadata);
 }
 
@@ -546,9 +545,7 @@ async fn a_cancelled_video_still_answers_its_status() {
     let (status, cancelled) = cancel(&app, &id).await;
     assert_eq!(status, StatusCode::OK, "{cancelled}");
 
-    let resp = app.clone().oneshot(
-        Request::get(format!("/v1/videos/{id}")).body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::get(format!("/v1/videos/{id}")).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let polled = harness::json_body(resp).await;
     assert_eq!(polled["status"], "cancelled", "{polled}");
@@ -559,9 +556,7 @@ async fn a_video_id_is_not_answered_as_a_3d_generation() {
     let (app, _) = harness::app_with_mock_3d().await;
     let (_, submitted) = post_json(&app, "/v1/videos/generations", json!({ "model": "mock/video-gen", "prompt": "a fox" })).await;
     let id = submitted["id"].as_str().expect("video id").to_string();
-    let resp = app.clone().oneshot(
-        Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
@@ -585,10 +580,9 @@ async fn a_cancelled_3d_generation_reports_usage_and_no_error() {
 // a cancel resurrected as `completed`, or a completed row reaped as `failed`.
 
 async fn seed_pending_row(db: &SqliteDatabase, id: &str) {
-    db.insert_generation(
-        id, None, "mock/mesh-3d", "mock", "model3d", Some("provider-job-1"),
-        0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), None,
-    ).await.unwrap();
+    db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", Some("provider-job-1"), 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), None)
+        .await
+        .unwrap();
 }
 
 fn mesh_metadata(url: &str) -> serde_json::Value {
@@ -602,20 +596,23 @@ async fn the_second_observer_of_a_terminal_row_writes_nothing() {
     seed_pending_row(&db, id).await;
 
     // Whoever gets there first wins — here, a cancel.
-    let won = db.update_generation_if_active(
-        id, "cancelled", 0, None, None, Some(chrono::Utc::now()), None,
-    ).await.unwrap();
+    let won = db.update_generation_if_active(id, "cancelled", 0, None, None, Some(chrono::Utc::now()), None).await.unwrap();
     assert_eq!(won, GenerationWrite::Written, "the first terminal observer must write the row");
 
     // The other observer arrives with a `completed` it polled moments earlier.
-    let won_again = db.update_generation_if_active(
-        id, "completed", 100, Some("https://example.test/model.glb"), None,
-        Some(chrono::Utc::now()), Some(&mesh_metadata("https://example.test/model.glb")),
-    ).await.unwrap();
-    assert_eq!(
-        won_again, GenerationWrite::AlreadyTerminal,
-        "a terminal row must report the loss, not silently overwrite",
-    );
+    let won_again = db
+        .update_generation_if_active(
+            id,
+            "completed",
+            100,
+            Some("https://example.test/model.glb"),
+            None,
+            Some(chrono::Utc::now()),
+            Some(&mesh_metadata("https://example.test/model.glb")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(won_again, GenerationWrite::AlreadyTerminal, "a terminal row must report the loss, not silently overwrite",);
 
     let row = db.get_generation(id).await.unwrap().unwrap();
     assert_eq!(row.status, GenerationStatus::Cancelled, "the cancel must stand");
@@ -634,9 +631,7 @@ async fn terminalising_writes_the_status_and_the_assets_in_one_update() {
 
     let url = "https://example.test/atomic.glb";
     assert_eq!(
-        db.update_generation_if_active(
-            id, "completed", 100, Some(url), None, Some(chrono::Utc::now()), Some(&mesh_metadata(url)),
-        ).await.unwrap(),
+        db.update_generation_if_active(id, "completed", 100, Some(url), None, Some(chrono::Utc::now()), Some(&mesh_metadata(url)),).await.unwrap(),
         GenerationWrite::Written,
     );
 
@@ -653,10 +648,7 @@ async fn a_non_terminal_progress_update_keeps_the_row_active() {
     let id = "litegen-3d-progress-row";
     seed_pending_row(&db, id).await;
 
-    assert_eq!(
-        db.update_generation_if_active(id, "processing", 40, None, None, None, None).await.unwrap(),
-        GenerationWrite::Written,
-    );
+    assert_eq!(db.update_generation_if_active(id, "processing", 40, None, None, None, None).await.unwrap(), GenerationWrite::Written,);
     let row = db.get_generation(id).await.unwrap().unwrap();
     assert_eq!(row.status, GenerationStatus::Processing);
     assert_eq!(row.progress, 40);
@@ -670,16 +662,12 @@ async fn a_completed_row_with_no_mesh_reads_back_as_failed() {
     let (app, db) = harness::app_with_mock_3d().await;
     let id = "litegen-3d-completed-no-mesh";
     seed_pending_row(&db, id).await;
-    db.update_generation_status(id, "completed", 100, None, None, Some(chrono::Utc::now()))
-        .await.unwrap();
+    db.update_generation_status(id, "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
 
     let polled = get_3d(&app, id).await;
     assert_eq!(polled["status"], "failed", "completed with no mesh is a failure: {polled}");
     assert!(polled.get("assets").is_none(), "{polled}");
-    assert!(
-        polled["error"].as_str().is_some_and(|e| e.contains("mesh")),
-        "the caller must be told why: {polled}",
-    );
+    assert!(polled["error"].as_str().is_some_and(|e| e.contains("mesh")), "the caller must be told why: {polled}",);
 }
 
 // ─── The mock keeps answering a finished job (F15) ──────────────────────────
@@ -709,9 +697,7 @@ async fn the_mock_answers_a_finished_3d_job_terminally_on_every_later_poll() {
     // vendors keep answering terminally; so must the mock.
     let provider = MockModel3dProvider::new();
     for attempt in 0..3 {
-        let poll = provider.poll_status(&handle).await.unwrap_or_else(|e| {
-            panic!("poll {attempt} after completion must not error, got: {e}")
-        });
+        let poll = provider.poll_status(&handle).await.unwrap_or_else(|e| panic!("poll {attempt} after completion must not error, got: {e}"));
         assert_eq!(poll.status, GenerationStatus::Completed, "poll {attempt} after completion");
         assert!(!poll.files.is_empty(), "poll {attempt} must still carry the mesh bytes");
     }
@@ -725,10 +711,7 @@ fn the_default_public_base_url_is_loopback_not_the_wildcard_bind_address() {
 
     let default = ServerConfig::default();
     assert_eq!(default.host, "0.0.0.0", "the default BIND address is unchanged");
-    assert_eq!(
-        default.public_base_url(), "http://127.0.0.1:4000",
-        "0.0.0.0 is a bind address, not an origin a client can fetch",
-    );
+    assert_eq!(default.public_base_url(), "http://127.0.0.1:4000", "0.0.0.0 is a bind address, not an origin a client can fetch",);
 
     let v6 = ServerConfig { host: "::".to_string(), ..ServerConfig::default() };
     assert_eq!(v6.public_base_url(), "http://127.0.0.1:4000");
@@ -760,8 +743,7 @@ async fn settling_an_async_request_log_records_the_terminal_latency() {
     // end-to-end latency instead, which is what the percentile means.
     let (_app, db) = harness::app_with_mock_3d().await;
     let id = "litegen-3d-latency-row";
-    db.log_request(id, "mock/mesh-3d", "mock", "pending", "model3d", 0.0, 7, None, None, None, None)
-        .await.unwrap();
+    db.log_request(id, "mock/mesh-3d", "mock", "pending", "model3d", 0.0, 7, None, None, None, None).await.unwrap();
 
     // `created_at` is second-resolution in SQLite, so the wait has to cross one.
     tokio::time::sleep(std::time::Duration::from_millis(1_300)).await;
@@ -769,11 +751,7 @@ async fn settling_an_async_request_log_records_the_terminal_latency() {
 
     let log = request_log(&db, id).await.unwrap();
     assert_eq!(log.status, GenerationStatus::Completed);
-    assert!(
-        log.latency_ms >= 1_000,
-        "settled async latency must be end-to-end, not the 7ms enqueue: {}ms",
-        log.latency_ms,
-    );
+    assert!(log.latency_ms >= 1_000, "settled async latency must be end-to-end, not the 7ms enqueue: {}ms", log.latency_ms,);
 }
 
 #[tokio::test]
@@ -782,8 +760,7 @@ async fn settling_an_already_completed_log_leaves_its_latency_alone() {
     // must re-stamp those.
     let (_app, db) = harness::app_with_mock_3d().await;
     let id = "litegen-img-latency-row";
-    db.log_request(id, "mock/image-gen", "mock", "completed", "image", 0.0, 1234, None, None, None, None)
-        .await.unwrap();
+    db.log_request(id, "mock/image-gen", "mock", "completed", "image", 0.0, 1234, None, None, None, None).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
     db.update_request_log_status(id, "failed", Some("after the fact")).await.unwrap();
 
@@ -806,8 +783,7 @@ fn glb_mesh_geometry(glb: &[u8]) -> (Vec<[f32; 3]>, Vec<usize>) {
     let idx_acc = &doc["accessors"][prim["indices"].as_u64().unwrap() as usize];
     let view_offset = |acc: &serde_json::Value| -> usize {
         let view = &doc["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
-        view["byteOffset"].as_u64().unwrap_or(0) as usize
-            + acc["byteOffset"].as_u64().unwrap_or(0) as usize
+        view["byteOffset"].as_u64().unwrap_or(0) as usize + acc["byteOffset"].as_u64().unwrap_or(0) as usize
     };
 
     let pos_off = view_offset(pos_acc);
@@ -862,31 +838,21 @@ async fn every_triangle_of_the_generated_mesh_faces_outward() {
         let ab = [(b[0] - a[0]) as f64, (b[1] - a[1]) as f64, (b[2] - a[2]) as f64];
         let ac = [(c[0] - a[0]) as f64, (c[1] - a[1]) as f64, (c[2] - a[2]) as f64];
         // Counter-clockwise winding ⇒ right-hand normal points out of the hull.
-        let n = [
-            ab[1] * ac[2] - ab[2] * ac[1],
-            ab[2] * ac[0] - ab[0] * ac[2],
-            ab[0] * ac[1] - ab[1] * ac[0],
-        ];
+        let n = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
         let outward = [
             (a[0] as f64 + b[0] as f64 + c[0] as f64) / 3.0 - centroid[0],
             (a[1] as f64 + b[1] as f64 + c[1] as f64) / 3.0 - centroid[1],
             (a[2] as f64 + b[2] as f64 + c[2] as f64) / 3.0 - centroid[2],
         ];
         let dot = n[0] * outward[0] + n[1] * outward[1] + n[2] * outward[2];
-        assert!(
-            dot > 0.0,
-            "triangle {t} ({:?}) is wound back-facing: normal {n:?} points into the mesh",
-            tri,
-        );
+        assert!(dot > 0.0, "triangle {t} ({:?}) is wound back-facing: normal {n:?} points into the mesh", tri,);
     }
 }
 
 #[tokio::test]
 async fn a_write_to_a_row_that_does_not_exist_yet_is_not_a_lost_race() {
     let (_app, db) = harness::app_with_mock_3d().await;
-    let missing = db.update_generation_if_active(
-        "litegen-3d-never-inserted", "completed", 100, None, None, Some(chrono::Utc::now()), None,
-    ).await.unwrap();
+    let missing = db.update_generation_if_active("litegen-3d-never-inserted", "completed", 100, None, None, Some(chrono::Utc::now()), None).await.unwrap();
     assert_eq!(missing, GenerationWrite::Missing);
 }
 
@@ -898,19 +864,22 @@ async fn a_write_to_a_row_that_does_not_exist_yet_is_not_a_lost_race() {
 #[tokio::test]
 async fn asking_for_several_containers_returns_one_mesh_per_container() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = harness::submit_with(&app, serde_json::json!({
-        "model": "mock/all-params-3d",
-        "prompt": "a fox",
-        "output_formats": ["glb", "obj", "stl"],
-    })).await;
+    let resp = harness::submit_with(
+        &app,
+        serde_json::json!({
+            "model": "mock/all-params-3d",
+            "prompt": "a fox",
+            "output_formats": ["glb", "obj", "stl"],
+        }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let id = harness::json_body(resp).await["id"].as_str().unwrap().to_string();
 
     let last = harness::poll_until_terminal(&app, &id).await;
     assert_eq!(last["status"], "completed", "{last}");
 
-    let meshes: Vec<&serde_json::Value> = last["assets"].as_array().unwrap()
-        .iter().filter(|a| a["kind"] == "mesh").collect();
+    let meshes: Vec<&serde_json::Value> = last["assets"].as_array().unwrap().iter().filter(|a| a["kind"] == "mesh").collect();
     let mut formats: Vec<&str> = meshes.iter().map(|m| m["format"].as_str().unwrap()).collect();
     formats.sort_unstable();
     assert_eq!(formats, ["glb", "obj", "stl"], "{last}");
@@ -923,8 +892,7 @@ async fn asking_for_several_containers_returns_one_mesh_per_container() {
         assert!(harness::is_called(url, "model", ext), "unexpected key for {ext}: {url}");
     }
     // …and each one is real, distinct content rather than the glb three times.
-    let sizes: std::collections::HashSet<u64> =
-        meshes.iter().map(|m| m["size_bytes"].as_u64().unwrap()).collect();
+    let sizes: std::collections::HashSet<u64> = meshes.iter().map(|m| m["size_bytes"].as_u64().unwrap()).collect();
     assert_eq!(sizes.len(), 3, "the three containers must not be byte-identical: {last}");
 }
 
@@ -933,19 +901,20 @@ async fn the_canonical_result_url_is_the_glb_whatever_order_they_arrive_in() {
     // `result_url` backs every cross-modal consumer, so it must not depend on
     // which container the adapter happened to push first.
     let (app, db) = harness::app_with_mock_3d().await;
-    let resp = harness::submit_with(&app, serde_json::json!({
-        "model": "mock/all-params-3d",
-        "prompt": "a fox",
-        "output_formats": ["stl", "obj", "glb"],
-    })).await;
+    let resp = harness::submit_with(
+        &app,
+        serde_json::json!({
+            "model": "mock/all-params-3d",
+            "prompt": "a fox",
+            "output_formats": ["stl", "obj", "glb"],
+        }),
+    )
+    .await;
     let id = harness::json_body(resp).await["id"].as_str().unwrap().to_string();
     assert_eq!(harness::poll_until_terminal(&app, &id).await["status"], "completed");
 
     let gen = db.get_generation(&id).await.unwrap().expect("generation row");
-    assert!(
-        gen.result_url.as_deref().is_some_and(|url| harness::is_called(url, "model", "glb")),
-        "result_url must be the glb: {:?}", gen.result_url,
-    );
+    assert!(gen.result_url.as_deref().is_some_and(|url| harness::is_called(url, "model", "glb")), "result_url must be the glb: {:?}", gen.result_url,);
 }
 
 #[tokio::test]
@@ -958,19 +927,20 @@ async fn a_provider_that_under_delivers_an_underivable_format_fails_the_generati
     // nothing can be derived. The caller paid for an fbx they cannot have, so
     // this must fail.
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = harness::submit_with(&app, serde_json::json!({
-        "model": "mock/partial-3d",
-        "prompt": "a fox",
-        "output_formats": ["glb", "fbx"],
-    })).await;
+    let resp = harness::submit_with(
+        &app,
+        serde_json::json!({
+            "model": "mock/partial-3d",
+            "prompt": "a fox",
+            "output_formats": ["glb", "fbx"],
+        }),
+    )
+    .await;
     let id = harness::json_body(resp).await["id"].as_str().unwrap().to_string();
 
     let last = harness::poll_until_terminal(&app, &id).await;
     assert_eq!(last["status"], "failed", "a partial delivery is not a success: {last}");
-    assert!(
-        last["error"].as_str().is_some_and(|e| e.contains("fbx")),
-        "the error must name the container that never arrived: {last}",
-    );
+    assert!(last["error"].as_str().is_some_and(|e| e.contains("fbx")), "the error must name the container that never arrived: {last}",);
     assert!(last.get("assets").is_none(), "a failed generation carries no assets: {last}");
 }
 
@@ -981,20 +951,21 @@ async fn a_format_the_provider_omitted_is_derived_rather_than_failed() {
     // This is the GLB-only vendor case — fal, Replicate — where
     // without derivation `output_formats` could only ever mean ["glb"].
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = harness::submit_with(&app, serde_json::json!({
-        "model": "mock/mesh-3d",
-        "prompt": "a fox",
-        "output_formats": ["glb", "obj", "stl", "ply"],
-    })).await;
+    let resp = harness::submit_with(
+        &app,
+        serde_json::json!({
+            "model": "mock/mesh-3d",
+            "prompt": "a fox",
+            "output_formats": ["glb", "obj", "stl", "ply"],
+        }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK, "a glb-only model must accept derivable formats");
     let id = harness::json_body(resp).await["id"].as_str().unwrap().to_string();
 
     let last = harness::poll_until_terminal(&app, &id).await;
     assert_eq!(last["status"], "completed", "{last}");
-    let mut formats: Vec<&str> = last["assets"].as_array().unwrap().iter()
-        .filter(|a| a["kind"] == "mesh")
-        .map(|a| a["format"].as_str().unwrap())
-        .collect();
+    let mut formats: Vec<&str> = last["assets"].as_array().unwrap().iter().filter(|a| a["kind"] == "mesh").map(|a| a["format"].as_str().unwrap()).collect();
     formats.sort_unstable();
     assert_eq!(formats, ["glb", "obj", "ply", "stl"], "{last}");
     // Derived files are stored and served exactly like native ones.
@@ -1011,18 +982,20 @@ async fn the_row_answered_path_reaches_the_same_verdict_as_the_live_poll() {
     // path disagreed, whichever observer won the race would decide whether the
     // generation succeeded.
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = harness::submit_with(&app, serde_json::json!({
-        "model": "mock/partial-3d",
-        "prompt": "a fox",
-        "output_formats": ["glb", "fbx"],
-    })).await;
+    let resp = harness::submit_with(
+        &app,
+        serde_json::json!({
+            "model": "mock/partial-3d",
+            "prompt": "a fox",
+            "output_formats": ["glb", "fbx"],
+        }),
+    )
+    .await;
     let id = harness::json_body(resp).await["id"].as_str().unwrap().to_string();
     assert_eq!(harness::poll_until_terminal(&app, &id).await["status"], "failed");
 
     // The router has dropped the job by now, so this is answered from the row.
-    let resp = app.clone().oneshot(
-        Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
     let again = harness::json_body(resp).await;
     assert_eq!(again["status"], "failed", "the row-answered path must agree: {again}");
 }
@@ -1033,17 +1006,18 @@ async fn a_container_the_model_cannot_emit_is_rejected_at_submit() {
     // derives from the mock's glb, so only one outside the converter (Sloyd's
     // .blend, say) is undeliverable.
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = harness::submit_with(&app, serde_json::json!({
-        "model": "mock/mesh-3d",
-        "prompt": "a fox",
-        "output_formats": ["blend"],
-    })).await;
+    let resp = harness::submit_with(
+        &app,
+        serde_json::json!({
+            "model": "mock/mesh-3d",
+            "prompt": "a fox",
+            "output_formats": ["blend"],
+        }),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let err = harness::json_body(resp).await;
-    assert!(
-        serde_json::to_string(&err).unwrap().contains("blend"),
-        "the rejection must name the format: {err}",
-    );
+    assert!(serde_json::to_string(&err).unwrap().contains("blend"), "the rejection must name the format: {err}",);
 }
 
 #[tokio::test]
@@ -1054,10 +1028,7 @@ async fn omitting_the_param_still_promises_glb() {
     let id = harness::submit(&app, "mock/mesh-3d", "a fox").await;
     let last = harness::poll_until_terminal(&app, &id).await;
     assert_eq!(last["status"], "completed", "{last}");
-    let formats: Vec<&str> = last["assets"].as_array().unwrap().iter()
-        .filter(|a| a["kind"] == "mesh")
-        .map(|a| a["format"].as_str().unwrap())
-        .collect();
+    let formats: Vec<&str> = last["assets"].as_array().unwrap().iter().filter(|a| a["kind"] == "mesh").map(|a| a["format"].as_str().unwrap()).collect();
     assert_eq!(formats, ["glb"], "{last}");
 }
 
@@ -1076,7 +1047,10 @@ async fn an_adapters_stage_context_reaches_the_row_so_the_poller_can_use_it() {
     let mut row = None;
     for _ in 0..200 {
         if let Ok(Some(g)) = db.get_generation(&id).await {
-            if g.metadata.is_some() { row = Some(g); break; }
+            if g.metadata.is_some() {
+                row = Some(g);
+                break;
+            }
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
@@ -1095,22 +1069,26 @@ async fn a_mid_flight_poll_does_not_erase_what_submit_recorded() {
     // would wipe requested_formats and stage_context — and the completion guard
     // would silently fall back to the GLB floor for the rest of the job.
     let (app, db) = harness::app_with_mock_3d().await;
-    let resp = harness::submit_with(&app, serde_json::json!({
-        "model": "mock/all-params-3d",
-        "prompt": "a fox",
-        "output_formats": ["glb", "obj"],
-    })).await;
+    let resp = harness::submit_with(
+        &app,
+        serde_json::json!({
+            "model": "mock/all-params-3d",
+            "prompt": "a fox",
+            "output_formats": ["glb", "obj"],
+        }),
+    )
+    .await;
     let id = harness::json_body(resp).await["id"].as_str().unwrap().to_string();
 
     for _ in 0..200 {
-        if db.get_generation(&id).await.ok().flatten().and_then(|g| g.metadata).is_some() { break; }
+        if db.get_generation(&id).await.ok().flatten().and_then(|g| g.metadata).is_some() {
+            break;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 
     // One poll short of terminal — the mock needs three.
-    let r = app.clone().oneshot(
-        Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let r = app.clone().oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
     assert_ne!(harness::json_body(r).await["status"], "completed");
 
     let meta = db.get_generation(&id).await.unwrap().unwrap().metadata.expect("metadata survived");
@@ -1130,9 +1108,7 @@ async fn fal_3d_models_are_served_with_their_deliverable_formats_and_vendor_refe
     ] {
         let native: Vec<String> = native.into_iter().map(String::from).collect();
         let enum_values = json!(deliverable_formats(&native));
-        let resp = app.clone().oneshot(
-            Request::get(format!("/v1/models/{id}")).body(Body::empty()).unwrap(),
-        ).await.unwrap();
+        let resp = app.clone().oneshot(Request::get(format!("/v1/models/{id}")).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "{id}");
         let schema: serde_json::Value = harness::json_body(resp).await;
         assert_eq!(schema["docs_url"], docs_url, "{id}");
@@ -1150,17 +1126,13 @@ async fn fal_3d_models_are_served_with_their_deliverable_formats_and_vendor_refe
 async fn the_models_list_advertises_exactly_the_formats_the_schema_serves() {
     // Two projections of one fact; a client must not see two answers.
     let (app, _db) = harness::app_with_mock_3d().await;
-    let resp = app.clone().oneshot(
-        Request::get("/v1/models?media_type=model3d").body(Body::empty()).unwrap(),
-    ).await.unwrap();
+    let resp = app.clone().oneshot(Request::get("/v1/models?media_type=model3d").body(Body::empty()).unwrap()).await.unwrap();
     let list: serde_json::Value = harness::json_body(resp).await;
     let models = list["data"].as_array().expect("model list");
     assert!(models.len() >= 7, "the catalog's 3D models are listed: {}", models.len());
     for m in models {
         let id = m["id"].as_str().unwrap();
-        let resp = app.clone().oneshot(
-            Request::get(format!("/v1/models/{id}")).body(Body::empty()).unwrap(),
-        ).await.unwrap();
+        let resp = app.clone().oneshot(Request::get(format!("/v1/models/{id}")).body(Body::empty()).unwrap()).await.unwrap();
         let schema: serde_json::Value = harness::json_body(resp).await;
         let served = schema["params"]["output_formats"]["enum_values"].clone();
         let advertised = m["capabilities"]["output_formats"].clone();
@@ -1313,7 +1285,13 @@ async fn the_light_units_fields_are_in_the_openapi_spec() {
     // is UsdLux's by the schema, not "as Storm reads them" (Storm draws a
     // normalised sphere 4x brighter). Descriptions wrap over doc lines, so the
     // newlines are read as spaces.
-    let fbx_words: &[&str] = &["fbx", "Intensity", "photometric", "blender", "when litegen reads the vendor's FBX or writes one for this request (a vendor FBX delivered as it is keeps the vendor's units):"];
+    let fbx_words: &[&str] = &[
+        "fbx",
+        "Intensity",
+        "photometric",
+        "blender",
+        "when litegen reads the vendor's FBX or writes one for this request (a vendor FBX delivered as it is keeps the vendor's units):",
+    ];
     let usd_words: &[&str] = &[
         "usdz",
         "customData",
@@ -1333,7 +1311,10 @@ async fn the_light_units_fields_are_in_the_openapi_spec() {
         assert!(!said.contains("Storm reads"), "{name}: {said}");
     }
     let colour = parts.iter().find_map(|p| p["properties"].get("fbx_color_space")).expect("fbx_color_space").to_string().replace("\\n", " ");
-    assert!(colour.contains("when litegen reads the vendor's FBX or writes one for this request (a vendor FBX delivered as it is keeps the vendor's):"), "{colour}");
+    assert!(
+        colour.contains("when litegen reads the vendor's FBX or writes one for this request (a vendor FBX delivered as it is keeps the vendor's):"),
+        "{colour}"
+    );
 }
 
 /// 2026-10-12 review #31: the mock answered only the containers it writes
@@ -1343,12 +1324,8 @@ async fn the_light_units_fields_are_in_the_openapi_spec() {
 #[tokio::test]
 async fn a_container_the_mock_does_not_write_is_derived_from_its_glb() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (status, submitted) = post_json(
-        &app,
-        "/v1/models3d/generations",
-        serde_json::json!({ "model": "mock/mesh-3d", "prompt": "a fox", "output_formats": ["fbx"] }),
-    )
-    .await;
+    let (status, submitted) =
+        post_json(&app, "/v1/models3d/generations", serde_json::json!({ "model": "mock/mesh-3d", "prompt": "a fox", "output_formats": ["fbx"] })).await;
     assert_eq!(status, StatusCode::OK, "{submitted}");
     let id = submitted["id"].as_str().unwrap().to_string();
     let mut last = serde_json::Value::Null;
@@ -1470,7 +1447,6 @@ async fn a_vendor_draco_glb_fails_its_delivery_under_the_servers_draco_settings(
     }
 }
 
-
 // ─── output_packages: each multi-file container as a zip (D1) ───────────────
 
 /// POST a 3D request that keeps nothing (`X-Litegen-Keep-Outputs: false`).
@@ -1509,10 +1485,7 @@ async fn a_keep_nothing_request_cannot_ask_for_packages() {
 #[tokio::test]
 async fn keep_nothing_without_packages_is_unchanged() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    for body in [
-        json!({ "model": "mock/mesh-3d", "prompt": "a fox" }),
-        json!({ "model": "mock/mesh-3d", "prompt": "a fox", "output_packages": false }),
-    ] {
+    for body in [json!({ "model": "mock/mesh-3d", "prompt": "a fox" }), json!({ "model": "mock/mesh-3d", "prompt": "a fox", "output_packages": false })] {
         let (status, submitted) = post_keeping_nothing(&app, &body).await;
         assert_eq!(status, StatusCode::OK, "{body}: {submitted}");
         let done = harness::poll_until_terminal(&app, submitted["id"].as_str().unwrap()).await;
@@ -1819,7 +1792,8 @@ async fn a_vendors_ktx2_texture_is_delivered_as_png_in_every_container() {
         let (image_format, data) = base_colour(&scene);
         assert_eq!(image_format, litegen::mesh::scene::ImageFormat::Png, "{format}");
         assert_eq!(image::load_from_memory(&data).unwrap().to_rgba8().into_raw(), want, "{format}: the reference's pixels");
-        let maps: Vec<&str> = asset["scene"]["materials"].as_array().unwrap().iter().flat_map(|m| m["maps"].as_array().unwrap()).filter_map(|m| m.as_str()).collect();
+        let maps: Vec<&str> =
+            asset["scene"]["materials"].as_array().unwrap().iter().flat_map(|m| m["maps"].as_array().unwrap()).filter_map(|m| m.as_str()).collect();
         assert!(maps.contains(&"base_color"), "{format}: {}", asset["scene"]);
         assert!(notes_of(&asset).iter().all(|n| !n.contains("could not be decoded")), "{format}: {:?}", notes_of(&asset));
         if format == "glb" {
@@ -1947,7 +1921,10 @@ async fn the_poller_honours_the_recorded_ktx2_textures() {
     let kept = |d: &serde_json::Value| -> Vec<serde_json::Value> { assets_of(d, "mesh").iter().map(|m| json!([m["format"], m["sha256"]])).collect() };
     assert_eq!(kept(&by_poller), kept(&by_client));
     let (_, glb) = delivered_file(&app, &by_poller, "glb").await;
-    assert_eq!(base_colour(&litegen::mesh::read_scene(&glb, litegen::mesh::MeshFormat::Glb, &litegen::mesh::NoSidecars).unwrap().scene).0, litegen::mesh::scene::ImageFormat::Ktx2);
+    assert_eq!(
+        base_colour(&litegen::mesh::read_scene(&glb, litegen::mesh::MeshFormat::Glb, &litegen::mesh::NoSidecars).unwrap().scene).0,
+        litegen::mesh::scene::ImageFormat::Ktx2
+    );
 }
 
 /// The request field as the OpenAPI document shows it: optional, an enum of
@@ -1961,10 +1938,7 @@ async fn the_ktx2_textures_field_is_in_the_openapi_spec() {
     let request = &spec["components"]["schemas"]["Model3dGenerationRequest"];
     // The request is the shared base plus this family's own properties.
     let parts = request["allOf"].as_array().expect("the base request and the 3D properties");
-    let field = parts
-        .iter()
-        .find_map(|p| p["properties"].get("ktx2_textures"))
-        .unwrap_or_else(|| panic!("no `ktx2_textures` property: {request}"));
+    let field = parts.iter().find_map(|p| p["properties"].get("ktx2_textures")).unwrap_or_else(|| panic!("no `ktx2_textures` property: {request}"));
     assert!(!parts.iter().any(|p| p["required"].as_array().is_some_and(|r| r.iter().any(|f| f == "ktx2_textures"))), "optional: png is the default");
     let enum_of = |s: &serde_json::Value| -> Option<serde_json::Value> {
         s.get("enum").cloned().or_else(|| s.get("oneOf")?.as_array()?.iter().find_map(|v| v.get("enum").cloned()))
@@ -2274,7 +2248,14 @@ async fn the_fbx_encoding_field_is_in_the_openapi_spec() {
     let words = &spec["components"]["schemas"]["Model3dFbxEncoding"];
     assert!(words.to_string().contains("\"binary\"") && words.to_string().contains("\"ascii\""), "{words}");
     let said = format!("{field} {words}").replace("\\n", " ");
-    for word in ["a vendor FBX delivered as it is keeps the vendor's", "`binary` (the default)", "`ascii`", "`format_source: glb`", "older importer refuses", "option_needs_keeping"] {
+    for word in [
+        "a vendor FBX delivered as it is keeps the vendor's",
+        "`binary` (the default)",
+        "`ascii`",
+        "`format_source: glb`",
+        "older importer refuses",
+        "option_needs_keeping",
+    ] {
         assert!(said.contains(word), "{word}: {said}");
     }
     let refusals = spec["paths"]["/v1/models3d/generations"]["post"]["responses"]["400"]["description"].as_str().unwrap_or_default();
@@ -2297,7 +2278,8 @@ async fn usdc_output_formats_deliver_a_crate_that_reads_back() {
     assert_eq!(status, StatusCode::OK, "{usdc}");
     assert_eq!(content_type, "application/octet-stream", "{usdc}");
     assert!(bytes.starts_with(b"PXR-USDC"), "a crate, not text");
-    let read = litegen::mesh::read_scene(&bytes, litegen::mesh::MeshFormat::Usdc, &litegen::mesh::package::NoSidecars).unwrap_or_else(|e| panic!("the crate does not read: {e}"));
+    let read = litegen::mesh::read_scene(&bytes, litegen::mesh::MeshFormat::Usdc, &litegen::mesh::package::NoSidecars)
+        .unwrap_or_else(|e| panic!("the crate does not read: {e}"));
     assert_eq!(usdc["scene"]["triangle_count"], json!(read.scene.triangle_count()), "the manifest is of the crate's own read: {usdc}");
     assert!(read.scene.triangle_count() > 0);
     let formats: Vec<&str> = assets_of(&done, "mesh").iter().filter_map(|m| m["format"].as_str()).collect();
@@ -2317,7 +2299,11 @@ async fn usdz_root_usdc_delivers_a_crate_rooted_usdz_and_records_the_plan() {
     };
     let first_entry = |usdz: &[u8]| litegen::mesh::zip::Archive::parse(usdz).expect("a zip").entries[0].name.clone();
     let mut delivered = Vec::new();
-    for (extra, recorded, root) in [(json!({}), None, "model.usda"), (json!({ "usdz_root": "usda" }), Some("usda"), "model.usda"), (json!({ "usdz_root": "usdc" }), Some("usdc"), "model.usdc")] {
+    for (extra, recorded, root) in [
+        (json!({}), None, "model.usda"),
+        (json!({ "usdz_root": "usda" }), Some("usda"), "model.usda"),
+        (json!({ "usdz_root": "usdc" }), Some("usdc"), "model.usdc"),
+    ] {
         let (status, submitted) = post_json(&app, "/v1/models3d/generations", request(extra.clone())).await;
         assert_eq!(status, StatusCode::OK, "{extra}: {submitted}");
         let id = submitted["id"].as_str().unwrap().to_string();
@@ -2327,7 +2313,8 @@ async fn usdz_root_usdc_delivers_a_crate_rooted_usdz_and_records_the_plan() {
         assert_eq!(done["status"], "completed", "{done}");
         let (_, usdz) = delivered_file(&app, &done, "usdz").await;
         assert_eq!(first_entry(&usdz), root, "{extra}");
-        let read = litegen::mesh::read_scene(&usdz, litegen::mesh::MeshFormat::Usdz, &litegen::mesh::package::NoSidecars).unwrap_or_else(|e| panic!("{extra}: {e}"));
+        let read =
+            litegen::mesh::read_scene(&usdz, litegen::mesh::MeshFormat::Usdz, &litegen::mesh::package::NoSidecars).unwrap_or_else(|e| panic!("{extra}: {e}"));
         assert!(read.scene.materials.iter().any(|m| m.base_color_texture.is_some()), "{extra}: the texture came with the package");
         delivered.push((usdz, delivered_digest(&app, &done, "glb").await.0));
     }

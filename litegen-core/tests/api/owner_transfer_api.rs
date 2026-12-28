@@ -11,9 +11,9 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
-use litegen::db::prelude::*;
 use litegen::api::middleware::DEFAULT_ORG_ID;
 use litegen::config::Mode;
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -92,9 +92,7 @@ async fn owner(app: &Router) -> Session {
 }
 
 async fn invited(app: &Router, owner: &Session, email: &str, role: &str) -> Session {
-    let invite = owner
-        .call(app, "POST", &format!("/v1/orgs/{DEFAULT_ORG_ID}/members"), Some(json!({ "email": email, "role": role })))
-        .await;
+    let invite = owner.call(app, "POST", &format!("/v1/orgs/{DEFAULT_ORG_ID}/members"), Some(json!({ "email": email, "role": role }))).await;
     assert_eq!(invite.status, StatusCode::OK, "invite: {:?}", invite.body);
     let token = invite.body["_dev_token"].as_str().expect("dev invite token").to_string();
     let accept = send(app, "POST", &format!("/v1/auth/invitations/{token}/accept"), Some(json!({ "password": PASSWORD })), &[]).await;
@@ -115,12 +113,7 @@ async fn account_role(app: &Router, as_: &Session, user_id: &str) -> String {
 async fn member_roles(app: &Router, as_: &Session) -> Vec<(String, String)> {
     let r = as_.call(app, "GET", &format!("/v1/orgs/{DEFAULT_ORG_ID}/members"), None).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
-    r.body
-        .as_array()
-        .expect("members")
-        .iter()
-        .map(|m| (m["user_id"].as_str().unwrap().to_string(), m["role"].as_str().unwrap().to_string()))
-        .collect()
+    r.body.as_array().expect("members").iter().map(|m| (m["user_id"].as_str().unwrap().to_string(), m["role"].as_str().unwrap().to_string())).collect()
 }
 
 fn role_of<'a>(roles: &'a [(String, String)], user_id: &str) -> &'a str {

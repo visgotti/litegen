@@ -102,7 +102,9 @@ fn telling(news: News, request: Option<&str>) -> Telling {
                 (format!("the gateway's key {key}"), format!("the gateway's account at {provider}, key {key},"))
             };
             let (event, says) = match (trouble, &model) {
-                (KeyTrouble::NoCredit, _) => ("vendor.no_credit", format!("{account} can't pay ({error}). Requests there fail until it is topped up, {otherwise}.")),
+                (KeyTrouble::NoCredit, _) => {
+                    ("vendor.no_credit", format!("{account} can't pay ({error}). Requests there fail until it is topped up, {otherwise}."))
+                }
                 (_, Some(model)) => ("vendor.key_refused", format!("{provider} doesn't let {whose} use {model} ({error}). Requests for it fail, {otherwise}.")),
                 (_, None) => ("vendor.key_refused", format!("{provider} refuses {whose} ({error}). Requests there fail until it is replaced, {otherwise}.")),
             };
@@ -295,14 +297,16 @@ mod tests {
             assert!(told.facts["at"].is_string(), "{}", told.facts);
         }
         // Whoever calls both of their keys "main" hears of the gateway's too, once the saved one is out of the way.
-        let subjects = [key(KeyTrouble::Refused, None), key(KeyTrouble::NotAllowed, Some("a")), key(KeyTrouble::NotAllowed, Some("b")), saved(KeyTrouble::Refused, None)];
+        let subjects =
+            [key(KeyTrouble::Refused, None), key(KeyTrouble::NotAllowed, Some("a")), key(KeyTrouble::NotAllowed, Some("b")), saved(KeyTrouble::Refused, None)];
         let subjects = subjects.map(|news| telling(news, None).subject);
         assert_eq!(std::collections::HashSet::from(subjects.clone()).len(), 4, "each is told of by itself: {subjects:?}");
     }
 
     #[test]
     fn money_is_written_as_people_write_it() {
-        for (usd, written) in [(0.0, "$0.00"), (0.053, "$0.053"), (0.08, "$0.08"), (0.5, "$0.50"), (0.0004, "$0.0004"), (1.0, "$1.00"), (1234.567, "$1234.57")] {
+        for (usd, written) in [(0.0, "$0.00"), (0.053, "$0.053"), (0.08, "$0.08"), (0.5, "$0.50"), (0.0004, "$0.0004"), (1.0, "$1.00"), (1234.567, "$1234.57")]
+        {
             assert_eq!(dollars(usd), written);
         }
     }

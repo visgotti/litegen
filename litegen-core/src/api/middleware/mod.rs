@@ -1,17 +1,21 @@
 pub mod address_limit;
+#[cfg(test)]
+mod auth_tests;
 pub mod backpressure;
 pub mod body;
-pub(crate) mod openai_edit;
-pub(crate) mod refusals;
+#[cfg(test)]
+mod e2e_tests;
 pub mod idempotency;
+pub(crate) mod openai_edit;
 pub mod rate_limit;
 pub mod recorded;
+pub(crate) mod refusals;
+#[cfg(test)]
+mod session_auth_tests;
 pub(crate) mod turns;
 pub mod validator;
-#[cfg(test)] mod validator_tests;
-#[cfg(test)] mod e2e_tests;
-#[cfg(test)] mod auth_tests;
-#[cfg(test)] mod session_auth_tests;
+#[cfg(test)]
+mod validator_tests;
 
 use axum::{
     extract::Request,
@@ -24,6 +28,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::api::errors::{error, field_error, forbidden, internal, missing_permission, missing_scope, not_looked_up, retry_later};
+use crate::api::middleware::backpressure::InFlightLimit;
+use crate::api::middleware::rate_limit::RateLimiter;
 use crate::auth::oauth::OAuthConfig;
 use crate::auth::permissions::{permissions_for, Permission};
 use crate::auth::tokens::constant_time_eq;
@@ -33,8 +39,6 @@ use crate::proxy::materializer::Materializer;
 use crate::proxy::router::ProxyRouter;
 use crate::types::{Role, Suspension};
 use crate::util::words::listed;
-use crate::api::middleware::backpressure::InFlightLimit;
-use crate::api::middleware::rate_limit::RateLimiter;
 
 /// Around whatever changes something: a change that has begun goes to its end.
 /// The server drops a request whose caller hangs up, between any two steps of
@@ -372,11 +376,11 @@ pub(crate) fn validate_grant(ctx: &KeyContext, scopes_csv: &str) -> Result<(), R
             Some(scope) if grantable.contains(&scope) => {}
             Some(_) => {
                 let own = listed(grantable.iter().map(|scope| scope.as_str()), "and");
-                return Err(forbidden(&format!("you may not give a key the scope '{token}': you may give {own}")))
+                return Err(forbidden(&format!("you may not give a key the scope '{token}': you may give {own}")));
             }
             None => {
                 let message = format!("unknown scope '{token}': a key's scopes are generate, read and admin");
-                return Err(field_error(StatusCode::BAD_REQUEST, "invalid_request_error", &message, Some("scopes")))
+                return Err(field_error(StatusCode::BAD_REQUEST, "invalid_request_error", &message, Some("scopes")));
             }
         }
     }
@@ -442,12 +446,7 @@ pub struct AppState {
 /// Authentication middleware.
 /// If a master_key is configured, all requests must provide a valid key.
 /// Sets a `KeyContext` in the request extensions.
-pub async fn auth_middleware(
-    headers: HeaderMap,
-    state: Arc<AppState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
+pub async fn auth_middleware(headers: HeaderMap, state: Arc<AppState>, mut request: Request, next: Next) -> Response {
     // A principal MCP resolved in this process (an OAuth access token) is
     // taken as is: it carries no credentials to check again.
     if let Some(McpPrincipal(ctx)) = request.extensions_mut().remove::<McpPrincipal>() {
@@ -460,10 +459,7 @@ pub async fn auth_middleware(
         return run_rate_limited(Acting { ctx, suspended }, state, request, next).await;
     }
 
-    let auth_header = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
+    let auth_header = headers.get("authorization").and_then(|v| v.to_str().ok()).map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
 
     // Try Bearer token first: the master key, the dev bypass, or a DB key.
     if let Some(api_key) = auth_header.filter(|k| !k.is_empty()) {
@@ -509,11 +505,7 @@ pub async fn auth_middleware(
                 // ─── Resolve active org/app + per-org permissions ───────────
                 // Active org: explicit header (validated membership) -> first
                 // org -> default(single_tenant)/none(hosted).
-                let header_org = request
-                    .headers()
-                    .get("x-litegen-org-id")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string());
+                let header_org = request.headers().get("x-litegen-org-id").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
                 let (org_id, membership_role, suspended) = match in_time(state.db.standing(&user.id, header_org.as_deref())).await {
                     Ok(Some(there)) => (Some(there.org_id), Some(there.role), there.suspended),
                     Ok(None) if header_org.is_some() => return forbidden("Not a member of the requested organization"),
@@ -530,17 +522,11 @@ pub async fn auth_middleware(
                 };
                 // Active app: explicit header (validated to belong to org) ->
                 // first app of org -> default(single_tenant)/none.
-                let header_app = request
-                    .headers()
-                    .get("x-litegen-app-id")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string());
+                let header_app = request.headers().get("x-litegen-app-id").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
                 let app_id = match (&org_id, header_app) {
                     (Some(o), Some(a)) => match in_time(state.db.get_application(&a)).await {
                         Ok(Some(app)) if &app.org_id == o => Some(a),
-                        Ok(_) => return forbidden(
-                            "Application does not belong to the active organization",
-                        ),
+                        Ok(_) => return forbidden("Application does not belong to the active organization"),
                         Err(e) => return not_looked_up(&e),
                     },
                     (Some(o), None) => {
@@ -574,11 +560,7 @@ pub async fn auth_middleware(
                     rpm_limit: None,
                     quota_remaining: None,
                     webhook_url: None,
-                    user: Some(UserContext {
-                        user_id: user.id,
-                        email: user.email,
-                        role: user.role,
-                    }),
+                    user: Some(UserContext { user_id: user.id, email: user.email, role: user.role }),
                     permissions: perms,
                     session_id: Some(sess.id),
                     org_id,
@@ -650,8 +632,7 @@ const A_PERSONS_OWN: [&str; 3] = ["/v1/account", "/v1/auth/", "/v1/oauth/"];
 
 /// Taking a key out of use, which its people may do meanwhile: stolen ones are
 /// a reason to suspend an organization, and would work again once it is resumed.
-const THE_END_OF_A_KEY: [(axum::http::Method, &str); 2] =
-    [(axum::http::Method::DELETE, "/v1/keys/{id}"), (axum::http::Method::POST, "/v1/keys/{id}/block")];
+const THE_END_OF_A_KEY: [(axum::http::Method, &str); 2] = [(axum::http::Method::DELETE, "/v1/keys/{id}"), (axum::http::Method::POST, "/v1/keys/{id}/block")];
 
 /// What a request's address names, for the two kinds of routes that are about
 /// one organization, whichever the caller acts in.
@@ -806,13 +787,14 @@ fn unauthorized_response(msg: &str) -> Response {
 
 pub fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let cookie_header = headers.get("cookie")?.to_str().ok()?;
-    cookie_header
-        .split(';')
-        .map(|s| s.trim())
-        .find_map(|kv| {
-            let (k, v) = kv.split_once('=')?;
-            if k == name { Some(v.to_string()) } else { None }
-        })
+    cookie_header.split(';').map(|s| s.trim()).find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        if k == name {
+            Some(v.to_string())
+        } else {
+            None
+        }
+    })
 }
 
 /// Look a DB key up by its hash and build its context: refused (401) when it
@@ -845,10 +827,7 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<Acting, Respo
     // polls and cancels what it paid for.
     let quota_remaining = key.token_quota.map(|quota| quota - key.tokens_used);
 
-    let mut scopes: Vec<Scope> = key.scopes
-        .split(',')
-        .filter_map(Scope::parse)
-        .collect();
+    let mut scopes: Vec<Scope> = key.scopes.split(',').filter_map(Scope::parse).collect();
 
     // A key acts for the person who made it (`owner_user_id`). It works only
     // while they're an active member of the key's org, holds `admin` only
@@ -870,9 +849,7 @@ async fn resolve_db_key(state: &AppState, api_key: &str) -> Result<Acting, Respo
             key.owner_user_id.map(|user_id| OwnerContext { user_id, role })
         }
         crate::db::KeyOwner::Gone => {
-            return Err(unauthorized_response(
-                "API key is inactive: the person who made it is no longer an active member of its organization",
-            ))
+            return Err(unauthorized_response("API key is inactive: the person who made it is no longer an active member of its organization"))
         }
     };
 
@@ -916,7 +893,6 @@ async fn owner_role(state: &AppState, user_id: &str, org_id: &str) -> Result<Opt
         _ => Ok(None),
     }
 }
-
 
 /// The routes that say how one job is doing.
 const JOB_STATES: [&str; 4] = ["/v1/images/{id}", "/v1/videos/{id}", "/v1/models3d/{id}", "/v1/generations/{id}"];
@@ -1016,7 +992,9 @@ pub(crate) fn no_active_org_response() -> Response {
 /// The refusal of what needs an application, to a caller who acts in none: their organization has none, or they act in no organization either.
 pub(crate) fn no_application_response(ctx: Option<&KeyContext>) -> Response {
     let Some(org) = ctx.and_then(|ctx| ctx.org_id.as_deref()) else { return no_active_org_response() };
-    let says = format!("Your organization has no application, and an API key belongs to one: make one on the dashboard's Organization page, or with POST /v1/orgs/{org}/apps");
+    let says = format!(
+        "Your organization has no application, and an API key belongs to one: make one on the dashboard's Organization page, or with POST /v1/orgs/{org}/apps"
+    );
     error(StatusCode::FORBIDDEN, "no_active_app", &says)
 }
 
@@ -1059,20 +1037,10 @@ pub async fn check_any_scope(required: &[Scope], request: Request, next: Next) -
 /// For mutating verbs (POST/PUT/PATCH/DELETE), if the request used cookie auth
 /// (session_id is Some), the `X-CSRF-Token` header must match the stored token.
 /// Bearer-token requests bypass CSRF entirely.
-pub async fn csrf_middleware(
-    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
-    req: Request,
-    next: Next,
-) -> Response {
+pub async fn csrf_middleware(axum::extract::State(state): axum::extract::State<Arc<AppState>>, req: Request, next: Next) -> Response {
     let method = req.method().clone();
     // Only check on mutating methods
-    if !matches!(
-        method,
-        axum::http::Method::POST
-            | axum::http::Method::PUT
-            | axum::http::Method::PATCH
-            | axum::http::Method::DELETE
-    ) {
+    if !matches!(method, axum::http::Method::POST | axum::http::Method::PUT | axum::http::Method::PATCH | axum::http::Method::DELETE) {
         return next.run(req).await;
     }
 
@@ -1086,11 +1054,7 @@ pub async fn csrf_middleware(
         return next.run(req).await;
     };
 
-    let header_token = req
-        .headers()
-        .get("x-csrf-token")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+    let header_token = req.headers().get("x-csrf-token").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
 
     let Some(header_token) = header_token else {
         return error(StatusCode::FORBIDDEN, "csrf_error", "CSRF token missing");
@@ -1121,25 +1085,13 @@ pub fn cookies_are_secure(config: &crate::config::AppConfig, visitor: &address_l
 
 /// Cookie security: set `litegen_session` and `litegen_csrf` cookies, for HTTPS only when `secure`
 /// ([`cookies_are_secure`]). Returns `(session_cookie_value, csrf_cookie_value)` as header values.
-pub fn make_session_cookies(
-    session_token: &str,
-    csrf_token: &str,
-    secure: bool,
-) -> (axum::http::HeaderValue, axum::http::HeaderValue) {
+pub fn make_session_cookies(session_token: &str, csrf_token: &str, secure: bool) -> (axum::http::HeaderValue, axum::http::HeaderValue) {
     let secure_str = if secure { "; Secure" } else { "" };
-    let session_val = format!(
-        "litegen_session={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{}",
-        session_token, secure_str
-    );
-    let csrf_val = format!(
-        "litegen_csrf={}; Path=/; SameSite=Lax; Max-Age=604800{}",
-        csrf_token, secure_str
-    );
+    let session_val = format!("litegen_session={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{}", session_token, secure_str);
+    let csrf_val = format!("litegen_csrf={}; Path=/; SameSite=Lax; Max-Age=604800{}", csrf_token, secure_str);
     (
-        axum::http::HeaderValue::from_str(&session_val)
-            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
-        axum::http::HeaderValue::from_str(&csrf_val)
-            .unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+        axum::http::HeaderValue::from_str(&session_val).unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
+        axum::http::HeaderValue::from_str(&csrf_val).unwrap_or_else(|_| axum::http::HeaderValue::from_static("")),
     )
 }
 
@@ -1147,10 +1099,7 @@ pub fn make_session_cookies(
 pub fn make_clear_session_cookies() -> (axum::http::HeaderValue, axum::http::HeaderValue) {
     let session_val = "litegen_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
     let csrf_val = "litegen_csrf=; Path=/; SameSite=Lax; Max-Age=0";
-    (
-        axum::http::HeaderValue::from_static(session_val),
-        axum::http::HeaderValue::from_static(csrf_val),
-    )
+    (axum::http::HeaderValue::from_static(session_val), axum::http::HeaderValue::from_static(csrf_val))
 }
 
 /// How long a sign-in lasts from its last use, to the day.
@@ -1167,7 +1116,7 @@ pub async fn create_session_cookies(
     epoch: Option<i64>,
     secure: bool,
 ) -> Result<(String, String, axum::http::HeaderValue, axum::http::HeaderValue), sqlx::Error> {
-    use crate::auth::tokens::{generate_session_token, generate_csrf_token};
+    use crate::auth::tokens::{generate_csrf_token, generate_session_token};
     use crate::types::Session;
 
     let session_token = generate_session_token();
@@ -1202,11 +1151,7 @@ mod scope_grant_tests {
             rpm_limit: None,
             quota_remaining: None,
             webhook_url: None,
-            user: Some(UserContext {
-                user_id: "u1".into(),
-                email: "u@example.com".into(),
-                role,
-            }),
+            user: Some(UserContext { user_id: "u1".into(), email: "u@example.com".into(), role }),
             permissions: permissions_for(role).to_vec(),
             session_id: Some("sess-1".into()),
             org_id: Some("org-1".into()),

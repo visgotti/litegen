@@ -32,7 +32,8 @@ pub fn notice(state: &AppState, providers: &[StoredProviderConfig], own_keys: &[
     // Its requests go out on its own key, whatever is saved for the gateway behind that.
     names.retain(|name| !own.contains(name));
     let behind = |name: &String, page: &str| Some(format!("{name} ({}{page})", config.who_sets(name)?));
-    let hidden: Vec<String> = names.iter().filter_map(|name| behind(name, "")).chain(own.iter().filter_map(|name| behind(name, "; saved under Providers"))).collect();
+    let hidden: Vec<String> =
+        names.iter().filter_map(|name| behind(name, "")).chain(own.iter().filter_map(|name| behind(name, "; saved under Providers"))).collect();
     (!hidden.is_empty()).then(|| {
         format!(
             "saved on the dashboard or through the API, and so in force instead of what stands behind each: {}. To go by that again, take the saved one \
@@ -47,7 +48,7 @@ fn settings_saved_over(config: &AppConfig, saved: &GatewaySettings) -> Vec<&'sta
     // Taken apart whole, so that nobody adds a setting without a thought of this.
     let GatewaySettings {
         cost_markup_percent,
-        alert_webhook_url: _, // The config file has neither this
+        alert_webhook_url: _,            // The config file has neither this
         encrypt_provider_credentials: _, // nor this.
         default_end_user_max_budget_usd,
         default_end_user_budget_duration,
@@ -107,7 +108,8 @@ fn settings_saved_over(config: &AppConfig, saved: &GatewaySettings) -> Vec<&'sta
 
 /// The settings of a provider that `now`, in force, has otherwise than `written`, by their names below it in the config file.
 fn provider_saved_over(written: &ProviderEnvConfig, now: &ProviderEnvConfig) -> Vec<&'static str> {
-    let ProviderEnvConfig { api_key, api_keys, api_base, model_mapping, extra_headers, options, key_id, key_secret, region, credentials_extra, enabled } = written;
+    let ProviderEnvConfig { api_key, api_keys, api_base, model_mapping, extra_headers, options, key_id, key_secret, region, credentials_extra, enabled } =
+        written;
     // One key and a pool are one setting: either one saved takes the place of both.
     let keys = (api_key, api_keys) != (&now.api_key, &now.api_keys);
     let settings = [
@@ -151,9 +153,16 @@ mod tests {
         let config = AppConfig { default_org_max_budget_usd: Some(5.0), default_org_budget_duration: Some("1mo".into()), ..Default::default() };
         let over = |saved: GatewaySettings| settings_saved_over(&config, &saved);
         assert_eq!(over(GatewaySettings::default()), Vec::<&str>::new());
-        assert_eq!(over(GatewaySettings { default_org_max_budget_usd: Some(None), default_org_budget_duration: Some(None), ..Default::default() }), Vec::<&str>::new());
-        assert_eq!(over(GatewaySettings { default_org_max_budget_usd: Some(Some(9.0)), ..Default::default() }), ["default_org_max_budget_usd", "default_org_budget_duration"]);
-        let the_same = GatewaySettings { default_org_max_budget_usd: Some(Some(5.0)), default_org_budget_duration: Some(Some("1mo".into())), ..Default::default() };
+        assert_eq!(
+            over(GatewaySettings { default_org_max_budget_usd: Some(None), default_org_budget_duration: Some(None), ..Default::default() }),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            over(GatewaySettings { default_org_max_budget_usd: Some(Some(9.0)), ..Default::default() }),
+            ["default_org_max_budget_usd", "default_org_budget_duration"]
+        );
+        let the_same =
+            GatewaySettings { default_org_max_budget_usd: Some(Some(5.0)), default_org_budget_duration: Some(Some("1mo".into())), ..Default::default() };
         assert_eq!(over(the_same), Vec::<&str>::new());
     }
 
@@ -168,10 +177,20 @@ mod tests {
         assert_eq!(keys_saved_over(&pool, &saved(serde_json::json!({ "api_keys": "c,b" }))), Vec::<&str>::new(), "the same pool, in another order");
         assert_eq!(keys_saved_over(&pool, &saved(serde_json::json!({ "api_key": "b" }))), ["api_key", "api_keys"]);
         let pair = written(serde_json::json!({ "key_id": "AKIA1", "key_secret": "s" }));
-        assert_eq!(keys_saved_over(&pair, &saved(serde_json::json!({ "credential_sets": [{ "key_id": "AKIA2", "key_secret": "s" }] }))), ["key_id", "key_secret"]);
+        assert_eq!(
+            keys_saved_over(&pair, &saved(serde_json::json!({ "credential_sets": [{ "key_id": "AKIA2", "key_secret": "s" }] }))),
+            ["key_id", "key_secret"]
+        );
         let mistyped = saved(serde_json::json!({ "credential_sets": [{ "key_id": "AKIA1", "key_secret": "another" }] }));
         assert_eq!(keys_saved_over(&pair, &mistyped), ["key_id", "key_secret"], "the same id with another secret");
-        assert_eq!(keys_saved_over(&written(serde_json::json!({ "api_key": " ", "api_base": "https://proxy.example" })), &saved(serde_json::json!({ "api_key": "b" }))), Vec::<&str>::new(), "nothing stands behind it");
+        assert_eq!(
+            keys_saved_over(
+                &written(serde_json::json!({ "api_key": " ", "api_base": "https://proxy.example" })),
+                &saved(serde_json::json!({ "api_key": "b" }))
+            ),
+            Vec::<&str>::new(),
+            "nothing stands behind it"
+        );
     }
 
     #[test]

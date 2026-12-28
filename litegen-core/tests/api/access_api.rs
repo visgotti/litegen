@@ -215,7 +215,9 @@ async fn sign_in_requests_are_limited_per_address() {
 async fn a_login_stores_no_email_an_account_cannot_have() {
     let s = server(Mode::Hosted).await;
     let long = |name: usize| format!("{}@example.com", "a".repeat(name));
-    for (email, refusal) in [(long(244), (401, "invalid_credentials")), (long(10_000), (400, "param_too_long")), ("a\0b@example.com".to_string(), (400, "nul_character"))] {
+    for (email, refusal) in
+        [(long(244), (401, "invalid_credentials")), (long(10_000), (400, "param_too_long")), ("a\0b@example.com".to_string(), (400, "nul_character"))]
+    {
         let r = s.login(HOME, &email, PASSWORD).await;
         assert_eq!((r.status, r.code()), refusal, "{}", r.text);
     }
@@ -407,7 +409,9 @@ async fn blocking_a_key_and_its_limits_say_what_the_caller_lacks_as_every_route_
         [("POST", "block", None), ("POST", "unblock", None), ("PUT", "limits", Some(json!({}))), ("DELETE", "limits", None), ("POST", "limits/reset", None)]
     {
         let path = format!("/v1/keys/{id}/{path}");
-        for (lacks, r) in [("forbidden_permission", member.call(&s, method, &path, body.clone()).await), ("forbidden_scope", s.bearer(&reader, method, &path, body).await)] {
+        for (lacks, r) in
+            [("forbidden_permission", member.call(&s, method, &path, body.clone()).await), ("forbidden_scope", s.bearer(&reader, method, &path, body).await)]
+        {
             assert_eq!((r.status, r.code()), (403, lacks), "{method} {path}: {}", r.text);
         }
     }
@@ -435,7 +439,12 @@ async fn the_owner_lifts_any_block_and_an_admin_none_on_their_own_key() {
                 assert_eq!(blocked.status, 200, "{pair}: {}", blocked.text);
                 let r = asks.call(&s, method, path, body.clone()).await;
                 let works = s.bearer(&secret, "GET", "/v1/models", None).await.status == 200;
-                assert_eq!((r.status, works), if lifts { (200, true) } else { (403, false) }, "{pair}, {method}, the master key's block: {by_the_master_key}: {}", r.text);
+                assert_eq!(
+                    (r.status, works),
+                    if lifts { (200, true) } else { (403, false) },
+                    "{pair}, {method}, the master key's block: {by_the_master_key}: {}",
+                    r.text
+                );
                 if !lifts {
                     assert_eq!(r.code(), "blocked_by_another");
                     assert!(r.text.contains("ask the Owner or an Admin of its organization"), "{}", r.text);
@@ -648,7 +657,8 @@ async fn an_orgs_vendor_key_is_kept_only_where_a_generation_finds_it() {
     let s = server_with_a_secrets_key(Mode::Hosted).await;
     let owner = s.signup("owner@example.com").await;
     let path = format!("/v1/orgs/{}/provider-credentials", owner.org);
-    let save = async |provider: &str, credentials: Value| owner.call(&s, "POST", &path, Some(json!({ "provider": provider, "credentials": credentials }))).await;
+    let save =
+        async |provider: &str, credentials: Value| owner.call(&s, "POST", &path, Some(json!({ "provider": provider, "credentials": credentials }))).await;
     for (provider, credentials, status, code) in [
         ("OpenAI", json!({ "api_key": "sk-1" }), 404, "provider_not_found"),
         ("open-ai", json!({ "api_key": "sk-1" }), 404, "provider_not_found"),
@@ -820,11 +830,21 @@ async fn a_pasted_key_with_odd_characters_is_stored() {
     let s = server_with_a_secrets_key(Mode::SingleTenant).await;
     let owner = s.signup("owner@example.com").await;
     let r = owner
-        .call(&s, "POST", &format!("/v1/orgs/{DEFAULT_ORG}/provider-credentials"), Some(json!({ "provider": "openai", "credentials": { "api_key": "sk-••••••••" } })))
+        .call(
+            &s,
+            "POST",
+            &format!("/v1/orgs/{DEFAULT_ORG}/provider-credentials"),
+            Some(json!({ "provider": "openai", "credentials": { "api_key": "sk-••••••••" } })),
+        )
         .await;
     assert_eq!((r.status, &r.body["display_hint"]), (200, &json!("…••••")), "{}", r.text);
     let r = owner
-        .call(&s, "PUT", &format!("/v1/apps/{DEFAULT_APP}/storage"), Some(json!({ "bucket_name": "b", "access_key_id": "AKIA••••••••", "secret_access_key": "x" })))
+        .call(
+            &s,
+            "PUT",
+            &format!("/v1/apps/{DEFAULT_APP}/storage"),
+            Some(json!({ "bucket_name": "b", "access_key_id": "AKIA••••••••", "secret_access_key": "x" })),
+        )
         .await;
     assert_eq!((r.status, &r.body["access_key_id_hint"]), (200, &json!("…••••")), "{}", r.text);
 }
@@ -841,14 +861,26 @@ async fn every_administrative_change_is_audited() {
         ("PATCH", format!("/v1/apps/{app}"), Some(json!({ "name": "Renamed" }))),
         ("PUT", format!("/v1/orgs/{org}/allowed-models"), Some(json!({ "models": ["mock/image-gen"] }))),
         ("PUT", format!("/v1/apps/{app}/allowed-models"), Some(json!({ "mode": "select", "models": ["mock/image-gen"] }))),
-        ("PUT", format!("/v1/apps/{app}/storage"), Some(json!({ "bucket_name": "stolen", "region": "eu-west-1", "access_key_id": "AKIAEXAMPLE1234", "secret_access_key": "the-secret" }))),
+        (
+            "PUT",
+            format!("/v1/apps/{app}/storage"),
+            Some(json!({ "bucket_name": "stolen", "region": "eu-west-1", "access_key_id": "AKIAEXAMPLE1234", "secret_access_key": "the-secret" })),
+        ),
         ("DELETE", format!("/v1/apps/{app}/storage"), None),
     ];
     for (method, path, body) in changes {
         let r = owner.call(&s, method, &path, body).await;
         assert!((200..300).contains(&r.status), "{method} {path}: {}", r.text);
     }
-    let want = ["org.app.create", "org.update", "org.app.update", "org.allowed_models.update", "app.allowed_models.update", "app.storage.update", "app.storage.delete"];
+    let want = [
+        "org.app.create",
+        "org.update",
+        "org.app.update",
+        "org.allowed_models.update",
+        "app.allowed_models.update",
+        "app.storage.update",
+        "app.storage.delete",
+    ];
     let mut log = Value::Null;
     for _ in 0..100 {
         log = owner.call(&s, "GET", "/v1/audit?per_page=100", None).await.body;
@@ -1029,7 +1061,9 @@ async fn a_sign_in_lasts_where_a_browser_would_throw_its_cookies_away() {
 
     // An operator who names a plain address has said so themselves. One of this computer says nothing about where it is
     // opened from: it is what the shipped compose file sets.
-    for (address, secure) in [("http://10.1.2.3:4000", false), ("http://litegen.lan", false), ("https://app.example.com/api", true), ("http://127.0.0.1:4000", true)] {
+    for (address, secure) in
+        [("http://10.1.2.3:4000", false), ("http://litegen.lan", false), ("https://app.example.com/api", true), ("http://127.0.0.1:4000", true)]
+    {
         let s = server_with(Mode::Hosted, Some(MASTER), |c| c.server.public_base_url = Some(address.into())).await;
         s.signup("p@example.com").await;
         assert_eq!(sign_in(s, vec![]).await.1, secure, "{address}");
@@ -1132,7 +1166,14 @@ async fn neighbouring_routes_use_the_same_words() {
     let s = server(Mode::Hosted).await;
     let owner = s.signup("owner@example.com").await;
     let key = "/v1/keys/00000000-0000-0000-0000-00000000000a";
-    for (method, path) in [("GET", key.to_string()), ("DELETE", key.to_string()), ("GET", format!("{key}/limits")), ("GET", format!("{key}/webhook-deliveries")), ("GET", format!("{key}/webhook-deliveries/wh-1")), ("POST", format!("{key}/test-webhook"))] {
+    for (method, path) in [
+        ("GET", key.to_string()),
+        ("DELETE", key.to_string()),
+        ("GET", format!("{key}/limits")),
+        ("GET", format!("{key}/webhook-deliveries")),
+        ("GET", format!("{key}/webhook-deliveries/wh-1")),
+        ("POST", format!("{key}/test-webhook")),
+    ] {
         let r = owner.call(&s, method, &path, None).await;
         assert_eq!((r.status, r.code()), (404, "key_not_found"), "{method} {path}: {}", r.text);
     }
@@ -1170,14 +1211,24 @@ async fn the_openapi_document_says_which_operations_need_credentials() {
             let security = op.get("security").unwrap_or(everywhere);
             // `[]` or an empty requirement: no credentials.
             let public = security.as_array().is_some_and(|s| s.iter().all(|r| r.as_object().is_some_and(|r| r.is_empty())));
-            let uri = path.replace("{*", "{").split('/').map(|p| if p.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { p }).collect::<Vec<_>>().join("/");
+            let uri = path
+                .replace("{*", "{")
+                .split('/')
+                .map(|p| if p.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { p })
+                .collect::<Vec<_>>()
+                .join("/");
             // Each from an address of its own, so no limit answers first.
             let from = [10, 1, (wrong.len() % 250) as u8, (uri.len() % 250) as u8];
             let body = matches!(method.as_str(), "post" | "put" | "patch").then(|| json!({}));
             let r = s.send(from, &method.to_uppercase(), &uri, body, &[]).await;
             let asked = r.status == 401 && r.code() == "authentication_error";
             if asked == public {
-                wrong.push(format!("{method} {path}: documented as {}, answered {} {}", if public { "public" } else { "needing credentials" }, r.status, r.code()));
+                wrong.push(format!(
+                    "{method} {path}: documented as {}, answered {} {}",
+                    if public { "public" } else { "needing credentials" },
+                    r.status,
+                    r.code()
+                ));
             }
         }
     }
@@ -1240,7 +1291,14 @@ async fn what_is_the_operators_alone_says_that_it_takes_the_master_key() {
     let s = server(Mode::Hosted).await;
     let owner = s.signup("owner@example.com").await;
     let (_, key) = owner.key(&s, "generate,read,admin").await;
-    for (method, path, body) in [("GET", "/v1/admin/settings", None), ("GET", "/v1/admin/providers", None), ("GET", "/v1/users", None), ("DELETE", "/v1/users/nobody", None), ("DELETE", "/v1/cache", None), ("PUT", "/v1/admin/routes", Some(json!({ "routes": [] })))] {
+    for (method, path, body) in [
+        ("GET", "/v1/admin/settings", None),
+        ("GET", "/v1/admin/providers", None),
+        ("GET", "/v1/users", None),
+        ("DELETE", "/v1/users/nobody", None),
+        ("DELETE", "/v1/cache", None),
+        ("PUT", "/v1/admin/routes", Some(json!({ "routes": [] }))),
+    ] {
         for (who, r) in [("an Owner", owner.call(&s, method, path, body.clone()).await), ("a key", s.bearer(&key, method, path, body.clone()).await)] {
             let says = r.body["error"]["message"].as_str().unwrap_or_default();
             assert!(r.status == 403 && says.contains("master key"), "{who}, {method} {path}: {}", r.text);
@@ -1304,8 +1362,13 @@ async fn the_openapi_document_has_the_refusals_of_a_scope_a_role_and_a_limit() {
                     continue;
                 }
                 let its_own = path.replace("/v1/apps/{app_id}", &format!("/v1/apps/{app}")).replace("/v1/keys/{id}", &format!("/v1/keys/{spare}"));
-                let uri = its_own.split('/').map(|part| if part.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { part }).collect::<Vec<_>>().join("/");
-                let body = Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
+                let uri = its_own
+                    .split('/')
+                    .map(|part| if part.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { part })
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let body =
+                    Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
                 let answers = refusals.entry((path.clone(), method.clone())).or_default();
                 let verb = method.to_uppercase();
                 for key in &keys {
@@ -1377,7 +1440,8 @@ async fn the_openapi_document_says_which_operations_take_no_api_key() {
                     });
                     parts.collect::<Vec<_>>().join("/")
                 };
-                let body = Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
+                let body =
+                    Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
                 let refused = |r: &Reply| r.status == 403 && r.code() == "session_required";
                 let by_key = s.bearer(&key, &method.to_uppercase(), &at(true), body.clone()).await;
                 let by_master = s.bearer(MASTER, &method.to_uppercase(), &at(false), body).await;

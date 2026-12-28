@@ -67,11 +67,7 @@ pub async fn app_with_mock_3d_assets_in(asset_dir: &std::path::Path) -> (Router,
 
 /// The full app, with `tweak` applied to its config before anything is built.
 pub async fn app_with(asset_dir: &std::path::Path, tweak: impl FnOnce(&mut AppConfig)) -> (Router, Arc<SqliteDatabase>) {
-    let db = Arc::new(
-        SqliteDatabase::connect("sqlite::memory:")
-            .await
-            .expect("in-memory sqlite"),
-    );
+    let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"));
     (app_over(db.clone(), asset_dir, tweak).await, db)
 }
 
@@ -112,21 +108,13 @@ pub async fn app_and_state_over(db: Arc<SqliteDatabase>, asset_dir: &std::path::
 }
 
 /// [`app_and_state_over`], with the config tweaked first.
-pub async fn app_and_state_over_with(
-    db: Arc<SqliteDatabase>,
-    asset_dir: &std::path::Path,
-    tweak: impl FnOnce(&mut AppConfig),
-) -> (Router, Arc<AppState>) {
+pub async fn app_and_state_over_with(db: Arc<SqliteDatabase>, asset_dir: &std::path::Path, tweak: impl FnOnce(&mut AppConfig)) -> (Router, Arc<AppState>) {
     build_app_and_state(db, asset_dir, tweak, None, Vec::new()).await
 }
 
 /// The full app behind `master_key`, with these generation call hooks. Hook
 /// paths resolve against `tests/fixtures/hooks`.
-pub async fn app_with_hooks(
-    asset_dir: &std::path::Path,
-    master_key: Option<&str>,
-    hooks: Vec<litegen::hooks::HookConfig>,
-) -> (Router, Arc<SqliteDatabase>) {
+pub async fn app_with_hooks(asset_dir: &std::path::Path, master_key: Option<&str>, hooks: Vec<litegen::hooks::HookConfig>) -> (Router, Arc<SqliteDatabase>) {
     app_with_hooks_tweaked(asset_dir, master_key, hooks, |_| {}).await
 }
 
@@ -181,11 +169,7 @@ async fn build_app_in(
     let mut app_config = AppConfig::default();
     tweak(&mut app_config);
     let dev = app_config.dev.clone();
-    app_config.providers.insert(
-        "mock".to_string(),
-        serde_json::from_value(serde_json::json!({ "enabled": true }))
-            .expect("mock provider config"),
-    );
+    app_config.providers.insert("mock".to_string(), serde_json::from_value(serde_json::json!({ "enabled": true })).expect("mock provider config"));
     app_config.image_storage.local_dir = Some(asset_dir.display().to_string());
     let provider_registry = Arc::new(ProviderRegistry::new());
     provider_registry.init_from_config(&app_config).await;
@@ -216,11 +200,11 @@ async fn build_app_in(
     };
     let router = Arc::new(router);
 
-    let materializer = Arc::new(
-        Materializer::new().with_publisher(Arc::new(
-            litegen::proxy::ref_publish::RefPublisher::new(router.model3d_store.clone(), public_base_url, Arc::new(litegen::proxy::tenant_files::FileQueue(db.clone()))),
-        )),
-    );
+    let materializer = Arc::new(Materializer::new().with_publisher(Arc::new(litegen::proxy::ref_publish::RefPublisher::new(
+        router.model3d_store.clone(),
+        public_base_url,
+        Arc::new(litegen::proxy::tenant_files::FileQueue(db.clone())),
+    ))));
 
     // Shipped capability registry lives at <repo>/models, i.e. CARGO_MANIFEST_DIR
     // (litegen-core) with the last component popped, then `models`.
@@ -331,28 +315,25 @@ pub async fn replica(
 
 pub async fn submit(app: &Router, model: &str, prompt: &str) -> String {
     let body = serde_json::json!({ "model": model, "prompt": prompt }).to_string();
-    let resp = app.clone().oneshot(
-        Request::post("/v1/models3d/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body)).unwrap(),
-    ).await.unwrap();
+    let resp = app
+        .clone()
+        .oneshot(Request::post("/v1/models3d/generations").header("content-type", "application/json").body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
     json_body(resp).await["id"].as_str().unwrap().to_string()
 }
 
 /// Submit with an explicit body, for the params `submit` does not take.
 pub async fn submit_with(app: &Router, body: serde_json::Value) -> axum::response::Response {
-    app.clone().oneshot(
-        Request::post("/v1/models3d/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string())).unwrap(),
-    ).await.unwrap()
+    app.clone()
+        .oneshot(Request::post("/v1/models3d/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
 }
 
 pub async fn poll_until_terminal(app: &Router, id: &str) -> serde_json::Value {
     for _ in 0..10 {
-        let resp = app.clone().oneshot(
-            Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap(),
-        ).await.unwrap();
+        let resp = app.clone().oneshot(Request::get(format!("/v1/models3d/{id}")).body(Body::empty()).unwrap()).await.unwrap();
         let v = json_body(resp).await;
         if v["status"] == "completed" || v["status"] == "failed" || v["status"] == "cancelled" {
             return v;
@@ -364,6 +345,5 @@ pub async fn poll_until_terminal(app: &Router, id: &str) -> serde_json::Value {
 pub async fn run_to_completion(app: &Router, model: &str, prompt: &str) -> String {
     let id = submit(app, model, prompt).await;
     let last = poll_until_terminal(app, &id).await;
-    last["assets"].as_array().unwrap().iter()
-        .find(|a| a["kind"] == "mesh").unwrap()["url"].as_str().unwrap().to_string()
+    last["assets"].as_array().unwrap().iter().find(|a| a["kind"] == "mesh").unwrap()["url"].as_str().unwrap().to_string()
 }

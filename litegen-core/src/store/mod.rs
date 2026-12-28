@@ -116,9 +116,7 @@ pub struct StoredFile {
 pub const STREAM_CHUNK: usize = 128 * 1024;
 
 /// `reader`'s bytes as a stream, [`STREAM_CHUNK`] at a time.
-pub fn read_chunks(
-    reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
-) -> futures::stream::BoxStream<'static, std::io::Result<bytes::Bytes>> {
+pub fn read_chunks(reader: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> futures::stream::BoxStream<'static, std::io::Result<bytes::Bytes>> {
     use futures::StreamExt;
     use tokio::io::AsyncReadExt;
     futures::stream::try_unfold(reader, |mut reader| async move {
@@ -213,12 +211,7 @@ pub trait ImageStorage: Send + Sync {
     }
     /// A link to `key` that works without credentials until `ttl` passes,
     /// and when it expires; `None` when this store cannot make one.
-    async fn signed_url(
-        &self,
-        _key: &str,
-        _ttl: std::time::Duration,
-        _signer: &dyn LinkSigning,
-    ) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+    async fn signed_url(&self, _key: &str, _ttl: std::time::Duration, _signer: &dyn LinkSigning) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
         None
     }
 }
@@ -292,14 +285,12 @@ impl FileNames {
 /// `[a-z0-9]`. An empty or fully-rejected value becomes `bin`, which is wrong
 /// but inert, rather than producing a key that ends in a bare dot.
 pub fn sanitize_model3d_format(format: &str) -> String {
-    let cleaned: String = format
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(16)
-        .collect();
-    if cleaned.is_empty() { "bin".to_string() } else { cleaned }
+    let cleaned: String = format.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
+    if cleaned.is_empty() {
+        "bin".to_string()
+    } else {
+        cleaned
+    }
 }
 
 /// The extension, and the `format` an asset reports, for an image of
@@ -449,10 +440,7 @@ pub struct LocalModel3dStorage {
 
 impl LocalModel3dStorage {
     pub fn new(root: impl Into<std::path::PathBuf>, public_base_url: String) -> Self {
-        Self {
-            root: root.into(),
-            public_base_url: public_base_url.trim_end_matches('/').to_string(),
-        }
+        Self { root: root.into(), public_base_url: public_base_url.trim_end_matches('/').to_string() }
     }
 
     /// Run `write`, which may take a while, on a thread for it.
@@ -586,12 +574,7 @@ impl ImageStorage for LocalModel3dStorage {
     }
     /// litegen's own asset route with an expiry and an HMAC over the key and
     /// that expiry, which the route checks before serving.
-    async fn signed_url(
-        &self,
-        key: &str,
-        ttl: std::time::Duration,
-        signer: &dyn LinkSigning,
-    ) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+    async fn signed_url(&self, key: &str, ttl: std::time::Duration, signer: &dyn LinkSigning) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
         self.path_for(key).ok()?;
         // Issued now, so a revocation (docs/storage-access.md) can end it.
         let issued = signer.now();

@@ -11,12 +11,8 @@ use regex::Regex;
 use crate::engine_boundary_tests::code_of;
 
 /// `(trait, method)`: those whose body in the trait is right for a database too. Each only asks another method.
-const MEANT: [(&str, &str); 4] = [
-    ("AccountStore", "change_own_password"),
-    ("AccountStore", "update_user_with_revoked"),
-    ("OrgStore", "app_model_access"),
-    ("OrgStore", "org_model_pool"),
-];
+const MEANT: [(&str, &str); 4] =
+    [("AccountStore", "change_own_password"), ("AccountStore", "update_user_with_revoked"), ("OrgStore", "app_model_access"), ("OrgStore", "org_model_pool")];
 
 const TRAIT: &str = r"pub trait (\w+)[^{]*\{";
 const STORE: &str = r"impl (\w+) for \$store \{";
@@ -55,10 +51,15 @@ fn a_database_writes_every_method_that_would_do_nothing_by_itself() {
         files.flat_map(|source| methods(&source, opens)).collect::<BTreeMap<_, _>>()
     };
     let (traits, written) = (all("traits", TRAIT), all("stores", STORE));
-    let bodies: Vec<(&str, &str)> = traits.iter().flat_map(|(store, own)| own.iter().filter(|(_, body)| **body).map(|(method, _)| (store.as_str(), method.as_str()))).collect();
+    let bodies: Vec<(&str, &str)> =
+        traits.iter().flat_map(|(store, own)| own.iter().filter(|(_, body)| **body).map(|(method, _)| (store.as_str(), method.as_str()))).collect();
     assert!(traits.len() > 10 && bodies.len() > 150, "{} traits, {} bodies: they aren't written the way this reads them", traits.len(), bodies.len());
     let left: BTreeSet<(&str, &str)> = bodies.into_iter().filter(|(store, method)| written.get(*store).is_none_or(|own| !own.contains_key(*method))).collect();
-    assert_eq!(left, BTreeSet::from(MEANT), "what the trait does by itself, for both databases: write it in db/stores, or say in MEANT that the trait's body is right");
+    assert_eq!(
+        left,
+        BTreeSet::from(MEANT),
+        "what the trait does by itself, for both databases: write it in db/stores, or say in MEANT that the trait's body is right"
+    );
 }
 
 #[test]

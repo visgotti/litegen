@@ -104,7 +104,8 @@ pub(crate) struct Ended<'a> {
 
 pub(crate) fn generation(ended: Ended<'_>) {
     let (media, provider) = (ended.media.to_string(), ended.provider.to_string());
-    counter!(GENERATIONS, "media" => media.clone(), "provider" => provider.clone(), "model" => ended.model.to_string(), "status" => ended.status.to_string()).increment(1);
+    counter!(GENERATIONS, "media" => media.clone(), "provider" => provider.clone(), "model" => ended.model.to_string(), "status" => ended.status.to_string())
+        .increment(1);
     if ended.status == "completed" {
         histogram!(GENERATION_SECONDS, "media" => media, "provider" => provider.clone()).record(ended.took);
     }
@@ -303,7 +304,8 @@ mod tests {
             let text = std::fs::read_to_string(repo.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             let named: std::collections::BTreeSet<&str> = name.find_iter(&text).map(|found| found.as_str()).collect();
             for named in &named {
-                let whole = ["_bucket", "_sum", "_count"].iter().find_map(|end| named.strip_suffix(end)).filter(|whole| BUCKETS.iter().any(|(name, _)| name == whole));
+                let whole =
+                    ["_bucket", "_sum", "_count"].iter().find_map(|end| named.strip_suffix(end)).filter(|whole| BUCKETS.iter().any(|(name, _)| name == whole));
                 assert!(SERIES.iter().any(|(series, ..)| *series == whole.unwrap_or(named)), "{file} names {named}, which there isn't");
             }
             for (series, ..) in SERIES.iter().filter(|_| file == "docs/monitoring.md") {
@@ -322,7 +324,9 @@ mod tests {
         let links: Vec<_> = link.captures_iter(&rules).map(|found| (found[1].to_string(), found[2].to_string())).collect();
         assert_eq!(links.len(), rules.matches("- alert: ").count(), "one for each rule: {links:?}");
         // As GitHub names a section: its title in small letters, a - for each space, and no marks but - and _.
-        let named = |title: &str| title.to_lowercase().chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).map(|c| if c == ' ' { '-' } else { c }).collect::<String>();
+        let named = |title: &str| {
+            title.to_lowercase().chars().filter(|c| c.is_alphanumeric() || " -_".contains(*c)).map(|c| if c == ' ' { '-' } else { c }).collect::<String>()
+        };
         for (page, section) in links {
             let there = read(&page).lines().filter(|line| line.starts_with('#')).any(|title| named(title.trim_start_matches('#').trim()) == section);
             assert!(there, "{page} has no section #{section}");

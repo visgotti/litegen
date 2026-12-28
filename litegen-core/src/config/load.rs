@@ -134,8 +134,7 @@ fn litegen_variables(env: &HashMap<String, String>) -> Vec<Setting> {
 /// The settings that are lists of text, which a variable gives as a comma
 /// list: `LITEGEN__CORS__ALLOWED_ORIGINS=https://a.example,https://b.example`.
 /// These are every `Vec<String>` setting of `AppConfig`; a new one goes here.
-const LIST_SETTINGS: [&str; 5] =
-    ["cors.allowed_origins", "mcp.allowed_hosts", "mcp.allowed_origins", "mcp.oauth.trusted_redirect_hosts", "provider_key_files"];
+const LIST_SETTINGS: [&str; 5] = ["cors.allowed_origins", "mcp.allowed_hosts", "mcp.allowed_origins", "mcp.oauth.trusted_redirect_hosts", "provider_key_files"];
 
 /// A comma list's items: split on commas, trimmed, the empty ones dropped.
 fn list_items(text: &str) -> Vec<&str> {
@@ -271,7 +270,8 @@ fn one_underscore(env: &HashMap<String, String>) -> Vec<String> {
         .iter()
         .filter(|(_, value)| !value.trim().is_empty())
         .filter_map(|(variable, value)| {
-            let name = variable.strip_prefix("LITEGEN_").filter(|name| !name.starts_with('_') && !["DATABASE_URL", "DATABASE_MAX_CONNECTIONS"].contains(name))?;
+            let name =
+                variable.strip_prefix("LITEGEN_").filter(|name| !name.starts_with('_') && !["DATABASE_URL", "DATABASE_MAX_CONNECTIONS"].contains(name))?;
             let (first, meant) = (name.split("__").next().unwrap_or_default().to_lowercase(), format!("LITEGEN__{name}"));
             let changes_nothing = super::setting_names().contains(&first.as_str()) && env.get(&meant) != Some(value);
             changes_nothing.then(|| format!("{variable} changes nothing: the setting is {meant}"))
@@ -462,11 +462,8 @@ struct Found {
 /// `litegen.yml` reads `litegen.yaml` and names the other in a warning; two
 /// files in different formats refuse, since neither can be chosen safely.
 fn find_config_file(dir: &Path) -> Result<Option<Found>, String> {
-    let found: Vec<(String, config::FileFormat)> = FORMATS
-        .iter()
-        .map(|(extension, format)| (format!("litegen.{extension}"), *format))
-        .filter(|(name, _)| entry_exists(&dir.join(name)))
-        .collect();
+    let found: Vec<(String, config::FileFormat)> =
+        FORMATS.iter().map(|(extension, format)| (format!("litegen.{extension}"), *format)).filter(|(name, _)| entry_exists(&dir.join(name))).collect();
     let Some((name, format)) = found.first().cloned() else { return Ok(None) };
     let others: Vec<&str> = found[1..].iter().map(|(name, _)| name.as_str()).collect();
     let mut warnings = Vec::new();
@@ -517,10 +514,7 @@ const CONFIG_FILE_VARIABLES: [&str; 2] = ["LITEGEN_CONFIG_FILE_PATH", "LITEGEN_C
 /// none or any other, such as a Kubernetes ConfigMap key.
 fn format_of(path: &Path) -> config::FileFormat {
     let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    FORMATS
-        .iter()
-        .find(|(known, _)| extension.as_deref() == Some(*known))
-        .map_or(config::FileFormat::Yaml, |(_, format)| *format)
+    FORMATS.iter().find(|(known, _)| extension.as_deref() == Some(*known)).map_or(config::FileFormat::Yaml, |(_, format)| *format)
 }
 
 /// Replace every string in `value` (at `at`, in `file`) whose whole text is
@@ -567,10 +561,8 @@ fn resolve_env_references(value: &mut config::Value, at: &str, file: &str, env: 
 /// and a named file must be there. Without a name, litegen looks for
 /// `litegen.<extension>` in `cwd`.
 pub fn config_file(cwd: &Path, config_flag: Option<&Path>, env: &HashMap<String, String>) -> Result<Option<ConfigFile>, String> {
-    let variables: Vec<(&str, &str)> = CONFIG_FILE_VARIABLES
-        .iter()
-        .filter_map(|name| env.get(*name).map(|v| v.trim()).filter(|v| !v.is_empty()).map(|v| (*name, v)))
-        .collect();
+    let variables: Vec<(&str, &str)> =
+        CONFIG_FILE_VARIABLES.iter().filter_map(|name| env.get(*name).map(|v| v.trim()).filter(|v| !v.is_empty()).map(|v| (*name, v))).collect();
     if let [(first, a), (second, b)] = variables[..] {
         if a != b {
             return Err(format!("{first} and {second} name different config files: set only one of them"));
@@ -661,8 +653,7 @@ pub fn load_config_with(cwd: &Path, file: Option<&ConfigFile>, env: &HashMap<Str
 
     // The database and Redis connection settings, which have a URL form and a
     // parts form (`connections.rs`).
-    let connections =
-        connections::resolve_connections(env, &config.database_url, file.map(|f| f.name.as_str())).map_err(config::ConfigError::Message)?;
+    let connections = connections::resolve_connections(env, &config.database_url, file.map(|f| f.name.as_str())).map_err(config::ConfigError::Message)?;
     config.database_url = connections.database_url;
     config.database_named_by = connections.database_named_by;
     config.redis = connections.redis;
@@ -809,7 +800,11 @@ mod tests {
         let org = said(&[("LITEGEN__DEFAULT_ORG_BUDGET_DURATION", "1mo")]);
         assert_eq!(org.len(), 1, "{org:?}");
         assert!(org[0].contains("default_org_budget_duration") && org[0].contains("default_org_max_budget_usd"), "{org:?}");
-        let end_user = said(&[("LITEGEN__DEFAULT_END_USER_BUDGET_DURATION", "1d"), ("LITEGEN__DEFAULT_ORG_MAX_BUDGET_USD", "0"), ("LITEGEN__DEFAULT_ORG_BUDGET_DURATION", "1d")]);
+        let end_user = said(&[
+            ("LITEGEN__DEFAULT_END_USER_BUDGET_DURATION", "1d"),
+            ("LITEGEN__DEFAULT_ORG_MAX_BUDGET_USD", "0"),
+            ("LITEGEN__DEFAULT_ORG_BUDGET_DURATION", "1d"),
+        ]);
         assert_eq!(end_user.len(), 1, "{end_user:?}");
         assert!(end_user[0].contains("default_end_user_max_budget_usd"), "{end_user:?}");
         assert_eq!(said(&[("LITEGEN__DEFAULT_ORG_MAX_BUDGET_USD", "5")]), Vec::<String>::new());
@@ -881,7 +876,9 @@ mod tests {
         assert_eq!(one("LITEGEN__COST_MARKUP_PERCENT", "12.5").cost_markup_percent, 12.5);
         assert_eq!(one("LITEGEN__DEFAULT_ORG_MAX_BUDGET_USD", "0").default_org_max_budget_usd, Some(0.0));
         assert_eq!(one("LITEGEN__DEFAULT_ORG_BUDGET_DURATION", "1mo").default_org_budget_duration.as_deref(), Some("1mo"));
-        for (text, on) in [("true", true), ("1", true), ("yes", true), ("on", true), ("TRUE", true), ("false", false), ("0", false), ("no", false), ("off", false)] {
+        for (text, on) in
+            [("true", true), ("1", true), ("yes", true), ("on", true), ("TRUE", true), ("false", false), ("0", false), ("no", false), ("off", false)]
+        {
             assert_eq!(one("LITEGEN__CACHE__ENABLED", text).cache.enabled, on, "cache.enabled={text}");
             assert_eq!(one("LITEGEN__AUTH__ALLOW_PASSWORD", text).auth.allow_password, on, "auth.allow_password={text}");
         }
@@ -1068,14 +1065,17 @@ mod tests {
     fn litegen_s3_variables_still_fill_image_storage() {
         let dir = tempfile::tempdir().unwrap();
         let c = loaded(
-            load(dir.path(), &[
-                ("LITEGEN__IMAGE_STORAGE__BACKEND", "s3"),
-                ("LITEGEN_S3_BUCKET", "bkt"),
-                ("LITEGEN_S3_REGION", "fr-par"),
-                ("LITEGEN_S3_ENDPOINT_URL", "https://s3.example"),
-                ("LITEGEN_S3_ACCESS_KEY_ID", "kid"),
-                ("LITEGEN_S3_SECRET_ACCESS_KEY", "sec"),
-            ]),
+            load(
+                dir.path(),
+                &[
+                    ("LITEGEN__IMAGE_STORAGE__BACKEND", "s3"),
+                    ("LITEGEN_S3_BUCKET", "bkt"),
+                    ("LITEGEN_S3_REGION", "fr-par"),
+                    ("LITEGEN_S3_ENDPOINT_URL", "https://s3.example"),
+                    ("LITEGEN_S3_ACCESS_KEY_ID", "kid"),
+                    ("LITEGEN_S3_SECRET_ACCESS_KEY", "sec"),
+                ],
+            ),
             "LITEGEN_S3_*",
         );
         let s3 = c.image_storage.s3.expect("the s3 section");
@@ -1272,11 +1272,8 @@ mod tests {
 
     #[test]
     fn the_named_file_is_read() {
-        let dir = dir_with(&[
-            ("conf/site.yaml", "server:\n  port: 4321\n"),
-            ("conf/site", "server:\n  port: 4322\n"),
-            ("litegen.yaml", "server:\n  port: 5555\n"),
-        ]);
+        let dir =
+            dir_with(&[("conf/site.yaml", "server:\n  port: 4321\n"), ("conf/site", "server:\n  port: 4322\n"), ("litegen.yaml", "server:\n  port: 5555\n")]);
         let port = |flag: Option<&str>, pairs: &[(&str, &str)]| {
             loaded(load_config_from(dir.path(), flag.map(Path::new), &env(pairs)), &format!("{flag:?} {pairs:?}")).server.port
         };
@@ -1354,7 +1351,9 @@ mod tests {
         assert_eq!(parse(&["--help"]).map(|a| a.help), Ok(true));
         assert_eq!(parse(&["-h"]).map(|a| a.help), Ok(true));
         assert_eq!((parse(&["--version"]).map(|a| a.version), parse(&["-V"]).map(|a| a.version)), (Ok(true), Ok(true)));
-        for bad in [&["--config"][..], &["--config="][..], &["-c"][..], &["--config", ""][..], &["--config", "a", "--config", "b"][..], &["-c", "a", "--config=b"][..]] {
+        for bad in
+            [&["--config"][..], &["--config="][..], &["-c"][..], &["--config", ""][..], &["--config", "a", "--config", "b"][..], &["-c", "a", "--config=b"][..]]
+        {
             let e = parse(bad).err().unwrap_or_else(|| panic!("{bad:?} must be refused"));
             assert!(e.contains("--config"), "{bad:?}: {e}");
         }
@@ -1455,11 +1454,26 @@ mod tests {
     #[test]
     fn a_setting_with_one_underscore_is_said_to_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let c = loaded(load(dir.path(), &[("LITEGEN_OWNER_EMAIL", "me@example.com"), ("LITEGEN_SERVER__PORT", "9000"), ("LITEGEN_REDIS_URL", ""), ("LITEGEN_ASSET_DIR", "a"), ("LITEGEN_SOMETHING", "x")]), "one underscore");
+        let c = loaded(
+            load(
+                dir.path(),
+                &[
+                    ("LITEGEN_OWNER_EMAIL", "me@example.com"),
+                    ("LITEGEN_SERVER__PORT", "9000"),
+                    ("LITEGEN_REDIS_URL", ""),
+                    ("LITEGEN_ASSET_DIR", "a"),
+                    ("LITEGEN_SOMETHING", "x"),
+                ],
+            ),
+            "one underscore",
+        );
         let said: Vec<&String> = c.startup_warnings.iter().filter(|w| w.contains("changes nothing")).collect();
         assert_eq!(said.len(), 2, "{said:?}");
         for (written, meant) in [("LITEGEN_OWNER_EMAIL", "LITEGEN__OWNER_EMAIL"), ("LITEGEN_SERVER__PORT", "LITEGEN__SERVER__PORT")] {
-            assert!(said.iter().any(|w| w.contains(&format!("{written} changes nothing")) && w.contains(meant) && !w.contains("example.com")), "{written}: {said:?}");
+            assert!(
+                said.iter().any(|w| w.contains(&format!("{written} changes nothing")) && w.contains(meant) && !w.contains("example.com")),
+                "{written}: {said:?}"
+            );
         }
     }
 
@@ -1551,14 +1565,38 @@ mod tests {
     #[test]
     fn an_address_that_links_begin_with_is_one_of_the_web_or_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let bucket = [("LITEGEN__IMAGE_STORAGE__BACKEND", "s3"), ("LITEGEN_S3_BUCKET", "b"), ("LITEGEN_S3_ACCESS_KEY_ID", "k"), ("LITEGEN_S3_SECRET_ACCESS_KEY", "s")];
-        for (variable, path) in [("LITEGEN__SERVER__PUBLIC_BASE_URL", "server.public_base_url"), ("LITEGEN__IMAGE_STORAGE__S3__CUSTOM_PUBLIC_URL", "image_storage.s3.custom_public_url")] {
+        let bucket =
+            [("LITEGEN__IMAGE_STORAGE__BACKEND", "s3"), ("LITEGEN_S3_BUCKET", "b"), ("LITEGEN_S3_ACCESS_KEY_ID", "k"), ("LITEGEN_S3_SECRET_ACCESS_KEY", "s")];
+        for (variable, path) in [
+            ("LITEGEN__SERVER__PUBLIC_BASE_URL", "server.public_base_url"),
+            ("LITEGEN__IMAGE_STORAGE__S3__CUSTOM_PUBLIC_URL", "image_storage.s3.custom_public_url"),
+        ] {
             let with = |address| [bucket.as_slice(), &[(variable, address)]].concat();
-            for address in ["litegen.example.com", "litegen.example.com:4000", "localhost:4000", "ftp://litegen.example.com", "https://", "https://litegen.example.com?a=b", "https://litegen.example.com/#top", "https://https://litegen.example.com"] {
+            for address in [
+                "litegen.example.com",
+                "litegen.example.com:4000",
+                "localhost:4000",
+                "ftp://litegen.example.com",
+                "https://",
+                "https://litegen.example.com?a=b",
+                "https://litegen.example.com/#top",
+                "https://https://litegen.example.com",
+            ] {
                 let refusal = refused(load(dir.path(), &with(address)), address);
-                assert!(refusal.contains(path) && refusal.contains(variable) && refusal.contains(address) && refusal.contains("https://litegen.example.com"), "{address}: {refusal}");
+                assert!(
+                    refusal.contains(path) && refusal.contains(variable) && refusal.contains(address) && refusal.contains("https://litegen.example.com"),
+                    "{address}: {refusal}"
+                );
             }
-            for address in ["", " ", "https://litegen.example.com", "https://litegen.example.com/", " https://example.com/api/ ", "http://localhost:4000", "http://10.1.2.3:4000"] {
+            for address in [
+                "",
+                " ",
+                "https://litegen.example.com",
+                "https://litegen.example.com/",
+                " https://example.com/api/ ",
+                "http://localhost:4000",
+                "http://10.1.2.3:4000",
+            ] {
                 loaded(load(dir.path(), &with(address)), address);
             }
         }
@@ -1610,7 +1648,10 @@ mod tests {
         for filter in ["info,litegen=debug", "debug", "ERROR", "litegen", "3"] {
             let (level, warnings) = of(filter);
             assert_eq!(level, filter);
-            assert!(warnings.iter().any(|w| w.contains("observability.log_level in litegen.yaml is ignored because RUST_LOG is set")), "{filter}: {warnings:?}");
+            assert!(
+                warnings.iter().any(|w| w.contains("observability.log_level in litegen.yaml is ignored because RUST_LOG is set")),
+                "{filter}: {warnings:?}"
+            );
         }
         assert_eq!(of(" "), ("warn".to_string(), Vec::new()), "a blank one is none");
     }

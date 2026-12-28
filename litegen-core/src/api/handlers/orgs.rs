@@ -16,22 +16,23 @@ use std::sync::Arc;
 
 use crate::api::audit::{audit, email_of, entry, record, transfer, Actor, Change};
 use crate::api::errors::{error, forbidden, internal, missing_permission, retry_later};
+use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
 use crate::api::middleware::rate_limit::{unverifiable_response, LimitRefusal};
-use crate::api::middleware::{granted_org, is_platform_admin, person_or_master_key_required, person_required, within_grant, AppState, KeyContext, DEFAULT_APP_ID, DEFAULT_ORG_ID};
+use crate::api::middleware::{
+    granted_org, is_platform_admin, person_or_master_key_required, person_required, within_grant, AppState, KeyContext, DEFAULT_APP_ID, DEFAULT_ORG_ID,
+};
+use crate::api::pagination::{rows_of, RowsQuery};
 use crate::auth::permissions::{role_has, Permission};
 use crate::auth::tokens::generate_session_token;
 use crate::config::Mode;
 use crate::db::DatabaseStore;
-use crate::types::{
-    Application, AppModelAccess, Invitation, Organization, OrganizationMember,
-    OrgAllowedModels, ProviderCredentialInfo, Role, SetAppModelAccessRequest,
-    SetOrgAllowedModelsRequest, Suspension,
-};
 use crate::management::runtime::{self, key_hint};
 use crate::management::slug;
 use crate::proxy::registry::Unusable;
-use crate::api::extract::{ApiChange, ApiJson, ApiPath, ApiQuery};
-use crate::api::pagination::{rows_of, RowsQuery};
+use crate::types::{
+    AppModelAccess, Application, Invitation, OrgAllowedModels, Organization, OrganizationMember, ProviderCredentialInfo, Role, SetAppModelAccessRequest,
+    SetOrgAllowedModelsRequest, Suspension,
+};
 
 /// Whether `ctx` may act, in `org_id`, on someone whose role there is, or would be, each of `theirs`: the master key on
 /// anyone, and a person where their own role there allows it (`auth::permissions::may_act_on`). So nobody demotes a peer
@@ -112,12 +113,7 @@ fn outside_the_grant() -> Response {
 /// Lets through a member of `org_id` whose role has `perm`, and the master
 /// key for an org there is; otherwise the `Response` to send (403, 404, 500).
 /// Bearer API keys (no session user) can never manage orgs.
-async fn require_member_perm(
-    state: &AppState,
-    ctx: &KeyContext,
-    org_id: &str,
-    perm: Permission,
-) -> Result<(), Response> {
+async fn require_member_perm(state: &AppState, ctx: &KeyContext, org_id: &str, perm: Permission) -> Result<(), Response> {
     // Platform admin (master key) is bound to no tenant and may act on any org.
     // Mirrors authorize_global_user_admin, which gates the global user routes to
     // the master key. This is the BYO-key admin path: hosted ops can set/list/
@@ -301,11 +297,7 @@ pub struct CreateProviderCredentialRequest {
     ),
     tag = "Organizations"
 )]
-pub async fn create_org(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiJson(body): ApiJson<CreateOrgRequest>,
-) -> Response {
+pub async fn create_org(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiJson(body): ApiJson<CreateOrgRequest>) -> Response {
     let Some(user) = ctx.user.as_ref() else { return person_required(&state, &ctx) };
     if ctx.oauth_grant_id.is_some() {
         return forbidden("an app connected through OAuth acts only in the organization it was approved for");
@@ -355,11 +347,7 @@ pub async fn create_org(
     ),
     tag = "Organizations"
 )]
-pub async fn list_orgs(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiQuery(rows): ApiQuery<RowsQuery>,
-) -> Response {
+pub async fn list_orgs(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiQuery(rows): ApiQuery<RowsQuery>) -> Response {
     let Some(user) = ctx.user.as_ref() else { return person_required(&state, &ctx) };
     let (page, most) = rows.page();
     // An app connected through OAuth sees only the org it was approved for.
@@ -390,11 +378,7 @@ pub async fn list_orgs(
     ),
     tag = "Organizations"
 )]
-pub async fn get_org(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(id): ApiPath<String>,
-) -> Response {
+pub async fn get_org(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(id): ApiPath<String>) -> Response {
     if let Err(resp) = require_member_perm(&state, &ctx, &id, Permission::OrgRead).await {
         return resp;
     }
@@ -494,11 +478,7 @@ pub async fn patch_org(
     ),
     tag = "Organizations"
 )]
-pub async fn delete_org(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(id): ApiPath<String>,
-) -> Response {
+pub async fn delete_org(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(id): ApiPath<String>) -> Response {
     if let Err(resp) = require_member_perm(&state, &ctx, &id, Permission::OrgDelete).await {
         return resp;
     }
@@ -594,11 +574,7 @@ pub async fn invite_member(
         return resp;
     }
     if body.role == Role::Owner {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "cannot_invite_owner",
-            "Cannot invite an Owner directly. Use transfer-owner.",
-        );
+        return error(StatusCode::BAD_REQUEST, "cannot_invite_owner", "Cannot invite an Owner directly. Use transfer-owner.");
     }
     // The invited role must be below the inviter's own here, as a role change
     // needs (review round 3b, S4): removing a Member and inviting them back
@@ -636,15 +612,7 @@ pub async fn invite_member(
         Err(e) => return internal(&e),
     }
     // As `POST /v1/users` records it.
-    audit(
-        &state,
-        &ctx,
-        Some(&id),
-        "invitation.create",
-        "invitation",
-        &inv.id,
-        Some(json!({ "email": inv.email, "role": inv.role.as_str() })),
-    );
+    audit(&state, &ctx, Some(&id), "invitation.create", "invitation", &inv.id, Some(json!({ "email": inv.email, "role": inv.role.as_str() })));
     crate::api::handlers::users::invitation_created(&state, &inv)
 }
 
@@ -794,11 +762,7 @@ pub async fn patch_member(
     }
     // Cannot promote-to or demote-from Owner here; use transfer-owner instead.
     if body.role == Role::Owner {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "cannot_set_owner",
-            "Cannot assign the Owner role here. Use transfer-owner.",
-        );
+        return error(StatusCode::BAD_REQUEST, "cannot_set_owner", "Cannot assign the Owner role here. Use transfer-owner.");
     }
     for _ in 0..JUDGED_AT_MOST {
         let current = match state.db.get_membership(&id, &user_id).await {
@@ -1063,11 +1027,7 @@ pub async fn create_app(
     ),
     tag = "Applications"
 )]
-pub async fn get_app(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(app_id): ApiPath<String>,
-) -> Response {
+pub async fn get_app(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(app_id): ApiPath<String>) -> Response {
     let (app, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1116,7 +1076,15 @@ pub async fn patch_app(
     }
     match state.db.update_application(&app_id, Some(name)).await {
         Ok(Some(app)) => {
-            audit(&state, &ctx, Some(&org_id), "org.app.update", "application", &app_id, Change { before: Some(json!({ "name": was.name })), after: Some(json!({ "name": app.name })) });
+            audit(
+                &state,
+                &ctx,
+                Some(&org_id),
+                "org.app.update",
+                "application",
+                &app_id,
+                Change { before: Some(json!({ "name": was.name })), after: Some(json!({ "name": app.name })) },
+            );
             (StatusCode::OK, Json(app)).into_response()
         }
         Ok(None) => error(StatusCode::NOT_FOUND, "app_not_found", "Application not found"),
@@ -1139,11 +1107,7 @@ pub async fn patch_app(
     ),
     tag = "Applications"
 )]
-pub async fn delete_app(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(app_id): ApiPath<String>,
-) -> Response {
+pub async fn delete_app(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(app_id): ApiPath<String>) -> Response {
     let (app, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1240,13 +1204,14 @@ pub async fn keys_that_cannot_be_opened(db: &dyn DatabaseStore, config: &crate::
 /// suitable is present.
 fn derive_display_hint(creds: &serde_json::Value) -> Option<String> {
     let with_count = |hint: String, n: usize| {
-        if n > 1 { format!("{hint} (+{} more)", n - 1) } else { hint }
+        if n > 1 {
+            format!("{hint} (+{} more)", n - 1)
+        } else {
+            hint
+        }
     };
     let first_str = |arr: &[serde_json::Value], field: &str| -> Option<String> {
-        arr.iter()
-            .filter_map(|e| e.get(field).and_then(|v| v.as_str()))
-            .find(|s| !s.is_empty())
-            .map(str::to_string)
+        arr.iter().filter_map(|e| e.get(field).and_then(|v| v.as_str())).find(|s| !s.is_empty()).map(str::to_string)
     };
 
     // Weighted pools first (these are what the dashboard submits).
@@ -1261,11 +1226,7 @@ fn derive_display_hint(creds: &serde_json::Value) -> Option<String> {
         }
     }
     // Single-credential fallbacks.
-    creds
-        .get("api_key")
-        .or_else(|| creds.get("key_id"))
-        .and_then(|v| v.as_str())
-        .and_then(key_hint)
+    creds.get("api_key").or_else(|| creds.get("key_id")).and_then(|v| v.as_str()).and_then(key_hint)
 }
 
 // ─── GET /v1/orgs/{org_id}/provider-credentials ──────────────────────────────
@@ -1363,10 +1324,7 @@ pub async fn create_org_provider_credential(
         Ok(v) => v,
         Err(e) => return internal(&e),
     };
-    if let Err(e) = state.db
-        .upsert_org_provider_credential(&org_id, &provider, &ciphertext, &nonce, display_hint.as_deref())
-        .await
-    {
+    if let Err(e) = state.db.upsert_org_provider_credential(&org_id, &provider, &ciphertext, &nonce, display_hint.as_deref()).await {
         return internal(&e);
     }
     audit(&state, &ctx, Some(&org_id), "org.provider_credential.upsert", "provider_credential", &provider, None);
@@ -1420,7 +1378,9 @@ pub async fn check_org_provider_credential(
         Ok(_) => {}
         Err(LimitRefusal::Unverifiable) => return unverifiable_response(),
         Err(LimitRefusal::Exceeded { retry_after_secs }) => {
-            let message = format!("vendors were asked about this organization's keys {KEY_CHECKS_A_MINUTE} times within a minute: ask again in {retry_after_secs} seconds");
+            let message = format!(
+                "vendors were asked about this organization's keys {KEY_CHECKS_A_MINUTE} times within a minute: ask again in {retry_after_secs} seconds"
+            );
             return retry_later(StatusCode::TOO_MANY_REQUESTS, "rate_limit_exceeded", &message, retry_after_secs);
         }
     }
@@ -1553,10 +1513,7 @@ async fn with_role_details(state: &AppState, app_id: &str, mut info: crate::type
         // Only an identity the operator configured is asked: never whatever
         // credentials happen to be on the machine.
         None if aws.access_key_id.is_some() || aws.sts_endpoint.is_some() => {
-            tokio::time::timeout(std::time::Duration::from_secs(5), crate::proxy::aws_sts::caller_arn(aws))
-                .await
-                .ok()
-                .and_then(Result::ok)
+            tokio::time::timeout(std::time::Duration::from_secs(5), crate::proxy::aws_sts::caller_arn(aws)).await.ok().and_then(Result::ok)
         }
         None => None,
     };
@@ -1575,11 +1532,7 @@ async fn with_role_details(state: &AppState, app_id: &str, mut info: crate::type
     ),
     tag = "Applications"
 )]
-pub async fn get_app_storage(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(app_id): ApiPath<String>,
-) -> Response {
+pub async fn get_app_storage(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(app_id): ApiPath<String>) -> Response {
     let (_, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1637,11 +1590,7 @@ async fn app_access_view(state: &AppState, app_id: &str) -> Result<crate::access
     ),
     tag = "Applications"
 )]
-pub async fn revoke_app_links(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(app_id): ApiPath<String>,
-) -> Response {
+pub async fn revoke_app_links(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(app_id): ApiPath<String>) -> Response {
     let (_, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1670,11 +1619,7 @@ pub async fn revoke_app_links(
     ),
     tag = "Applications"
 )]
-pub async fn get_app_access(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(app_id): ApiPath<String>,
-) -> Response {
+pub async fn get_app_access(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(app_id): ApiPath<String>) -> Response {
     let (_, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
@@ -1807,11 +1752,7 @@ pub async fn put_app_storage(
     let secrets_key = match state.secrets_key {
         Some(k) => k,
         None => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "secrets_key_missing",
-                &state.router.config.no_secrets_key("saving a bucket's credentials"),
-            );
+            return error(StatusCode::BAD_REQUEST, "secrets_key_missing", &state.router.config.no_secrets_key("saving a bucket's credentials"));
         }
     };
     // Which external ID a role's policy has to name is litegen's to say.
@@ -1828,16 +1769,14 @@ pub async fn put_app_storage(
     let backend = match body.backend.as_deref().map(str::trim) {
         None | Some("") | Some("s3") => "s3".to_string(),
         Some(other) => {
-            return error(StatusCode::BAD_REQUEST, "invalid_backend", &format!("backend must be s3, not {other:?}: another store goes by its S3 endpoint, in endpoint_url"));
+            return error(
+                StatusCode::BAD_REQUEST,
+                "invalid_backend",
+                &format!("backend must be s3, not {other:?}: another store goes by its S3 endpoint, in endpoint_url"),
+            );
         }
     };
-    let region = body
-        .region
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("us-east-1")
-        .to_string();
+    let region = body.region.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("us-east-1").to_string();
 
     // Hosted mode: a tenant names this bucket, and litegen sends it signed
     // requests from inside the deployment, so they must go to a public
@@ -1879,7 +1818,9 @@ pub async fn put_app_storage(
         // Proven before it is saved: litegen assumes the role once, with the
         // app's external ID, so a trust policy that refuses shows up now.
         let external = crate::proxy::aws_sts::external_id(&secrets_key, &app_id);
-        if let Err(e) = crate::proxy::aws_sts::assumed_credentials(&state.router.config.aws, arn, &external, &crate::proxy::aws_sts::session_name(&app_id)).await {
+        if let Err(e) =
+            crate::proxy::aws_sts::assumed_credentials(&state.router.config.aws, arn, &external, &crate::proxy::aws_sts::session_name(&app_id)).await
+        {
             return error(StatusCode::BAD_REQUEST, "assume_role_failed", &format!("litegen could not assume {arn} with the app's external ID {external}: {e}"));
         }
         Some(arn.to_string())
@@ -1897,47 +1838,37 @@ pub async fn put_app_storage(
         }
     } else {
         match (ak, sk) {
-        (Some(ak), Some(sk)) => {
-            let plaintext = match serde_json::to_vec(
-                &serde_json::json!({ "access_key_id": ak, "secret_access_key": sk }),
-            ) {
-                Ok(v) => v,
+            (Some(ak), Some(sk)) => {
+                let plaintext = match serde_json::to_vec(&serde_json::json!({ "access_key_id": ak, "secret_access_key": sk })) {
+                    Ok(v) => v,
+                    Err(e) => return internal(&e),
+                };
+                let (ct, nonce) = match crate::auth::secrets::encrypt(&secrets_key, &plaintext) {
+                    Ok(v) => v,
+                    Err(e) => return internal(&e),
+                };
+                (ct, nonce, key_hint(ak))
+            }
+            (None, None) => match state.db.get_app_storage(&app_id).await {
+                // A role's empty secret is no key pair to keep.
+                Ok(Some(existing)) if existing.credential_mode.as_deref() != Some("assume_role") => {
+                    (existing.secret_ciphertext, existing.secret_nonce, existing.access_key_id_hint)
+                }
+                Ok(Some(_)) => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "credentials_required",
+                        "access_key_id and secret_access_key are required to leave a role for a key pair",
+                    );
+                }
+                Ok(None) => {
+                    return error(StatusCode::BAD_REQUEST, "credentials_required", "access_key_id and secret_access_key are required for a new storage config");
+                }
                 Err(e) => return internal(&e),
-            };
-            let (ct, nonce) = match crate::auth::secrets::encrypt(&secrets_key, &plaintext) {
-                Ok(v) => v,
-                Err(e) => return internal(&e),
-            };
-            (ct, nonce, key_hint(ak))
-        }
-        (None, None) => match state.db.get_app_storage(&app_id).await {
-            // A role's empty secret is no key pair to keep.
-            Ok(Some(existing)) if existing.credential_mode.as_deref() != Some("assume_role") => {
-                (existing.secret_ciphertext, existing.secret_nonce, existing.access_key_id_hint)
+            },
+            _ => {
+                return error(StatusCode::BAD_REQUEST, "credentials_incomplete", "provide both access_key_id and secret_access_key, or neither");
             }
-            Ok(Some(_)) => {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "credentials_required",
-                    "access_key_id and secret_access_key are required to leave a role for a key pair",
-                );
-            }
-            Ok(None) => {
-                return error(
-                    StatusCode::BAD_REQUEST,
-                    "credentials_required",
-                    "access_key_id and secret_access_key are required for a new storage config",
-                );
-            }
-            Err(e) => return internal(&e),
-        },
-        _ => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "credentials_incomplete",
-                "provide both access_key_id and secret_access_key, or neither",
-            );
-        }
         }
     };
 
@@ -1990,17 +1921,12 @@ pub async fn put_app_storage(
     ),
     tag = "Applications"
 )]
-pub async fn delete_app_storage(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(app_id): ApiPath<String>,
-) -> Response {
+pub async fn delete_app_storage(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(app_id): ApiPath<String>) -> Response {
     let (_, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    if let Err(resp) = require_member_perm(&state, &ctx, &org_id, Permission::StorageCredDelete).await
-    {
+    if let Err(resp) = require_member_perm(&state, &ctx, &org_id, Permission::StorageCredDelete).await {
         return resp;
     }
     match state.db.delete_app_storage(&app_id).await {
@@ -2027,11 +1953,7 @@ pub async fn delete_app_storage(
     ),
     tag = "Organizations"
 )]
-pub async fn get_org_allowed_models(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(org_id): ApiPath<String>,
-) -> Response {
+pub async fn get_org_allowed_models(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(org_id): ApiPath<String>) -> Response {
     if let Err(resp) = require_member_perm(&state, &ctx, &org_id, Permission::OrgRead).await {
         return resp;
     }
@@ -2116,11 +2038,7 @@ pub async fn put_org_allowed_models(
     ),
     tag = "Applications"
 )]
-pub async fn get_app_allowed_models(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(app_id): ApiPath<String>,
-) -> Response {
+pub async fn get_app_allowed_models(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(app_id): ApiPath<String>) -> Response {
     let (_, org_id) = match org_for_app(&state, &app_id).await {
         Ok(v) => v,
         Err(resp) => return resp,

@@ -4,13 +4,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::{tc3, AuthSpec, ProviderCredentials};
 use crate::providers::vendor_call::{job_id, send, Answer, Call, Refusal, Refused};
 use crate::providers::{
-    BaseGenerationRequest, CredentialPool, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, CredentialPool, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
+    VideoGenerationPollResult, VideoProvider,
 };
+use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
 
 const TC3_CONTENT_TYPE: &str = "application/json; charset=utf-8";
@@ -158,11 +158,7 @@ impl HunyuanVideoProvider {
     }
 
     fn creds(&self) -> Result<ProviderCredentials, ProviderError> {
-        let base = self
-            .config
-            .as_ref()
-            .map(|c| c.credentials.clone())
-            .ok_or_else(|| ProviderError::NotConfigured("hunyuan".into()))?;
+        let base = self.config.as_ref().map(|c| c.credentials.clone()).ok_or_else(|| ProviderError::NotConfigured("hunyuan".into()))?;
         if let Some(pool) = &self.cred_pool {
             return Ok(base.with_signing(pool.next()));
         }
@@ -223,9 +219,7 @@ impl VideoProvider for HunyuanVideoProvider {
     }
 
     fn is_configured(&self) -> bool {
-        self.config
-            .as_ref()
-            .is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.cred_pool.is_some())
+        self.config.as_ref().is_some_and(|c| self.auth.is_satisfied_by(&c.credentials) || self.cred_pool.is_some())
     }
 
     /// What image-to-video can't take, refused before anything is quoted,
@@ -291,17 +285,10 @@ impl VideoProvider for HunyuanVideoProvider {
         }
 
         let resp = self.rpc(&creds, &region, SUBMIT_ACTION, &body).await?;
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_id(&resp, "/Response/JobId", "Hunyuan")?,
-            provider: "hunyuan".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&resp, "/Response/JobId", "Hunyuan")?, provider: "hunyuan".to_string(), model: model.id.clone() })
     }
 
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let creds = self.creds()?;
         let region = vclm_region(&creds);
         // The handle carries the catalog id, which picks the job's Describe action.
@@ -345,7 +332,11 @@ impl VideoProvider for HunyuanVideoProvider {
 
 /// Tencent bills its `Submit…` actions; the others ask about a job.
 pub(crate) fn call_of(action: &str) -> Call {
-    if action.starts_with("Submit") { Call::Billed } else { Call::Free }
+    if action.starts_with("Submit") {
+        Call::Billed
+    } else {
+        Call::Free
+    }
 }
 
 /// Tencent's own refusal: HTTP 200 and `Response.Error`, which means that the
@@ -387,13 +378,33 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> VideoExtras {
-        VideoExtras { duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None }
+        VideoExtras {
+            duration_seconds: 5.0,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        }
     }
 
     fn submit_body(received: &[wiremock::Request]) -> Value {
@@ -424,11 +435,7 @@ mod tests {
     }
 
     fn handle() -> VideoGenerationHandle {
-        VideoGenerationHandle {
-            provider_job_id: "hv-1".to_string(),
-            provider: "hunyuan".to_string(),
-            model: "hunyuan/hunyuan-video".to_string(),
-        }
+        VideoGenerationHandle { provider_job_id: "hv-1".to_string(), provider: "hunyuan".to_string(), model: "hunyuan/hunyuan-video".to_string() }
     }
 
     #[tokio::test]
@@ -442,11 +449,7 @@ mod tests {
         let base = make_base("一只猫在草原上奔跑，写实风格", "hunyuan/hunyuan-video");
         let extras = make_extras();
         let materialized = MaterializedRequest {
-            refs: vec![MaterializedRef {
-                role: "first_frame".to_string(),
-                form: MaterializedRefForm::Base64("aW1n".to_string()),
-                time_s: None,
-            }],
+            refs: vec![MaterializedRef { role: "first_frame".to_string(), form: MaterializedRefForm::Base64("aW1n".to_string()), time_s: None }],
         };
 
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();
@@ -461,10 +464,7 @@ mod tests {
         // Kling selector would fail with UnknownParameter.
         assert!(body.get("Model").is_none(), "Model must not be sent: {body}");
 
-        let submit = received
-            .iter()
-            .find(|r| r.headers.get("x-tc-action").map(|v| v == SUBMIT_ACTION).unwrap_or(false))
-            .unwrap();
+        let submit = received.iter().find(|r| r.headers.get("x-tc-action").map(|v| v == SUBMIT_ACTION).unwrap_or(false)).unwrap();
         let auth = submit.headers.get("authorization").unwrap().to_str().unwrap();
         assert!(auth.starts_with("TC3-HMAC-SHA256 Credential=AKIDtest/"), "auth: {auth}");
 
@@ -508,10 +508,13 @@ mod tests {
     #[tokio::test]
     async fn fail_is_failed_with_the_error_message() {
         let server = MockServer::start().await;
-        mount_describe(&server, json!({
-            "Status": "FAIL", "ResultVideoUrl": "",
-            "ErrorCode": "FailedOperation.DriverFailed", "ErrorMessage": "驱动失败"
-        }))
+        mount_describe(
+            &server,
+            json!({
+                "Status": "FAIL", "ResultVideoUrl": "",
+                "ErrorCode": "FailedOperation.DriverFailed", "ErrorMessage": "驱动失败"
+            }),
+        )
         .await;
         let provider = make_provider(&server.uri());
         let poll = provider.poll_status(&handle()).await.unwrap();
@@ -523,10 +526,13 @@ mod tests {
     #[tokio::test]
     async fn fail_without_a_message_falls_back_to_the_error_code() {
         let server = MockServer::start().await;
-        mount_describe(&server, json!({
-            "Status": "FAIL", "ResultVideoUrl": "",
-            "ErrorCode": "FailedOperation.DriverFailed", "ErrorMessage": ""
-        }))
+        mount_describe(
+            &server,
+            json!({
+                "Status": "FAIL", "ResultVideoUrl": "",
+                "ErrorCode": "FailedOperation.DriverFailed", "ErrorMessage": ""
+            }),
+        )
         .await;
         let provider = make_provider(&server.uri());
         let poll = provider.poll_status(&handle()).await.unwrap();
@@ -549,10 +555,7 @@ mod tests {
     const I2V: &str = "hunyuan/hunyuan-video-i2v";
 
     fn requests_for<'a>(received: &'a [wiremock::Request], action: &str) -> Vec<&'a wiremock::Request> {
-        received
-            .iter()
-            .filter(|r| r.headers.get("x-tc-action").map(|v| v == action).unwrap_or(false))
-            .collect()
+        received.iter().filter(|r| r.headers.get("x-tc-action").map(|v| v == action).unwrap_or(false)).collect()
     }
 
     /// Only the general image-to-video action is mocked: a request sent as
@@ -575,17 +578,11 @@ mod tests {
     }
 
     fn i2v_handle() -> VideoGenerationHandle {
-        VideoGenerationHandle {
-            provider_job_id: "i2v-1".to_string(),
-            provider: "hunyuan".to_string(),
-            model: I2V.to_string(),
-        }
+        VideoGenerationHandle { provider_job_id: "i2v-1".to_string(), provider: "hunyuan".to_string(), model: I2V.to_string() }
     }
 
     fn one_image(form: MaterializedRefForm) -> MaterializedRequest {
-        MaterializedRequest {
-            refs: vec![MaterializedRef { role: "first_frame".to_string(), form, time_s: None }],
-        }
+        MaterializedRequest { refs: vec![MaterializedRef { role: "first_frame".to_string(), form, time_s: None }] }
     }
 
     #[tokio::test]
@@ -596,10 +593,7 @@ mod tests {
         let provider = make_provider(&server.uri());
         let base = make_base("一只猫在草原上奔跑，写实风格", I2V);
         let extras = VideoExtras { resolution: Some("1080p".to_string()), fps: Some(24), ..make_extras() };
-        let handle = provider
-            .generate(&ref_schema(I2V), &base, &extras, &one_image(MaterializedRefForm::Base64("aW1n".to_string())))
-            .await
-            .unwrap();
+        let handle = provider.generate(&ref_schema(I2V), &base, &extras, &one_image(MaterializedRefForm::Base64("aW1n".to_string()))).await.unwrap();
         assert_eq!(handle.provider_job_id, "i2v-1");
         assert_eq!(handle.model, I2V, "the handle routes polling to the general Describe action");
 
@@ -642,10 +636,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_i2v_submit(&server).await;
         let provider = make_provider(&server.uri());
-        let err = provider
-            .generate(&ref_schema(I2V), &make_base("a cat", I2V), &make_extras(), &MaterializedRequest { refs: vec![] })
-            .await
-            .unwrap_err();
+        let err = provider.generate(&ref_schema(I2V), &make_base("a cat", I2V), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err}");
         assert!(server.received_requests().await.unwrap().is_empty());
     }
@@ -693,12 +684,21 @@ mod tests {
     /// @see <https://cloud.tencent.com/document/product/1616/118994> (2026-12-26) — "调用接口失败不计费"
     #[tokio::test]
     async fn a_submit_that_ended_in_tencents_internal_error_is_sent_again() {
-        for (code, again) in [("InternalError", true), ("InternalError.InnerError", true), ("RequestLimitExceeded", true), ("ServiceUnavailable", true), ("InvalidParameter", false)] {
+        for (code, again) in [
+            ("InternalError", true),
+            ("InternalError.InnerError", true),
+            ("RequestLimitExceeded", true),
+            ("ServiceUnavailable", true),
+            ("InvalidParameter", false),
+        ] {
             let server = MockServer::start().await;
             let answer = json!({ "Response": { "Error": { "Code": code, "Message": "no" }, "RequestId": "r1" } });
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
             let id = "hunyuan/hunyuan-video";
-            let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a cat", id), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+            let err = make_provider(&server.uri())
+                .generate(&ref_schema(id), &make_base("a cat", id), &make_extras(), &MaterializedRequest { refs: vec![] })
+                .await
+                .unwrap_err();
             assert_eq!((matches!(err, ProviderError::Lost { .. }), err.is_retryable()), (false, again), "{code}: {err:?}");
         }
     }
@@ -748,10 +748,13 @@ mod tests {
     #[tokio::test]
     async fn i2v_fail_is_failed_with_the_error_message() {
         let server = MockServer::start().await;
-        mount_i2v_describe(&server, json!({
-            "Status": "FAIL", "ResultVideoUrl": "",
-            "ErrorCode": "FailedOperation.ImageRadioExcceed", "ErrorMessage": "图片长宽比超出限制"
-        }))
+        mount_i2v_describe(
+            &server,
+            json!({
+                "Status": "FAIL", "ResultVideoUrl": "",
+                "ErrorCode": "FailedOperation.ImageRadioExcceed", "ErrorMessage": "图片长宽比超出限制"
+            }),
+        )
         .await;
         let poll = make_provider(&server.uri()).poll_status(&i2v_handle()).await.unwrap();
         assert_eq!(poll.status, GenerationStatus::Failed);
@@ -773,7 +776,13 @@ mod tests {
     /// row would fail with no webhook — while a verdict (no such job) is not.
     #[tokio::test]
     async fn a_passing_tencent_error_is_asked_again_and_a_verdict_is_not() {
-        for (code, retryable) in [("InternalError", true), ("RequestLimitExceeded", true), ("ServiceUnavailable", true), ("FailedOperation.JobNotExist", false), ("AuthFailure.SignatureFailure", false)] {
+        for (code, retryable) in [
+            ("InternalError", true),
+            ("RequestLimitExceeded", true),
+            ("ServiceUnavailable", true),
+            ("FailedOperation.JobNotExist", false),
+            ("AuthFailure.SignatureFailure", false),
+        ] {
             let server = MockServer::start().await;
             mount_describe(&server, json!({ "Error": { "Code": code, "Message": "no" }, "RequestId": "r" })).await;
             match make_provider(&server.uri()).poll_status(&handle()).await {
@@ -789,15 +798,11 @@ mod tests {
     /// `extra` passes vendor knobs through, never over a field litegen sets.
     #[tokio::test]
     async fn extra_never_overwrites_an_owned_field() {
-        for (model, materialized) in [
-            (I2V, one_image(MaterializedRefForm::Url("https://x/cat.png".to_string()))),
-            ("hunyuan/hunyuan-video", MaterializedRequest { refs: vec![] }),
-        ] {
+        for (model, materialized) in
+            [(I2V, one_image(MaterializedRefForm::Url("https://x/cat.png".to_string()))), ("hunyuan/hunyuan-video", MaterializedRequest { refs: vec![] })]
+        {
             let server = MockServer::start().await;
-            Mock::given(method("POST"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Response": { "JobId": "j1" } })))
-                .mount(&server)
-                .await;
+            Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "Response": { "JobId": "j1" } }))).mount(&server).await;
             let mut extras = make_extras();
             extras.resolution = Some("720p".to_string());
             extras.extra = Some(json!({ "Prompt": "overwritten", "Resolution": "1080p", "Image": { "Url": "https://evil/x.png" }, "LogoAdd": 0 }));
@@ -827,7 +832,11 @@ mod tests {
                 (error("FailedOperation.JobNotExist", "任务不存在。"), Accepted, ""),
                 (error("InvalidParameterValue", "JobId"), Accepted, ""),
                 // What a made-up SecretId got on 2026-12-23.
-                (error("AuthFailure.SecretIdNotFound", "The SecretId is not found, please ensure that your SecretId is correct."), Refused, "Tencent Cloud refused the key: The SecretId is not found"),
+                (
+                    error("AuthFailure.SecretIdNotFound", "The SecretId is not found, please ensure that your SecretId is correct."),
+                    Refused,
+                    "Tencent Cloud refused the key: The SecretId is not found",
+                ),
                 (error("AuthFailure.SignatureFailure", "The provided credentials could not be validated."), Refused, "could not be validated"),
                 // "请检查本地时间是否和标准时间同步": a clock that is off is no bad key.
                 (error("AuthFailure.SignatureExpire", "The provided credentials have expired."), Unknown, "clock"),

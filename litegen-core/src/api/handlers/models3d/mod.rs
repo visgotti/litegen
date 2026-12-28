@@ -63,10 +63,7 @@ pub async fn generate_3d(
         Ok(h) => h,
         Err(e) => return keep_header_rejection(&e),
     };
-    let keep = crate::access::keeps_outputs(
-        &crate::access::policy_for(&state, key_ctx.as_ref().and_then(|c| c.app_id.as_deref())).await,
-        keep_header,
-    );
+    let keep = crate::access::keeps_outputs(&crate::access::policy_for(&state, key_ctx.as_ref().and_then(|c| c.app_id.as_deref())).await, keep_header);
     // A word it doesn't take was refused with the rest of the request.
     let ktx2_textures = validated.request.ktx2_textures.as_deref().and_then(crate::types::Model3dKtx2Textures::parse);
     // Converting writes a file, so keeping nothing can promise only the
@@ -136,8 +133,7 @@ pub async fn generate_3d(
     // An operation's source (3D doc §3A): read, checked and converted before
     // anything is reserved or billed (§2 rule 6).
     let mut lineage: Option<serde_json::Value> = None;
-    if let (Some(src), Some(crate::capabilities::ParamSpec::SourceModel(spec))) =
-        (&validated.request.source_model, validated.schema.params.get("source_model"))
+    if let (Some(src), Some(crate::capabilities::ParamSpec::SourceModel(spec))) = (&validated.request.source_model, validated.schema.params.get("source_model"))
     {
         let reading = async {
             let source = resolve_source_model(&state, key_ctx.as_ref(), &validated, spec, src, &vendor_account, &gate).await;
@@ -185,24 +181,26 @@ pub async fn generate_3d(
         }
         Err(e) => {
             limits.settle(&state, Charge::NOTHING).await;
-            return failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
-                what: "3D preflight",
-                id_prefix: "litegen-3d",
-                media_type: "model3d",
-                schema: &validated.schema,
-                latency_ms: start.elapsed().as_millis() as i64,
-                error: &e,
-                prompt: Some(&validated.request.base.prompt),
-                metadata: validated.request.base.metadata.as_ref(),
-                attributed: &attributed,
-            })
+            return failed_generation(
+                &state,
+                key_ctx.as_ref(),
+                FailedGeneration {
+                    what: "3D preflight",
+                    id_prefix: "litegen-3d",
+                    media_type: "model3d",
+                    schema: &validated.schema,
+                    latency_ms: start.elapsed().as_millis() as i64,
+                    error: &e,
+                    prompt: Some(&validated.request.base.prompt),
+                    metadata: validated.request.base.metadata.as_ref(),
+                    attributed: &attributed,
+                },
+            )
             .await;
         }
     }
 
-    match state.router.generate_model3d_keeping(
-        &validated.schema, &validated.request.base, &extras, &materialized, &org_creds, keep,
-    ).await {
+    match state.router.generate_model3d_keeping(&validated.schema, &validated.request.base, &extras, &materialized, &org_creds, keep).await {
         Ok(mut response) => {
             response.metadata = validated.request.base.metadata_map();
             let latency = start.elapsed().as_millis() as i64;
@@ -277,17 +275,21 @@ pub async fn generate_3d(
         }
         Err(e) => {
             limits.settle(&state, charge_of_failure(&e, &org_creds, &validated.schema.provider, price)).await;
-            failed_generation(&state, key_ctx.as_ref(), FailedGeneration {
-                what: "3D generation",
-                id_prefix: "litegen-3d",
-                media_type: "model3d",
-                schema: &validated.schema,
-                latency_ms: start.elapsed().as_millis() as i64,
-                error: &e,
-                prompt: Some(&validated.request.base.prompt),
-                metadata: validated.request.base.metadata.as_ref(),
-                attributed: &attributed,
-            })
+            failed_generation(
+                &state,
+                key_ctx.as_ref(),
+                FailedGeneration {
+                    what: "3D generation",
+                    id_prefix: "litegen-3d",
+                    media_type: "model3d",
+                    schema: &validated.schema,
+                    latency_ms: start.elapsed().as_millis() as i64,
+                    error: &e,
+                    prompt: Some(&validated.request.base.prompt),
+                    metadata: validated.request.base.metadata.as_ref(),
+                    attributed: &attributed,
+                },
+            )
             .await
         }
     }
@@ -338,9 +340,7 @@ pub async fn estimate_3d_cost(
     let extras = crate::api::middleware::validator::model3d_extras(&validated.schema, &validated.request);
     match state.router.quote_model3d(&validated.schema, &validated.request.base, &extras, &org_creds).await {
         Ok(est) => with_dropped((StatusCode::OK, Json(est)).into_response(), &validated.dropped),
-        Err(e) => {
-            generation_error_response(state.mode, &e, None)
-        }
+        Err(e) => generation_error_response(state.mode, &e, None),
     }
 }
 

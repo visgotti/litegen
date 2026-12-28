@@ -162,11 +162,7 @@ pub struct RedisBreakerStore {
 
 impl RedisBreakerStore {
     pub fn new(shared: Arc<SharedRedis>) -> RedisBreakerStore {
-        RedisBreakerStore {
-            shared,
-            local: LocalBreakerStore::default(),
-            fallback_warning: Throttle::new(),
-        }
+        RedisBreakerStore { shared, local: LocalBreakerStore::default(), fallback_warning: Throttle::new() }
     }
 
     fn key(&self, provider: &str) -> String {
@@ -292,13 +288,13 @@ impl BreakerStore for RedisBreakerStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::circuit_breaker::CircuitBreaker;
-    use crate::shared::testing::{addr_of, dead_redis, flush_keys, test_prefix, test_url, two_shared, CutProxy};
     use crate::config::connections::RedisSettings;
     use crate::config::{AppConfig, CacheGlobalConfig, CircuitBreakerConfig};
     use crate::proxy::cache::GenerationCache;
+    use crate::proxy::circuit_breaker::CircuitBreaker;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
+    use crate::shared::testing::{addr_of, dead_redis, flush_keys, test_prefix, test_url, two_shared, CutProxy};
 
     fn breaker(shared: Arc<SharedRedis>, threshold: u32, open_for: Duration) -> CircuitBreaker {
         CircuitBreaker::with_store(threshold, open_for, Arc::new(RedisBreakerStore::new(shared)))
@@ -534,16 +530,9 @@ mod tests {
     async fn routers_given_a_redis_share_one_breaker_with_the_configured_threshold() {
         let Some((sa, sb)) = two_shared().await else { return };
         let router = |shared: Arc<SharedRedis>| {
-            let config = AppConfig {
-                circuit_breaker: CircuitBreakerConfig { threshold: 2, open_for_seconds: 30 },
-                ..AppConfig::default()
-            };
-            ProxyRouter::new(
-                Arc::new(ProviderRegistry::new()),
-                Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-                Arc::new(config),
-            )
-            .with_shared(shared)
+            let config = AppConfig { circuit_breaker: CircuitBreakerConfig { threshold: 2, open_for_seconds: 30 }, ..AppConfig::default() };
+            ProxyRouter::new(Arc::new(ProviderRegistry::new()), Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(config))
+                .with_shared(shared)
         };
         // Connected first. A failure that never reaches Redis (a first call that
         // connects under load can run past its 500 ms) is counted on this

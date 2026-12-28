@@ -57,10 +57,7 @@ struct BreakerState {
 
 impl BreakerState {
     fn new() -> Self {
-        Self {
-            consecutive_failures: 0,
-            opened_at: None,
-        }
+        Self { consecutive_failures: 0, opened_at: None }
     }
 
     fn is_open(&self, open_for: Duration) -> bool {
@@ -142,11 +139,7 @@ impl CircuitBreaker {
 
     /// A breaker whose streaks live in `store`.
     pub fn with_store(threshold: u32, open_for: Duration, store: Arc<dyn BreakerStore>) -> Self {
-        Self {
-            store,
-            threshold: AtomicU32::new(threshold),
-            open_for_ms: AtomicU64::new(open_for.as_millis() as u64),
-        }
+        Self { store, threshold: AtomicU32::new(threshold), open_for_ms: AtomicU64::new(open_for.as_millis() as u64) }
     }
 
     /// New settings: the threshold counts from the next failure, the open

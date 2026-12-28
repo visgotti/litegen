@@ -89,7 +89,18 @@ pub(super) fn bad_size(schema: &ModelSchema, param: &str, sent: &str, spec: &Siz
     };
     let message = match super::validator::parse_size(sent).map(|(w, h)| (w, h, spec.makes(w, h))) {
         Some((w, h, Err(why))) => format!("'{}' makes no {w}x{h} image: {why}", schema.id),
-        _ => return ValidationError::new("param_enum_mismatch", format!("{param} '{}' is no width and height in pixels, as in 1024x1024: '{}' makes {}", super::validator::shown(sent), schema.id, spec.sizes()), Some(param)),
+        _ => {
+            return ValidationError::new(
+                "param_enum_mismatch",
+                format!(
+                    "{param} '{}' is no width and height in pixels, as in 1024x1024: '{}' makes {}",
+                    super::validator::shown(sent),
+                    schema.id,
+                    spec.sizes()
+                ),
+                Some(param),
+            )
+        }
     };
     ValidationError::new(code, message, Some(param))
 }
@@ -171,10 +182,24 @@ const OTHER_NAMES: [(&str, &[&str]); 15] = [
 const IMAGES: [(&str, &[&str]); 3] = [
     ("mask", &["mask", "mask_image", "mask_image_url", "mask_url"]),
     ("first_frame", &["first_frame", "first_frame_image", "first_frame_url", "start_frame", "start_image", "start_image_url"]),
-    ("last_frame", &["end_frame", "end_image", "end_image_url", "image_tail", "last_frame", "last_frame_image", "last_frame_url", "tail_image", "tail_image_url"]),
+    (
+        "last_frame",
+        &["end_frame", "end_image", "end_image_url", "image_tail", "last_frame", "last_frame_image", "last_frame_url", "tail_image", "tail_image_url"],
+    ),
 ];
-const AN_IMAGE: [&str; 11] =
-    ["image", "image_url", "image_urls", "images", "init_image", "init_image_url", "input_image", "input_images", "input_reference", "reference_image", "reference_image_url"];
+const AN_IMAGE: [&str; 11] = [
+    "image",
+    "image_url",
+    "image_urls",
+    "images",
+    "init_image",
+    "init_image_url",
+    "input_image",
+    "input_images",
+    "input_reference",
+    "reference_image",
+    "reference_image_url",
+];
 
 /// Where a field that this request hasn't, by its name in another API, goes in one for `schema`'s model: the words that
 /// follow the field's name. `None` where litegen has nothing like it here.

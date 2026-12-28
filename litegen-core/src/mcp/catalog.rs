@@ -1723,7 +1723,11 @@ pub static EXCLUDED: &[Excluded] = &[
     Excluded { method: Http::Post, path: "/v1/account/connections/{provider}", reason: "browser-session settings" },
     Excluded { method: Http::Delete, path: "/v1/account/connections/{provider}", reason: "browser-session settings" },
     Excluded { method: Http::Get, path: "/v1/images/{id}", reason: "get_generation and wait_for_generation answer for an image, by the same id" },
-    Excluded { method: Http::Post, path: "/v1/images/edits", reason: "OpenAI's form of generate_image, for its SDKs; an agent edits with generate_image and reference_images" },
+    Excluded {
+        method: Http::Post,
+        path: "/v1/images/edits",
+        reason: "OpenAI's form of generate_image, for its SDKs; an agent edits with generate_image and reference_images",
+    },
     Excluded { method: Http::Get, path: "/health/live", reason: "infrastructure probe" },
     Excluded { method: Http::Get, path: "/health/ready", reason: "infrastructure probe" },
     Excluded {

@@ -7,11 +7,11 @@ pub mod load;
 mod memory;
 mod reading;
 
-pub use dot_env::{dot_env, DotEnv};
 pub(crate) use dot_env::settings_of as dot_env_settings;
+pub use dot_env::{dot_env, DotEnv};
+pub(crate) use load::settings_in;
 pub use load::{config_file, load_config_from, load_config_with, parse_args, Args, ConfigFile, USAGE};
 pub use memory::{Fitted, RequestMemory};
-pub(crate) use load::settings_in;
 pub(crate) use reading::{read, setting_names};
 
 /// Runtime tenancy mode.
@@ -44,11 +44,13 @@ pub struct DevFlags {
     /// Deprecated: also adds `_dev_token`, the same value as `token`, to the
     /// answer that makes an invitation, which carries the token without it
     /// since 2026-11-15.
-    #[serde(default)] pub expose_invite_tokens: bool,
+    #[serde(default)]
+    pub expose_invite_tokens: bool,
     /// Development only: the self-service reset request
     /// (`POST /v1/auth/password-reset/request`) answers with its token as
     /// `_dev_token`. `LITEGEN__DEV__EXPOSE_RESET_TOKENS` sets it too.
-    #[serde(default)] pub expose_reset_tokens: bool,
+    #[serde(default)]
+    pub expose_reset_tokens: bool,
 }
 
 /// Authentication configuration.
@@ -242,13 +244,7 @@ pub struct McpConfig {
 
 impl Default for McpConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            admin_enabled: true,
-            allowed_hosts: Vec::new(),
-            allowed_origins: Vec::new(),
-            oauth: McpOAuthConfig::default(),
-        }
+        Self { enabled: true, admin_enabled: true, allowed_hosts: Vec::new(), allowed_origins: Vec::new(), oauth: McpOAuthConfig::default() }
     }
 }
 
@@ -440,8 +436,16 @@ impl AppConfig {
     pub fn idle_setting_warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         for (window, amount, alone) in [
-            ("default_org_budget_duration", "default_org_max_budget_usd", self.default_org_budget_duration.is_some() && self.default_org_max_budget_usd.is_none()),
-            ("default_end_user_budget_duration", "default_end_user_max_budget_usd", self.default_end_user_budget_duration.is_some() && self.default_end_user_max_budget_usd.is_none()),
+            (
+                "default_org_budget_duration",
+                "default_org_max_budget_usd",
+                self.default_org_budget_duration.is_some() && self.default_org_max_budget_usd.is_none(),
+            ),
+            (
+                "default_end_user_budget_duration",
+                "default_end_user_max_budget_usd",
+                self.default_end_user_budget_duration.is_some() && self.default_end_user_max_budget_usd.is_none(),
+            ),
         ] {
             if alone {
                 warnings.push(format!("{window} bounds nothing: it is the window of a budget, and {amount} isn't set"));
@@ -490,11 +494,9 @@ impl AppConfig {
         let has = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
         let has_key = has(&kling.api_key) || has(&kling.api_keys);
         if (has(&kling.key_id) || has(&kling.key_secret)) && !has_key {
-            return vec![
-                "providers.kling: Kling takes an API key since 2026-11-03 (KLING_API_KEY, or providers.kling.api_key); \
+            return vec!["providers.kling: Kling takes an API key since 2026-11-03 (KLING_API_KEY, or providers.kling.api_key); \
                  the access/secret key pair (KLING_ACCESS_KEY, KLING_SECRET_KEY) no longer authenticates, so Kling is not configured"
-                    .to_string(),
-            ];
+                .to_string()];
         }
         Vec::new()
     }
@@ -1034,10 +1036,9 @@ pub struct WebhooksConfig {
 fn log_retention_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let v = i64::deserialize(d)?;
     if !crate::access::retention_in_range(v) {
-        return Err(serde::de::Error::custom(format!(
-            "webhooks.log_retention_days must be between 0 and {} days, not {v}",
-            crate::access::MAX_RETENTION_DAYS,
-        )));
+        return Err(serde::de::Error::custom(
+            format!("webhooks.log_retention_days must be between 0 and {} days, not {v}", crate::access::MAX_RETENTION_DAYS,),
+        ));
     }
     Ok(v as u32)
 }
@@ -1155,10 +1156,7 @@ impl TryFrom<RetriesInput> for RetriesConfig {
             return Err(format!("retries.backoff_ms must be between 0 and 60000, not {}", c.backoff_ms));
         }
         if c.max_backoff_ms > 60_000 || c.max_backoff_ms < c.backoff_ms {
-            return Err(format!(
-                "retries.max_backoff_ms must be between retries.backoff_ms ({}) and 60000, not {}",
-                c.backoff_ms, c.max_backoff_ms
-            ));
+            return Err(format!("retries.max_backoff_ms must be between retries.backoff_ms ({}) and 60000, not {}", c.backoff_ms, c.max_backoff_ms));
         }
         Ok(c)
     }
@@ -1286,13 +1284,7 @@ impl DracoConfig {
 
 impl Default for CacheGlobalConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            default_ttl_seconds: 3600,
-            max_items: 10_000,
-            max_bytes: default_cache_max_bytes(),
-            charge_hits: true,
-        }
+        Self { enabled: false, default_ttl_seconds: 3600, max_items: 10_000, max_bytes: default_cache_max_bytes(), charge_hits: true }
     }
 }
 
@@ -1389,9 +1381,8 @@ fn metrics_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Err
     let path = String::deserialize(d)?;
     let servable = path.strip_prefix('/').is_some_and(|rest| {
         let segments: Vec<&str> = rest.split('/').collect();
-        segments.iter().all(|s| {
-            !s.is_empty() && *s != "." && *s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
-        }) && !RESERVED_METRICS_SEGMENTS.contains(&segments[0])
+        segments.iter().all(|s| !s.is_empty() && *s != "." && *s != ".." && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b)))
+            && !RESERVED_METRICS_SEGMENTS.contains(&segments[0])
     });
     if !servable {
         return Err(serde::de::Error::custom(format!(
@@ -1434,15 +1425,16 @@ pub struct CircuitBreakerConfig {
 
 impl Default for CircuitBreakerConfig {
     fn default() -> Self {
-        Self {
-            threshold: 5,
-            open_for_seconds: 30,
-        }
+        Self { threshold: 5, open_for_seconds: 30 }
     }
 }
 
-fn default_cb_threshold() -> u32 { 5 }
-fn default_cb_open_for() -> u64 { 30 }
+fn default_cb_threshold() -> u32 {
+    5
+}
+fn default_cb_open_for() -> u64 {
+    30
+}
 
 /// Backpressure / global concurrency limit configuration.
 #[derive(Debug, Clone, Deserialize)]
@@ -1466,7 +1458,9 @@ impl Default for BackpressureConfig {
     }
 }
 
-fn default_max_in_flight() -> usize { 64 }
+fn default_max_in_flight() -> usize {
+    64
+}
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct CorsConfig {
@@ -1612,13 +1606,7 @@ pub struct ImageStorageConfig {
 
 impl Default for ImageStorageConfig {
     fn default() -> Self {
-        Self {
-            backend: default_storage_backend(),
-            s3: None,
-            path_prefix: None,
-            local_dir: None,
-            retention_days: None,
-        }
+        Self { backend: default_storage_backend(), s3: None, path_prefix: None, local_dir: None, retention_days: None }
     }
 }
 
@@ -1845,7 +1833,11 @@ pub(crate) fn key_variables(provider: &str) -> Vec<String> {
         return vec![one];
     }
     let pair: Vec<String> = ["key_id", "key_secret"].into_iter().filter_map(named).collect();
-    if pair.is_empty() { vec![format!("LITEGEN__PROVIDERS__{}__API_KEY", provider.to_uppercase())] } else { pair }
+    if pair.is_empty() {
+        vec![format!("LITEGEN__PROVIDERS__{}__API_KEY", provider.to_uppercase())]
+    } else {
+        pair
+    }
 }
 
 /// The [`VENDOR_VARIABLES`] that `env` sets.
@@ -2054,9 +2046,27 @@ mod tests {
     #[test]
     fn a_metrics_path_litegen_cannot_serve_is_refused() {
         let bad_paths = [
-            "", "metrics", "/", "/v1/metrics", "/health", "/mcp", "/admin/metrics", "/oauth", "/auth/m", "/mock/m",
-            "/openapi.json", "/.well-known/x", "/x/{id}", "/a b", "/metrics/", "//metrics", "/../metrics", "/a/./b",
-            "/a/../b", "/metrics?x=1", "/métrics",
+            "",
+            "metrics",
+            "/",
+            "/v1/metrics",
+            "/health",
+            "/mcp",
+            "/admin/metrics",
+            "/oauth",
+            "/auth/m",
+            "/mock/m",
+            "/openapi.json",
+            "/.well-known/x",
+            "/x/{id}",
+            "/a b",
+            "/metrics/",
+            "//metrics",
+            "/../metrics",
+            "/a/./b",
+            "/a/../b",
+            "/metrics?x=1",
+            "/métrics",
         ];
         for bad in bad_paths {
             match serde_json::from_value::<ObservabilityConfig>(serde_json::json!({ "metrics_path": bad })) {
@@ -2078,15 +2088,21 @@ mod tests {
         use utoipa::OpenApi;
         let mut paths: Vec<String> = crate::api::openapi::ApiDoc::openapi().paths.paths.keys().cloned().collect();
         paths.extend(
-            ["/health/live", "/health/ready", "/mcp", "/admin/mcp", "/auth/redirect", "/mock/video/x", "/oauth/token", "/.well-known/oauth-authorization-server", "/openapi.json"]
-                .map(String::from),
+            [
+                "/health/live",
+                "/health/ready",
+                "/mcp",
+                "/admin/mcp",
+                "/auth/redirect",
+                "/mock/video/x",
+                "/oauth/token",
+                "/.well-known/oauth-authorization-server",
+                "/openapi.json",
+            ]
+            .map(String::from),
         );
         for path in paths {
-            let concrete: String = path
-                .split('/')
-                .map(|s| if s.starts_with('{') { "x" } else { s })
-                .collect::<Vec<_>>()
-                .join("/");
+            let concrete: String = path.split('/').map(|s| if s.starts_with('{') { "x" } else { s }).collect::<Vec<_>>().join("/");
             let refused = serde_json::from_value::<ObservabilityConfig>(serde_json::json!({ "metrics_path": concrete })).is_err();
             assert!(refused, "metrics_path {concrete:?} (litegen serves {path}) loaded");
         }
@@ -2131,7 +2147,10 @@ mod tests {
         let behind_proxy = AppConfig { server: ServerConfig { public_base_url: Some("https://app.example.com/api".into()), ..local().server }, ..local() };
         for (why, cfg) in [("hosted", hosted), ("a public bind", public_bind), ("a public URL", behind_proxy)] {
             let refusals = cfg.dev_token_flag_refusals();
-            assert!(refusals.len() == 1 && refusals[0].contains("dev.expose_reset_tokens") && refusals[0].contains("LITEGEN__DEV__EXPOSE_RESET_TOKENS"), "{why}: {refusals:?}");
+            assert!(
+                refusals.len() == 1 && refusals[0].contains("dev.expose_reset_tokens") && refusals[0].contains("LITEGEN__DEV__EXPOSE_RESET_TOKENS"),
+                "{why}: {refusals:?}"
+            );
         }
         let loopback_url = AppConfig { server: ServerConfig { public_base_url: Some("http://127.0.0.1:5274/api".into()), ..local().server }, ..local() };
         assert!(loopback_url.dev_token_flag_refusals().is_empty(), "a loopback public URL (the e2e's vite proxy)");
@@ -2153,7 +2172,9 @@ mod tests {
 
         // An operator's own choice, which says what it costs.
         cfg.server.public_base_url = Some("http://10.1.2.3:4000".into());
-        assert!(cfg.signs_in_over_plain_http() && cfg.insecure_cookies_warning(false).is_some_and(|w| w.contains("http://10.1.2.3:4000") && w.contains("HTTPS")));
+        assert!(
+            cfg.signs_in_over_plain_http() && cfg.insecure_cookies_warning(false).is_some_and(|w| w.contains("http://10.1.2.3:4000") && w.contains("HTTPS"))
+        );
         for no_plain_address in ["http://127.0.0.1:4000", "http://localhost:4000", "http://[::1]:4000", "https://10.1.2.3", "", "10.1.2.3:4000"] {
             cfg.server.public_base_url = Some(no_plain_address.into());
             assert_eq!(cfg.plain_address(), None, "{no_plain_address}");
@@ -2172,7 +2193,10 @@ mod tests {
         };
         let warning = exposed().open_first_signup_warning(true).expect("named");
         assert!(warning.contains("LITEGEN__OWNER_EMAIL"), "{warning}");
-        let behind_proxy = AppConfig { server: ServerConfig { host: "127.0.0.1".into(), public_base_url: Some("https://app.example.com/api".into()), ..exposed().server }, ..exposed() };
+        let behind_proxy = AppConfig {
+            server: ServerConfig { host: "127.0.0.1".into(), public_base_url: Some("https://app.example.com/api".into()), ..exposed().server },
+            ..exposed()
+        };
         assert!(behind_proxy.open_first_signup_warning(true).is_some(), "behind a public URL");
         assert_eq!(exposed().open_first_signup_warning(false), None, "an account exists");
         assert_eq!(AppConfig { owner_email: Some("owner@example.com".into()), ..exposed() }.open_first_signup_warning(true), None, "the owner email is set");
@@ -2188,10 +2212,7 @@ mod tests {
         // to anonymous requests, and 0.0.0.0 exposes it to the network.
         let cfg = AppConfig::default();
         assert!(
-            matches!(
-                cfg.startup_security_check(),
-                StartupSecurityCheck::UnauthenticatedExposure { .. }
-            ),
+            matches!(cfg.startup_security_check(), StartupSecurityCheck::UnauthenticatedExposure { .. }),
             "default config must be flagged as an unauthenticated network exposure"
         );
     }
@@ -2305,20 +2326,14 @@ mod tests {
             // SingleTenant + 0.0.0.0
             let cfg = AppConfig { master_key: Some(blank.to_string()), ..Default::default() };
             assert!(
-                matches!(
-                    cfg.startup_security_check(),
-                    StartupSecurityCheck::UnauthenticatedExposure { .. }
-                ),
+                matches!(cfg.startup_security_check(), StartupSecurityCheck::UnauthenticatedExposure { .. }),
                 "blank master_key {blank:?} must be flagged as exposure, not treated as auth"
             );
         }
     }
 
     fn load_yaml(yaml: &str) -> Result<AppConfig, config::ConfigError> {
-        config::Config::builder()
-            .add_source(config::File::from_str(yaml, config::FileFormat::Yaml))
-            .build()?
-            .try_deserialize()
+        config::Config::builder().add_source(config::File::from_str(yaml, config::FileFormat::Yaml)).build()?.try_deserialize()
     }
 
     #[test]
@@ -2468,15 +2483,28 @@ mod tests {
     /// library, `max_decoded_mb` in MB of 1,000,000 bytes.
     #[test]
     fn mesh_draco_settings_load_from_the_file_and_the_environment() {
-        let c = load_yaml("mesh:\n  draco:\n    enabled: false\n    max_points: 100000\n    max_faces: 200000\n    max_decoded_mb: 8\n    max_faces_per_point: 4\n").unwrap();
+        let c = load_yaml(
+            "mesh:\n  draco:\n    enabled: false\n    max_points: 100000\n    max_faces: 200000\n    max_decoded_mb: 8\n    max_faces_per_point: 4\n",
+        )
+        .unwrap();
         assert_eq!(c.mesh.draco, DracoConfig { enabled: false, max_points: 100_000, max_faces: 200_000, max_decoded_mb: Some(8), max_faces_per_point: 4 });
         assert_eq!(
             c.mesh.draco.options(),
-            crate::mesh::DracoOptions { enabled: false, disabled_by: DRACO_SWITCH, max_points: 100_000, max_faces: 200_000, max_decoded_bytes: 8_000_000, max_faces_per_point: 4 }
+            crate::mesh::DracoOptions {
+                enabled: false,
+                disabled_by: DRACO_SWITCH,
+                max_points: 100_000,
+                max_faces: 200_000,
+                max_decoded_bytes: 8_000_000,
+                max_faces_per_point: 4
+            }
         );
         for (yaml, want) in [
             ("mesh:\n  draco:\n    max_points: 1\n    max_faces: 1\n    max_decoded_mb: 1\n    max_faces_per_point: 1\n", (1, 1, Some(1), 1)),
-            ("mesh:\n  draco:\n    max_points: 4000000\n    max_faces: 4000000\n    max_decoded_mb: 192\n    max_faces_per_point: 64\n", (4_000_000, 4_000_000, Some(192), 64)),
+            (
+                "mesh:\n  draco:\n    max_points: 4000000\n    max_faces: 4000000\n    max_decoded_mb: 192\n    max_faces_per_point: 64\n",
+                (4_000_000, 4_000_000, Some(192), 64),
+            ),
         ] {
             let d = load_yaml(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}")).mesh.draco;
             assert_eq!((d.max_points, d.max_faces, d.max_decoded_mb, d.max_faces_per_point), want, "{yaml}");

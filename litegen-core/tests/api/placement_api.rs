@@ -3,10 +3,10 @@
 //! applies to any mesh it delivers as one root-node transform, so skins and
 //! clips are unchanged.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -50,9 +50,7 @@ async fn finished(app: &axum::Router, body: Value) -> Value {
 }
 
 fn manifest(done: &Value) -> Value {
-    done["assets"].as_array().unwrap().iter()
-        .find(|a| a["kind"] == "mesh" && a["format"] == "glb")
-        .unwrap_or_else(|| panic!("no glb mesh: {done}"))["scene"]
+    done["assets"].as_array().unwrap().iter().find(|a| a["kind"] == "mesh" && a["format"] == "glb").unwrap_or_else(|| panic!("no glb mesh: {done}"))["scene"]
         .clone()
 }
 
@@ -83,10 +81,14 @@ async fn ground_center_and_height_place_the_mesh_and_keep_the_vendors_file() {
     let (lo, hi) = bounds(&as_is);
     assert!(lo[1] > 1.0 && (lo[0] + hi[0]) / 2.0 > 2.0, "the fixture floats off-centre: {as_is}");
 
-    let done = finished(&app, json!({
-        "model": "mock/texture-3d", "prompt": "x", "source_model": source,
-        "ground": true, "center": true, "height_m": 2.5,
-    })).await;
+    let done = finished(
+        &app,
+        json!({
+            "model": "mock/texture-3d", "prompt": "x", "source_model": source,
+            "ground": true, "center": true, "height_m": 2.5,
+        }),
+    )
+    .await;
     let placed = manifest(&done);
     let (lo, hi) = bounds(&placed);
     assert!(close(lo[1], 0.0), "lowest point at y = 0: {placed}");
@@ -102,10 +104,18 @@ async fn height_m_scales_a_rigged_animated_mesh_without_touching_its_skin_or_cli
     let mesh = finished(&app, json!({ "model": "mock/mesh-3d", "prompt": "a knight" })).await;
     let rig = finished(&app, json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": mesh["id"] } })).await;
     let clips = json!([{ "name": "walk", "preset": "walk", "in_place": true }, { "name": "idle", "preset": "idle" }]);
-    let plain = manifest(&finished(&app, json!({ "model": "mock/animate-3d", "source_model": { "type": "generation", "value": rig["id"] }, "animations": clips.clone() })).await);
-    let tall = manifest(&finished(&app, json!({
-        "model": "mock/animate-3d", "source_model": { "type": "generation", "value": rig["id"] }, "animations": clips, "height_m": 3.5,
-    })).await);
+    let plain = manifest(
+        &finished(&app, json!({ "model": "mock/animate-3d", "source_model": { "type": "generation", "value": rig["id"] }, "animations": clips.clone() })).await,
+    );
+    let tall = manifest(
+        &finished(
+            &app,
+            json!({
+                "model": "mock/animate-3d", "source_model": { "type": "generation", "value": rig["id"] }, "animations": clips, "height_m": 3.5,
+            }),
+        )
+        .await,
+    );
     let ((lo, hi), (plo, phi)) = (bounds(&tall), bounds(&plain));
     assert!(close(hi[1] - lo[1], 3.5), "{tall}");
     assert!(close(lo[1], plo[1] * 3.5 / (phi[1] - plo[1])), "scaled about the origin, not moved: {tall}");

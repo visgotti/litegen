@@ -45,15 +45,12 @@ pub fn hash_password(plain: &str) -> Result<String, PasswordError> {
         return Err(PasswordError::TooShort);
     }
     let salt = SaltString::generate(&mut OsRng);
-    let hash = argon()
-        .hash_password(plain.as_bytes(), &salt)
-        .map_err(|e| PasswordError::Hash(e.to_string()))?;
+    let hash = argon().hash_password(plain.as_bytes(), &salt).map_err(|e| PasswordError::Hash(e.to_string()))?;
     Ok(hash.to_string())
 }
 
 pub fn verify_password(plain: &str, phc: &str) -> Result<bool, PasswordError> {
-    let parsed =
-        PasswordHash::new(phc).map_err(|e| PasswordError::Verify(e.to_string()))?;
+    let parsed = PasswordHash::new(phc).map_err(|e| PasswordError::Verify(e.to_string()))?;
     Ok(argon().verify_password(plain.as_bytes(), &parsed).is_ok())
 }
 
@@ -222,14 +219,8 @@ mod tests {
     async fn async_hash_then_verify_roundtrips() {
         let pw = "correct-horse-battery-staple-1".to_string();
         let hash = hash_password_async(pw.clone()).await.expect("hash");
-        assert!(
-            verify_password_async(pw, hash.clone()).await.unwrap(),
-            "async round-trip must verify the correct password"
-        );
-        assert!(
-            !verify_password_async("wrong-password".to_string(), hash).await.unwrap(),
-            "async verify must reject a wrong password"
-        );
+        assert!(verify_password_async(pw, hash.clone()).await.unwrap(), "async round-trip must verify the correct password");
+        assert!(!verify_password_async("wrong-password".to_string(), hash).await.unwrap(), "async verify must reject a wrong password");
     }
 
     #[test]

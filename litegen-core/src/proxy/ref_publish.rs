@@ -201,8 +201,7 @@ mod tests {
         let png = crate::providers::image::mock::MockProvider::placeholder_png();
         for base in ["http://litegen.example.com", "https://100.64.0.7", "https://127.0.0.1", "https://localhost"] {
             let dir = tempfile::tempdir().unwrap().keep();
-            let store: std::sync::Arc<dyn crate::store::ImageStorage> =
-                std::sync::Arc::new(crate::store::LocalModel3dStorage::new(dir, base.into()));
+            let store: std::sync::Arc<dyn crate::store::ImageStorage> = std::sync::Arc::new(crate::store::LocalModel3dStorage::new(dir, base.into()));
             assert!(RefPublisher::new(store, base.into(), Arc::new(Queue::default())).publish(&png, "image/png").await.is_err(), "{base}");
         }
     }
@@ -253,7 +252,11 @@ mod tests {
         async fn put(&self, key: &str, _: &bytes::Bytes, _: &str) -> Result<String, ImageStoreError> {
             self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tokio::time::sleep(Duration::from_secs(60)).await;
-            if self.back.load(std::sync::atomic::Ordering::SeqCst) { Ok(key.into()) } else { Err(ImageStoreError::UploadFailed("S3 PUT stalled".into())) }
+            if self.back.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(key.into())
+            } else {
+                Err(ImageStoreError::UploadFailed("S3 PUT stalled".into()))
+            }
         }
         async fn delete(&self, _: &str) -> Result<(), ImageStoreError> {
             Ok(())
@@ -290,7 +293,8 @@ mod tests {
             let store = Arc::new(crate::store::LocalModel3dStorage::new(dir.path(), "https://litegen.example.com".into()));
             let queue = Arc::new(Queue { refuses, ..Default::default() });
             let published = RefPublisher::new(store, "https://litegen.example.com".into(), queue.clone()).publish(&png, "image/png").await;
-            let stored: Vec<String> = std::fs::read_dir(dir.path().join(REFS_PREFIX)).into_iter().flatten().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+            let stored: Vec<String> =
+                std::fs::read_dir(dir.path().join(REFS_PREFIX)).into_iter().flatten().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
             if refuses {
                 assert_eq!((published, stored.is_empty()), (Err(PublishError::NotNow), true));
                 continue;

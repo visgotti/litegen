@@ -72,16 +72,28 @@ pub struct ListOrgCapsQuery {
     tag = "Gateway"
 )]
 pub async fn list_org_caps(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiQuery(q): ApiQuery<ListOrgCapsQuery>) -> Response {
-    let (_, store) = match operator(&state, ctx).await { Ok(v) => v, Err(r) => return r };
+    let (_, store) = match operator(&state, ctx).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     let (page, per_page) = (clamp_page(q.page.unwrap_or(1)), clamp_per_page(q.per_page.unwrap_or(MAX_PER_PAGE)));
     // Every database has an organization for a single-tenant deployment to run
     // on. Where nobody belongs to it, limits of its would hold nobody.
     let nobodys = (state.mode == crate::config::Mode::Hosted).then_some(crate::api::middleware::DEFAULT_ORG_ID);
-    let (orgs, total) = match store.list_organizations(said(&q.q), nobodys, page, per_page).await { Ok(o) => o, Err(e) => return internal(e) };
+    let (orgs, total) = match store.list_organizations(said(&q.q), nobodys, page, per_page).await {
+        Ok(o) => o,
+        Err(e) => return internal(e),
+    };
     let ids: Vec<String> = orgs.iter().map(|(id, _)| id.clone()).collect();
-    let rows = match store.limits_of(T, &ids).await { Ok(l) => l, Err(e) => return internal(e) };
+    let rows = match store.limits_of(T, &ids).await {
+        Ok(l) => l,
+        Err(e) => return internal(e),
+    };
     let mut rows: std::collections::HashMap<String, EntityLimits> = rows.into_iter().map(|l| (l.entity_id.clone(), l)).collect();
-    let mut suspended = match state.db.suspensions_of(&ids).await { Ok(s) => s, Err(e) => return internal(e) };
+    let mut suspended = match state.db.suspensions_of(&ids).await {
+        Ok(s) => s,
+        Err(e) => return internal(e),
+    };
     let now = Utc::now();
     let views = orgs.into_iter().map(|(org_id, name)| {
         let limits = in_force(&state, (T, &org_id, Some(&org_id)), rows.remove(&org_id), now);
@@ -105,7 +117,10 @@ pub async fn list_org_caps(State(state): State<Arc<AppState>>, ctx: Option<Exten
     tag = "Gateway"
 )]
 pub async fn get_org_cap(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
-    let (_, store) = match admin_for(&state, ctx, &id).await { Ok(v) => v, Err(r) => return r };
+    let (_, store) = match admin_for(&state, ctx, &id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     do_get(&state, store, (T, &id, Some(&id))).await
 }
 
@@ -137,7 +152,10 @@ pub async fn put_org_cap(
     ApiPath(id): ApiPath<String>,
     ApiJson(input): ApiJson<LimitsInput>,
 ) -> Response {
-    let (ctx, store) = match admin_for(&state, ctx, &id).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store) = match admin_for(&state, ctx, &id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     do_put(&state, &ctx, store, T, &id, Some(id.clone()), input).await
 }
 
@@ -157,7 +175,10 @@ pub async fn put_org_cap(
     tag = "Gateway"
 )]
 pub async fn delete_org_cap(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
-    let (ctx, store) = match admin_for(&state, ctx, &id).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store) = match admin_for(&state, ctx, &id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     do_delete(&state, &ctx, store, T, &id, Some(&id)).await
 }
 
@@ -176,6 +197,9 @@ pub async fn delete_org_cap(State(state): State<Arc<AppState>>, ctx: Option<Exte
     tag = "Gateway"
 )]
 pub async fn reset_org_cap(State(state): State<Arc<AppState>>, ctx: Option<Extension<KeyContext>>, ApiPath(id): ApiPath<String>) -> Response {
-    let (ctx, store) = match admin_for(&state, ctx, &id).await { Ok(v) => v, Err(r) => return r };
+    let (ctx, store) = match admin_for(&state, ctx, &id).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
     do_reset(&state, &ctx, store, T, &id, Some(&id)).await
 }

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use litegen::db::sqlite::SqliteDatabase;
+use litegen::db::testing::TestStore;
 use litegen::db::DatabaseStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -279,7 +279,8 @@ async fn send(app: &axum::Router, method: &str, uri: &str, bearer: &str, body: O
 /// One image of `mock/expensive-image` ($5) asked with `bearer`: the answer's
 /// id and its `X-Litegen-Cache`.
 async fn expensive_image(app: &axum::Router, bearer: &str) -> (String, String) {
-    let (status, headers, body) = send(app, "POST", "/v1/images/generations", bearer, Some(json!({ "model": "mock/expensive-image", "prompt": "a red cube" }))).await;
+    let (status, headers, body) =
+        send(app, "POST", "/v1/images/generations", bearer, Some(json!({ "model": "mock/expensive-image", "prompt": "a red cube" }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let cache = headers.get("x-litegen-cache").map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
     (body["id"].as_str().unwrap().to_string(), cache)

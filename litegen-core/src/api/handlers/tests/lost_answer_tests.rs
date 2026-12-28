@@ -91,7 +91,8 @@ impl Behind {
 async fn a_picture_whose_rows_answer_is_lost_is_there_against_postgres() {
     let Some(litegen) = Behind::a_door("a_picture_whose_rows_answer_is_lost_is_there_against_postgres").await else { return };
     litegen.door.lose_the_answer("INSERT INTO generations", "");
-    let (status, answer) = litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })), &[]).await;
+    let (status, answer) =
+        litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })), &[]).await;
     assert_eq!((status, litegen.door.has_lost_it()), (StatusCode::OK, true), "{answer}");
     let row = litegen.row(&answer["id"]).await;
     assert_eq!(row.status, GenerationStatus::Completed);
@@ -108,7 +109,8 @@ async fn a_picture_whose_rows_answer_is_lost_is_there_against_postgres() {
 async fn a_picture_is_kept_though_its_applications_settings_are_read_at_the_second_try_against_postgres() {
     let Some(litegen) = Behind::a_door("a_picture_is_kept_though_its_applications_settings_are_read_at_the_second_try_against_postgres").await else { return };
     litegen.door.lose_the_answer("FROM app_storage_credentials", "");
-    let (status, answer) = litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })), &[]).await;
+    let (status, answer) =
+        litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })), &[]).await;
     assert_eq!((status, litegen.door.has_lost_it()), (StatusCode::OK, true), "{answer}");
     assert!(answer["data"][0]["url"].is_string(), "the link it asked for: {}", answer["data"][0]);
     let row = litegen.row(&answer["id"]).await;
@@ -138,13 +140,24 @@ async fn a_deleted_applications_request_is_added_up_once_though_the_answer_is_lo
     let model = format!("mock/{}", Uuid::new_v4().simple());
     let id = format!("litegen-img-{}", Uuid::new_v4());
     let request = crate::db::LoggedRequest {
-        id: &id, model: &model, provider: "mock", status: "completed", media_type: "image", cost_usd: 0.053,
-        org_id: Some(crate::api::middleware::DEFAULT_ORG_ID), app_id: Some("an-application-that-is-gone"), ..Default::default()
+        id: &id,
+        model: &model,
+        provider: "mock",
+        status: "completed",
+        media_type: "image",
+        cost_usd: 0.053,
+        org_id: Some(crate::api::middleware::DEFAULT_ORG_ID),
+        app_id: Some("an-application-that-is-gone"),
+        ..Default::default()
     };
     litegen.door.lose_the_answer("INSERT INTO request_log_sums", "");
     crate::db::until_it_stands(Duration::ZERO, |_| {}, |_| {}, || litegen.db.log(&request)).await.unwrap();
     assert!(litegen.door.has_lost_it());
-    let (requests, usd): (i64, f64) = sqlx::query_as("SELECT SUM(requests)::BIGINT, SUM(cost_usd) FROM request_log_sums WHERE model = $1").bind(&model).fetch_one(litegen.db.pool()).await.unwrap();
+    let (requests, usd): (i64, f64) = sqlx::query_as("SELECT SUM(requests)::BIGINT, SUM(cost_usd) FROM request_log_sums WHERE model = $1")
+        .bind(&model)
+        .fetch_one(litegen.db.pool())
+        .await
+        .unwrap();
     assert_eq!((requests, usd), (1, 0.053));
 }
 
@@ -155,7 +168,8 @@ async fn a_cancel_whose_answer_is_lost_is_told_to_the_vendor_against_postgres() 
     let (status, answer) = litegen.ask("POST", "/v1/videos/generations", Some(json!({ "model": "mock/held-video", "prompt": "a fox runs" })), &[]).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     litegen.door.lose_the_answer("UPDATE generations SET status", "COMMIT");
-    let (status, cancelled) = litegen.ask("PATCH", &format!("/v1/generations/{}", answer["id"].as_str().unwrap()), Some(json!({ "status": "cancelled" })), &[]).await;
+    let (status, cancelled) =
+        litegen.ask("PATCH", &format!("/v1/generations/{}", answer["id"].as_str().unwrap()), Some(json!({ "status": "cancelled" })), &[]).await;
     assert_eq!((status, litegen.door.has_lost_it()), (StatusCode::OK, true), "{cancelled}");
     assert_eq!((cancelled["status"].as_str(), cancelled["vendor_cancelled"].as_bool()), (Some("cancelled"), Some(true)), "{cancelled}");
     assert_eq!((litegen.logged(&answer["id"]).await, litegen.charged().await), (vec![("cancelled".to_string(), 0.0)], 0.0));
@@ -167,10 +181,16 @@ async fn a_cancel_whose_answer_is_lost_is_told_to_the_vendor_against_postgres() 
 async fn an_idempotency_key_whose_records_answer_is_lost_is_free_again_against_postgres() {
     let Some(litegen) = Behind::a_door("an_idempotency_key_whose_records_answer_is_lost_is_free_again_against_postgres").await else { return };
     let key = Uuid::new_v4().to_string();
-    let send = async || litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox" })), &[("idempotency-key", &key)]).await;
+    let send = async || {
+        litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox" })), &[("idempotency-key", &key)]).await
+    };
     litegen.door.lose_the_answer("INSERT INTO idempotency_keys", "");
     let (status, first) = send().await;
-    assert_eq!((status, first["error"]["code"].as_str(), litegen.door.has_lost_it()), (StatusCode::SERVICE_UNAVAILABLE, Some("idempotency_unavailable"), true), "{first}");
+    assert_eq!(
+        (status, first["error"]["code"].as_str(), litegen.door.has_lost_it()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("idempotency_unavailable"), true),
+        "{first}"
+    );
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (status, second) = send().await;
     assert_eq!(status, StatusCode::OK, "{second}");
@@ -183,7 +203,16 @@ async fn an_idempotency_key_whose_records_answer_is_lost_is_free_again_against_p
 async fn a_picture_made_while_nobody_is_there_is_kept_with_its_key_against_postgres() {
     let Some(litegen) = Behind::a_door("a_picture_made_while_nobody_is_there_is_kept_with_its_key_against_postgres").await else { return };
     let key = Uuid::new_v4().to_string();
-    let send = async || litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })), &[("idempotency-key", &key)]).await;
+    let send = async || {
+        litegen
+            .ask(
+                "POST",
+                "/v1/images/generations",
+                Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })),
+                &[("idempotency-key", &key)],
+            )
+            .await
+    };
     litegen.door.shut_at("INSERT INTO generations");
     let (status, first) = send().await;
     assert_eq!(status, StatusCode::OK, "{first}");
@@ -213,7 +242,11 @@ async fn a_job_that_cannot_be_recorded_in_time_is_recorded_later_against_postgre
     litegen.door.shut_at("INSERT INTO generations");
     let (status, answer) = litegen.ask("POST", "/v1/videos/generations", Some(json!({ "model": "mock/held-video", "prompt": "a fox runs" })), &[]).await;
     let error = &answer["error"];
-    assert_eq!((status, error["code"].as_str(), error["status"].as_str()), (StatusCode::INTERNAL_SERVER_ERROR, Some("generation_record_failed"), Some("processing")), "{answer}");
+    assert_eq!(
+        (status, error["code"].as_str(), error["status"].as_str()),
+        (StatusCode::INTERNAL_SERVER_ERROR, Some("generation_record_failed"), Some("processing")),
+        "{answer}"
+    );
     assert_eq!((error["retryable"].as_bool(), error["vendor_job_id"].is_string()), (Some(false), true), "{answer}");
     litegen.door.is_shut(false);
     let row = litegen.row(&error["generation_id"]).await;
@@ -314,7 +347,8 @@ async fn an_app_whose_new_tokens_are_lost_stays_signed_in_against_postgres() {
 async fn a_picture_whose_place_could_not_be_told_at_first_is_kept_against_postgres() {
     let Some(litegen) = Behind::a_door("a_picture_whose_place_could_not_be_told_at_first_is_kept_against_postgres").await else { return };
     litegen.door.lose_the_answer("app_storage_credentials", "");
-    let (status, answer) = litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })), &[]).await;
+    let (status, answer) =
+        litegen.ask("POST", "/v1/images/generations", Some(json!({ "model": "mock/priced-image", "prompt": "a fox", "response_format": "url" })), &[]).await;
     assert_eq!((status, litegen.door.has_lost_it()), (StatusCode::OK, true), "{answer}");
     let (file, said) = litegen.ask("GET", &format!("/v1/generations/{}/assets/0", answer["id"].as_str().unwrap()), None, &[]).await;
     assert_eq!(file, StatusCode::OK, "{said}");

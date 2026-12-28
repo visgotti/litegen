@@ -43,7 +43,11 @@ pub async fn by_address(State(shared): State<Arc<OAuthShared>>, request: Request
         super::authorize::busy_page(wait)
     } else {
         let description = format!("too many sign-in requests from this network; try again in {wait} seconds");
-        (StatusCode::TOO_MANY_REQUESTS, [(header::CACHE_CONTROL, "no-store")], Json(json!({ "error": "temporarily_unavailable", "error_description": description })))
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "error": "temporarily_unavailable", "error_description": description })),
+        )
             .into_response()
     };
     response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(wait));

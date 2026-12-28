@@ -1,28 +1,25 @@
 use async_trait::async_trait;
 use std::collections::HashMap;
 
-use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::{
-    BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
-};
-use crate::types::*;
-use crate::proxy::materializer::MaterializedRefForm;
 use super::visual_mock::{generate_keyframe_blend_gif, generate_sprite_gif, generate_timed_keyframes_gif, generate_visual_video_gif, global_store};
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use crate::capabilities::ModelSchema;
+use crate::providers::{
+    BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+};
+use crate::proxy::materializer::MaterializedRefForm;
+use crate::proxy::materializer::MaterializedRequest;
+use crate::types::*;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 
 /// Pull the raw decoded bytes for a ref with the given role, regardless of
 /// whether the materializer handed us base64 (decoded here) or a URL form
 /// (the mock provider can't fetch URLs, so URL-form refs return None and the
 /// caller falls back).
 fn ref_bytes_for_role(materialized: &MaterializedRequest, role: &str) -> Option<Vec<u8>> {
-    materialized.refs.iter()
-        .find(|r| r.role == role)
-        .and_then(|r| match &r.form {
-            MaterializedRefForm::Base64(b64) => B64.decode(b64).ok(),
-            _ => None,
-        })
+    materialized.refs.iter().find(|r| r.role == role).and_then(|r| match &r.form {
+        MaterializedRefForm::Base64(b64) => B64.decode(b64).ok(),
+        _ => None,
+    })
 }
 
 /// The video operation mocks (3D doc §5).
@@ -119,17 +116,18 @@ fn operate_on_source(model_id: &str, extras: &VideoExtras) -> Result<Vec<u8>, Pr
 }
 
 fn should_render_visual_video(model_id: &str) -> bool {
-    matches!(model_id,
-        "mock/visual-video-gen" |
-        "mock/keyframe-video" |
-        "mock/passthrough-video" |
-        "mock/strict-duration-video" |
-        "mock/expensive-video" |
-        "mock/priced-video" |
-        "mock/sprite-video" |
-        EXTEND_MODEL |
-        RETAKE_MODEL |
-        EDIT_MODEL
+    matches!(
+        model_id,
+        "mock/visual-video-gen"
+            | "mock/keyframe-video"
+            | "mock/passthrough-video"
+            | "mock/strict-duration-video"
+            | "mock/expensive-video"
+            | "mock/priced-video"
+            | "mock/sprite-video"
+            | EXTEND_MODEL
+            | RETAKE_MODEL
+            | EDIT_MODEL
     )
 }
 
@@ -223,23 +221,12 @@ impl VideoProvider for MockVideoProvider {
             };
 
             global_store().put(job_id.clone(), gif_bytes).await;
-            return Ok(VideoGenerationHandle {
-                provider_job_id: job_id,
-                provider: "mock".to_string(),
-                model: model.id.clone(),
-            });
+            return Ok(VideoGenerationHandle { provider_job_id: job_id, provider: "mock".to_string(), model: model.id.clone() });
         }
-        Ok(VideoGenerationHandle {
-            provider_job_id: "mock-video-job-1".to_string(),
-            provider: "mock".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: "mock-video-job-1".to_string(), provider: "mock".to_string(), model: model.id.clone() })
     }
 
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         if handle.model == EMPTY_MODEL {
             return Ok(VideoGenerationPollResult {
                 status: GenerationStatus::Completed,
@@ -290,10 +277,7 @@ impl VideoProvider for MockVideoProvider {
             video_data: Some(crate::providers::VideoData::Bytes(generate_visual_video_gif(&handle.model))),
             content_type: Some("image/gif".into()),
             error: None,
-            metadata: HashMap::from([
-                ("mock".to_string(), serde_json::json!(true)),
-                ("job_id".to_string(), serde_json::json!(handle.provider_job_id)),
-            ]),
+            metadata: HashMap::from([("mock".to_string(), serde_json::json!(true)), ("job_id".to_string(), serde_json::json!(handle.provider_job_id))]),
         })
     }
 
@@ -319,9 +303,7 @@ mod tests {
     }
 
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
@@ -345,8 +327,13 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -409,8 +396,7 @@ mod tests {
         // Build two distinct solid PNGs as base64 → simulates the materializer
         // having handed us decoded ref bytes for the form: base64 ref_inputs.
         fn solid_png_b64(r: u8, g: u8, b: u8) -> String {
-            let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
-                ImageBuffer::from_pixel(64, 64, Rgba([r, g, b, 255]));
+            let img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::from_pixel(64, 64, Rgba([r, g, b, 255]));
             let mut bytes = Vec::new();
             img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
             B64.encode(&bytes)
@@ -418,16 +404,8 @@ mod tests {
 
         let materialized = MaterializedRequest {
             refs: vec![
-                MaterializedRef {
-                    role: "first_frame".to_string(),
-                    form: MaterializedRefForm::Base64(solid_png_b64(255, 0, 0)),
-                    time_s: None,
-                },
-                MaterializedRef {
-                    role: "last_frame".to_string(),
-                    form: MaterializedRefForm::Base64(solid_png_b64(0, 0, 255)),
-                    time_s: None,
-                },
+                MaterializedRef { role: "first_frame".to_string(), form: MaterializedRefForm::Base64(solid_png_b64(255, 0, 0)), time_s: None },
+                MaterializedRef { role: "last_frame".to_string(), form: MaterializedRefForm::Base64(solid_png_b64(0, 0, 255)), time_s: None },
             ],
         };
 
@@ -438,24 +416,18 @@ mod tests {
         let poll = provider.poll_status(&handle).await.unwrap();
         let url = poll.video_url.expect("video_url");
         let job_id = url.trim_start_matches("/mock/video/");
-        let stored = crate::providers::video::visual_mock::global_store()
-            .get(job_id).await.expect("stored bytes");
+        let stored = crate::providers::video::visual_mock::global_store().get(job_id).await.expect("stored bytes");
 
         assert_eq!(&stored[..6], b"GIF89a");
         // 10-frame 256x256 blend is meaningfully larger than the 8-frame
         // random-pattern fallback (4-byte placeholder dims).
-        assert!(stored.len() > 2000,
-            "expected real 10-frame blend GIF > 2000 bytes, got {}", stored.len());
+        assert!(stored.len() > 2000, "expected real 10-frame blend GIF > 2000 bytes, got {}", stored.len());
 
         // Compare against the no-refs fallback for the same prompt — they must differ.
-        let no_refs = MaterializedRequest {
-            refs: vec![],
-        };
+        let no_refs = MaterializedRequest { refs: vec![] };
         let handle2 = provider.generate(&schema, &base, &extras, &no_refs).await.unwrap();
-        let stored2 = crate::providers::video::visual_mock::global_store()
-            .get(&handle2.provider_job_id).await.expect("stored bytes");
-        assert_ne!(stored, stored2,
-            "keyframe-blend output must differ from prompt-only fallback");
+        let stored2 = crate::providers::video::visual_mock::global_store().get(&handle2.provider_job_id).await.expect("stored bytes");
+        assert_ne!(stored, stored2, "keyframe-blend output must differ from prompt-only fallback");
     }
 
     #[tokio::test]
@@ -463,12 +435,29 @@ mod tests {
         let provider = MockVideoProvider::new();
         let schema = ref_schema(HELD_MODEL);
         let base = crate::types::BaseGenerationRequest {
-            prompt: "a held clip".into(), model: HELD_MODEL.into(), n: 1, negative_prompt: None, seed: None,
-            reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: "a held clip".into(),
+            model: HELD_MODEL.into(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         };
         let extras = VideoExtras {
-            duration_seconds: 5.0, aspect_ratio: None, resolution: None, fps: None, extra: None, camera: None,
-            audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None,
+            duration_seconds: 5.0,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         };
         let materialized = MaterializedRequest { refs: vec![] };
         let handle = provider.generate(&schema, &base, &extras, &materialized).await.unwrap();

@@ -1,18 +1,21 @@
 use super::super::*;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use axum::{middleware, routing::{get, post}};
-use tower::ServiceExt;
-use crate::api::middleware::{auth_middleware, AppState, DEFAULT_ORG_ID, DEFAULT_APP_ID};
+use crate::api::middleware::{auth_middleware, AppState, DEFAULT_APP_ID, DEFAULT_ORG_ID};
 use crate::capabilities::CapabilityRegistry;
 use crate::config::{AppConfig, CacheGlobalConfig, Mode};
-use crate::db::sqlite::SqliteDatabase;
 use crate::db::prelude::*;
+use crate::db::sqlite::SqliteDatabase;
 use crate::proxy::cache::GenerationCache;
 use crate::proxy::materializer::Materializer;
 use crate::proxy::registry::ProviderRegistry;
 use crate::proxy::router::ProxyRouter;
 use crate::types::{Application, Organization};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::{
+    middleware,
+    routing::{get, post},
+};
+use tower::ServiceExt;
 
 async fn build_db() -> Arc<SqliteDatabase> {
     Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("db"))
@@ -21,17 +24,25 @@ async fn build_db() -> Arc<SqliteDatabase> {
 fn make_org(id: &str, slug: &str) -> Organization {
     let now = chrono::Utc::now();
     Organization {
-        id: id.to_string(), name: format!("Org {slug}"), slug: slug.to_string(),
-        plan: "free".to_string(), status: "active".to_string(),
-        created_at: now, updated_at: now,
+        id: id.to_string(),
+        name: format!("Org {slug}"),
+        slug: slug.to_string(),
+        plan: "free".to_string(),
+        status: "active".to_string(),
+        created_at: now,
+        updated_at: now,
     }
 }
 fn make_app(id: &str, org_id: &str, slug: &str) -> Application {
     let now = chrono::Utc::now();
     Application {
-        id: id.to_string(), org_id: org_id.to_string(), name: format!("App {slug}"),
-        slug: slug.to_string(), status: "active".to_string(),
-        created_at: now, updated_at: now,
+        id: id.to_string(),
+        org_id: org_id.to_string(),
+        name: format!("App {slug}"),
+        slug: slug.to_string(),
+        status: "active".to_string(),
+        created_at: now,
+        updated_at: now,
     }
 }
 
@@ -43,7 +54,11 @@ pub(in crate::api::handlers) async fn build_state(db: Arc<dyn crate::db::Databas
     let mat = Arc::new(Materializer::new());
     let cap_registry = Arc::new(CapabilityRegistry::shipped());
     Arc::new(AppState {
-        router, db, master_key, registry: cap_registry, materializer: mat,
+        router,
+        db,
+        master_key,
+        registry: cap_registry,
+        materializer: mat,
         rate_limiter: Arc::new(crate::api::middleware::rate_limit::RateLimiter::new()),
         in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
         oauth: crate::auth::oauth::OAuthConfig::default(),
@@ -77,8 +92,7 @@ async fn create_key_returns_id_and_secret() {
     let app = build_router(state);
 
     let body = serde_json::to_vec(&serde_json::json!({"name": "k", "scopes": "generate,read"})).unwrap();
-    let req = Request::builder().method("POST").uri("/v1/keys")
-        .header("content-type", "application/json").body(Body::from(body)).unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(body)).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -97,9 +111,13 @@ async fn bearer_secret_authenticates_and_scopes() {
 
     // Create a key under the default-org master context.
     let body = serde_json::to_vec(&serde_json::json!({"name": "bk", "scopes": "generate,read,admin"})).unwrap();
-    let req = Request::builder().method("POST").uri("/v1/keys")
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/keys")
         .header("authorization", "Bearer master")
-        .header("content-type", "application/json").body(Body::from(body)).unwrap();
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -108,9 +126,7 @@ async fn bearer_secret_authenticates_and_scopes() {
 
     // Use the secret as a Bearer token to call a read route → 200 + sees default-org data.
     db.insert_generation("g-bearer-1", None, "mock/v", "mock", "video", None, 0.0, Some(DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
-    let req = Request::builder().method("GET").uri("/v1/generations")
-        .header("authorization", format!("Bearer {}", secret))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("GET").uri("/v1/generations").header("authorization", format!("Bearer {}", secret)).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "bearer sk_live_ should authenticate");
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -126,14 +142,12 @@ async fn tenant_data_route_rejects_no_org() {
     let app = build_router(state);
 
     // GET /v1/keys with the hosted master key → 403 (no active org).
-    let req = Request::builder().method("GET").uri("/v1/keys")
-        .header("authorization", "Bearer master").body(Body::empty()).unwrap();
+    let req = Request::builder().method("GET").uri("/v1/keys").header("authorization", "Bearer master").body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "hosted master GET /v1/keys → 403");
 
     // GET /v1/generations likewise → 403.
-    let req = Request::builder().method("GET").uri("/v1/generations")
-        .header("authorization", "Bearer master").body(Body::empty()).unwrap();
+    let req = Request::builder().method("GET").uri("/v1/generations").header("authorization", "Bearer master").body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "hosted master GET /v1/generations → 403");
 }
@@ -161,8 +175,7 @@ async fn generations_are_isolated_per_tenant_via_endpoint() {
     let app = build_router(state);
 
     // Caller with app-A key sees only A's generation.
-    let req = Request::builder().method("GET").uri("/v1/generations")
-        .header("authorization", format!("Bearer {}", kp_a.secret)).body(Body::empty()).unwrap();
+    let req = Request::builder().method("GET").uri("/v1/generations").header("authorization", format!("Bearer {}", kp_a.secret)).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -188,22 +201,30 @@ async fn hosted_rejects_private_webhook_url_on_key_create() {
     // Cloud metadata endpoint → rejected.
     let body = serde_json::to_vec(&serde_json::json!({
         "name": "evil", "webhook_url": "http://169.254.169.254/latest/meta-data/"
-    })).unwrap();
-    let req = Request::builder().method("POST").uri("/v1/keys")
+    }))
+    .unwrap();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/keys")
         .header("authorization", format!("Bearer {}", kp.secret))
         .header("content-type", "application/json")
-        .body(Body::from(body)).unwrap();
+        .body(Body::from(body))
+        .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "private webhook_url must be rejected in hosted mode");
 
     // A public literal IP is accepted (no DNS needed).
     let body = serde_json::to_vec(&serde_json::json!({
         "name": "ok", "webhook_url": "https://93.184.216.34/hook"
-    })).unwrap();
-    let req = Request::builder().method("POST").uri("/v1/keys")
+    }))
+    .unwrap();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/keys")
         .header("authorization", format!("Bearer {}", kp.secret))
         .header("content-type", "application/json")
-        .body(Body::from(body)).unwrap();
+        .body(Body::from(body))
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED, "public webhook_url should be accepted");
 }
@@ -219,10 +240,9 @@ async fn single_tenant_allows_private_webhook_url() {
 
     let body = serde_json::to_vec(&serde_json::json!({
         "name": "local", "webhook_url": "http://127.0.0.1:9000/hook"
-    })).unwrap();
-    let req = Request::builder().method("POST").uri("/v1/keys")
-        .header("content-type", "application/json")
-        .body(Body::from(body)).unwrap();
+    }))
+    .unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(body)).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED, "the deployment's own key may use an internal webhook URL");
 }

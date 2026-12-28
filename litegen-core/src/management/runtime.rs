@@ -10,7 +10,6 @@
 //! - Provider configs rebuild the provider instance in the provider registry.
 //!   A job already in flight keeps the instance it submitted with.
 
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -60,7 +59,9 @@ pub async fn load_routes(store: &dyn ManagementStore) -> Result<Option<Vec<Route
 pub async fn keep_what_is_left_out(store: &dyn ManagementStore, settings: &mut GatewaySettings) -> Result<(), sqlx::Error> {
     fn keep<T: serde::de::DeserializeOwned>(field: &mut Option<Option<T>>, name: &str, stored: &serde_json::Value) -> Result<(), sqlx::Error> {
         if field.is_none() {
-            let unread = |_| sqlx::Error::Decode(format!("the {name} stored holds something this version of litegen can't read: name it in the settings you save").into());
+            let unread = |_| {
+                sqlx::Error::Decode(format!("the {name} stored holds something this version of litegen can't read: name it in the settings you save").into())
+            };
             *field = Some(serde_json::from_value(stored[name].clone()).map_err(unread)?);
         }
         Ok(())
@@ -82,7 +83,12 @@ pub async fn window_without_an_amount(store: &dyn ManagementStore, settings: &Ga
     let stored: serde_json::Value = stored_row(store, SETTINGS_KEY).await?.unwrap_or_default();
     let defaults = [
         ("default_org_budget_duration", &settings.default_org_budget_duration, "default_org_max_budget_usd", settings.default_org_max_budget_usd),
-        ("default_end_user_budget_duration", &settings.default_end_user_budget_duration, "default_end_user_max_budget_usd", settings.default_end_user_max_budget_usd),
+        (
+            "default_end_user_budget_duration",
+            &settings.default_end_user_budget_duration,
+            "default_end_user_max_budget_usd",
+            settings.default_end_user_max_budget_usd,
+        ),
     ];
     let alone = defaults.into_iter().find(|(name, window, _, usd)| {
         let window = window.as_ref().and_then(Option::as_deref);
@@ -125,7 +131,9 @@ pub fn validate_gateway_settings(s: &GatewaySettings) -> Result<(), String> {
     if s.alert_webhook_url.as_deref().is_some_and(|url| !crate::config::is_of_the_web(url)) {
         return Err("alert_webhook_url must be an http(s) URL".into());
     }
-    for (field, budget) in [("default_end_user_max_budget_usd", s.default_end_user_max_budget_usd), ("default_org_max_budget_usd", s.default_org_max_budget_usd)] {
+    for (field, budget) in
+        [("default_end_user_max_budget_usd", s.default_end_user_max_budget_usd), ("default_org_max_budget_usd", s.default_org_max_budget_usd)]
+    {
         if budget.flatten().is_some_and(|b| !b.is_finite() || b < 0.0) {
             return Err(format!("{field} must be a non-negative number"));
         }
@@ -186,9 +194,11 @@ pub fn validate_routes(list: &str, routes: &[RouteSpec]) -> Result<(), String> {
             if !known_provider(&d.provider) {
                 return Err(format!("{at}: unknown provider '{}'", d.provider));
             }
-            for (field, value, min, max) in
-                [("weight", u64::from(d.weight), 1, 10_000), ("max_retries", u64::from(d.max_retries), 0, 100), ("timeout_seconds", d.timeout_seconds, 1, 86_400)]
-            {
+            for (field, value, min, max) in [
+                ("weight", u64::from(d.weight), 1, 10_000),
+                ("max_retries", u64::from(d.max_retries), 0, 100),
+                ("timeout_seconds", d.timeout_seconds, 1, 86_400),
+            ] {
                 if !(min..=max).contains(&value) {
                     return Err(format!("{at}: {field} must be between {min} and {max}, not {value}"));
                 }
@@ -446,7 +456,11 @@ fn keeps_plain_credentials(settings: &ProviderSettings) -> bool {
 fn stored_otherwise(row: &StoredProviderConfig, encrypt: bool) -> bool {
     // What can't be read is left as it is.
     let Ok(settings) = parse_settings(row) else { return false };
-    if encrypt { keeps_plain_credentials(&settings) } else { keeps_redacted(&settings) }
+    if encrypt {
+        keeps_plain_credentials(&settings)
+    } else {
+        keeps_redacted(&settings)
+    }
 }
 
 /// Store each runtime provider config (or only `only`'s) again as `encrypt`
@@ -523,11 +537,7 @@ pub fn env_config(state: &AppState, name: &str) -> Option<ProviderEnvConfig> {
 
 /// Layer a runtime config over the env config: every field the runtime config
 /// sets wins, the rest falls through.
-pub fn effective_config(
-    env: Option<&ProviderEnvConfig>,
-    secrets: &ProviderSecrets,
-    settings: &ProviderSettings,
-) -> ProviderEnvConfig {
+pub fn effective_config(env: Option<&ProviderEnvConfig>, secrets: &ProviderSecrets, settings: &ProviderSettings) -> ProviderEnvConfig {
     let mut c = env.cloned().unwrap_or_else(blank_env_config);
     // One key and a pool are two ways to set the same thing, and a pool is
     // used first: either one set at runtime replaces both of the env's.
@@ -535,15 +545,33 @@ pub fn effective_config(
         c.api_key.clone_from(&secrets.api_key);
         c.api_keys.clone_from(&secrets.api_keys);
     }
-    if let Some(v) = &secrets.key_id { c.key_id = Some(v.clone()); }
-    if let Some(v) = &secrets.key_secret { c.key_secret = Some(v.clone()); }
-    if let Some(v) = &settings.api_base { c.api_base = Some(v.clone()); }
-    if let Some(v) = &settings.model_mapping { c.model_mapping = v.clone(); }
-    if let Some(v) = &settings.extra_headers { c.extra_headers = v.clone(); }
-    if let Some(v) = &settings.options { c.options = Some(v.clone()); }
-    if let Some(v) = &settings.region { c.region = Some(v.clone()); }
-    if let Some(v) = &settings.credentials_extra { c.credentials_extra = v.clone(); }
-    if let Some(v) = settings.enabled { c.enabled = v; }
+    if let Some(v) = &secrets.key_id {
+        c.key_id = Some(v.clone());
+    }
+    if let Some(v) = &secrets.key_secret {
+        c.key_secret = Some(v.clone());
+    }
+    if let Some(v) = &settings.api_base {
+        c.api_base = Some(v.clone());
+    }
+    if let Some(v) = &settings.model_mapping {
+        c.model_mapping = v.clone();
+    }
+    if let Some(v) = &settings.extra_headers {
+        c.extra_headers = v.clone();
+    }
+    if let Some(v) = &settings.options {
+        c.options = Some(v.clone());
+    }
+    if let Some(v) = &settings.region {
+        c.region = Some(v.clone());
+    }
+    if let Some(v) = &settings.credentials_extra {
+        c.credentials_extra = v.clone();
+    }
+    if let Some(v) = settings.enabled {
+        c.enabled = v;
+    }
     c
 }
 
@@ -638,9 +666,15 @@ pub async fn view_of_provider(state: &AppState, name: &str, stored: Option<Store
     };
     let effective = effective_config(env.as_ref(), &secrets, &settings);
     let mut modalities = Vec::new();
-    if IMAGE_PROVIDERS.contains(&name) { modalities.push("image".to_string()); }
-    if VIDEO_PROVIDERS.contains(&name) { modalities.push("video".to_string()); }
-    if MODEL3D_PROVIDERS.contains(&name) { modalities.push("model3d".to_string()); }
+    if IMAGE_PROVIDERS.contains(&name) {
+        modalities.push("image".to_string());
+    }
+    if VIDEO_PROVIDERS.contains(&name) {
+        modalities.push("video".to_string());
+    }
+    if MODEL3D_PROVIDERS.contains(&name) {
+        modalities.push("model3d".to_string());
+    }
     let active = state.router.registry.registered_config(name).await.is_some();
     let serving = keys_hint(effective.api_key.as_deref(), effective.api_keys.as_deref(), effective.key_id.as_deref());
     let mut header_names: Vec<String> = effective.extra_headers.keys().cloned().collect();
@@ -649,7 +683,14 @@ pub async fn view_of_provider(state: &AppState, name: &str, stored: Option<Store
         name: name.to_string(),
         modalities,
         active,
-        source: if stored.is_some() { "runtime" } else if env.is_some() { "env" } else { "none" }.to_string(),
+        source: if stored.is_some() {
+            "runtime"
+        } else if env.is_some() {
+            "env"
+        } else {
+            "none"
+        }
+        .to_string(),
         has_secret: serving.is_some() || effective.key_secret.is_some(),
         key_hint: hint.or(serving),
         api_base: effective.api_base.as_deref().map(shown_api_base),
@@ -724,12 +765,7 @@ pub async fn refresh(state: &AppState) -> Result<bool, sqlx::Error> {
     // The clock file links go by: this replica's own drifts.
     state.router.link_signer.keep_time_with(&*state.db).await;
     let Some(store) = state.db.management() else { return Ok(false) };
-    let parts = [
-        sync_gateway(state, store).await,
-        sync_models(state, store).await,
-        sync_model_states(state, store).await,
-        sync_providers(state, store).await,
-    ];
+    let parts = [sync_gateway(state, store).await, sync_models(state, store).await, sync_model_states(state, store).await, sync_providers(state, store).await];
     parts.into_iter().try_fold(false, |changed, part| Ok(changed | part?))
 }
 
@@ -1121,10 +1157,7 @@ pub async fn apply_at_boot(state: &AppState) -> Result<BootReport, sqlx::Error> 
     let encrypt = encrypts_credentials(&gateway);
     let routes = load_routes(store).await?;
     report.routes_overridden = routes.is_some();
-    state.router.set_overrides(crate::proxy::router::RuntimeOverrides {
-        model_routes: routes.map(|r| r.iter().map(route_spec_to_config).collect()),
-        gateway,
-    });
+    state.router.set_overrides(crate::proxy::router::RuntimeOverrides { model_routes: routes.map(|r| r.iter().map(route_spec_to_config).collect()), gateway });
 
     for row in store.list_runtime_models().await? {
         if apply_runtime_model(state, &row) {
@@ -1235,7 +1268,11 @@ mod tests {
     async fn what_this_replica_has_is_shown_soon_while_the_database_is_away() {
         let db = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default()));
-        let router = crate::proxy::router::ProxyRouter::new(Arc::new(crate::proxy::registry::ProviderRegistry::new()), cache, Arc::new(crate::config::AppConfig::default()));
+        let router = crate::proxy::router::ProxyRouter::new(
+            Arc::new(crate::proxy::registry::ProviderRegistry::new()),
+            cache,
+            Arc::new(crate::config::AppConfig::default()),
+        );
         let state = AppState {
             router: Arc::new(router),
             db: db.clone(),
@@ -1331,8 +1368,15 @@ mod tests {
         assert!(bad(GatewaySettings { default_end_user_budget_duration: Some(Some("soon".into())), ..Default::default() }).contains("budget_duration"));
         assert!(bad(GatewaySettings { default_org_max_budget_usd: Some(Some(f64::NAN)), ..Default::default() }).contains("default_org_max_budget_usd"));
         assert!(bad(GatewaySettings { default_org_budget_duration: Some(Some("soon".into())), ..Default::default() }).contains("budget_duration"));
-        assert!(validate_gateway_settings(&GatewaySettings { default_org_max_budget_usd: Some(Some(0.0)), default_org_budget_duration: Some(Some("30d".into())), ..Default::default() }).is_ok());
-        assert!(bad(GatewaySettings { storage_access_signed_url_ttl_seconds: Some(59), ..Default::default() }).contains("storage_access_signed_url_ttl_seconds"));
+        assert!(validate_gateway_settings(&GatewaySettings {
+            default_org_max_budget_usd: Some(Some(0.0)),
+            default_org_budget_duration: Some(Some("30d".into())),
+            ..Default::default()
+        })
+        .is_ok());
+        assert!(
+            bad(GatewaySettings { storage_access_signed_url_ttl_seconds: Some(59), ..Default::default() }).contains("storage_access_signed_url_ttl_seconds")
+        );
         assert!(bad(GatewaySettings { storage_access_signed_url_ttl_seconds: Some(604_801), ..Default::default() }).contains("604800"));
         assert!(validate_gateway_settings(&GatewaySettings { storage_access_signed_url_ttl_seconds: Some(60), ..Default::default() }).is_ok());
         assert!(bad(GatewaySettings { storage_access_retention_days: Some(36_501), ..Default::default() }).contains("storage_access_retention_days"));

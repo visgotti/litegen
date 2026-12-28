@@ -149,12 +149,8 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
             }
             "header" => {
                 let (arg, header, fallback) = match name.to_ascii_lowercase().as_str() {
-                    "idempotency-key" => {
-                        ("idempotency_key", "idempotency-key", "Send the same key again on a retry, so the call is never billed twice.")
-                    }
-                    "x-litegen-keep-outputs" => {
-                        ("keep_outputs", "x-litegen-keep-outputs", "`false` keeps no copy of this request's output anywhere.")
-                    }
+                    "idempotency-key" => ("idempotency_key", "idempotency-key", "Send the same key again on a retry, so the call is never billed twice."),
+                    "x-litegen-keep-outputs" => ("keep_outputs", "x-litegen-keep-outputs", "`false` keeps no copy of this request's output anywhere."),
                     // How long to wait for an image, which a call says in
                     // seconds (`timeout_seconds`, below).
                     "prefer" => continue,
@@ -253,10 +249,7 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
         plan.local.extend(BESIDE_THE_REQUEST.map(String::from));
     }
     if PREVIEWS.contains(&def.name) {
-        props.insert(
-            "preview".into(),
-            json!({ "type": "boolean", "default": true, "description": PREVIEW_TEXT }),
-        );
+        props.insert("preview".into(), json!({ "type": "boolean", "default": true, "description": PREVIEW_TEXT }));
         plan.local.push("preview".into());
     }
 
@@ -268,7 +261,10 @@ pub fn build(doc: &Value, def: &ToolDef) -> Result<(Map<String, Value>, ArgPlan)
             ("image_upload_id", "The image to segment, by the id of an upload its file was sent to (create_upload)."),
             ("image_url", "The image to segment, by its public http(s) URL."),
         ] {
-            props.insert(name.into(), json!({ "type": "string", "description": format!("{what} Give exactly one of image_generation_id, image_upload_id, image_url and image.") }));
+            props.insert(
+                name.into(),
+                json!({ "type": "string", "description": format!("{what} Give exactly one of image_generation_id, image_upload_id, image_url and image.") }),
+            );
             plan.local.push(name.into());
         }
         required.retain(|r| r != "image");
@@ -325,11 +321,7 @@ fn normalize(schema: &Value, components: &Value, seen: &mut Vec<String>) -> Map<
         if let Some(members) = obj.get(keyword).and_then(Value::as_array) {
             // Drop the null member before normalizing: normalized, `{"type":"null"}`
             // loses its type and becomes `{}`, which matches every value.
-            let kept: Vec<Map<String, Value>> = members
-                .iter()
-                .filter(|m| !is_null_schema(m))
-                .map(|m| normalize(m, components, seen))
-                .collect();
+            let kept: Vec<Map<String, Value>> = members.iter().filter(|m| !is_null_schema(m)).map(|m| normalize(m, components, seen)).collect();
             match kept.as_slice() {
                 [] => {}
                 [only] => merge(&mut out, only.clone()),

@@ -4,16 +4,13 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, unbilled_refusal, with_json, Answer, Call};
 use crate::providers::video::kling::kling_refusal;
-use crate::providers::auth::AuthSpec;
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// Tencent TokenHub's production API base. Every TokenHub endpoint litegen
 /// calls is under it: `/wand/hunyuan-image/…`, `/wand/hunyuan-video/…`,
@@ -585,7 +582,15 @@ fn with_ratio_and_tier(mut body: Value, model: &ModelSchema, extras: &ImageExtra
 impl TokenHubImageProvider {
     /// Kling's and Vidu's image APIs resold: submit, record the accepted task
     /// (from here it is never sent again), and wait for its image.
-    async fn run_job(&self, shape: Shape, prefix: &str, endpoint: &str, native: &str, body: Value, extras: &ImageExtras) -> Result<GenerationOutput, ProviderError> {
+    async fn run_job(
+        &self,
+        shape: Shape,
+        prefix: &str,
+        endpoint: &str,
+        native: &str,
+        body: Value,
+        extras: &ImageExtras,
+    ) -> Result<GenerationOutput, ProviderError> {
         let answer = self.post(&format!("{prefix}/{endpoint}"), body).await?;
         // "v3 / o1 / v3-omni 为 data.task_id，v4 / v4-long 为 data.id".
         let (submit, named) = match shape {
@@ -752,10 +757,8 @@ impl ImageProvider for TokenHubImageProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let (endpoint, native, shape) = route(&model.id).ok_or_else(|| ProviderError::ModelNotSupported {
-            model: model.id.clone(),
-            provider: "tokenhub".into(),
-        })?;
+        let (endpoint, native, shape) =
+            route(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "tokenhub".into() })?;
         // The quote asked the same before anything was reserved.
         let roles = materialized.roles();
         self.preflight(model, base, extras, &roles)?;
@@ -809,9 +812,9 @@ impl ImageProvider for TokenHubImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::proxy::materializer::MaterializedRef;
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::types::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -837,19 +840,42 @@ mod tests {
 
     fn base(prompt: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: ID.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: ID.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(), output_format: None, background: None, expand: None,
-            layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -869,12 +895,12 @@ mod tests {
 
     async fn vendor() -> MockServer {
         let server = MockServer::start().await;
-        Mock::given(method("GET")).and(path("/result/main.png"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec()))
-            .mount(&server).await;
-        Mock::given(method("POST")).and(path(PATH))
+        Mock::given(method("GET")).and(path("/result/main.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec())).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path(PATH))
             .respond_with(ResponseTemplate::new(200).set_body_json(answer(&format!("{}/result/main.png", server.uri()))))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         server
     }
 
@@ -891,10 +917,8 @@ mod tests {
     #[tokio::test]
     async fn hy_image_3_5_sends_its_prompt_as_one_user_message_with_the_pooled_key() {
         let server = vendor().await;
-        let out = pooled(&server.uri())
-            .generate(&ref_schema(ID), &base("a golden retriever on a beach at dusk"), &extras(), &no_refs())
-            .await
-            .expect("generated");
+        let out =
+            pooled(&server.uri()).generate(&ref_schema(ID), &base("a golden retriever on a beach at dusk"), &extras(), &no_refs()).await.expect("generated");
         assert_eq!(out.data, PNG);
         assert_eq!(out.content_type, "image/png");
 
@@ -952,7 +976,11 @@ mod tests {
             server.reset().await;
             let server_uri = server.uri();
             Mock::given(method("GET")).and(path("/result/main.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec())).mount(&server).await;
-            Mock::given(method("POST")).and(path(PATH)).respond_with(ResponseTemplate::new(200).set_body_json(answer(&format!("{server_uri}/result/main.png")))).mount(&server).await;
+            Mock::given(method("POST"))
+                .and(path(PATH))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer(&format!("{server_uri}/result/main.png"))))
+                .mount(&server)
+                .await;
             let mut e = extras();
             e.size = size.map(str::to_string);
             e.resolution = tier.map(str::to_string);
@@ -1055,7 +1083,11 @@ mod tests {
             })
         );
         server.reset().await;
-        Mock::given(method("POST")).and(path(SI)).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "b64_json": b64(PNG) }] }))).mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path(SI))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "b64_json": b64(PNG) }] })))
+            .mount(&server)
+            .await;
         let mut e = extras();
         e.size = Some("2560x1440".into());
         p.generate(&ref_schema(SEEDREAM), &b, &e, &no_refs()).await.expect("generated");
@@ -1079,7 +1111,10 @@ mod tests {
         e.extra = Some(json!({ "model": "other", "response_format": "url", "size": "1K", "prompt": "y", "watermark": false }));
         p.generate(&ref_schema(SEEDREAM), &base("x"), &e, &no_refs()).await.expect("generated");
         let body = si_body(&server).await;
-        assert_eq!((body["model"].as_str(), body["response_format"].as_str(), body["prompt"].as_str()), (Some("seedream-image-v5.0-pro"), Some("b64_json"), Some("x")));
+        assert_eq!(
+            (body["model"].as_str(), body["response_format"].as_str(), body["prompt"].as_str()),
+            (Some("seedream-image-v5.0-pro"), Some("b64_json"), Some("x"))
+        );
         assert!(body.get("size").is_none() && body["watermark"] == false, "{body}");
         server.reset().await;
         Mock::given(method("POST")).and(path(SI)).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [] }))).mount(&server).await;
@@ -1097,9 +1132,13 @@ mod tests {
     async fn kling_image_submits_polls_and_downloads() {
         let server = MockServer::start().await;
         let uri = server.uri();
-        Mock::given(method("POST")).and(path("/wand/kling-image/generation"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "message": "SUCCEED", "data": { "task_id": "ki1", "task_status": "submitted" } })))
-            .mount(&server).await;
+        Mock::given(method("POST"))
+            .and(path("/wand/kling-image/generation"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "message": "SUCCEED", "data": { "task_id": "ki1", "task_status": "submitted" } })),
+            )
+            .mount(&server)
+            .await;
         Mock::given(method("GET")).and(path("/wand/kling-image/tasks/ki1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "task_id": "ki1", "task_status": "succeed", "task_result": { "images": [{ "index": 0, "url": format!("{uri}/result/main.png") }] } } })))
             .mount(&server).await;
@@ -1129,12 +1168,19 @@ mod tests {
     #[tokio::test]
     async fn kling_omni_images_go_as_a_list_and_a_failure_names_its_reason() {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path("/wand/kling-image/generation"))
+        Mock::given(method("POST"))
+            .and(path("/wand/kling-image/generation"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "task_id": "ko1", "task_status": "submitted" } })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/wand/kling-image/tasks/ko1"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "task_id": "ko1", "task_status": "failed", "task_status_msg": "risk control" } })))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/wand/kling-image/tasks/ko1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "code": 0, "data": { "task_id": "ko1", "task_status": "failed", "task_status_msg": "risk control" } })),
+            )
+            .mount(&server)
+            .await;
         let refs = MaterializedRequest {
             refs: vec![
                 MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("AAAA".into()), time_s: None },
@@ -1149,7 +1195,10 @@ mod tests {
         }
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received.iter().find(|r| r.url.path() == "/wand/kling-image/generation").unwrap().body).unwrap();
-        assert_eq!((body["image_list"].clone(), body["resolution"].as_str(), body["result_type"].as_str()), (json!(["AAAA", "BBBB"]), Some("4k"), Some("single")));
+        assert_eq!(
+            (body["image_list"].clone(), body["resolution"].as_str(), body["result_type"].as_str()),
+            (json!(["AAAA", "BBBB"]), Some("4k"), Some("single"))
+        );
         assert!(body.get("image").is_none() && body.get("negative_prompt").is_none(), "{body}");
     }
 
@@ -1163,17 +1212,23 @@ mod tests {
     async fn kling_omni_text_to_image_never_rides_on_the_auto_default() {
         for id in ["tokenhub/kling-image-o1", "tokenhub/kling-image-v3-omni"] {
             let server = MockServer::start().await;
-            Mock::given(method("POST")).and(path("/wand/kling-image/generation"))
+            Mock::given(method("POST"))
+                .and(path("/wand/kling-image/generation"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "task_id": "ko2", "task_status": "submitted" } })))
-                .mount(&server).await;
-            Mock::given(method("GET")).and(path("/wand/kling-image/tasks/ko2"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "code": 0, "data": { "task_id": "ko2", "task_status": "failed", "task_status_msg": "stop" } })))
-                .mount(&server).await;
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/wand/kling-image/tasks/ko2"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({ "code": 0, "data": { "task_id": "ko2", "task_status": "failed", "task_status_msg": "stop" } })),
+                )
+                .mount(&server)
+                .await;
             let p = pooled(&server.uri());
             let _ = p.generate(&ref_schema(id), &base("a lighthouse"), &extras(), &no_refs()).await;
-            let one = MaterializedRequest {
-                refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("AAAA".into()), time_s: None }],
-            };
+            let one =
+                MaterializedRequest { refs: vec![MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64("AAAA".into()), time_s: None }] };
             let _ = p.generate(&ref_schema(id), &base("the same, at dusk"), &extras(), &one).await;
             let bodies: Vec<Value> = server
                 .received_requests()
@@ -1202,12 +1257,16 @@ mod tests {
     async fn vidu_image_submits_polls_and_downloads() {
         let server = MockServer::start().await;
         let uri = server.uri();
-        Mock::given(method("POST")).and(path("/wand/vidu-image/generation"))
+        Mock::given(method("POST"))
+            .and(path("/wand/vidu-image/generation"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "task_id": "vi1", "state": "created" })))
-            .mount(&server).await;
-        Mock::given(method("GET")).and(path("/wand/vidu-image/tasks/vi1"))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/wand/vidu-image/tasks/vi1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "state": "success", "creations": [{ "url": format!("{uri}/result/main.png") }] })))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         Mock::given(method("GET")).and(path("/result/main.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec())).mount(&server).await;
         let mut e = extras();
         e.resolution = Some("1K".into());
@@ -1406,7 +1465,8 @@ mod tests {
         e.aspect_ratio = Some("21:9".into());
         let mut b = base("the dog of @image_1 in the room of @image_2");
         b.n = 4;
-        let (body, out) = asked(id, at, submit.clone(), Some(("/wand/kling-image/tasks/k4", done.clone())), &b, &e, &with(vec![image("init"), image("init")])).await;
+        let (body, out) =
+            asked(id, at, submit.clone(), Some(("/wand/kling-image/tasks/k4", done.clone())), &b, &e, &with(vec![image("init"), image("init")])).await;
         assert_eq!(out.expect("generated").data, PNG);
         assert_eq!(e.vendor_job.get().as_deref(), Some("k4"), "the accepted task is recorded before polling");
         assert_eq!(
@@ -1437,7 +1497,12 @@ mod tests {
         let id = "tokenhub/kling-image-v4-long";
         let at = "/wand/kling-image/long-image-generation";
         let submit = json!({ "code": 0, "data": { "id": "kl", "status": "submitted" } });
-        let done = || Some(("/wand/kling-image/tasks/kl", json!({ "code": 0, "data": [{ "id": "kl", "status": "succeeded", "outputs": [{ "type": "image", "url": "{uri}/result/main.png" }] }] })));
+        let done = || {
+            Some((
+                "/wand/kling-image/tasks/kl",
+                json!({ "code": 0, "data": [{ "id": "kl", "status": "succeeded", "outputs": [{ "type": "image", "url": "{uri}/result/main.png" }] }] }),
+            ))
+        };
         let mut e = extras();
         e.extra = Some(json!({ "length": "short", "skill": "webpage" }));
         let (body, out) = asked(id, at, submit.clone(), done(), &base("a page for @image_1"), &e, &with(vec![image("init")])).await;
@@ -1481,7 +1546,16 @@ mod tests {
             body,
             json!({ "model": "minimax-image-h3", "prompt": "an orange cat", "response_format": "url", "area": "2K", "aspect_ratio": "16:9", "output_format": "webp", "aigc_watermark": false, "output_compression": 80 })
         );
-        let (body, _) = asked("tokenhub/minimax-image-h3-highspeed", "/wand/minimax-image/edits", answer.clone(), None, &base("a beach"), &extras(), &with(vec![image("init"), image("init")])).await;
+        let (body, _) = asked(
+            "tokenhub/minimax-image-h3-highspeed",
+            "/wand/minimax-image/edits",
+            answer.clone(),
+            None,
+            &base("a beach"),
+            &extras(),
+            &with(vec![image("init"), image("init")]),
+        )
+        .await;
         assert_eq!((body["model"].as_str(), body["area"].as_str()), (Some("minimax-image-h3-highspeed"), Some("4K")), "the row's 4K, TokenHub's own default");
         let uri = format!("data:image/png;base64,{GOLDEN}");
         assert_eq!(body["images"], json!([{ "image_url": uri }, { "image_url": uri }]));
@@ -1513,7 +1587,11 @@ mod tests {
             let mut e = extras();
             e.aspect_ratio = Some(r.clone());
             let (body, _) = asked(id, at, answer.clone(), None, &base("x"), &e, &no_refs()).await;
-            let (w, h) = body["size"].as_str().and_then(|s| s.split_once('x')).map(|(w, h)| (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap())).unwrap_or_else(|| panic!("{r}: {body}"));
+            let (w, h) = body["size"]
+                .as_str()
+                .and_then(|s| s.split_once('x'))
+                .map(|(w, h)| (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap()))
+                .unwrap_or_else(|| panic!("{r}: {body}"));
             assert!(sizes.values.contains(&(w, h)), "{r} → {w}x{h} is one of the seven");
             let (rw, rh) = r.split_once(':').map(|(a, b)| (a.parse::<u32>().unwrap(), b.parse::<u32>().unwrap())).unwrap();
             assert_eq!(w * rh, h * rw, "{r} → {w}x{h}");
@@ -1523,7 +1601,10 @@ mod tests {
         let edit = "tokenhub/hidream-image-o1-1.5-edit";
         let (body, out) = asked(edit, "/wand/hidream-image/images/edits", answer, None, &base("a red dress"), &e, &with(vec![image("init")])).await;
         out.expect("edited");
-        assert_eq!(body, json!({ "model": "hidream-image-o1-1.5-edit", "prompt": "a red dress", "size": "2560x1440", "images": [format!("data:image/png;base64,{GOLDEN}")] }));
+        assert_eq!(
+            body,
+            json!({ "model": "hidream-image-o1-1.5-edit", "prompt": "a red dress", "size": "2560x1440", "images": [format!("data:image/png;base64,{GOLDEN}")] })
+        );
         refused(edit, &base("x"), &extras(), &no_refs(), "edits an image").await;
         e.aspect_ratio = Some("16:9".into());
         refused(id, &base("x"), &e, &no_refs(), "a size or an aspect_ratio").await;
@@ -1536,9 +1617,13 @@ mod tests {
         let mut e = extras();
         e.resolution = Some("2K".into());
         e.background = Some("transparent".into());
-        let (body, out) = asked("tokenhub/seedream-image-v5.5", SI, json!({ "data": [{ "b64_json": b64(PNG) }] }), None, &base("a red bicycle"), &e, &no_refs()).await;
+        let (body, out) =
+            asked("tokenhub/seedream-image-v5.5", SI, json!({ "data": [{ "b64_json": b64(PNG) }] }), None, &base("a red bicycle"), &e, &no_refs()).await;
         assert_eq!(out.expect("generated").data, PNG);
-        assert_eq!(body, json!({ "model": "seedream-image-v5.5", "prompt": "a red bicycle", "response_format": "b64_json", "size": "2K", "background": "transparent" }));
+        assert_eq!(
+            body,
+            json!({ "model": "seedream-image-v5.5", "prompt": "a red bicycle", "response_format": "b64_json", "size": "2K", "background": "transparent" })
+        );
     }
 
     /// Each async route's tier table maps every declared tier to the vendor's spelling.
@@ -1574,13 +1659,16 @@ mod tests {
     #[tokio::test]
     async fn a_failure_frame_or_a_refusal_names_the_vendors_reason() {
         let server = MockServer::start().await;
-        Mock::given(method("POST")).and(path(PATH)).and(header("authorization", "Bearer th-pooled"))
+        Mock::given(method("POST"))
+            .and(path(PATH))
+            .and(header("authorization", "Bearer th-pooled"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "abc123", "object": "image.chat.completion.chunk", "round": 0,
                 "choices": [{ "index": 0, "delta": {}, "finish_reason": "error" }],
                 "error": { "type": "invalid_request_error", "code": "content_filter", "message": "input moderation rejected", "request_id": "x" }
             })))
-            .mount(&server).await;
+            .mount(&server)
+            .await;
         let p = pooled(&server.uri());
         match p.generate(&ref_schema(ID), &base("x"), &extras(), &no_refs()).await {
             Err(ProviderError::Verdict { message, .. }) => {
@@ -1590,9 +1678,11 @@ mod tests {
         }
         for (status, retryable) in [(422, false), (401, false), (429, true), (500, true)] {
             server.reset().await;
-            Mock::given(method("POST")).and(path(PATH))
+            Mock::given(method("POST"))
+                .and(path(PATH))
                 .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "error": { "code": "1300", "message": "Trigger the platform strategy" } })))
-                .mount(&server).await;
+                .mount(&server)
+                .await;
             let err = p.generate(&ref_schema(ID), &base("x"), &extras(), &no_refs()).await.expect_err("failed");
             assert_eq!(err.is_retryable(), retryable, "HTTP {status}: {err:?}");
             assert!(err.to_string().contains("Trigger the platform strategy"), "HTTP {status}: {err}");

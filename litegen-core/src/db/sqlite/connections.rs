@@ -104,7 +104,11 @@ impl Connections {
 
     /// The connections that `sql` takes one of.
     fn of(&self, sql: &str) -> &SqlitePool {
-        if only_reads(sql) { &self.readers } else { &self.writer }
+        if only_reads(sql) {
+            &self.readers
+        } else {
+            &self.writer
+        }
     }
 }
 
@@ -123,7 +127,9 @@ async fn has_nothing_open(connection: &mut SqliteConnection) -> Result<bool, sql
     // On a full disk every change ends so.
     static SAID: crate::shared::Throttle = crate::shared::Throttle::new();
     if open && SAID.due(std::time::Instant::now()) {
-        tracing::warn!("a connection to the SQLite database was left within a transaction, as a full disk leaves it: it is closed, and another takes its place");
+        tracing::warn!(
+            "a connection to the SQLite database was left within a transaction, as a full disk leaves it: it is closed, and another takes its place"
+        );
     }
     Ok(!open)
 }
@@ -278,7 +284,8 @@ mod tests {
         let mut tx = db.pool().begin_with("BEGIN IMMEDIATE").await.expect("a transaction of its own");
         secret("in a transaction").execute(&mut *tx).await.unwrap();
         tx.commit().await.unwrap();
-        let seen: (i64, i64) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM api_keys), (SELECT COUNT(*) FROM server_secrets)").fetch_one(&beside).await.unwrap();
+        let seen: (i64, i64) =
+            sqlx::query_as("SELECT (SELECT COUNT(*) FROM api_keys), (SELECT COUNT(*) FROM server_secrets)").fetch_one(&beside).await.unwrap();
         assert_eq!(seen, (1, 1), "keys and secrets, as everybody else sees them");
         beside.begin_with("BEGIN IMMEDIATE").await.expect("nobody holds the database");
     }

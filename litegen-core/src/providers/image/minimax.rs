@@ -3,15 +3,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::AuthSpec;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Answer, Call, Refusal, Refused};
 use crate::providers::video::minimax::{made_of, minimax_refusal, v2_base, KEY_QUESTION};
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// MiniMax's refusal of a call to image-01, which makes the image while it is
 /// open: [`minimax_refusal`], but of an image it had made and withheld
@@ -47,9 +44,7 @@ pub struct MiniMaxImageProvider {
 
 impl MiniMaxImageProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("minimax", "https://api.minimax.io/v1", AuthSpec::bearer(), super::LONGEST_CALL),
-        }
+        Self { api: VendorApi::new("minimax", "https://api.minimax.io/v1", AuthSpec::bearer(), super::LONGEST_CALL) }
     }
 
     fn resolve_model(model_id: &str) -> &str {
@@ -230,15 +225,15 @@ impl ImageProvider for MiniMaxImageProvider {
             body["seed"] = Value::Number(seed.into());
         }
         // subject_reference: [{type: "character", image_file: <url or data-uri>}]
-        let subject_ref: Vec<Value> =
-            materialized.refs.iter().map(|r| json!({ "type": "character", "image_file": r.form.to_url() })).collect();
+        let subject_ref: Vec<Value> = materialized.refs.iter().map(|r| json!({ "type": "character", "image_file": r.form.to_url() })).collect();
         if !subject_ref.is_empty() {
             body["subject_reference"] = Value::Array(subject_ref);
         }
         // `extra` adds the endpoint's own fields; it cannot replace one litegen
         // sets (rule 11).
         if let Some(obj) = body.as_object_mut() {
-            let owned = |k: &str| matches!(k, "model" | "prompt" | "n" | "response_format" | "aspect_ratio" | "subject_reference" | "width" | "height" | "seed");
+            let owned =
+                |k: &str| matches!(k, "model" | "prompt" | "n" | "response_format" | "aspect_ratio" | "subject_reference" | "width" | "height" | "seed");
             for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
                 obj.insert(k.clone(), v.clone());
             }
@@ -253,7 +248,11 @@ impl ImageProvider for MiniMaxImageProvider {
             // @see https://platform.minimax.io/docs/api-reference/image-generation-t2i.md (2026-12-26)
             let blocked = &answer["metadata"]["failed_count"];
             let blocked = blocked.as_u64().or_else(|| blocked.as_str()?.parse().ok()).unwrap_or(0);
-            let why = if blocked > 0 { "MiniMax withheld the image for content safety".into() } else { super::by_its_list(images, "MiniMax response missing data.image_base64") };
+            let why = if blocked > 0 {
+                "MiniMax withheld the image for content safety".into()
+            } else {
+                super::by_its_list(images, "MiniMax response missing data.image_base64")
+            };
             return Err(super::failed(why, &answer));
         };
         output(native, b64)
@@ -267,8 +266,8 @@ impl ImageProvider for MiniMaxImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
     use crate::proxy::materializer::MaterializedRefForm;
+    use crate::types::*;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -288,22 +287,42 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: Some("16:9".to_string()), quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(),
-            output_format: None, background: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: Some("16:9".to_string()),
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -320,7 +339,10 @@ mod tests {
                 .mount(&server)
                 .await;
             let id = "minimax/image-01";
-            let e = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a koi pond", id), &make_extras(), &Default::default()).await.expect_err("no image");
+            let e = make_provider(&server.uri())
+                .generate(&ref_schema(id), &make_base("a koi pond", id), &make_extras(), &Default::default())
+                .await
+                .expect_err("no image");
             assert_eq!(e.is_retryable(), again, "{code}: {e:?}");
             assert!(e.to_string().contains(says) && e.to_string().contains(&code.to_string()), "{e}");
         }
@@ -397,12 +419,17 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/image_generation"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "image_base64": [B64.encode(b"IMG")] }, "base_resp": { "status_code": 0 } })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "data": { "image_base64": [B64.encode(b"IMG")] }, "base_resp": { "status_code": 0 } })),
+            )
             .mount(&server)
             .await;
         let mut base = make_base("a fox", "minimax/image-01");
         base.n = 4;
-        make_provider(&server.uri()).generate(&ref_schema("minimax/image-01"), &base, &make_extras(), &crate::proxy::materializer::MaterializedRequest::default()).await.unwrap();
+        make_provider(&server.uri())
+            .generate(&ref_schema("minimax/image-01"), &base, &make_extras(), &crate::proxy::materializer::MaterializedRequest::default())
+            .await
+            .unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert!(body.get("n").is_none(), "{body}");
     }
@@ -418,7 +445,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/image_generation"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "image_base64": [B64.encode(b"IMG")] }, "base_resp": { "status_code": 0 } })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "data": { "image_base64": [B64.encode(b"IMG")] }, "base_resp": { "status_code": 0 } })),
+            )
             .mount(&server)
             .await;
         let mut base = make_base("a fox", "minimax/image-01");
@@ -426,7 +455,10 @@ mod tests {
         let mut extras = make_extras();
         extras.size = Some("1024x768".into());
         extras.extra = Some(json!({ "width": 512, "height": 512, "seed": 1 }));
-        make_provider(&server.uri()).generate(&ref_schema("minimax/image-01"), &base, &extras, &crate::proxy::materializer::MaterializedRequest::default()).await.unwrap();
+        make_provider(&server.uri())
+            .generate(&ref_schema("minimax/image-01"), &base, &extras, &crate::proxy::materializer::MaterializedRequest::default())
+            .await
+            .unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert_eq!((body["width"].as_u64(), body["height"].as_u64(), body["seed"].as_i64()), (Some(1024), Some(768), Some(42)), "{body}");
         assert!(body.get("aspect_ratio").is_none(), "the ratio would take priority over the size: {body}");
@@ -443,7 +475,15 @@ mod tests {
             .await;
         let mut p = make_provider(&server.uri());
         p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let err = p.generate(&ref_schema("minimax/image-01"), &make_base("x", "minimax/image-01"), &make_extras(), &crate::proxy::materializer::MaterializedRequest::default()).await.unwrap_err();
+        let err = p
+            .generate(
+                &ref_schema("minimax/image-01"),
+                &make_base("x", "minimax/image-01"),
+                &make_extras(),
+                &crate::proxy::materializer::MaterializedRequest::default(),
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
@@ -512,7 +552,10 @@ mod tests {
                 extras.output_format = Some("png".into());
                 let mut base = make_base("an orange cat on a windowsill", id);
                 base.n = 3;
-                let out = make_provider(&server.uri()).generate(&ref_schema(id), &base, &extras, &MaterializedRequest::default()).await.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+                let out = make_provider(&server.uri())
+                    .generate(&ref_schema(id), &base, &extras, &MaterializedRequest::default())
+                    .await
+                    .unwrap_or_else(|e| panic!("{id}: {e:?}"));
                 assert_eq!((out.data, out.content_type.as_str()), (png(), "image/png"));
                 assert_eq!(out.metadata.get("revised_prompt"), Some(&json!("Warm afternoon light")));
                 let mut want = json!({
@@ -538,11 +581,18 @@ mod tests {
         mount_h3(&server, "/images/edits", &png()).await;
         let refs = MaterializedRequest {
             refs: vec![
-                crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()), time_s: None },
+                crate::proxy::materializer::MaterializedRef {
+                    role: "init".into(),
+                    form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()),
+                    time_s: None,
+                },
                 crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(B64.encode(png())), time_s: None },
             ],
         };
-        make_provider(&server.uri()).generate(&ref_schema(id), &make_base("swap the cat in image 1 for the dog in image 2", id), &h3_extras(), &refs).await.unwrap();
+        make_provider(&server.uri())
+            .generate(&ref_schema(id), &make_base("swap the cat in image 1 for the dog in image 2", id), &h3_extras(), &refs)
+            .await
+            .unwrap();
         let body = first_body(&server).await;
         assert_eq!(
             body["images"],
@@ -565,7 +615,8 @@ mod tests {
         let mut extras = h3_extras();
         extras.size = Some("2720x1536".into());
         for (tier, ratio) in [(Some("2K"), None), (None, Some("16:9"))] {
-            let mixed = ImageExtras { resolution: tier.map(str::to_string), aspect_ratio: ratio.map(str::to_string), size: extras.size.clone(), ..make_extras() };
+            let mixed =
+                ImageExtras { resolution: tier.map(str::to_string), aspect_ratio: ratio.map(str::to_string), size: extras.size.clone(), ..make_extras() };
             let err = p.generate(&ref_schema(id), &make_base("x", id), &mixed, &MaterializedRequest::default()).await.unwrap_err();
             assert!(matches!(err, ProviderError::InvalidRequest(_)), "{tier:?} {ratio:?}: {err:?}");
         }
@@ -587,9 +638,17 @@ mod tests {
         let server = MockServer::start().await;
         mount_h3(&server, "/images/generations", &png()).await;
         let p = make_provider(&server.uri());
-        let off = |ratio: Option<&str>| ImageExtras { aspect_ratio: ratio.map(str::to_string), extra: Some(json!({ "disable_prompt_enhanced": true })), ..make_extras() };
+        let off = |ratio: Option<&str>| ImageExtras {
+            aspect_ratio: ratio.map(str::to_string),
+            extra: Some(json!({ "disable_prompt_enhanced": true })),
+            ..make_extras()
+        };
         let image = || MaterializedRequest {
-            refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()), time_s: None }],
+            refs: vec![crate::proxy::materializer::MaterializedRef {
+                role: "init".into(),
+                form: MaterializedRefForm::Url("https://img.test/cat.jpg".into()),
+                time_s: None,
+            }],
         };
         for (extras, refs) in [(off(None), MaterializedRequest::default()), (off(Some("1:1")), image())] {
             let err = p.generate(&ref_schema(id), &make_base("x", id), &extras, &refs).await.unwrap_err();
@@ -608,12 +667,16 @@ mod tests {
         let id = "minimax/MiniMax-H3-Image";
         let withheld = json!({ "error": { "code": "1027", "message": "output image failed content safety check" } });
         for (status, answer) in [
-            (422, json!({ "type": "error", "error": { "type": "unprocessable_entity_error", "message": "output image failed content safety check (1027)", "http_code": "422" }, "data": [withheld.clone()] })),
+            (
+                422,
+                json!({ "type": "error", "error": { "type": "unprocessable_entity_error", "message": "output image failed content safety check (1027)", "http_code": "422" }, "data": [withheld.clone()] }),
+            ),
             (200, json!({ "data": [withheld.clone()], "output_format": "jpeg", "usage": { "generated_images": 0 } })),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_json(answer)).mount(&server).await;
-            let err = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &h3_extras(), &MaterializedRequest::default()).await.unwrap_err();
+            let err =
+                make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &h3_extras(), &MaterializedRequest::default()).await.unwrap_err();
             assert!(!err.is_retryable() && err.to_string().contains("failed content safety check"), "{status}: {err:?}");
         }
     }
@@ -626,7 +689,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/image_generation"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": { "image_base64": [B64.encode(png())] }, "base_resp": { "status_code": 0 } })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "data": { "image_base64": [B64.encode(png())] }, "base_resp": { "status_code": 0 } })),
+            )
             .mount(&server)
             .await;
         make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a cartoon fox", id), &make_extras(), &MaterializedRequest::default()).await.unwrap();

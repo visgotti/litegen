@@ -1,0 +1,3 @@
+# The width this code is written in. At rustfmt's own, 100, it would be half as long again.
+max_width = 160
+use_small_heuristics = "Max"

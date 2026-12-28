@@ -128,22 +128,31 @@ pub async fn spend_report(
     ApiQuery(by): ApiQuery<SpendReportQuery>,
     ApiQuery(q): ApiQuery<SpendQuery>,
 ) -> Response {
-    let ctx = match ctx_of(ctx) { Ok(c) => c, Err(r) => return r };
-    let store = match store(&state) { Ok(s) => s, Err(r) => return r };
+    let ctx = match ctx_of(ctx) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let store = match store(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
     let group_by = match said(&by.group_by) {
         None => SpendGroupBy::Day,
         Some(s) => match SpendGroupBy::parse(s) {
             Some(g) => g,
             None => {
-                return bad_request(
-                    "invalid_group_by",
-                    "group_by must be hour, day, model, provider, media_type, status, org, app, key, user, end_user or tag",
-                )
+                return bad_request("invalid_group_by", "group_by must be hour, day, model, provider, media_type, status, org, app, key, user, end_user or tag")
             }
         },
     };
-    let filter = match build_filter(&state, &ctx, &q).await { Ok(f) => f, Err(r) => return r };
-    let (mut data, truncated) = match store.spend_report(&filter, group_by).await { Ok(r) => r, Err(e) => return internal(e) };
+    let filter = match build_filter(&state, &ctx, &q).await {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
+    let (mut data, truncated) = match store.spend_report(&filter, group_by).await {
+        Ok(r) => r,
+        Err(e) => return internal(e),
+    };
     if let Err(e) = Names::told(&*state.db, Some(&ctx), filter.org_id.as_deref()).of_groups(group_by, &mut data).await {
         return internal(e);
     }
@@ -154,7 +163,10 @@ pub async fn spend_report(
     } else {
         Ok(data.iter().fold((0, 0.0), |(n, c), r| (n + r.requests, c + r.cost_usd)))
     };
-    let (total_requests, total_cost_usd) = match totals { Ok(t) => t, Err(e) => return internal(e) };
+    let (total_requests, total_cost_usd) = match totals {
+        Ok(t) => t,
+        Err(e) => return internal(e),
+    };
     let report = SpendReportResponse { group_by, from: filter.from, to: filter.to, total_requests, total_cost_usd, truncated, data };
     (StatusCode::OK, Json(report)).into_response()
 }
@@ -178,13 +190,25 @@ pub async fn spend_logs(
     ApiQuery(q): ApiQuery<SpendQuery>,
     ApiQuery(page): ApiQuery<PageQuery>,
 ) -> Response {
-    let ctx = match ctx_of(ctx) { Ok(c) => c, Err(r) => return r };
-    let store = match store(&state) { Ok(s) => s, Err(r) => return r };
-    let filter = match build_filter(&state, &ctx, &q).await { Ok(f) => f, Err(r) => return r };
+    let ctx = match ctx_of(ctx) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    let store = match store(&state) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let filter = match build_filter(&state, &ctx, &q).await {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
     let filter = SpendFilter { id: said(&one.id).map(str::to_string), ..filter };
     // Everybody in the organization reads what was spent. Why a request failed can repeat words of it, so that goes to
     // whoever finds the request in `GET /v1/logs`.
-    let errors_of = match listed_makers(Some(&ctx), Permission::KeyReadAny, Permission::KeyReadOwn) { Ok(user) => user, Err(r) => return r };
+    let errors_of = match listed_makers(Some(&ctx), Permission::KeyReadAny, Permission::KeyReadOwn) {
+        Ok(user) => user,
+        Err(r) => return r,
+    };
     let (page, per_page) = page.page();
     let found = async {
         let (mut data, total) = store.spend_logs(&filter, errors_of, page, per_page).await?;

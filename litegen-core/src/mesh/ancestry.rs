@@ -217,7 +217,15 @@ mod tests {
         let fork: Vec<Option<usize>> = (0..n).map(|i| if i == half { Some(0) } else { i.checked_sub(1) }).collect();
         let (c, f) = (Ancestry::new(&chain), Ancestry::new(&fork));
         // Which chain of the fork a node is on: 0 for the fork itself.
-        let side = |i: usize| if i == 0 { 0 } else if i < half { 1 } else { 2 };
+        let side = |i: usize| {
+            if i == 0 {
+                0
+            } else if i < half {
+                1
+            } else {
+                2
+            }
+        };
         let across = |i: usize, j: usize| if side(i) == side(j) && side(i) != 0 { i.min(j) } else { 0 };
         for i in (0..n).step_by(97) {
             assert_eq!(c.closest_common_root(&[i]), Some(i));

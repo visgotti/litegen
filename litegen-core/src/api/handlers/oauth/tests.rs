@@ -69,7 +69,12 @@ async fn deployment_with(mode: Mode, oauth: OAuthConfig, config: AppConfig) -> D
 
 /// GitHub and Google, both saying that whoever comes is `id` with `email`.
 async fn providers(id: &str, email: &str) -> MockServer {
-    providers_answering(id, json!([{ "email": "other@x.com", "primary": false, "verified": true }, { "email": email, "primary": true, "verified": true }]), json!(true)).await
+    providers_answering(
+        id,
+        json!([{ "email": "other@x.com", "primary": false, "verified": true }, { "email": email, "primary": true, "verified": true }]),
+        json!(true),
+    )
+    .await
 }
 
 async fn providers_answering(id: &str, github_emails: Value, google_verified: Value) -> MockServer {
@@ -278,8 +283,16 @@ async fn a_round_trip_that_goes_wrong_ends_on_the_page_it_began_on() {
 
     // A provider that refuses the code, answers something else, or can't be reached.
     let refuses = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/login/oauth/access_token")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "error": "bad_verification_code" }))).mount(&refuses).await;
-    Mock::given(method("POST")).and(path("/token")).respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "invalid_grant" }))).mount(&refuses).await;
+    Mock::given(method("POST"))
+        .and(path("/login/oauth/access_token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "error": "bad_verification_code" })))
+        .mount(&refuses)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "error": "invalid_grant" })))
+        .mount(&refuses)
+        .await;
     for at in [refuses.uri(), "http://127.0.0.1:1".to_string()] {
         let d = deployment(Mode::Hosted, both_at(&at)).await;
         for provider in Provider::ALL {
@@ -390,7 +403,8 @@ async fn an_invitation_is_accepted_from_inside_when_its_page_cannot() {
     let (org, _, _) = d.invites("alice@x.com", Role::Admin).await;
     let alice = d.account("alice@x.com", None, None, Some("12345")).await;
     d.come_back(Provider::GitHub, INVITED).await.is_refused_to("/invite/invtok?invite_error=account_exists", "GitHub, which she never connected");
-    let cookies = d.come_back(Provider::Google, "litegen_oauth_next=%2Finvite%2Finvtok").await.is_signed_in_at("/invite/invtok", "Google, back to the invitation");
+    let cookies =
+        d.come_back(Provider::Google, "litegen_oauth_next=%2Finvite%2Finvtok").await.is_signed_in_at("/invite/invtok", "Google, back to the invitation");
     let csrf = cookies.split("litegen_csrf=").nth(1).unwrap().to_string();
     let joined = d.send("POST", "/v1/account/invitations/invtok/accept", &[("cookie", &cookies), ("x-csrf-token", &csrf)]).await;
     assert_eq!(joined.status, StatusCode::OK, "{}", joined.body);
@@ -482,7 +496,8 @@ async fn an_account_with_a_password_is_connected_from_within() {
         let nonce = began.sets(STATE).unwrap();
         assert!(page.contains(&format!("state={nonce}")) && page.contains("redirect_uri=https%3A%2F%2Fapp.example.com%2Fauth%2Fredirect"), "{page}");
         assert_eq!((began.sets(PROVIDER).as_deref(), began.clears(NEXT), began.clears(INVITE)), (Some(what), true, true));
-        let carried = format!("{signed_in}; litegen_oauth_state={nonce}; litegen_oauth_provider={what}; litegen_oauth_connect={}", began.sets(CONNECT).unwrap());
+        let carried =
+            format!("{signed_in}; litegen_oauth_state={nonce}; litegen_oauth_provider={what}; litegen_oauth_connect={}", began.sets(CONNECT).unwrap());
 
         let back = d.send("GET", &format!("/auth/redirect?code=c&state={nonce}"), &[("cookie", &carried)]).await;
         back.is_refused_to(&format!("/account?connected={what}"), "connected: no new session, and the round trip is over");
@@ -492,7 +507,10 @@ async fn an_account_with_a_password_is_connected_from_within() {
         assert_eq!((&account["has_password"], &account["connected_providers"]), (&json!(true), &json!([what])), "{account}");
         let log = d.db.audit_log(crate::api::middleware::DEFAULT_ORG_ID).await;
         let entry = log.iter().find(|e| e.action == "account.connect").expect("an audit entry");
-        assert_eq!((entry.actor_label.as_str(), entry.target_id.as_str(), entry.after_json.as_deref()), ("pat@x.com", pat.id.as_str(), Some(format!(r#"{{"provider":"{what}"}}"#).as_str())));
+        assert_eq!(
+            (entry.actor_label.as_str(), entry.target_id.as_str(), entry.after_json.as_deref()),
+            ("pat@x.com", pat.id.as_str(), Some(format!(r#"{{"provider":"{what}"}}"#).as_str()))
+        );
     }
 }
 
@@ -608,7 +626,10 @@ async fn a_disconnected_provider_signs_in_no_more_and_its_sign_ins_end() {
 
         let log = d.db.audit_log(crate::api::middleware::DEFAULT_ORG_ID).await;
         let entry = log.iter().find(|e| e.action == "account.disconnect").expect("an audit entry");
-        assert_eq!((entry.actor_label.as_str(), entry.target_id.as_str(), entry.after_json.as_deref()), ("pat@x.com", pat.id.as_str(), Some(format!(r#"{{"provider":"{what}"}}"#).as_str())));
+        assert_eq!(
+            (entry.actor_label.as_str(), entry.target_id.as_str(), entry.after_json.as_deref()),
+            ("pat@x.com", pat.id.as_str(), Some(format!(r#"{{"provider":"{what}"}}"#).as_str()))
+        );
     }
 }
 
@@ -655,7 +676,11 @@ async fn a_provider_the_deployment_has_not_set_up_is_refused_where_it_was_asked_
     let d = deployment(Mode::Hosted, OAuthConfig::default()).await;
     for provider in Provider::ALL {
         let start = format!("/v1/auth/oauth/{}/start", provider.name());
-        for (query, to) in [("", "/login?error=oauth_not_configured"), ("?next=%2Fkeys", "/login?error=oauth_not_configured&next=%2Fkeys"), ("?invite=0a1b", "/invite/0a1b?invite_error=oauth_not_configured")] {
+        for (query, to) in [
+            ("", "/login?error=oauth_not_configured"),
+            ("?next=%2Fkeys", "/login?error=oauth_not_configured&next=%2Fkeys"),
+            ("?invite=0a1b", "/invite/0a1b?invite_error=oauth_not_configured"),
+        ] {
             d.send("GET", &format!("{start}{query}"), &[]).await.is_refused_to(to, query);
         }
         d.come_back(provider, "").await.is_refused_to("/login?error=oauth_not_configured", "switched off meanwhile");
@@ -698,10 +723,7 @@ async fn the_cookies_of_a_round_trip_last_on_ones_own_computer() {
     let server = providers("77", "p@example.com").await;
     for (callback_base, secure) in [("http://localhost:4000", false), ("https://app.example.com/api", true)] {
         let d = deployment(Mode::Hosted, OAuthConfig { callback_base: Some(callback_base.into()), ..both_at(&server.uri()) }).await;
-        for (what, answer) in [
-            ("the start", d.send("GET", "/v1/auth/oauth/github/start", &[]).await),
-            ("the end", d.come_back(Provider::GitHub, "").await),
-        ] {
+        for (what, answer) in [("the start", d.send("GET", "/v1/auth/oauth/github/start", &[]).await), ("the end", d.come_back(Provider::GitHub, "").await)] {
             let set: Vec<&String> = answer.cookies.iter().filter(|c| !c.contains("Max-Age=0")).collect();
             assert!(set.len() >= 2 && set.iter().all(|c| c.contains("; Secure") == secure), "{what} at {callback_base}: {set:?}");
         }
@@ -772,9 +794,24 @@ fn safe_next_keeps_only_same_origin_paths() {
         assert_eq!(safe_next(raw, &[]).as_deref(), Some(want), "{raw:?}");
     }
     for raw in [
-        "", "keys", "//evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example",
-        "/\r/evil.example", "/\r\n/evil.example", "\t//evil.example", " /keys", "/keys\u{0}", "/a b",
-        "/keys\u{7f}", "/.//evil.example", "/%2e//evil.example", "/a/..//evil.example", "https://evil.example", "javascript:alert(1)",
+        "",
+        "keys",
+        "//evil.example",
+        "/\\evil.example",
+        "/\t/evil.example",
+        "/\n/evil.example",
+        "/\r/evil.example",
+        "/\r\n/evil.example",
+        "\t//evil.example",
+        " /keys",
+        "/keys\u{0}",
+        "/a b",
+        "/keys\u{7f}",
+        "/.//evil.example",
+        "/%2e//evil.example",
+        "/a/..//evil.example",
+        "https://evil.example",
+        "javascript:alert(1)",
     ] {
         assert_eq!(safe_next(raw, &[]), None, "{raw:?}");
     }

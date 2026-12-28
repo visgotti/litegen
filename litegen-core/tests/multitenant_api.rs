@@ -90,11 +90,7 @@ async fn spawn_app_cfg(extra_providers: &[(&str, Value)], secrets_key: Option<[u
 async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Option<[u8; 32]>, tweak: impl FnOnce(&mut AppConfig)) -> TestApp {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
-    let db: Arc<dyn DatabaseStore> = Arc::new(
-        SqliteDatabase::connect(&url)
-            .await
-            .expect("connect + migrate sqlite"),
-    );
+    let db: Arc<dyn DatabaseStore> = Arc::new(SqliteDatabase::connect(&url).await.expect("connect + migrate sqlite"));
 
     // Provider registry with the mock image+video providers registered (the mock
     // needs no credentials). `ProviderRegistry::new()` starts empty; the
@@ -104,16 +100,9 @@ async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Opti
     // `init_from_config`, which has a credential-exempt `"mock"` arm.
     let mut app_config = AppConfig::default();
     tweak(&mut app_config);
-    app_config.providers.insert(
-        "mock".to_string(),
-        serde_json::from_value(serde_json::json!({ "enabled": true }))
-            .expect("mock provider config"),
-    );
+    app_config.providers.insert("mock".to_string(), serde_json::from_value(serde_json::json!({ "enabled": true })).expect("mock provider config"));
     for (name, cfg) in extra_providers {
-        app_config.providers.insert(
-            (*name).to_string(),
-            serde_json::from_value(cfg.clone()).expect("extra provider config"),
-        );
+        app_config.providers.insert((*name).to_string(), serde_json::from_value(cfg.clone()).expect("extra provider config"));
     }
     let provider_registry = Arc::new(ProviderRegistry::new());
     provider_registry.init_from_config(&app_config).await;
@@ -127,8 +116,7 @@ async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Opti
     // Shipped capability registry lives at <repo>/models, i.e. CARGO_MANIFEST_DIR
     // (litegen-core) with the last component popped, then `models`. Mirrors the
     // `build_test_state()` recipe in src/api/handlers/mod.rs.
-    let cap_registry =
-        Arc::new(CapabilityRegistry::shipped());
+    let cap_registry = Arc::new(CapabilityRegistry::shipped());
 
     let state = Arc::new(AppState {
         router,
@@ -142,10 +130,7 @@ async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Opti
         mode: Mode::Hosted,
         allow_password: true,
         secrets_key,
-        dev: DevFlags {
-            expose_invite_tokens: true,
-            expose_reset_tokens: true,
-        },
+        dev: DevFlags { expose_invite_tokens: true, expose_reset_tokens: true },
     });
 
     // Cookies are sent over plaintext HTTP in tests; without this the `Secure`
@@ -154,18 +139,13 @@ async fn spawn_app_cfg_with(extra_providers: &[(&str, Value)], secrets_key: Opti
     std::env::set_var("LITEGEN__COOKIE_INSECURE_DEV", "true");
 
     let app = create_router(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind ephemeral port");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
 
-    TestApp {
-        base: format!("http://{addr}"),
-        _tmp: tmp,
-    }
+    TestApp { base: format!("http://{addr}"), _tmp: tmp }
 }
 
 // ─── Minimal HTTP client with a manual cookie jar ──────────────────────────────
@@ -186,24 +166,14 @@ struct Resp {
 
 impl Client {
     fn new(base: &str) -> Self {
-        Self {
-            http: reqwest::Client::new(),
-            base: base.to_string(),
-            cookies: std::collections::HashMap::new(),
-        }
+        Self { http: reqwest::Client::new(), base: base.to_string(), cookies: std::collections::HashMap::new() }
     }
 
     fn cookie_header(&self) -> Option<String> {
         if self.cookies.is_empty() {
             return None;
         }
-        Some(
-            self.cookies
-                .iter()
-                .map(|(k, v)| format!("{k}={v}"))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
+        Some(self.cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; "))
     }
 
     fn capture_cookies(&mut self, resp: &reqwest::Response) {
@@ -225,13 +195,7 @@ impl Client {
         }
     }
 
-    async fn send(
-        &mut self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<Value>,
-        extra_headers: &[(&str, &str)],
-    ) -> Resp {
+    async fn send(&mut self, method: reqwest::Method, path: &str, body: Option<Value>, extra_headers: &[(&str, &str)]) -> Resp {
         let url = format!("{}{}", self.base, path);
         let mut req = self.http.request(method, &url);
         if let Some(c) = self.cookie_header() {
@@ -261,8 +225,7 @@ impl Client {
         self.send(reqwest::Method::POST, path, Some(body), &[]).await
     }
     async fn post_with(&mut self, path: &str, body: Value, headers: &[(&str, &str)]) -> Resp {
-        self.send(reqwest::Method::POST, path, Some(body), headers)
-            .await
+        self.send(reqwest::Method::POST, path, Some(body), headers).await
     }
     async fn delete(&mut self, path: &str, headers: &[(&str, &str)]) -> Resp {
         self.send(reqwest::Method::DELETE, path, None, headers).await
@@ -278,10 +241,7 @@ impl Client {
     async fn csrf(&mut self) -> String {
         let r = self.get("/v1/auth/csrf").await;
         assert_eq!(r.status, 200, "csrf fetch failed: {:?}", r.body);
-        r.body["csrf_token"]
-            .as_str()
-            .expect("csrf_token string")
-            .to_string()
+        r.body["csrf_token"].as_str().expect("csrf_token string").to_string()
     }
 }
 
@@ -293,12 +253,7 @@ fn unique_email(tag: &str) -> String {
 
 /// Sign up (hosted mode), returning the active org id from `/v1/orgs`.
 async fn signup(client: &mut Client, email: &str, org_name: &str) -> Resp {
-    client
-        .post(
-            "/v1/auth/signup",
-            json!({ "email": email, "password": PASSWORD, "org_name": org_name }),
-        )
-        .await
+    client.post("/v1/auth/signup", json!({ "email": email, "password": PASSWORD, "org_name": org_name })).await
 }
 
 async fn first_org_id(client: &mut Client) -> String {
@@ -345,24 +300,12 @@ async fn two_signups_create_isolated_orgs() {
     signup(&mut b, &unique_email("b"), "OrgB").await;
 
     let a_orgs = a.get("/v1/orgs").await;
-    let a_names: Vec<&str> = a_orgs
-        .body
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["name"].as_str().unwrap())
-        .collect();
+    let a_names: Vec<&str> = a_orgs.body.as_array().unwrap().iter().map(|o| o["name"].as_str().unwrap()).collect();
     assert_eq!(a_names, vec!["OrgA"]);
     assert!(!a_names.contains(&"OrgB"), "A must not see B's org");
 
     let b_orgs = b.get("/v1/orgs").await;
-    let b_names: Vec<&str> = b_orgs
-        .body
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|o| o["name"].as_str().unwrap())
-        .collect();
+    let b_names: Vec<&str> = b_orgs.body.as_array().unwrap().iter().map(|o| o["name"].as_str().unwrap()).collect();
     assert_eq!(b_names, vec!["OrgB"]);
 }
 
@@ -376,22 +319,11 @@ async fn session_csrf_required() {
 
     // POST /v1/orgs is a mutating session route guarded by csrf_middleware.
     let no_token = c.post("/v1/orgs", json!({ "name": "Second" })).await;
-    assert_eq!(
-        no_token.status, 403,
-        "expected 403 without CSRF token, got {} {:?}",
-        no_token.status, no_token.body
-    );
+    assert_eq!(no_token.status, 403, "expected 403 without CSRF token, got {} {:?}", no_token.status, no_token.body);
 
     let token = c.csrf().await;
-    let with_token = c
-        .post_with("/v1/orgs", json!({ "name": "Second" }), &[("x-csrf-token", &token)])
-        .await;
-    assert!(
-        (200..300).contains(&with_token.status),
-        "expected 2xx with CSRF token, got {} {:?}",
-        with_token.status,
-        with_token.body
-    );
+    let with_token = c.post_with("/v1/orgs", json!({ "name": "Second" }), &[("x-csrf-token", &token)]).await;
+    assert!((200..300).contains(&with_token.status), "expected 2xx with CSRF token, got {} {:?}", with_token.status, with_token.body);
 }
 
 // ─── Test 4: key creation returns id + secret once; list never returns secret ──
@@ -403,25 +335,13 @@ async fn create_key_returns_id_and_secret_once() {
     signup(&mut c, &unique_email("keys"), "KeyOrg").await;
     let token = c.csrf().await;
 
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "ci-key", "scopes": "generate,read" }),
-            &[("x-csrf-token", &token)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": "ci-key", "scopes": "generate,read" }), &[("x-csrf-token", &token)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
 
     let public_id = created.body["public_id"].as_str().expect("public_id");
     let secret = created.body["key"].as_str().expect("key (secret)");
-    assert!(
-        public_id.starts_with("pk_live_"),
-        "public_id should start pk_live_: {public_id}"
-    );
-    assert!(
-        secret.starts_with("sk_live_"),
-        "secret should start sk_live_: {secret}"
-    );
+    assert!(public_id.starts_with("pk_live_"), "public_id should start pk_live_: {public_id}");
+    assert!(secret.starts_with("sk_live_"), "secret should start sk_live_: {secret}");
 
     let list = c.get("/v1/keys").await;
     assert_eq!(list.status, 200, "list keys failed: {:?}", list.body);
@@ -431,14 +351,8 @@ async fn create_key_returns_id_and_secret_once() {
     assert_eq!(entry["public_id"].as_str(), Some(public_id));
     assert!(entry.get("prefix").is_some(), "list entry should expose prefix");
     // The raw secret must NEVER appear in a list response.
-    assert!(
-        entry.get("key").is_none(),
-        "list entry must not contain the raw secret: {entry:?}"
-    );
-    assert!(
-        !list.body.to_string().contains(secret),
-        "raw secret leaked in list response"
-    );
+    assert!(entry.get("key").is_none(), "list entry must not contain the raw secret: {entry:?}");
+    assert!(!list.body.to_string().contains(secret), "raw secret leaked in list response");
 }
 
 // ─── Test 5: Bearer secret can generate ────────────────────────────────────────
@@ -450,26 +364,14 @@ async fn bearer_secret_generates() {
     signup(&mut c, &unique_email("gen"), "GenOrg").await;
     let token = c.csrf().await;
 
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "gen-key", "scopes": "generate,read" }),
-            &[("x-csrf-token", &token)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": "gen-key", "scopes": "generate,read" }), &[("x-csrf-token", &token)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     let secret = created.body["key"].as_str().unwrap().to_string();
 
     // A fresh client (no cookies) authenticated purely by Bearer secret.
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "x" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
+    let r = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(r.status, 200, "generation failed: {:?}", r.body);
 }
 
@@ -484,13 +386,7 @@ async fn cross_tenant_isolation() {
     signup(&mut a, &unique_email("orga"), "OrgA").await;
     let a_org_id = first_org_id(&mut a).await;
     let a_csrf = a.csrf().await;
-    let a_key = a
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "a-key", "scopes": "generate,read" }),
-            &[("x-csrf-token", &a_csrf)],
-        )
-        .await;
+    let a_key = a.post_with("/v1/keys", json!({ "name": "a-key", "scopes": "generate,read" }), &[("x-csrf-token", &a_csrf)]).await;
     assert_eq!(a_key.status, 201, "A create key failed: {:?}", a_key.body);
     let a_secret = a_key.body["key"].as_str().unwrap().to_string();
     let a_public_id = a_key.body["public_id"].as_str().unwrap().to_string();
@@ -498,13 +394,8 @@ async fn cross_tenant_isolation() {
     // A generates using its key (Bearer).
     let mut a_bearer = Client::new(&app.base);
     let a_bearer_hdr = format!("Bearer {a_secret}");
-    let gen = a_bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "secret-a-prompt" }),
-            &[("authorization", &a_bearer_hdr)],
-        )
-        .await;
+    let gen =
+        a_bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "secret-a-prompt" }), &[("authorization", &a_bearer_hdr)]).await;
     assert_eq!(gen.status, 200, "A generation failed: {:?}", gen.body);
 
     // Org B: separate tenant.
@@ -515,35 +406,18 @@ async fn cross_tenant_isolation() {
     let b_keys = b.get("/v1/keys").await;
     assert_eq!(b_keys.status, 200, "B list keys failed: {:?}", b_keys.body);
     let b_key_data = b_keys.body["data"].as_array().unwrap();
-    assert!(
-        b_key_data
-            .iter()
-            .all(|k| k["public_id"].as_str() != Some(a_public_id.as_str())),
-        "B must not see A's key: {:?}",
-        b_keys.body
-    );
+    assert!(b_key_data.iter().all(|k| k["public_id"].as_str() != Some(a_public_id.as_str())), "B must not see A's key: {:?}", b_keys.body);
 
     // B's generations list must be empty (cannot see A's generation). This is
     // deterministic regardless of A's async-persist timing.
     let b_gens = b.get("/v1/generations").await;
     assert_eq!(b_gens.status, 200, "B list generations failed: {:?}", b_gens.body);
-    assert_eq!(
-        b_gens.body["total"].as_u64(),
-        Some(0),
-        "B must not see any generations: {:?}",
-        b_gens.body
-    );
+    assert_eq!(b_gens.body["total"].as_u64(), Some(0), "B must not see any generations: {:?}", b_gens.body);
 
     // B sending A's org id via X-Litegen-Org-Id on a session request → 403
     // (B is not a member of A's org). The auth middleware validates membership.
-    let cross = b
-        .get_with("/v1/orgs", &[("x-litegen-org-id", a_org_id.as_str())])
-        .await;
-    assert_eq!(
-        cross.status, 403,
-        "B forging A's org id should be 403, got {} {:?}",
-        cross.status, cross.body
-    );
+    let cross = b.get_with("/v1/orgs", &[("x-litegen-org-id", a_org_id.as_str())]).await;
+    assert_eq!(cross.status, 403, "B forging A's org id should be 403, got {} {:?}", cross.status, cross.body);
 }
 
 // ─── Test 7: invite flow + role enforcement ────────────────────────────────────
@@ -560,62 +434,30 @@ async fn invite_and_role_enforcement() {
 
     // Owner invites a member; dev.expose_invite_tokens=true → token in `_dev_token`.
     let member_email = unique_email("member");
-    let invite = owner
-        .post_with(
-            &format!("/v1/orgs/{org_id}/members"),
-            json!({ "email": member_email, "role": "member" }),
-            &[("x-csrf-token", &owner_csrf)],
-        )
-        .await;
+    let invite =
+        owner.post_with(&format!("/v1/orgs/{org_id}/members"), json!({ "email": member_email, "role": "member" }), &[("x-csrf-token", &owner_csrf)]).await;
     assert_eq!(invite.status, 200, "invite failed: {:?}", invite.body);
-    let token = invite.body["_dev_token"]
-        .as_str()
-        .expect("dev invite token")
-        .to_string();
+    let token = invite.body["_dev_token"].as_str().expect("dev invite token").to_string();
 
     // Accept the invitation (creates the member account + a session).
     let mut member = Client::new(&app.base);
-    let accept = member
-        .post(
-            &format!("/v1/auth/invitations/{token}/accept"),
-            json!({ "password": PASSWORD }),
-        )
-        .await;
+    let accept = member.post(&format!("/v1/auth/invitations/{token}/accept"), json!({ "password": PASSWORD })).await;
     assert_eq!(accept.status, 200, "accept invite failed: {:?}", accept.body);
-    assert!(
-        member.cookies.contains_key("litegen_session"),
-        "member session cookie not set after accept"
-    );
+    assert!(member.cookies.contains_key("litegen_session"), "member session cookie not set after accept");
 
     // Member tries to invite another user → 403 (member lacks member:invite).
     let member_csrf = member.csrf().await;
     let member_invite = member
-        .post_with(
-            &format!("/v1/orgs/{org_id}/members"),
-            json!({ "email": unique_email("nope"), "role": "member" }),
-            &[("x-csrf-token", &member_csrf)],
-        )
+        .post_with(&format!("/v1/orgs/{org_id}/members"), json!({ "email": unique_email("nope"), "role": "member" }), &[("x-csrf-token", &member_csrf)])
         .await;
-    assert_eq!(
-        member_invite.status, 403,
-        "member inviting should be 403, got {} {:?}",
-        member_invite.status, member_invite.body
-    );
+    assert_eq!(member_invite.status, 403, "member inviting should be 403, got {} {:?}", member_invite.status, member_invite.body);
 
     // Owner can still invite.
     let owner_csrf2 = owner.csrf().await;
     let owner_invite = owner
-        .post_with(
-            &format!("/v1/orgs/{org_id}/members"),
-            json!({ "email": unique_email("second"), "role": "member" }),
-            &[("x-csrf-token", &owner_csrf2)],
-        )
+        .post_with(&format!("/v1/orgs/{org_id}/members"), json!({ "email": unique_email("second"), "role": "member" }), &[("x-csrf-token", &owner_csrf2)])
         .await;
-    assert_eq!(
-        owner_invite.status, 200,
-        "owner inviting should succeed: {:?}",
-        owner_invite.body
-    );
+    assert_eq!(owner_invite.status, 200, "owner inviting should succeed: {:?}", owner_invite.body);
 }
 
 // ─── Test 8: revoked key is rejected ───────────────────────────────────────────
@@ -627,13 +469,7 @@ async fn revoked_key_rejected() {
     signup(&mut c, &unique_email("revoke"), "RevokeOrg").await;
     let csrf = c.csrf().await;
 
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "doomed", "scopes": "generate,read" }),
-            &[("x-csrf-token", &csrf)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": "doomed", "scopes": "generate,read" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     let key_id = created.body["id"].as_str().expect("key id").to_string();
     let secret = created.body["key"].as_str().unwrap().to_string();
@@ -641,40 +477,17 @@ async fn revoked_key_rejected() {
     // Sanity: the key works before revocation.
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let before = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "x" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
+    let before = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(before.status, 200, "pre-revoke generation failed: {:?}", before.body);
 
     // Revoke as the owner session (DELETE is CSRF-guarded).
     let csrf2 = c.csrf().await;
-    let del = c
-        .delete(&format!("/v1/keys/{key_id}"), &[("x-csrf-token", &csrf2)])
-        .await;
-    assert!(
-        (200..300).contains(&del.status),
-        "revoke failed: {} {:?}",
-        del.status,
-        del.body
-    );
+    let del = c.delete(&format!("/v1/keys/{key_id}"), &[("x-csrf-token", &csrf2)]).await;
+    assert!((200..300).contains(&del.status), "revoke failed: {} {:?}", del.status, del.body);
 
     // Bearer with the revoked secret → 401.
-    let after = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "x" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
-    assert_eq!(
-        after.status, 401,
-        "revoked key should be 401, got {} {:?}",
-        after.status, after.body
-    );
+    let after = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
+    assert_eq!(after.status, 401, "revoked key should be 401, got {} {:?}", after.status, after.body);
 }
 
 // ─── Test 9: hosted master key cannot read tenant data ─────────────────────────
@@ -688,14 +501,8 @@ async fn hosted_master_key_cannot_read_tenant_data() {
     // any tenant-scoped route returns 403 (no active organization). There is no
     // /v1/admin/* route in this build, so we just assert the 403 on /v1/keys.
     let master_hdr = format!("Bearer {MASTER_KEY}");
-    let r = c
-        .get_with("/v1/keys", &[("authorization", &master_hdr)])
-        .await;
-    assert_eq!(
-        r.status, 403,
-        "hosted master key should be 403 on tenant data, got {} {:?}",
-        r.status, r.body
-    );
+    let r = c.get_with("/v1/keys", &[("authorization", &master_hdr)]).await;
+    assert_eq!(r.status, 403, "hosted master key should be 403 on tenant data, got {} {:?}", r.status, r.body);
 }
 
 // ─── Test 10: quota exhausted → 402 on the next request ────────────────────────
@@ -722,13 +529,7 @@ async fn quota_exhausted_402() {
     let csrf = c.csrf().await;
 
     // A key with a $5.00 USD budget — room for exactly one $5 generation.
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "quota-key", "token_quota": 5.0, "scopes": "generate,read" }),
-            &[("x-csrf-token", &csrf)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": "quota-key", "token_quota": 5.0, "scopes": "generate,read" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     let secret = created.body["key"].as_str().unwrap().to_string();
 
@@ -738,24 +539,12 @@ async fn quota_exhausted_402() {
     let body = json!({ "model": MOCK_EXPENSIVE_MODEL, "prompt": "x" });
 
     // 1st request: reserves $5 (fits exactly), succeeds (200), settles to $5.
-    let first = bearer
-        .post_with("/v1/images/generations", body.clone(), &[("authorization", &bearer_hdr)])
-        .await;
-    assert_eq!(
-        first.status, 200,
-        "first generation should succeed (reserves $5 against a $5 quota): {} {:?}",
-        first.status, first.body
-    );
+    let first = bearer.post_with("/v1/images/generations", body.clone(), &[("authorization", &bearer_hdr)]).await;
+    assert_eq!(first.status, 200, "first generation should succeed (reserves $5 against a $5 quota): {} {:?}", first.status, first.body);
 
     // 2nd identical request: no quota left, rejected 402 before dispatch.
-    let second = bearer
-        .post_with("/v1/images/generations", body, &[("authorization", &bearer_hdr)])
-        .await;
-    assert_eq!(
-        second.status, 402,
-        "second generation should be 402 (quota exhausted), got {} {:?}",
-        second.status, second.body
-    );
+    let second = bearer.post_with("/v1/images/generations", body, &[("authorization", &bearer_hdr)]).await;
+    assert_eq!(second.status, 402, "second generation should be 402 (quota exhausted), got {} {:?}", second.status, second.body);
 }
 
 // ─── A reservation holds the request's own price (3D doc §3G, L14) ─────────────
@@ -771,13 +560,7 @@ async fn a_reservation_holds_the_requests_own_price() {
     let mut c = Client::new(&app.base);
     signup(&mut c, &unique_email("price"), "PriceOrg").await;
     let csrf = c.csrf().await;
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "price-key", "token_quota": 1.0, "scopes": "generate,read" }),
-            &[("x-csrf-token", &csrf)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": "price-key", "token_quota": 1.0, "scopes": "generate,read" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     let secret = created.body["key"].as_str().unwrap().to_string();
     let mut bearer = Client::new(&app.base);
@@ -791,9 +574,7 @@ async fn a_reservation_holds_the_requests_own_price() {
         )
         .await;
     assert_eq!(long.status, 402, "$1.60 against $1.00 left: {} {:?}", long.status, long.body);
-    let short = bearer
-        .post_with("/v1/videos/generations", json!({ "model": "mock/priced-video", "prompt": "x" }), &[("authorization", &auth)])
-        .await;
+    let short = bearer.post_with("/v1/videos/generations", json!({ "model": "mock/priced-video", "prompt": "x" }), &[("authorization", &auth)]).await;
     assert_eq!(short.status, 200, "the default $0.50 clip fits: {} {:?}", short.status, short.body);
 }
 
@@ -831,19 +612,11 @@ async fn a_reservation_holds_the_marked_up_price_it_will_charge() {
     let mut c = Client::new(&app.base);
     signup(&mut c, &unique_email("markup"), "MarkupOrg").await;
     let csrf = c.csrf().await;
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "markup-key", "token_quota": 0.52, "scopes": "generate,read" }),
-            &[("x-csrf-token", &csrf)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": "markup-key", "token_quota": 0.52, "scopes": "generate,read" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     let auth = format!("Bearer {}", created.body["key"].as_str().unwrap());
     let mut bearer = Client::new(&app.base);
-    let clip = bearer
-        .post_with("/v1/videos/generations", json!({ "model": "mock/priced-video", "prompt": "x" }), &[("authorization", &auth)])
-        .await;
+    let clip = bearer.post_with("/v1/videos/generations", json!({ "model": "mock/priced-video", "prompt": "x" }), &[("authorization", &auth)]).await;
     assert_eq!(clip.status, 402, "$0.50 + 10% = $0.55 against $0.52 left: {} {:?}", clip.status, clip.body);
 }
 
@@ -861,13 +634,7 @@ async fn read_only_key_cannot_generate_403() {
     signup(&mut c, &unique_email("readonly"), "ReadOnlyOrg").await;
     let csrf = c.csrf().await;
 
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "read-key", "scopes": "read" }),
-            &[("x-csrf-token", &csrf)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": "read-key", "scopes": "read" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     let secret = created.body["key"].as_str().unwrap().to_string();
 
@@ -875,28 +642,12 @@ async fn read_only_key_cannot_generate_403() {
     let bearer_hdr = format!("Bearer {secret}");
 
     // Negative: generate is blocked by the Generate-scope layer → 403.
-    let gen = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "x" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
-    assert_eq!(
-        gen.status, 403,
-        "read-only key must not generate, got {} {:?}",
-        gen.status, gen.body
-    );
+    let gen = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
+    assert_eq!(gen.status, 403, "read-only key must not generate, got {} {:?}", gen.status, gen.body);
 
     // Positive control: a read route is reachable with the read scope.
-    let gens = bearer
-        .get_with("/v1/generations", &[("authorization", &bearer_hdr)])
-        .await;
-    assert_eq!(
-        gens.status, 200,
-        "read-only key should reach a read route, got {} {:?}",
-        gens.status, gens.body
-    );
+    let gens = bearer.get_with("/v1/generations", &[("authorization", &bearer_hdr)]).await;
+    assert_eq!(gens.status, 200, "read-only key should reach a read route, got {} {:?}", gens.status, gens.body);
 }
 
 // ─── Test 12: forging another org's app id via header → 403 ────────────────────
@@ -921,21 +672,12 @@ async fn app_id_forge_rejected() {
     let b_org = first_org_id(&mut b).await;
     let b_apps = b.get(&format!("/v1/orgs/{b_org}/apps")).await;
     assert_eq!(b_apps.status, 200, "B list apps failed: {:?}", b_apps.body);
-    let b_app_id = b_apps.body.as_array().expect("apps array")[0]["id"]
-        .as_str()
-        .expect("b app id")
-        .to_string();
+    let b_app_id = b_apps.body.as_array().expect("apps array")[0]["id"].as_str().expect("b app id").to_string();
 
     // A sends B's app id on a session request (no org header → A's own org is
     // active). B's app does not belong to A's org → 403.
-    let forged = a
-        .get_with("/v1/orgs", &[("x-litegen-app-id", b_app_id.as_str())])
-        .await;
-    assert_eq!(
-        forged.status, 403,
-        "A forging B's app id should be 403, got {} {:?}",
-        forged.status, forged.body
-    );
+    let forged = a.get_with("/v1/orgs", &[("x-litegen-app-id", b_app_id.as_str())]).await;
+    assert_eq!(forged.status, 403, "A forging B's app id should be 403, got {} {:?}", forged.status, forged.body);
 
     // Sanity: without the forged header A's own session works fine.
     let ok = a.get("/v1/orgs").await;
@@ -955,13 +697,7 @@ async fn cross_tenant_key_detail_404() {
     let mut a = Client::new(&app.base);
     signup(&mut a, &unique_email("ctd-a"), "CtdOrgA").await;
     let a_csrf = a.csrf().await;
-    let a_key = a
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "a-detail-key", "scopes": "generate,read" }),
-            &[("x-csrf-token", &a_csrf)],
-        )
-        .await;
+    let a_key = a.post_with("/v1/keys", json!({ "name": "a-detail-key", "scopes": "generate,read" }), &[("x-csrf-token", &a_csrf)]).await;
     assert_eq!(a_key.status, 201, "A create key failed: {:?}", a_key.body);
     let a_key_id = a_key.body["id"].as_str().expect("key uuid id").to_string();
 
@@ -969,11 +705,7 @@ async fn cross_tenant_key_detail_404() {
     let mut b = Client::new(&app.base);
     signup(&mut b, &unique_email("ctd-b"), "CtdOrgB").await;
     let detail = b.get(&format!("/v1/keys/{a_key_id}")).await;
-    assert_eq!(
-        detail.status, 404,
-        "B reading A's key should be 404 (indistinguishable), got {} {:?}",
-        detail.status, detail.body
-    );
+    assert_eq!(detail.status, 404, "B reading A's key should be 404 (indistinguishable), got {} {:?}", detail.status, detail.body);
 
     // A can still read its own key (positive control).
     let own = a.get(&format!("/v1/keys/{a_key_id}")).await;
@@ -994,13 +726,7 @@ async fn cross_tenant_webhook_deliveries_404() {
     let mut a = Client::new(&app.base);
     signup(&mut a, &unique_email("cwd-a"), "CwdOrgA").await;
     let a_csrf = a.csrf().await;
-    let a_key = a
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "a-wh-key", "scopes": "generate,read" }),
-            &[("x-csrf-token", &a_csrf)],
-        )
-        .await;
+    let a_key = a.post_with("/v1/keys", json!({ "name": "a-wh-key", "scopes": "generate,read" }), &[("x-csrf-token", &a_csrf)]).await;
     assert_eq!(a_key.status, 201, "A create key failed: {:?}", a_key.body);
     let a_key_id = a_key.body["id"].as_str().expect("key uuid id").to_string();
 
@@ -1010,19 +736,11 @@ async fn cross_tenant_webhook_deliveries_404() {
     let one = b.get(&format!("/v1/keys/{a_key_id}/webhook-deliveries/wh-1")).await;
     assert_eq!((one.status, one.body["error"]["code"].as_str()), (404, Some("key_not_found")), "nor one of them");
     let cross = b.get(&format!("/v1/keys/{a_key_id}/webhook-deliveries")).await;
-    assert_eq!(
-        cross.status, 404,
-        "B reading A's webhook deliveries should be 404 (indistinguishable), got {} {:?}",
-        cross.status, cross.body
-    );
+    assert_eq!(cross.status, 404, "B reading A's webhook deliveries should be 404 (indistinguishable), got {} {:?}", cross.status, cross.body);
 
     // A can read its own key's deliveries (positive control; empty is fine).
     let own = a.get(&format!("/v1/keys/{a_key_id}/webhook-deliveries")).await;
-    assert_eq!(
-        own.status, 200,
-        "A reading its own webhook deliveries should be 200: {:?}",
-        own.body
-    );
+    assert_eq!(own.status, 200, "A reading its own webhook deliveries should be 200: {:?}", own.body);
 }
 
 // ─── Test 13c: cross-tenant test-webhook is 404 ────────────────────────────────
@@ -1040,13 +758,7 @@ async fn cross_tenant_test_webhook_404() {
     let mut a = Client::new(&app.base);
     signup(&mut a, &unique_email("ctw-a"), "CtwOrgA").await;
     let a_csrf = a.csrf().await;
-    let a_key = a
-        .post_with(
-            "/v1/keys",
-            json!({ "name": "a-tw-key", "scopes": "generate,read" }),
-            &[("x-csrf-token", &a_csrf)],
-        )
-        .await;
+    let a_key = a.post_with("/v1/keys", json!({ "name": "a-tw-key", "scopes": "generate,read" }), &[("x-csrf-token", &a_csrf)]).await;
     assert_eq!(a_key.status, 201, "A create key failed: {:?}", a_key.body);
     let a_key_id = a_key.body["id"].as_str().expect("key uuid id").to_string();
 
@@ -1054,32 +766,12 @@ async fn cross_tenant_test_webhook_404() {
     let mut b = Client::new(&app.base);
     signup(&mut b, &unique_email("ctw-b"), "CtwOrgB").await;
     let b_csrf = b.csrf().await;
-    let cross = b
-        .post_with(
-            &format!("/v1/keys/{a_key_id}/test-webhook"),
-            json!({}),
-            &[("x-csrf-token", &b_csrf)],
-        )
-        .await;
-    assert_eq!(
-        cross.status, 404,
-        "B firing A's test webhook should be 404 (indistinguishable), got {} {:?}",
-        cross.status, cross.body
-    );
+    let cross = b.post_with(&format!("/v1/keys/{a_key_id}/test-webhook"), json!({}), &[("x-csrf-token", &b_csrf)]).await;
+    assert_eq!(cross.status, 404, "B firing A's test webhook should be 404 (indistinguishable), got {} {:?}", cross.status, cross.body);
 
     // The owner (A) reaches the route: no webhook configured → not a 404.
-    let own = a
-        .post_with(
-            &format!("/v1/keys/{a_key_id}/test-webhook"),
-            json!({}),
-            &[("x-csrf-token", &a_csrf)],
-        )
-        .await;
-    assert_ne!(
-        own.status, 404,
-        "A firing its own key's test webhook must NOT be 404 (owner reaches route), got {} {:?}",
-        own.status, own.body
-    );
+    let own = a.post_with(&format!("/v1/keys/{a_key_id}/test-webhook"), json!({}), &[("x-csrf-token", &a_csrf)]).await;
+    assert_ne!(own.status, 404, "A firing its own key's test webhook must NOT be 404 (owner reaches route), got {} {:?}", own.status, own.body);
 }
 
 // ─── Test 14: logout invalidates the session ───────────────────────────────────
@@ -1095,10 +787,7 @@ async fn logout_invalidates_session() {
     let app = spawn_app().await;
     let mut c = Client::new(&app.base);
     signup(&mut c, &unique_email("logout"), "LogoutOrg").await;
-    assert!(
-        c.cookies.contains_key("litegen_session"),
-        "session cookie not set after signup"
-    );
+    assert!(c.cookies.contains_key("litegen_session"), "session cookie not set after signup");
 
     // Authenticated before logout.
     let me_before = c.get("/v1/auth/me").await;
@@ -1106,28 +795,14 @@ async fn logout_invalidates_session() {
 
     // Logout (CSRF-guarded mutating route).
     let csrf = c.csrf().await;
-    let out = c
-        .post_with("/v1/auth/logout", json!({}), &[("x-csrf-token", &csrf)])
-        .await;
-    assert!(
-        (200..300).contains(&out.status),
-        "logout should succeed (2xx), got {} {:?}",
-        out.status,
-        out.body
-    );
+    let out = c.post_with("/v1/auth/logout", json!({}), &[("x-csrf-token", &csrf)]).await;
+    assert!((200..300).contains(&out.status), "logout should succeed (2xx), got {} {:?}", out.status, out.body);
     // The Max-Age=0 clear should have dropped the session cookie from the jar.
-    assert!(
-        !c.cookies.contains_key("litegen_session"),
-        "session cookie should be cleared after logout"
-    );
+    assert!(!c.cookies.contains_key("litegen_session"), "session cookie should be cleared after logout");
 
     // The (now-cleared) jar can no longer authenticate.
     let me_after = c.get("/v1/auth/me").await;
-    assert_eq!(
-        me_after.status, 401,
-        "me after logout should be 401, got {} {:?}",
-        me_after.status, me_after.body
-    );
+    assert_eq!(me_after.status, 401, "me after logout should be 401, got {} {:?}", me_after.status, me_after.body);
 }
 
 // ─── BYO provider credentials (Phase 2) ────────────────────────────────────────
@@ -1135,9 +810,7 @@ async fn logout_invalidates_session() {
 /// A person `owner` invited into `org_id` with `role`, signed in.
 async fn joined_as(app: &TestApp, owner: &mut Client, org_id: &str, role: &str) -> Client {
     let csrf = owner.csrf().await;
-    let invite = owner
-        .post_with(&format!("/v1/orgs/{org_id}/members"), json!({ "email": unique_email(role), "role": role }), &[("x-csrf-token", &csrf)])
-        .await;
+    let invite = owner.post_with(&format!("/v1/orgs/{org_id}/members"), json!({ "email": unique_email(role), "role": role }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(invite.status, 200, "invite failed: {:?}", invite.body);
     let token = invite.body["_dev_token"].as_str().expect("dev invite token").to_string();
     let mut joined = Client::new(&app.base);
@@ -1154,19 +827,10 @@ async fn signup_app_and_key(c: &mut Client, tag: &str) -> (String, String) {
     let org_id = first_org_id(c).await;
     let apps = c.get(&format!("/v1/orgs/{org_id}/apps")).await;
     assert_eq!(apps.status, 200, "list apps failed: {:?}", apps.body);
-    let app_id = apps.body.as_array().expect("apps array")[0]["id"]
-        .as_str()
-        .expect("default app id")
-        .to_string();
+    let app_id = apps.body.as_array().expect("apps array")[0]["id"].as_str().expect("default app id").to_string();
 
     let csrf = c.csrf().await;
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": format!("{tag}-key"), "scopes": "generate,read" }),
-            &[("x-csrf-token", &csrf)],
-        )
-        .await;
+    let created = c.post_with("/v1/keys", json!({ "name": format!("{tag}-key"), "scopes": "generate,read" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     let secret = created.body["key"].as_str().expect("key secret").to_string();
     (app_id, secret)
@@ -1195,17 +859,8 @@ async fn byo_missing_credential_returns_400() {
         )
         .await;
 
-    assert_eq!(
-        r.status, 400,
-        "expected 400 provider_not_configured, got {} {:?}",
-        r.status, r.body
-    );
-    assert_eq!(
-        r.body["error"]["type"].as_str(),
-        Some("provider_not_configured"),
-        "unexpected error body: {:?}",
-        r.body
-    );
+    assert_eq!(r.status, 400, "expected 400 provider_not_configured, got {} {:?}", r.status, r.body);
+    assert_eq!(r.body["error"]["type"].as_str(), Some("provider_not_configured"), "unexpected error body: {:?}", r.body);
 }
 
 // ─── A truthful `is_available` (3D doc §3G, L14) ───────────────────────────────
@@ -1222,9 +877,7 @@ async fn a_model_is_available_only_where_its_provider_can_serve_the_caller() {
     let org_id = first_org_id(&mut c).await;
     let mut bearer = Client::new(&app.base);
     let auth = format!("Bearer {secret}");
-    let available = |list: &serde_json::Value, id: &str| -> Option<bool> {
-        list["data"].as_array()?.iter().find(|m| m["id"] == id)?["is_available"].as_bool()
-    };
+    let available = |list: &serde_json::Value, id: &str| -> Option<bool> { list["data"].as_array()?.iter().find(|m| m["id"] == id)?["is_available"].as_bool() };
 
     let before = bearer.get_with("/v1/models", &[("authorization", &auth)]).await;
     assert_eq!(before.status, 200, "{:?}", before.body);
@@ -1353,12 +1006,20 @@ async fn a_model_that_needs_a_setting_is_served_only_on_a_key_that_has_it() {
     let pair = json!([{ "key_id": "AKIATHEIRS", "key_secret": "s" }]);
     for (provider, model, other, setting, key, with_it) in [
         (
-            "bedrock", RAY_ON_BEDROCK, "bedrock/stability.sd3-5-large-v1:0", "s3_output_uri",
-            json!({ "credential_sets": pair }), json!({ "credential_sets": pair, "s3_output_uri": "s3://their-bucket/clips" }),
+            "bedrock",
+            RAY_ON_BEDROCK,
+            "bedrock/stability.sd3-5-large-v1:0",
+            "s3_output_uri",
+            json!({ "credential_sets": pair }),
+            json!({ "credential_sets": pair, "s3_output_uri": "s3://their-bucket/clips" }),
         ),
         (
-            "alibaba", "alibaba/happywan", "alibaba/wan3.0-video", "workspace_id",
-            json!({ "api_key": "sk-theirs" }), json!({ "api_key": "sk-theirs", "workspace_id": "llm-theirs" }),
+            "alibaba",
+            "alibaba/happywan",
+            "alibaba/wan3.0-video",
+            "workspace_id",
+            json!({ "api_key": "sk-theirs" }),
+            json!({ "api_key": "sk-theirs", "workspace_id": "llm-theirs" }),
         ),
     ] {
         let row = bearer.get_with(&format!("/v1/models/{model}"), &[("authorization", &auth)]).await;
@@ -1428,7 +1089,14 @@ async fn a_route_counts_a_deployment_only_with_the_setting_its_own_row_needs() {
         model: model.into(),
         deployments: deployments
             .iter()
-            .map(|(provider, row)| litegen::config::DeploymentConfig { provider: (*provider).into(), model: Some((*row).into()), weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 })
+            .map(|(provider, row)| litegen::config::DeploymentConfig {
+                provider: (*provider).into(),
+                model: Some((*row).into()),
+                weight: 1,
+                max_retries: 0,
+                timeout_seconds: 30,
+                rpm_limit: 0,
+            })
             .collect(),
         strategy: None,
         cache: None,
@@ -1476,19 +1144,9 @@ async fn mock_generation_still_works_without_cred() {
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "x" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
+    let r = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
 
-    assert_eq!(
-        r.status, 200,
-        "mock generation should still succeed with no credential, got {} {:?}",
-        r.status, r.body
-    );
+    assert_eq!(r.status, 200, "mock generation should still succeed with no credential, got {} {:?}", r.status, r.body);
 }
 
 // ─── Test: BYO — stored app credential reaches the upstream ────────────────────
@@ -1563,16 +1221,8 @@ async fn an_orgs_key_reaches_the_operators_host(gateway_key: Option<&str>) {
     // The upstream must have seen the org BYO key, not the platform placeholder.
     let received = upstream.received_requests().await.expect("recorded requests");
     assert_eq!(received.len(), 1, "expected exactly one upstream call");
-    let auth = received[0]
-        .headers
-        .get("authorization")
-        .expect("authorization header present")
-        .to_str()
-        .expect("authorization header utf-8");
-    assert_eq!(
-        auth, "Bearer APPKEY",
-        "upstream should receive the org BYO key, got {auth:?}"
-    );
+    let auth = received[0].headers.get("authorization").expect("authorization header present").to_str().expect("authorization header utf-8");
+    assert_eq!(auth, "Bearer APPKEY", "upstream should receive the org BYO key, got {auth:?}");
 }
 
 // ─── BYO-ROUTE (code review 2026-11-11, security) ───────────────────────────
@@ -1602,7 +1252,14 @@ async fn a_routes_other_vendor_never_receives_the_orgs_key() {
     let app = spawn_app_cfg_with(&[("openai", openai_cfg)], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "fal/flux-schnell".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "openai".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig {
+                provider: "openai".into(),
+                model: None,
+                weight: 1,
+                max_retries: 0,
+                timeout_seconds: 30,
+                rpm_limit: 0,
+            }],
             strategy: None,
             cache: None,
         }];
@@ -1663,7 +1320,14 @@ async fn a_video_routes_other_vendor_never_receives_the_orgs_key() {
     let app = spawn_app_cfg_with(&[("xai", xai_cfg)], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "luma/ray-2".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "xai".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig {
+                provider: "xai".into(),
+                model: None,
+                weight: 1,
+                max_retries: 0,
+                timeout_seconds: 30,
+                rpm_limit: 0,
+            }],
             strategy: None,
             cache: None,
         }];
@@ -1685,9 +1349,7 @@ async fn a_video_routes_other_vendor_never_receives_the_orgs_key() {
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r = bearer
-        .post_with("/v1/videos/generations", json!({ "model": "luma/ray-2", "prompt": "a lighthouse" }), &[("authorization", &bearer_hdr)])
-        .await;
+    let r = bearer.post_with("/v1/videos/generations", json!({ "model": "luma/ray-2", "prompt": "a lighthouse" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(r.status, 200, "the route's xAI deployment took the video: {} {:?}", r.status, r.body);
 
     let sent: Vec<String> = xai
@@ -1713,7 +1375,14 @@ async fn a_routed_video_job_records_the_account_its_deployment_ran_on() {
     let app = spawn_app_cfg_with(&[], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "luma/ray-2".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "mock".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig {
+                provider: "mock".into(),
+                model: None,
+                weight: 1,
+                max_retries: 0,
+                timeout_seconds: 30,
+                rpm_limit: 0,
+            }],
             strategy: None,
             cache: None,
         }];
@@ -1754,7 +1423,14 @@ async fn a_late_routed_image_records_the_account_its_deployment_ran_on() {
     let app = spawn_app_cfg_with(&[], Some([7u8; 32]), |c| {
         c.model_routes = vec![litegen::config::ModelRouteConfig {
             model: "replicate/flux-schnell".into(),
-            deployments: vec![litegen::config::DeploymentConfig { provider: "mock".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 0, rpm_limit: 0 }],
+            deployments: vec![litegen::config::DeploymentConfig {
+                provider: "mock".into(),
+                model: None,
+                weight: 1,
+                max_retries: 0,
+                timeout_seconds: 0,
+                rpm_limit: 0,
+            }],
             strategy: None,
             cache: None,
         }];
@@ -1782,9 +1458,7 @@ async fn a_late_routed_image_records_the_account_its_deployment_ran_on() {
             )
             .await;
         assert_eq!(stored.status, 200, "store the org's {provider} key: {:?}", stored.body);
-        let late = bearer
-            .post_with("/v1/images/generations", json!({ "model": "replicate/flux-schnell", "prompt": "a lighthouse job_ms=100" }), &h)
-            .await;
+        let late = bearer.post_with("/v1/images/generations", json!({ "model": "replicate/flux-schnell", "prompt": "a lighthouse job_ms=100" }), &h).await;
         assert_eq!(late.status, 504, "{:?}", late.body);
         let id = late.body["error"]["generation_id"].as_str().expect("the 504 names the generation").to_string();
         let row = bearer.get_with(&format!("/v1/generations/{id}"), &h).await;
@@ -1807,7 +1481,14 @@ async fn a_late_routed_image_records_the_account_its_deployment_ran_on() {
 fn one_deployment(model: &str, provider: &str) -> litegen::config::ModelRouteConfig {
     litegen::config::ModelRouteConfig {
         model: model.into(),
-        deployments: vec![litegen::config::DeploymentConfig { provider: provider.into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+        deployments: vec![litegen::config::DeploymentConfig {
+            provider: provider.into(),
+            model: None,
+            weight: 1,
+            max_retries: 0,
+            timeout_seconds: 30,
+            rpm_limit: 0,
+        }],
         strategy: None,
         cache: None,
     }
@@ -1873,7 +1554,12 @@ async fn a_route_none_of_whose_deployments_can_be_served_refuses_its_models() {
     assert_eq!(listed_available(&list.body, "mock/segment-image"), Some(true), "segmentation is never routed: its own vendor serves it");
     assert_eq!(listed_available(&list.body, "mock/mesh-3d"), Some(true), "3D is never routed: its own vendor serves it");
 
-    for (path, model) in [("/v1/images/generations", "mock/image-gen"), ("/v1/images/cost", "mock/image-gen"), ("/v1/videos/generations", "mock/video-gen"), ("/v1/videos/cost", "mock/video-gen")] {
+    for (path, model) in [
+        ("/v1/images/generations", "mock/image-gen"),
+        ("/v1/images/cost", "mock/image-gen"),
+        ("/v1/videos/generations", "mock/video-gen"),
+        ("/v1/videos/cost", "mock/video-gen"),
+    ] {
         let r = bearer.post_with(path, json!({ "model": model, "prompt": "x" }), &h).await;
         assert_eq!(
             (r.status, r.body["error"]["code"].as_str()),
@@ -1971,7 +1657,8 @@ async fn keeping_nothing_on_a_route_asks_the_deployments_that_would_take_the_job
         assert!(bedrock.received_requests().await.unwrap_or_default().is_empty(), "{model}: the request reached the vendor");
     }
     // Keeping, the route's deployment takes it.
-    let kept = bearer.post_with("/v1/videos/generations", json!({ "model": "luma/ray-2", "prompt": "a lighthouse" }), &[("authorization", auth.as_str())]).await;
+    let kept =
+        bearer.post_with("/v1/videos/generations", json!({ "model": "luma/ray-2", "prompt": "a lighthouse" }), &[("authorization", auth.as_str())]).await;
     assert_eq!((kept.status, kept.body["provider"].as_str()), (200, Some("bedrock")), "{:?}", kept.body);
 }
 
@@ -2001,7 +1688,9 @@ async fn provider_catalog_lists_bearer_and_signing_field_shapes() {
     // Signing providers: key_id and key_secret, submitted under
     // `credential_sets`, and a region where the vendor has several (Bedrock's
     // models all run in one).
-    for (name, scheme, keys) in [("bedrock", "aws_sigv4", json!(["key_id", "key_secret"])), ("hunyuan", "tencent_tc3", json!(["key_id", "key_secret", "region"]))] {
+    for (name, scheme, keys) in
+        [("bedrock", "aws_sigv4", json!(["key_id", "key_secret"])), ("hunyuan", "tencent_tc3", json!(["key_id", "key_secret", "region"]))]
+    {
         let signing = entry(name).unwrap_or_else(|| panic!("{name} present in catalog"));
         assert_eq!((&signing["pool_field"], &signing["auth_scheme"]), (&json!("credential_sets"), &json!(scheme)), "{name}");
         let asked: Vec<&str> = signing["fields"].as_array().unwrap().iter().map(|f| f["key"].as_str().unwrap()).collect();
@@ -2061,10 +1750,7 @@ async fn byo_weighted_keys_rotate_across_requests() {
         .await;
     assert_eq!(stored.status, 200, "store multi-key credential failed: {:?}", stored.body);
     // The display hint reflects the pool size.
-    assert_eq!(
-        stored.body["display_hint"], json!("…KEY1 (+1 more)"),
-        "hint should summarise the pool, got {:?}", stored.body["display_hint"]
-    );
+    assert_eq!(stored.body["display_hint"], json!("…KEY1 (+1 more)"), "hint should summarise the pool, got {:?}", stored.body["display_hint"]);
 
     // Two generations with the Bearer key (b64_json avoids an upstream fetch).
     let mut bearer = Client::new(&app.base);
@@ -2082,17 +1768,8 @@ async fn byo_weighted_keys_rotate_across_requests() {
 
     let received = upstream.received_requests().await.expect("recorded requests");
     assert_eq!(received.len(), 2, "expected exactly two upstream calls");
-    let auths: Vec<String> = received
-        .iter()
-        .map(|req| {
-            req.headers
-                .get("authorization")
-                .expect("authorization present")
-                .to_str()
-                .expect("utf-8")
-                .to_string()
-        })
-        .collect();
+    let auths: Vec<String> =
+        received.iter().map(|req| req.headers.get("authorization").expect("authorization present").to_str().expect("utf-8").to_string()).collect();
     assert_ne!(auths[0], auths[1], "the two requests must use different pooled keys: {auths:?}");
     let set: std::collections::BTreeSet<&str> = auths.iter().map(String::as_str).collect();
     assert!(set.contains("Bearer ROTATEKEY1"), "ROTATEKEY1 used: {auths:?}");
@@ -2156,36 +1833,26 @@ async fn app_storage_upsert_retains_secret_when_keys_omitted() {
     let (app_id, _secret) = signup_app_and_key(&mut c, "stg-retain").await;
     let csrf = c.csrf().await;
 
-    let p1 = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({ "bucket_name": "b1", "access_key_id": "AKIA1111", "secret_access_key": "sek" }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let p1 = c
+        .put_with(
+            &format!("/v1/apps/{app_id}/storage"),
+            json!({ "bucket_name": "b1", "access_key_id": "AKIA1111", "secret_access_key": "sek" }),
+            &[("x-csrf-token", &csrf)],
+        )
+        .await;
     assert_eq!(p1.status, 200, "{:?}", p1.body);
 
-    let p2 = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({ "bucket_name": "b2" }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let p2 = c.put_with(&format!("/v1/apps/{app_id}/storage"), json!({ "bucket_name": "b2" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(p2.status, 200, "retain-secret put failed: {:?}", p2.body);
     let g = c.get(&format!("/v1/apps/{app_id}/storage")).await;
     assert_eq!(g.body["bucket_name"], "b2");
     assert_eq!(g.body["access_key_id_hint"], "…1111");
 
-    let p3 = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({ "bucket_name": "b3", "access_key_id": "AKIA2222" }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let p3 = c.put_with(&format!("/v1/apps/{app_id}/storage"), json!({ "bucket_name": "b3", "access_key_id": "AKIA2222" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(p3.status, 400, "incomplete creds should 400: {:?}", p3.body);
 
     let _ = c.delete(&format!("/v1/apps/{app_id}/storage"), &[("x-csrf-token", &csrf)]).await;
-    let p4 = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({ "bucket_name": "b4" }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let p4 = c.put_with(&format!("/v1/apps/{app_id}/storage"), json!({ "bucket_name": "b4" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(p4.status, 400, "create without keys should 400: {:?}", p4.body);
 }
 
@@ -2196,11 +1863,13 @@ async fn app_storage_cross_tenant_isolation() {
     let mut a = Client::new(&app.base);
     let (app_a, _) = signup_app_and_key(&mut a, "stg-orga").await;
     let csrf_a = a.csrf().await;
-    let put = a.put_with(
-        &format!("/v1/apps/{app_a}/storage"),
-        json!({ "bucket_name": "a-bucket", "access_key_id": "AKIAAAAA", "secret_access_key": "sek" }),
-        &[("x-csrf-token", &csrf_a)],
-    ).await;
+    let put = a
+        .put_with(
+            &format!("/v1/apps/{app_a}/storage"),
+            json!({ "bucket_name": "a-bucket", "access_key_id": "AKIAAAAA", "secret_access_key": "sek" }),
+            &[("x-csrf-token", &csrf_a)],
+        )
+        .await;
     assert_eq!(put.status, 200, "{:?}", put.body);
 
     let mut b = Client::new(&app.base);
@@ -2209,11 +1878,13 @@ async fn app_storage_cross_tenant_isolation() {
 
     let g = b.get(&format!("/v1/apps/{app_a}/storage")).await;
     assert!(g.status == 403 || g.status == 404, "cross-tenant GET leaked: {} {:?}", g.status, g.body);
-    let p = b.put_with(
-        &format!("/v1/apps/{app_a}/storage"),
-        json!({ "bucket_name": "hijack", "access_key_id": "x", "secret_access_key": "y" }),
-        &[("x-csrf-token", &csrf_b)],
-    ).await;
+    let p = b
+        .put_with(
+            &format!("/v1/apps/{app_a}/storage"),
+            json!({ "bucket_name": "hijack", "access_key_id": "x", "secret_access_key": "y" }),
+            &[("x-csrf-token", &csrf_b)],
+        )
+        .await;
     assert!(p.status == 403 || p.status == 404, "cross-tenant PUT allowed: {} {:?}", p.status, p.body);
     let d = b.delete(&format!("/v1/apps/{app_a}/storage"), &[("x-csrf-token", &csrf_b)]).await;
     assert!(d.status == 403 || d.status == 404, "cross-tenant DELETE allowed: {} {:?}", d.status, d.body);
@@ -2227,10 +1898,7 @@ async fn app_storage_uploads_generation_to_per_app_bucket() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let s3 = MockServer::start().await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&s3)
-        .await;
+    Mock::given(method("PUT")).respond_with(ResponseTemplate::new(200)).mount(&s3).await;
 
     let app = spawn_app_with_local_buckets().await;
     let mut c = Client::new(&app.base);
@@ -2256,36 +1924,19 @@ async fn app_storage_uploads_generation_to_per_app_bucket() {
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "a cat" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
+    let r = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "a cat" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(r.status, 200, "generation failed: {:?}", r.body);
 
     let url = r.body["data"][0]["url"].as_str().unwrap_or("");
-    assert!(
-        url.starts_with("https://cdn.example.test/litegen/images/"),
-        "expected per-app bucket URL, got {url:?} (body {:?})",
-        r.body
-    );
+    assert!(url.starts_with("https://cdn.example.test/litegen/images/"), "expected per-app bucket URL, got {url:?} (body {:?})", r.body);
 
     let received = s3.received_requests().await.expect("recorded requests");
     assert_eq!(received.len(), 1, "expected one S3 PUT, got {}", received.len());
     let p = received[0].url.path();
-    assert!(
-        p.starts_with("/test-bucket/litegen/images/"),
-        "unexpected S3 key path: {p}"
-    );
+    assert!(p.starts_with("/test-bucket/litegen/images/"), "unexpected S3 key path: {p}");
     // A hosted tenant's bucket is reached by a presigned request through the
     // guarded client (security fix 1, round 2), never by rust-s3's own.
-    assert!(
-        received[0].url.query().is_some_and(|q| q.contains("X-Amz-Signature=")),
-        "presigned: {}",
-        received[0].url
-    );
+    assert!(received[0].url.query().is_some_and(|q| q.contains("X-Amz-Signature=")), "presigned: {}", received[0].url);
     assert!(received[0].headers.get("authorization").is_none(), "no Authorization header");
 }
 
@@ -2297,13 +1948,7 @@ async fn unconfigured_app_falls_back_to_global_store() {
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "x" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
+    let r = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(r.status, 200, "{:?}", r.body);
     assert!(r.body["data"][0]["b64_json"].is_string(), "inline, with no object storage: {:?}", r.body);
     // The default asks for a URL: the file litegen keeps itself has one.
@@ -2317,26 +1962,25 @@ async fn corrupt_storage_config_falls_back_without_failing() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let s3 = MockServer::start().await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&s3)
-        .await;
+    Mock::given(method("PUT")).respond_with(ResponseTemplate::new(200)).mount(&s3).await;
 
     let app = spawn_app_with_local_buckets().await;
     let mut c = Client::new(&app.base);
     let (app_id, secret) = signup_app_and_key(&mut c, "stg-corrupt").await;
     let csrf = c.csrf().await;
 
-    let put = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({
-            "bucket_name": "test-bucket",
-            "endpoint_url": s3.uri(),
-            "access_key_id": "AKIATEST",
-            "secret_access_key": "secret"
-        }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let put = c
+        .put_with(
+            &format!("/v1/apps/{app_id}/storage"),
+            json!({
+                "bucket_name": "test-bucket",
+                "endpoint_url": s3.uri(),
+                "access_key_id": "AKIATEST",
+                "secret_access_key": "secret"
+            }),
+            &[("x-csrf-token", &csrf)],
+        )
+        .await;
     assert_eq!(put.status, 200, "{:?}", put.body);
 
     let url = format!("sqlite://{}?mode=rwc", app.db_path().display());
@@ -2350,13 +1994,7 @@ async fn corrupt_storage_config_falls_back_without_failing() {
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r = bearer
-        .post_with(
-            "/v1/images/generations",
-            json!({ "model": MOCK_MODEL, "prompt": "x" }),
-            &[("authorization", &bearer_hdr)],
-        )
-        .await;
+    let r = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(r.status, 200, "corrupt config must fail-open, got {:?}", r.body);
     assert!(r.body["data"][0]["b64_json"].is_string(), "expected b64 fallback: {:?}", r.body);
     let received = s3.received_requests().await.expect("recorded requests");
@@ -2369,10 +2007,7 @@ async fn delete_storage_reverts_to_global_store() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let s3 = MockServer::start().await;
-    Mock::given(method("PUT"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&s3)
-        .await;
+    Mock::given(method("PUT")).respond_with(ResponseTemplate::new(200)).mount(&s3).await;
 
     let app = spawn_app_with_local_buckets().await;
     let mut c = Client::new(&app.base);
@@ -2389,25 +2024,18 @@ async fn delete_storage_reverts_to_global_store() {
             "secret_access_key": "secret"
         }),
         &[("x-csrf-token", &csrf)],
-    ).await;
+    )
+    .await;
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r1 = bearer.post_with(
-        "/v1/images/generations",
-        json!({ "model": MOCK_MODEL, "prompt": "x" }),
-        &[("authorization", &bearer_hdr)],
-    ).await;
+    let r1 = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(r1.status, 200, "{:?}", r1.body);
     assert!(r1.body["data"][0]["url"].as_str().unwrap_or("").starts_with("https://cdn.example.test/"));
 
     let del = c.delete(&format!("/v1/apps/{app_id}/storage"), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(del.status, 204, "{:?}", del.body);
-    let r2 = bearer.post_with(
-        "/v1/images/generations",
-        json!({ "model": MOCK_MODEL, "prompt": "y" }),
-        &[("authorization", &bearer_hdr)],
-    ).await;
+    let r2 = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "y" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(r2.status, 200, "{:?}", r2.body);
     assert!(r2.body["data"][0]["b64_json"].is_string(), "expected b64 after delete: {:?}", r2.body);
 
@@ -2475,16 +2103,18 @@ async fn a_hosted_app_bucket_moved_inside_the_deployment_gets_no_request() {
     let mut c = Client::new(&app.base);
     let (app_id, secret) = signup_app_and_key(&mut c, "stg-ssrf-use").await;
     let csrf = c.csrf().await;
-    let put = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({
-            "bucket_name": "test-bucket",
-            "endpoint_url": "https://93.184.216.34",
-            "access_key_id": "AKIATEST",
-            "secret_access_key": "secret"
-        }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let put = c
+        .put_with(
+            &format!("/v1/apps/{app_id}/storage"),
+            json!({
+                "bucket_name": "test-bucket",
+                "endpoint_url": "https://93.184.216.34",
+                "access_key_id": "AKIATEST",
+                "secret_access_key": "secret"
+            }),
+            &[("x-csrf-token", &csrf)],
+        )
+        .await;
     assert_eq!(put.status, 200, "{:?}", put.body);
 
     // A row saved before the check existed (or a host whose answer changed)
@@ -2501,9 +2131,7 @@ async fn a_hosted_app_bucket_moved_inside_the_deployment_gets_no_request() {
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let r = bearer
-        .post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)])
-        .await;
+    let r = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     let received = s3.received_requests().await.expect("recorded requests");
     assert_eq!(received.len(), 0, "a bucket inside the deployment must get no request");
     assert_eq!(r.status, 200, "the generation still succeeds: {:?}", r.body);
@@ -2528,24 +2156,24 @@ async fn deleting_files_in_a_bucket_that_cant_be_used_marks_nothing() {
     let mut c = Client::new(&app.base);
     let (app_id, secret) = signup_app_and_key(&mut c, "stg-del").await;
     let csrf = c.csrf().await;
-    let put = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({
-            "bucket_name": "test-bucket",
-            "endpoint_url": s3.uri(),
-            "custom_public_url": "https://cdn.example.test",
-            "access_key_id": "AKIATEST",
-            "secret_access_key": "secret"
-        }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let put = c
+        .put_with(
+            &format!("/v1/apps/{app_id}/storage"),
+            json!({
+                "bucket_name": "test-bucket",
+                "endpoint_url": s3.uri(),
+                "custom_public_url": "https://cdn.example.test",
+                "access_key_id": "AKIATEST",
+                "secret_access_key": "secret"
+            }),
+            &[("x-csrf-token", &csrf)],
+        )
+        .await;
     assert_eq!(put.status, 200, "{:?}", put.body);
 
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
-    let made = bearer
-        .post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)])
-        .await;
+    let made = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(made.status, 200, "{:?}", made.body);
     assert!(made.body["data"][0]["url"].as_str().unwrap_or("").starts_with("https://cdn.example.test/"), "kept in the app's bucket: {:?}", made.body);
     let id = made.body["id"].as_str().unwrap().to_string();
@@ -2563,12 +2191,7 @@ async fn deleting_files_in_a_bucket_that_cant_be_used_marks_nothing() {
     // Reading it answers 502 (try again), not a redirect to the bucket's
     // own URL. (A client that follows no redirect, to see which.)
     let raw = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-    let file = raw
-        .get(format!("{}/v1/generations/{id}/assets/0", app.base))
-        .header("authorization", &bearer_hdr)
-        .send()
-        .await
-        .expect("the file route answers");
+    let file = raw.get(format!("{}/v1/generations/{id}/assets/0", app.base)).header("authorization", &bearer_hdr).send().await.expect("the file route answers");
     assert_eq!(file.status().as_u16(), 502, "{:?}", file.headers().get("location"));
 
     let del = bearer.delete(&format!("/v1/generations/{id}"), &[("authorization", &bearer_hdr)]).await;
@@ -2589,17 +2212,17 @@ async fn a_bucket_that_cant_be_used_does_not_hold_up_files_in_litegens_store() {
     let mut bearer = Client::new(&app.base);
     let bearer_hdr = format!("Bearer {secret}");
     // Made before the app had a bucket: kept in litegen's store.
-    let made = bearer
-        .post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)])
-        .await;
+    let made = bearer.post_with("/v1/images/generations", json!({ "model": MOCK_MODEL, "prompt": "x" }), &[("authorization", &bearer_hdr)]).await;
     assert_eq!(made.status, 200, "{:?}", made.body);
     let id = made.body["id"].as_str().unwrap().to_string();
 
-    let put = c.put_with(
-        &format!("/v1/apps/{app_id}/storage"),
-        json!({ "bucket_name": "test-bucket", "endpoint_url": "http://127.0.0.1:9", "access_key_id": "AKIATEST", "secret_access_key": "secret" }),
-        &[("x-csrf-token", &csrf)],
-    ).await;
+    let put = c
+        .put_with(
+            &format!("/v1/apps/{app_id}/storage"),
+            json!({ "bucket_name": "test-bucket", "endpoint_url": "http://127.0.0.1:9", "access_key_id": "AKIATEST", "secret_access_key": "secret" }),
+            &[("x-csrf-token", &csrf)],
+        )
+        .await;
     assert_eq!(put.status, 200, "{:?}", put.body);
     let url = format!("sqlite://{}?mode=rwc", app.db_path().display());
     let pool = sqlx::sqlite::SqlitePool::connect(&url).await.expect("open sqlite");
@@ -2671,7 +2294,12 @@ async fn app_storage_member_cannot_change_storage_or_access() {
     let get = member.get(&format!("/v1/apps/{app_id}/storage")).await;
     assert_eq!(get.status, 200, "a member reads the storage settings: {:?}", get.body);
     let writes = [
-        ("PUT storage", member.put_with(&format!("/v1/apps/{app_id}/storage"), json!({ "bucket_name": "theirs", "access_key_id": "AKIA", "secret_access_key": "s" }), &h).await),
+        (
+            "PUT storage",
+            member
+                .put_with(&format!("/v1/apps/{app_id}/storage"), json!({ "bucket_name": "theirs", "access_key_id": "AKIA", "secret_access_key": "s" }), &h)
+                .await,
+        ),
         ("PUT access", member.put_with(&format!("/v1/apps/{app_id}/access"), json!({ "mode": "public", "owner_scope": "org", "retention_days": 1 }), &h).await),
         ("POST revoke-links", member.post_with(&format!("/v1/apps/{app_id}/access/revoke-links"), json!({}), &h).await),
     ];
@@ -2779,9 +2407,8 @@ async fn a_deleted_apps_running_job_answers_no_one() {
     let created = a.post_with(&format!("/v1/orgs/{org}/apps"), json!({ "name": "second" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 200, "create the second app: {:?}", created.body);
     let second = created.body["id"].as_str().expect("app id").to_string();
-    let key = a
-        .post_with("/v1/keys", json!({ "name": "second-key", "scopes": "generate,read" }), &[("x-csrf-token", &csrf), ("x-litegen-app-id", &second)])
-        .await;
+    let key =
+        a.post_with("/v1/keys", json!({ "name": "second-key", "scopes": "generate,read" }), &[("x-csrf-token", &csrf), ("x-litegen-app-id", &second)]).await;
     assert_eq!(key.status, 201, "a key in the second app: {:?}", key.body);
     let job = submitted(&app, key.body["key"].as_str().expect("secret"), "/v1/videos/generations", "mock/held-video").await;
     let gone = a.delete(&format!("/v1/apps/{second}"), &[("x-csrf-token", &csrf)]).await;
@@ -2881,42 +2508,22 @@ async fn app_storage_viewer_read_only() {
 
     // Owner invites a Viewer; dev.expose_invite_tokens=true → token in `_dev_token`.
     let viewer_email = unique_email("viewer");
-    let invite = owner
-        .post_with(
-            &format!("/v1/orgs/{org_id}/members"),
-            json!({ "email": viewer_email, "role": "viewer" }),
-            &[("x-csrf-token", &owner_csrf)],
-        )
-        .await;
+    let invite =
+        owner.post_with(&format!("/v1/orgs/{org_id}/members"), json!({ "email": viewer_email, "role": "viewer" }), &[("x-csrf-token", &owner_csrf)]).await;
     assert_eq!(invite.status, 200, "invite viewer failed: {:?}", invite.body);
-    let token = invite.body["_dev_token"]
-        .as_str()
-        .expect("dev invite token")
-        .to_string();
+    let token = invite.body["_dev_token"].as_str().expect("dev invite token").to_string();
 
     // Accept the invitation (creates the viewer account + a session).
     let mut viewer = Client::new(&app.base);
-    let accept = viewer
-        .post(
-            &format!("/v1/auth/invitations/{token}/accept"),
-            json!({ "password": PASSWORD }),
-        )
-        .await;
+    let accept = viewer.post(&format!("/v1/auth/invitations/{token}/accept"), json!({ "password": PASSWORD })).await;
     assert_eq!(accept.status, 200, "accept invite failed: {:?}", accept.body);
-    assert!(
-        viewer.cookies.contains_key("litegen_session"),
-        "viewer session cookie not set after accept"
-    );
+    assert!(viewer.cookies.contains_key("litegen_session"), "viewer session cookie not set after accept");
 
     let viewer_csrf = viewer.csrf().await;
 
     // GET /v1/apps/{app_id}/storage → 200 (Viewer has StorageCredRead).
     let get = viewer.get(&format!("/v1/apps/{app_id}/storage")).await;
-    assert_eq!(
-        get.status, 200,
-        "viewer should be able to GET storage (StorageCredRead), got {} {:?}",
-        get.status, get.body
-    );
+    assert_eq!(get.status, 200, "viewer should be able to GET storage (StorageCredRead), got {} {:?}", get.status, get.body);
 
     // PUT /v1/apps/{app_id}/storage → 403 (Viewer lacks StorageCredWrite).
     let put_viewer = viewer
@@ -2926,24 +2533,11 @@ async fn app_storage_viewer_read_only() {
             &[("x-csrf-token", &viewer_csrf)],
         )
         .await;
-    assert_eq!(
-        put_viewer.status, 403,
-        "viewer must not PUT storage (lacks StorageCredWrite), got {} {:?}",
-        put_viewer.status, put_viewer.body
-    );
+    assert_eq!(put_viewer.status, 403, "viewer must not PUT storage (lacks StorageCredWrite), got {} {:?}", put_viewer.status, put_viewer.body);
 
     // DELETE /v1/apps/{app_id}/storage → 403 (Viewer lacks StorageCredDelete).
-    let del_viewer = viewer
-        .delete(
-            &format!("/v1/apps/{app_id}/storage"),
-            &[("x-csrf-token", &viewer_csrf)],
-        )
-        .await;
-    assert_eq!(
-        del_viewer.status, 403,
-        "viewer must not DELETE storage (lacks StorageCredDelete), got {} {:?}",
-        del_viewer.status, del_viewer.body
-    );
+    let del_viewer = viewer.delete(&format!("/v1/apps/{app_id}/storage"), &[("x-csrf-token", &viewer_csrf)]).await;
+    assert_eq!(del_viewer.status, 403, "viewer must not DELETE storage (lacks StorageCredDelete), got {} {:?}", del_viewer.status, del_viewer.body);
 }
 
 // ─── 3D: observers of completion keep tenancy ─────────────────────────────────
@@ -2953,13 +2547,7 @@ async fn app_storage_viewer_read_only() {
 // not decide whose bucket a mesh lands in, nor who may read it.
 
 async fn submit_3d(c: &mut Client, auth: &str) -> String {
-    let r = c
-        .post_with(
-            "/v1/models3d/generations",
-            json!({ "model": "mock/mesh-3d", "prompt": "a low-poly fox" }),
-            &[("authorization", auth)],
-        )
-        .await;
+    let r = c.post_with("/v1/models3d/generations", json!({ "model": "mock/mesh-3d", "prompt": "a low-poly fox" }), &[("authorization", auth)]).await;
     assert_eq!(r.status, 200, "3d submit failed: {:?}", r.body);
     r.body["id"].as_str().expect("generation id").to_string()
 }
@@ -3014,13 +2602,7 @@ async fn a_3d_generation_completed_by_the_clients_poll_lands_in_the_apps_bucket(
     let key = url.strip_prefix("https://cdn.example.test/").expect(url);
     assert!(key.starts_with(&format!("litegen/3d/{id}/model-")) && key.ends_with(".glb"), "{url}");
 
-    let puts: Vec<String> = s3
-        .received_requests()
-        .await
-        .expect("recorded requests")
-        .iter()
-        .map(|r| r.url.path().to_string())
-        .collect();
+    let puts: Vec<String> = s3.received_requests().await.expect("recorded requests").iter().map(|r| r.url.path().to_string()).collect();
     assert!(puts.contains(&format!("/mesh-bucket/{key}")), "mesh not in the app's bucket: {puts:?}");
     assert!(puts.iter().all(|p| p.starts_with("/mesh-bucket/litegen/3d/")), "every asset goes to the app's bucket: {puts:?}");
     // Re-hosted through the guarded client, presigned (security fix 1, round 2).
@@ -3046,10 +2628,7 @@ async fn a_db_error_on_a_3d_poll_never_answers_with_another_orgs_job() {
     // so every read of it errors while the router still tracks A's job.
     let url = format!("sqlite://{}?mode=rwc", app.db_path().display());
     let pool = sqlx::sqlite::SqlitePool::connect(&url).await.expect("open sqlite");
-    sqlx::query("ALTER TABLE generations RENAME TO generations_unavailable")
-        .execute(&pool)
-        .await
-        .expect("break the table");
+    sqlx::query("ALTER TABLE generations RENAME TO generations_unavailable").execute(&pool).await.expect("break the table");
     pool.close().await;
 
     let p = b.get_with(&format!("/v1/models3d/{id}"), &[("authorization", &format!("Bearer {secret_b}"))]).await;
@@ -3116,13 +2695,8 @@ async fn a_jobs_metadata_is_kept_echoed_and_splits_logs_and_spend() {
 async fn budgeted_key(c: &mut Client, tag: &str) -> (String, String) {
     signup(c, &unique_email(tag), &format!("{tag}-org")).await;
     let csrf = c.csrf().await;
-    let created = c
-        .post_with(
-            "/v1/keys",
-            json!({ "name": format!("{tag}-key"), "token_quota": 5.0, "scopes": "generate,read" }),
-            &[("x-csrf-token", &csrf)],
-        )
-        .await;
+    let created =
+        c.post_with("/v1/keys", json!({ "name": format!("{tag}-key"), "token_quota": 5.0, "scopes": "generate,read" }), &[("x-csrf-token", &csrf)]).await;
     assert_eq!(created.status, 201, "create key failed: {:?}", created.body);
     (created.body["id"].as_str().unwrap().to_string(), format!("Bearer {}", created.body["key"].as_str().unwrap()))
 }
@@ -3153,7 +2727,8 @@ async fn a_cancelled_job_is_stopped_at_the_vendor_and_refunded() {
     assert_eq!(
         (cancelled.body["status"].as_str(), cancelled.body["vendor_cancelled"].as_bool(), cancelled.body["cost_usd"].as_f64()),
         (Some("cancelled"), Some(true), Some(0.0)),
-        "{:?}", cancelled.body
+        "{:?}",
+        cancelled.body
     );
     assert_eq!(tokens_used(&mut owner, &key_id).await, 0.0, "the quota is back");
     let read = b.get_with(&format!("/v1/videos/{id}"), &[("authorization", &auth)]).await;
@@ -3191,7 +2766,8 @@ async fn a_failed_job_is_refunded_and_a_vendor_without_a_cancel_says_so() {
     assert_eq!(
         (cancelled.body["status"].as_str(), cancelled.body["vendor_cancelled"].as_bool(), cancelled.body["cost_usd"].as_f64()),
         (Some("cancelled"), Some(false), Some(0.0)),
-        "the mock 3D vendor has no cancel; the job is refunded all the same: {:?}", cancelled.body
+        "the mock 3D vendor has no cancel; the job is refunded all the same: {:?}",
+        cancelled.body
     );
     assert_eq!(tokens_used(&mut owner, &key_id).await, 0.0);
 }
@@ -3206,12 +2782,8 @@ async fn a_failed_job_is_refunded_and_a_vendor_without_a_cancel_says_so() {
 /// The ways a hosted account comes to belong to no organization. A signup
 /// whose org fails to be made is no longer one: since 2026-11-15 it leaves no
 /// account (`a_hosted_signup_that_fails_leaves_nothing_behind`).
-const INTO_NO_ORG: [&str; 4] = [
-    "deleted its only org",
-    "was removed from its only org",
-    "left its only org (an admin removing themself)",
-    "handed its org over, then was removed",
-];
+const INTO_NO_ORG: [&str; 4] =
+    ["deleted its only org", "was removed from its only org", "left its only org (an admin removing themself)", "handed its org over, then was removed"];
 
 /// A second connection to the server's database file.
 async fn db_file(app: &TestApp) -> sqlx::sqlite::SqlitePool {
@@ -3288,7 +2860,12 @@ async fn in_no_org(app: &TestApp, how: &str) -> (Client, String) {
     };
     let mut c = c;
     let me = c.get("/v1/auth/me").await;
-    assert_eq!((me.status, me.body["orgs"].clone(), me.body["active_org"].clone()), (200, json!([]), Value::Null), "{how}: the account should act in no org: {:?}", me.body);
+    assert_eq!(
+        (me.status, me.body["orgs"].clone(), me.body["active_org"].clone()),
+        (200, json!([]), Value::Null),
+        "{how}: the account should act in no org: {:?}",
+        me.body
+    );
     (c, email)
 }
 
@@ -3321,8 +2898,7 @@ async fn a_hosted_account_in_no_org_invites_no_one_into_the_default_org() {
         }
     }
     let pool = db_file(&app).await;
-    let (invitations,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM invitations WHERE org_id = ?").bind(default_org).fetch_one(&pool).await.expect("count");
+    let (invitations,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM invitations WHERE org_id = ?").bind(default_org).fetch_one(&pool).await.expect("count");
     pool.close().await;
     let members = Client::new(&app.base).get_with(&format!("/v1/orgs/{default_org}/members"), &[("authorization", &format!("Bearer {MASTER_KEY}"))]).await;
     assert_eq!(members.status, 200, "{:?}", members.body);
@@ -3367,7 +2943,8 @@ async fn a_hosted_account_in_no_org_keeps_its_own_account() {
         assert_eq!(other.get("/v1/auth/me").await.status, 401, "{how}: the other sign-in ended");
 
         let csrf = c.csrf().await;
-        let changed = c.patch_with("/v1/account", json!({ "current_password": PASSWORD, "new_password": format!("{PASSWORD}-new") }), &[("x-csrf-token", &csrf)]).await;
+        let changed =
+            c.patch_with("/v1/account", json!({ "current_password": PASSWORD, "new_password": format!("{PASSWORD}-new") }), &[("x-csrf-token", &csrf)]).await;
         assert_eq!(changed.status, 200, "{how}: a new password: {:?}", changed.body);
 
         let csrf = c.csrf().await;
@@ -3398,8 +2975,11 @@ async fn a_hosted_account_in_no_org_can_make_an_org_or_accept_an_invitation() {
         let invite = c.post_with("/v1/users", json!({ "email": unique_email("new-member"), "role": "member" }), &[("x-csrf-token", &csrf)]).await;
         assert_eq!(invite.status, 200, "{how}: {:?}", invite.body);
         let pool = db_file(&app).await;
-        let (into,): (String,) =
-            sqlx::query_as("SELECT org_id FROM invitations WHERE id = ?").bind(invite.body["id"].as_str().unwrap()).fetch_one(&pool).await.expect("the invitation");
+        let (into,): (String,) = sqlx::query_as("SELECT org_id FROM invitations WHERE id = ?")
+            .bind(invite.body["id"].as_str().unwrap())
+            .fetch_one(&pool)
+            .await
+            .expect("the invitation");
         pool.close().await;
         assert_eq!(into, org, "{how}: the invitation goes into its new org");
 
@@ -3427,9 +3007,7 @@ async fn the_hosted_master_key_starts_no_generation_outside_an_org() {
     let app = spawn_app().await;
     let master = format!("Bearer {MASTER_KEY}");
     let mut png = Vec::new();
-    image::RgbaImage::from_pixel(16, 16, image::Rgba([90, 120, 200, 255]))
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .expect("png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([90, 120, 200, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).expect("png");
     let photo = base64::engine::general_purpose::STANDARD.encode(&png);
     let mut c = Client::new(&app.base);
     let mut answered = Vec::new();
@@ -3464,8 +3042,7 @@ async fn the_hosted_master_key_starts_no_generation_outside_an_org() {
     let pool = db_file(&app).await;
     let mut landed = Vec::new();
     for table in ["generations", "request_logs"] {
-        let rows: Vec<(Option<String>, Option<String>)> =
-            sqlx::query_as(&format!("SELECT org_id, app_id FROM {table}")).fetch_all(&pool).await.expect("rows");
+        let rows: Vec<(Option<String>, Option<String>)> = sqlx::query_as(&format!("SELECT org_id, app_id FROM {table}")).fetch_all(&pool).await.expect("rows");
         if !rows.is_empty() {
             landed.push(format!("{table}: {rows:?}"));
         }

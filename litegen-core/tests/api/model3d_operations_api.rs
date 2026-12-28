@@ -2,9 +2,9 @@
 //! submitted like any 3D job, each delivered with what litegen measured — the
 //! texture maps, the triangle count, and the parts.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -35,10 +35,7 @@ async fn source(app: &axum::Router) -> Value {
 }
 
 fn glb(done: &Value) -> Value {
-    done["assets"].as_array().unwrap().iter()
-        .find(|a| a["kind"] == "mesh" && a["format"] == "glb")
-        .unwrap_or_else(|| panic!("no glb mesh: {done}"))
-        .clone()
+    done["assets"].as_array().unwrap().iter().find(|a| a["kind"] == "mesh" && a["format"] == "glb").unwrap_or_else(|| panic!("no glb mesh: {done}")).clone()
 }
 
 fn on(src: &Value) -> Value {
@@ -58,9 +55,13 @@ async fn texturing_paints_the_source_and_the_manifest_names_its_maps() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
     let triangles = glb(&src)["scene"]["triangle_count"].clone();
-    let done = finished(&app, json!({
-        "model": "mock/texture-3d", "source_model": on(&src), "prompt": "rusty iron", "pbr": true, "texture_resolution": 512,
-    })).await;
+    let done = finished(
+        &app,
+        json!({
+            "model": "mock/texture-3d", "source_model": on(&src), "prompt": "rusty iron", "pbr": true, "texture_resolution": 512,
+        }),
+    )
+    .await;
     let mesh = glb(&done);
     let scene = &mesh["scene"];
     assert_eq!(scene["materials"][0]["maps"], json!(["base_color", "metallic_roughness", "normal"]), "{scene}");

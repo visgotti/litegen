@@ -111,13 +111,8 @@ async fn the_wrong_family_is_still_reported_first() {
 async fn a_multipart_request_part_is_checked_too() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let part = json!({ "model": "mock/video-gen", "prompt": "a red cube", "duration": 10 });
-    let body = format!(
-        "--XBOUNDARY\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{part}\r\n--XBOUNDARY--\r\n"
-    );
-    let req = Request::post("/v1/videos/generations")
-        .header("content-type", "multipart/form-data; boundary=XBOUNDARY")
-        .body(Body::from(body))
-        .unwrap();
+    let body = format!("--XBOUNDARY\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{part}\r\n--XBOUNDARY--\r\n");
+    let req = Request::post("/v1/videos/generations").header("content-type", "multipart/form-data; boundary=XBOUNDARY").body(Body::from(body)).unwrap();
     let (s, _, resp) = call(&app, req).await;
     assert_eq!((s, refusal(&resp)), (StatusCode::BAD_REQUEST, (Some("param_unsupported"), Some("duration"))), "{resp}");
 }
@@ -128,9 +123,8 @@ async fn a_multipart_boundary_may_be_quoted() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let part = json!({ "model": "mock/image-gen", "prompt": "a red cube" });
     for content_type in ["multipart/form-data; boundary=\"XBOUNDARY\"", "Multipart/Form-Data; charset=utf-8; Boundary=XBOUNDARY"] {
-        let body = format!(
-            "--XBOUNDARY\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{part}\r\n--XBOUNDARY--\r\n"
-        );
+        let body =
+            format!("--XBOUNDARY\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{part}\r\n--XBOUNDARY--\r\n");
         let req = Request::post("/v1/images/cost").header("content-type", content_type).body(Body::from(body)).unwrap();
         let (s, _, resp) = call(&app, req).await;
         assert_eq!(s, StatusCode::OK, "{content_type}: {resp}");
@@ -143,7 +137,8 @@ async fn a_multipart_boundary_may_be_quoted() {
 async fn a_boundary_left_unquoted_is_taken_as_it_stands() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let part = json!({ "model": "mock/image-gen", "prompt": "a red cube" });
-    let body = format!("--===17660===\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{part}\r\n--===17660===--\r\n");
+    let body =
+        format!("--===17660===\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{part}\r\n--===17660===--\r\n");
     for content_type in ["multipart/form-data; boundary====17660===", "multipart/form-data; Boundary====17660=== ; charset=utf-8"] {
         let req = Request::post("/v1/images/cost").header("content-type", content_type).body(Body::from(body.clone())).unwrap();
         let (s, _, resp) = call(&app, req).await;
@@ -210,11 +205,7 @@ async fn a_nul_character_is_found_and_named_whatever_the_length_of_a_name() {
     let (code, param) = refusal(&resp);
     assert_eq!((s, code), (StatusCode::BAD_REQUEST, Some("nul_character")));
     let (param, message) = (param.unwrap_or_default(), resp["error"]["message"].as_str().unwrap_or_default());
-    assert!(
-        took < std::time::Duration::from_secs(4) && message.len() < 300,
-        "refused after {took:?}, in a message of {} bytes",
-        message.len()
-    );
+    assert!(took < std::time::Duration::from_secs(4) && message.len() < 300, "refused after {took:?}, in a message of {} bytes", message.len());
     assert_eq!(param, format!("metadata.{}...[10000]", "n".repeat(64)));
     assert!(message.starts_with(param), "{message}");
 }
@@ -353,10 +344,7 @@ async fn a_field_the_model_passes_through_reaches_the_vendor_from_the_top_level(
     let dir = tempfile::tempdir().unwrap().keep();
     let base = format!("{}/v1/images/generations", server.uri());
     let (app, _db) = harness::app_with(&dir, move |cfg| {
-        cfg.providers.insert(
-            "openai".to_string(),
-            serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap(),
-        );
+        cfg.providers.insert("openai".to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap());
     })
     .await;
     let body = json!({ "model": "openai/gpt-image-2", "prompt": "a red cube", "response_format": "b64_json", "user": "u1", "moderation": "low" });
@@ -399,7 +387,11 @@ async fn a_value_serde_cannot_read_is_refused_naming_its_field() {
     for at in ["/v1/images/generations", "/v1/images/cost"] {
         for (field, body, why) in &cases {
             let (status, code, param, message) = refused_raw(&app, at, body).await;
-            assert_eq!((status, code.as_deref(), param.as_deref()), (StatusCode::BAD_REQUEST, Some("malformed_request"), Some(*field)), "{at} {field}: {message}");
+            assert_eq!(
+                (status, code.as_deref(), param.as_deref()),
+                (StatusCode::BAD_REQUEST, Some("malformed_request"), Some(*field)),
+                "{at} {field}: {message}"
+            );
             assert_eq!(message, format!("{field}: {why}"), "{at} {field}");
         }
     }
@@ -435,9 +427,21 @@ async fn a_body_that_is_not_json_says_where_it_stopped() {
 async fn auto_asks_for_nothing_where_the_model_has_no_such_value() {
     let (app, _db) = harness::app_with_mock_3d().await;
     for (at, plain, auto) in [
-        ("/v1/images", json!({ "model": "mock/priced-image", "prompt": "a red cube" }), json!({ "size": "auto", "background": "auto", "quality": "auto", "output_format": "auto", "style": "auto" })),
-        ("/v1/images", json!({ "model": "mock/all-params-image", "prompt": "a red cube" }), json!({ "aspect_ratio": "auto", "resolution": "auto", "size": "auto" })),
-        ("/v1/videos", json!({ "model": "mock/priced-video", "prompt": "a red cube" }), json!({ "aspect_ratio": "auto", "resolution": "auto", "camera": "auto" })),
+        (
+            "/v1/images",
+            json!({ "model": "mock/priced-image", "prompt": "a red cube" }),
+            json!({ "size": "auto", "background": "auto", "quality": "auto", "output_format": "auto", "style": "auto" }),
+        ),
+        (
+            "/v1/images",
+            json!({ "model": "mock/all-params-image", "prompt": "a red cube" }),
+            json!({ "aspect_ratio": "auto", "resolution": "auto", "size": "auto" }),
+        ),
+        (
+            "/v1/videos",
+            json!({ "model": "mock/priced-video", "prompt": "a red cube" }),
+            json!({ "aspect_ratio": "auto", "resolution": "auto", "camera": "auto" }),
+        ),
         ("/v1/models3d", json!({ "model": "mock/mesh-3d", "prompt": "a red cube" }), json!({ "symmetry": "auto" })),
     ] {
         let mut asked = plain.clone();
@@ -459,14 +463,18 @@ async fn auto_asks_for_nothing_where_the_model_has_no_such_value() {
 async fn a_models_own_auto_reaches_the_vendor() {
     let server = MockServer::start().await;
     let image = base64::engine::general_purpose::STANDARD.encode(b"fake-png-bytes");
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": image }] }))).mount(&server).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": image }] })))
+        .mount(&server)
+        .await;
     let dir = tempfile::tempdir().unwrap().keep();
     let base = format!("{}/v1/images/generations", server.uri());
     let (app, _db) = harness::app_with(&dir, move |cfg| {
         cfg.providers.insert("openai".to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap());
     })
     .await;
-    let body = json!({ "model": "openai/gpt-image-2.5-flare", "prompt": "a red cube", "size": "auto", "background": "auto", "quality": "auto", "stream": false });
+    let body =
+        json!({ "model": "openai/gpt-image-2.5-flare", "prompt": "a red cube", "size": "auto", "background": "auto", "quality": "auto", "stream": false });
     let plain = json!({ "model": "openai/gpt-image-2.5-flare", "prompt": "a red cube", "quality": "auto" });
     for body in [body, plain] {
         let (s, h, resp) = post(&app, "/v1/images/generations", body).await;
@@ -491,7 +499,8 @@ async fn an_unknown_model_is_told_with_those_it_may_mean() {
         // Dated, as vendors date theirs.
         ("openai/gpt-image-2.6-flare-2026-12-01", "openai/gpt-image-2.6-flare"),
     ] {
-        for (at, body) in [("/v1/images/generations", json!({ "model": asked, "prompt": "x" })), ("/v1/images/cost", json!({ "model": asked, "prompt": "x" }))] {
+        for (at, body) in [("/v1/images/generations", json!({ "model": asked, "prompt": "x" })), ("/v1/images/cost", json!({ "model": asked, "prompt": "x" }))]
+        {
             let (s, _, resp) = post(&app, at, body).await;
             let message = resp["error"]["message"].as_str().unwrap();
             assert_eq!((s, refusal(&resp)), (StatusCode::NOT_FOUND, (Some("model_not_found"), Some("model"))), "{resp}");
@@ -516,7 +525,14 @@ async fn an_unknown_model_names_none_that_the_caller_may_not_use() {
     let db = std::sync::Arc::new(litegen::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let app = harness::app_over_with(db, &dir, |_| {}, Some("master"), litegen::config::Mode::SingleTenant).await;
     let ask = |bearer: String, at: &'static str, body: Value| {
-        call(&app, Request::post(at).header("content-type", "application/json").header("authorization", format!("Bearer {bearer}")).body(Body::from(body.to_string())).unwrap())
+        call(
+            &app,
+            Request::post(at)
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
     };
     let (s, _, made) = ask("master".into(), "/v1/keys", json!({ "name": "k", "limits": { "allowed_models": ["mock/image-gen"] } })).await;
     assert_eq!(s, StatusCode::CREATED, "{made}");
@@ -531,10 +547,12 @@ async fn an_unknown_model_names_none_that_the_caller_may_not_use() {
 #[tokio::test]
 async fn a_reference_that_is_no_object_is_shown_how_one_is_written() {
     let (app, _db) = harness::app_with_mock_3d().await;
-    let (s, _, resp) = post(&app, "/v1/images/generations", json!({ "model": "mock/image-gen", "prompt": "x", "reference_images": ["https://example.com/a.png"] })).await;
+    let (s, _, resp) =
+        post(&app, "/v1/images/generations", json!({ "model": "mock/image-gen", "prompt": "x", "reference_images": ["https://example.com/a.png"] })).await;
     assert_eq!((s, refusal(&resp)), (StatusCode::BAD_REQUEST, (Some("malformed_request"), Some("reference_images[0]"))), "{resp}");
     assert!(resp["error"]["message"].as_str().unwrap().ends_with(r#"expected an object: {"type": "url", "value": "https://…", "role": "init"}"#), "{resp}");
-    let (s, _, resp) = post(&app, "/v1/videos/generations", json!({ "model": "mock/edit-video", "prompt": "x", "source_video": "https://example.com/a.mp4" })).await;
+    let (s, _, resp) =
+        post(&app, "/v1/videos/generations", json!({ "model": "mock/edit-video", "prompt": "x", "source_video": "https://example.com/a.mp4" })).await;
     assert_eq!((s, refusal(&resp)), (StatusCode::BAD_REQUEST, (Some("malformed_request"), Some("source_video"))), "{resp}");
     assert!(resp["error"]["message"].as_str().unwrap().ends_with(r#"expected an object: {"type": "url", "value": "https://…", "format": "mp4"}"#), "{resp}");
 }
@@ -545,5 +563,8 @@ async fn a_provider_that_is_not_set_up_is_told_how_to_be() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let (s, _, resp) = post(&app, "/v1/images/generations", json!({ "model": "openai/gpt-image-2.6-flare", "prompt": "x" })).await;
     assert_eq!((s, refusal(&resp).0), (StatusCode::BAD_REQUEST, Some("provider_not_configured")), "{resp}");
-    assert_eq!(resp["error"]["message"], "no key for 'openai' is set up: add one in the dashboard, under Providers, or set OPENAI_API_KEY and start litegen again");
+    assert_eq!(
+        resp["error"]["message"],
+        "no key for 'openai' is set up: add one in the dashboard, under Providers, or set OPENAI_API_KEY and start litegen again"
+    );
 }

@@ -161,10 +161,7 @@ impl Live {
 
     /// The `Idempotency-Key` in progress that this request holds as `held_by`.
     pub fn idempotency(scope: &str, key: &str, held_by: &str) -> Self {
-        Self::register(
-            Renewable::Key(HeldKey { scope: scope.to_string(), key: key.to_string(), held_by: held_by.to_string() }),
-            std::time::Instant::now(),
-        )
+        Self::register(Renewable::Key(HeldKey { scope: scope.to_string(), key: key.to_string(), held_by: held_by.to_string() }), std::time::Instant::now())
     }
 
     /// The reservation's record id, or the request an `Idempotency-Key` is
@@ -378,7 +375,9 @@ async fn give_back_lost(records: &dyn ReservationStore, hold: &Hold, e: &sqlx::E
     match records.release(&hold.id).await {
         Ok(true) => tracing::info!(reservation = %hold.id, "gave back a reservation whose answer was lost"),
         Ok(false) => {}
-        Err(e) => tracing::warn!(error = %e, reservation = %hold.id, "could not give back a reservation whose answer may have been lost; the sweep gives it back once its lease lapses"),
+        Err(e) => {
+            tracing::warn!(error = %e, reservation = %hold.id, "could not give back a reservation whose answer may have been lost; the sweep gives it back once its lease lapses")
+        }
     }
 }
 

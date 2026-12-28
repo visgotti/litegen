@@ -82,9 +82,9 @@ pub(crate) async fn reads(route: Option<MatchedPath>, request: Request, next: Ne
         return next.run(request).await;
     }
     let takes_gzip = takes_gzip(request.headers());
-    let had = route.is_some_and(|r| CATALOG.contains(&r.as_str())).then(|| {
-        request.headers().get_all(header::IF_NONE_MATCH).iter().map(|v| (header::IF_NONE_MATCH, v.clone())).collect::<HeaderMap>()
-    });
+    let had = route
+        .is_some_and(|r| CATALOG.contains(&r.as_str()))
+        .then(|| request.headers().get_all(header::IF_NONE_MATCH).iter().map(|v| (header::IF_NONE_MATCH, v.clone())).collect::<HeaderMap>());
     let answer = next.run(request).await;
     let kind = answer.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
     let whole = answer.body().size_hint().exact().is_some_and(|len| len >= WORTH_IT);
@@ -192,7 +192,16 @@ mod tests {
 
     #[test]
     fn a_client_that_reads_gzip_says_so() {
-        for (value, yes) in [("gzip", true), ("gzip, deflate, br, zstd", true), ("br;q=1.0, gzip;q=0.8, *;q=0.1", true), ("*", true), ("gzip;q=0", false), ("gzip; q=0.0", false), ("br", false), ("identity", false)] {
+        for (value, yes) in [
+            ("gzip", true),
+            ("gzip, deflate, br, zstd", true),
+            ("br;q=1.0, gzip;q=0.8, *;q=0.1", true),
+            ("*", true),
+            ("gzip;q=0", false),
+            ("gzip; q=0.0", false),
+            ("br", false),
+            ("identity", false),
+        ] {
             assert_eq!(takes_gzip(&asking(header::ACCEPT_ENCODING, value)), yes, "{value}");
         }
         assert!(!takes_gzip(&HeaderMap::new()));

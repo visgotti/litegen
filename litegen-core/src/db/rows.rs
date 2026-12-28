@@ -231,10 +231,7 @@ pub(crate) fn request_log_from_row(r: RequestLogRow) -> RequestLog {
         latency_ms: r.latency_ms as u64,
         created_at: r.created_at,
         error: r.error,
-        metadata: r
-            .metadata
-            .as_deref()
-            .and_then(|s| serde_json::from_str(s).ok()),
+        metadata: r.metadata.as_deref().and_then(|s| serde_json::from_str(s).ok()),
         cache_hit: r.cache_hit,
         key_id: r.key_id,
         key_name: None,
@@ -617,15 +614,7 @@ pub(crate) struct SessionRow {
 }
 
 pub(crate) fn session_from_row(r: SessionRow) -> Session {
-    Session {
-        id: r.id,
-        user_id: r.user_id,
-        created_at: r.created_at,
-        expires_at: r.expires_at,
-        ip: r.ip,
-        user_agent: r.user_agent,
-        csrf_token: r.csrf_token,
-    }
+    Session { id: r.id, user_id: r.user_id, created_at: r.created_at, expires_at: r.expires_at, ip: r.ip, user_agent: r.user_agent, csrf_token: r.csrf_token }
 }
 
 // ─── One-statement auth reads (review 2026-11-11, P14), both backends ────────
@@ -771,9 +760,7 @@ pub(crate) fn invitation_from_row(r: InvitationRow) -> Invitation {
         role: Role::parse(&r.role).unwrap_or(Role::Viewer),
         token: r.token,
         invited_by: r.invited_by,
-        org_id: r
-            .org_id
-            .unwrap_or_else(|| crate::api::middleware::DEFAULT_ORG_ID.to_string()),
+        org_id: r.org_id.unwrap_or_else(|| crate::api::middleware::DEFAULT_ORG_ID.to_string()),
         expires_at: r.expires_at,
         used_at: r.used_at,
         created_at: r.created_at,
@@ -793,14 +780,7 @@ pub(crate) struct PasswordResetRow {
 }
 
 pub(crate) fn password_reset_from_row(r: PasswordResetRow) -> PasswordReset {
-    PasswordReset {
-        token: r.token,
-        user_id: r.user_id,
-        expires_at: r.expires_at,
-        used_at: r.used_at,
-        created_at: r.created_at,
-        issued_by: r.issued_by,
-    }
+    PasswordReset { token: r.token, user_id: r.user_id, expires_at: r.expires_at, used_at: r.used_at, created_at: r.created_at, issued_by: r.issued_by }
 }
 
 // ─── Tenancy row types (shared with Postgres via FromRow) ────────────────────
@@ -817,15 +797,7 @@ pub(crate) struct OrganizationRow {
 }
 
 pub(crate) fn organization_from_row(r: OrganizationRow) -> Organization {
-    Organization {
-        id: r.id,
-        name: r.name,
-        slug: r.slug,
-        plan: r.plan,
-        status: r.status,
-        created_at: r.created_at,
-        updated_at: r.updated_at,
-    }
+    Organization { id: r.id, name: r.name, slug: r.slug, plan: r.plan, status: r.status, created_at: r.created_at, updated_at: r.updated_at }
 }
 
 /// Organization row joined with the caller's membership role.
@@ -846,18 +818,7 @@ pub(crate) struct OrgWithRoleRow {
 
 pub(crate) fn org_with_role_from_row(r: OrgWithRoleRow) -> (Organization, Role) {
     let role = Role::parse(&r.role).unwrap_or(Role::Viewer);
-    (
-        Organization {
-            id: r.id,
-            name: r.name,
-            slug: r.slug,
-            plan: r.plan,
-            status: r.status,
-            created_at: r.created_at,
-            updated_at: r.updated_at,
-        },
-        role,
-    )
+    (Organization { id: r.id, name: r.name, slug: r.slug, plan: r.plan, status: r.status, created_at: r.created_at, updated_at: r.updated_at }, role)
 }
 
 #[derive(sqlx::FromRow)]
@@ -875,15 +836,7 @@ pub(crate) struct ApplicationRow {
 }
 
 pub(crate) fn application_from_row(r: ApplicationRow) -> Application {
-    Application {
-        id: r.id,
-        org_id: r.org_id,
-        name: r.name,
-        slug: r.slug,
-        status: r.status,
-        created_at: r.created_at,
-        updated_at: r.updated_at,
-    }
+    Application { id: r.id, org_id: r.org_id, name: r.name, slug: r.slug, status: r.status, created_at: r.created_at, updated_at: r.updated_at }
 }
 
 #[derive(sqlx::FromRow)]
@@ -899,13 +852,7 @@ pub(crate) struct OrgMemberRow {
 }
 
 pub(crate) fn org_member_from_row(r: OrgMemberRow) -> OrganizationMember {
-    OrganizationMember {
-        org_id: r.org_id,
-        user_id: r.user_id,
-        email: r.email,
-        role: Role::parse(&r.role).unwrap_or(Role::Viewer),
-        created_at: r.created_at,
-    }
+    OrganizationMember { org_id: r.org_id, user_id: r.user_id, email: r.email, role: Role::parse(&r.role).unwrap_or(Role::Viewer), created_at: r.created_at }
 }
 
 #[derive(sqlx::FromRow)]
@@ -918,12 +865,7 @@ pub(crate) struct ProviderCredentialRow {
 /// Without its settings, which are sealed with the keys: whoever holds the
 /// secrets key adds them.
 pub(crate) fn provider_credential_from_row(r: ProviderCredentialRow) -> ProviderCredentialInfo {
-    ProviderCredentialInfo {
-        provider: r.provider,
-        display_hint: r.display_hint,
-        created_at: r.created_at,
-        settings: Default::default(),
-    }
+    ProviderCredentialInfo { provider: r.provider, display_hint: r.display_hint, created_at: r.created_at, settings: Default::default() }
 }
 
 /// Deletes the artifacts of the request log that `rows` picks, as many at once as the parameter `most` says. While one of the

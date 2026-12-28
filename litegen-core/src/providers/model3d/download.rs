@@ -301,13 +301,7 @@ fn content_type_of(headers: &reqwest::header::HeaderMap) -> String {
 /// deployment and served back as a mesh. No credentials are sent; result
 /// URLs are signed or public, and a key must never reach another host.
 /// `vendor` names it in the errors.
-pub(crate) async fn fetch_asset(
-    client: &reqwest::Client,
-    url: &str,
-    limit: u64,
-    public_only: bool,
-    vendor: &str,
-) -> Result<(Vec<u8>, String), AssetError> {
+pub(crate) async fn fetch_asset(client: &reqwest::Client, url: &str, limit: u64, public_only: bool, vendor: &str) -> Result<(Vec<u8>, String), AssetError> {
     check_public(url, public_only, vendor).await?;
     let resp = client.get(url).send().await.map_err(|e| unanswered(vendor, e))?;
     if !resp.status().is_success() {
@@ -341,13 +335,7 @@ fn range_total(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 /// public-address check, `limit` against the size the host declares, and the
 /// same split between a link that is gone and a failure that may pass.
 /// Hands back the file's size, when the host says it, and its content type.
-async fn probe_asset(
-    client: &reqwest::Client,
-    url: &str,
-    limit: u64,
-    public_only: bool,
-    vendor: &str,
-) -> Result<(Option<u64>, String), AssetError> {
+async fn probe_asset(client: &reqwest::Client, url: &str, limit: u64, public_only: bool, vendor: &str) -> Result<(Option<u64>, String), AssetError> {
     check_public(url, public_only, vendor).await?;
     let resp = client.get(url).header(reqwest::header::RANGE, "bytes=0-0").send().await.map_err(|e| unanswered(vendor, e))?;
     let (size, content_type) = match resp.status() {
@@ -378,14 +366,7 @@ struct Fetched {
 /// Download one asset ([`fetch_asset`]), or, for a job that keeps nothing
 /// (`links_only`, the gate's [`Fetch::LinksOnly`](crate::providers::Fetch::LinksOnly)),
 /// only check its link ([`probe_asset`]). Either fails the same way.
-async fn fetch_or_check(
-    client: &reqwest::Client,
-    url: &str,
-    limit: u64,
-    public_only: bool,
-    vendor: &str,
-    links_only: bool,
-) -> Result<Fetched, AssetError> {
+async fn fetch_or_check(client: &reqwest::Client, url: &str, limit: u64, public_only: bool, vendor: &str, links_only: bool) -> Result<Fetched, AssetError> {
     if links_only {
         let (size_bytes, content_type) = probe_asset(client, url, limit, public_only, vendor).await?;
         Ok(Fetched { bytes: Vec::new(), size_bytes, content_type })
@@ -581,7 +562,13 @@ mod tests {
             (Part::Container, None, "/there", false, "2 files, notes []".into()),
             (Part::Container, None, "/gone", false, "1 files, notes []".into()),
             (Part::Container, None, "/busy", false, "again: true".into()),
-            (Part::Container, None, "/gone", true, format!("failed: Acme's glb {gone}; this generation keeps nothing (keep_outputs: false), so litegen can't make it from the mesh")),
+            (
+                Part::Container,
+                None,
+                "/gone",
+                true,
+                format!("failed: Acme's glb {gone}; this generation keeps nothing (keep_outputs: false), so litegen can't make it from the mesh"),
+            ),
             (Part::Texture, None, "/gone", false, format!("1 files, notes [\"Acme's texture {gone}\"]")),
             (Part::Texture, Some("normal.png"), "/gone", true, format!("1 files, notes [\"Acme's texture normal.png {gone}\"]")),
             (Part::Texture, None, "/busy", false, "again: true".into()),

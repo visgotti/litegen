@@ -45,7 +45,8 @@ fn said(code: &str) -> String {
 #[test]
 fn a_new_layout_alone_is_no_change() {
     let one = "fn f(a: u8) -> bool {\n    match a { 1 => true, _ => return refused(\"a, b\") }\n}\n";
-    let other = "fn f(\n    a: u8,\n) -> bool {\n    match a {\n        1 => true,\n        _ => {\n            return refused(\"a, b\");\n        }\n    }\n}\n";
+    let other =
+        "fn f(\n    a: u8,\n) -> bool {\n    match a {\n        1 => true,\n        _ => {\n            return refused(\"a, b\");\n        }\n    }\n}\n";
     assert_eq!(fnv1a64(said(one).as_bytes()), fnv1a64(said(other).as_bytes()));
     for (was, is) in [("true", "false"), ("1 =>", "2 =>"), ("a, b", "a or b")] {
         assert_ne!(said(one), said(&one.replace(was, is)), "{was}");

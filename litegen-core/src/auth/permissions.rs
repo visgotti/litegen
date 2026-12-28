@@ -106,10 +106,7 @@ impl Permission {
     /// in the default org, and in hosted mode nowhere (they are the master
     /// key's).
     pub fn is_deployment_wide(self) -> bool {
-        matches!(
-            self,
-            Self::SystemConfig | Self::SystemTransferOwner | Self::UserReadAny | Self::UserWriteAny | Self::UserDeleteAny | Self::CacheClear
-        )
+        matches!(self, Self::SystemConfig | Self::SystemTransferOwner | Self::UserReadAny | Self::UserWriteAny | Self::UserDeleteAny | Self::CacheClear)
     }
 }
 
@@ -229,17 +226,7 @@ pub fn permissions_for(role: Role) -> &'static [Permission] {
             StorageCredRead,
         ],
         // Read-only: "cannot create or mutate" (README).
-        Role::Viewer => &[
-            UserReadSelf,
-            KeyReadOwn,
-            GenerationReadOwn,
-            SessionRevokeOwn,
-            OrgRead,
-            AppRead,
-            MemberRead,
-            ProviderCredRead,
-            StorageCredRead,
-        ],
+        Role::Viewer => &[UserReadSelf, KeyReadOwn, GenerationReadOwn, SessionRevokeOwn, OrgRead, AppRead, MemberRead, ProviderCredRead, StorageCredRead],
     }
 }
 
@@ -296,9 +283,7 @@ pub fn issuer_may_still_issue(
     if !issuer_active || account_roles.is_empty() {
         return false;
     }
-    let outranks_everywhere = account_roles.iter().all(|(org, theirs)| {
-        role_in(issuer_roles, org).is_some_and(|mine| may_act_on(mine, *theirs))
-    });
+    let outranks_everywhere = account_roles.iter().all(|(org, theirs)| role_in(issuer_roles, org).is_some_and(|mine| may_act_on(mine, *theirs)));
     if !outranks_everywhere {
         return false;
     }

@@ -15,7 +15,8 @@ impl MakeReady<ImageGenerationRequest, ReadyImage> for ForAnotherRow<'_> {
         let ready = async {
             let mut materialized = self.references(schema, &request.base.reference_images, &reading.references).await?;
             let mut extras = crate::api::middleware::validator::image_extras(schema, request);
-            extras.edit = apply_image_edit(schema, request, &mut materialized, self.state.materializer.publisher(), &self.ctx.room.for_copies(), self.ctx.marks).await?;
+            extras.edit =
+                apply_image_edit(schema, request, &mut materialized, self.state.materializer.publisher(), &self.ctx.room.for_copies(), self.ctx.marks).await?;
             Ok(ReadyImage { extras, materialized })
         };
         self.fetched(ready).await
@@ -142,9 +143,7 @@ pub(super) async fn apply_image_edit(
     let unread = |what: &str, e: MaterializeError| match e {
         MaterializeError::Source(e) => EditRefusal::Source(e),
         MaterializeError::Fetch { url, why } => EditRefusal::Unfetched { url, why: format!("{what} could not be read: {why}") },
-        MaterializeError::Decode(why) | MaterializeError::Ref(why) => {
-            refuse(EditError::ImageUnreadable(format!("{what} could not be read: {why}"))).into()
-        }
+        MaterializeError::Decode(why) | MaterializeError::Ref(why) => refuse(EditError::ImageUnreadable(format!("{what} could not be read: {why}"))).into(),
     };
     // Decoded from base64 it is a copy, which nothing counts yet.
     let copied = !init_ref.form.is_link() && !matches!(init_ref.form, MaterializedRefForm::MultipartField { .. });
@@ -164,12 +163,11 @@ pub(super) async fn apply_image_edit(
     let (region, grow_px) = (req.region, req.mask_grow_px.unwrap_or(0));
     let preserve_init = (req.preserve_unmasked == Some(true)).then(|| init.clone());
     let memory = crate::util::content::picture_memory(std::iter::once(&init[..]).chain(mask.as_deref()));
-    let prepared = crate::util::blocking::image_work(memory, move || {
-        prepare(&EditRequest { init: &init, mask: mask.as_deref(), region, grow_px, marks }, &target)
-    })
-    .await
-    .map_err(|e| failed_inside("preparing an edit", &e))?
-    .map_err(refuse)?;
+    let prepared =
+        crate::util::blocking::image_work(memory, move || prepare(&EditRequest { init: &init, mask: mask.as_deref(), region, grow_px, marks }, &target))
+            .await
+            .map_err(|e| failed_inside("preparing an edit", &e))?
+            .map_err(refuse)?;
     if let Some(png) = prepared.mask_png {
         use base64::Engine;
         let form = match refs.map(|r| &r.provider_format) {
@@ -185,9 +183,8 @@ pub(super) async fn apply_image_edit(
             }
             Some(RefProviderFormat::Url) => {
                 let unpublishable = |m: String| ValidationRejection(StatusCode::BAD_REQUEST, err_body("validation_error", &m, None, &schema.id));
-                let publisher = publisher.ok_or_else(|| {
-                    unpublishable("this model fetches its mask by URL and litegen cannot publish one here; send a public mask URL".into())
-                })?;
+                let publisher = publisher
+                    .ok_or_else(|| unpublishable("this model fetches its mask by URL and litegen cannot publish one here; send a public mask URL".into()))?;
                 MaterializedRefForm::Url(publisher.publish(&png, "image/png").await.map_err(|e| match e {
                     PublishError::Refused(why) => unpublishable(why).into(),
                     PublishError::NotNow => EditRefusal::Source(SourceError::Unavailable(e.to_string())),
@@ -204,7 +201,8 @@ pub(super) async fn apply_image_edit(
     // init's size — a `size` asking for another is refused before billing.
     let preserve = match (preserve_init, prepared.area) {
         (Some(init), Some((width, height, area))) => {
-            if let Some((w, h)) = req.size.as_deref().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))) {
+            if let Some((w, h)) = req.size.as_deref().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+            {
                 if (w, h) != (width, height) {
                     let msg = format!("preserve_unmasked keeps the init's {width}x{height}; size {w}x{h} would not");
                     return Err(ValidationRejection(StatusCode::BAD_REQUEST, err_body("param_conflict", &msg, Some("size"), &schema.id)).into());
@@ -303,11 +301,13 @@ models:
     async fn a_prepared_mask_that_cannot_be_stored_now_is_no_fault_of_the_edit() {
         let base = "https://litegen.example.com";
         let no_folder = tempfile::NamedTempFile::new().unwrap();
-        let store: Arc<dyn crate::proxy::storage::ImageStorage> = Arc::new(crate::proxy::storage::LocalModel3dStorage::new(no_folder.path().to_path_buf(), base.into()));
+        let store: Arc<dyn crate::proxy::storage::ImageStorage> =
+            Arc::new(crate::proxy::storage::LocalModel3dStorage::new(no_folder.path().to_path_buf(), base.into()));
         let db = Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.unwrap());
         let publisher = Arc::new(crate::proxy::ref_publish::RefPublisher::new(store, base.into(), Arc::new(crate::proxy::tenant_files::FileQueue(db))));
         let req: ImageGenerationRequest = serde_json::from_value(serde_json::json!({ "model": "t/url-mask", "prompt": "p" })).unwrap();
-        let edit = async || apply_image_edit(&schema(false), &req, &mut refs(), Some(&publisher), &Room::default(), MaskConvention::WhiteEdits).await.unwrap_err();
+        let edit =
+            async || apply_image_edit(&schema(false), &req, &mut refs(), Some(&publisher), &Room::default(), MaskConvention::WhiteEdits).await.unwrap_err();
         let refused = edit().await;
         assert!(matches!(&refused, EditRefusal::Source(why) if (why.status(), why.code()) == (503, "source_unavailable")), "{refused:?}");
         let why = NotReady::from(edit().await);
@@ -320,7 +320,8 @@ models:
     /// vendor is sent. One that goes to the vendor as the file it is isn't.
     #[tokio::test]
     async fn what_a_preserved_edit_keeps_takes_its_room() {
-        let req: ImageGenerationRequest = serde_json::from_value(serde_json::json!({ "model": "t/url-mask", "prompt": "p", "preserve_unmasked": true })).unwrap();
+        let req: ImageGenerationRequest =
+            serde_json::from_value(serde_json::json!({ "model": "t/url-mask", "prompt": "p", "preserve_unmasked": true })).unwrap();
         let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
         let room = Room::new({
             let asked = asked.clone();
@@ -331,7 +332,11 @@ models:
         });
         let as_files = || {
             let file = |role: &str, uri: String| {
-                let form = MaterializedRefForm::MultipartField { field_name: role.into(), bytes: MaterializedRefForm::Url(uri).bytes().unwrap(), content_type: "image/png".into() };
+                let form = MaterializedRefForm::MultipartField {
+                    field_name: role.into(),
+                    bytes: MaterializedRefForm::Url(uri).bytes().unwrap(),
+                    content_type: "image/png".into(),
+                };
                 MaterializedRef { role: role.into(), form, time_s: None }
             };
             MaterializedRequest { refs: vec![file("init", png_uri([10, 20, 30, 255])), file("mask", png_uri([255, 255, 255, 255]))] }

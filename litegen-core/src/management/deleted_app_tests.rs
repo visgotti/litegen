@@ -23,11 +23,31 @@ fn at(time: &str) -> DateTime<Utc> {
 /// An organization with two applications: its id, and theirs.
 async fn org_with_two_apps(db: &dyn DatabaseStore) -> (String, String, String) {
     let (now, org) = (Utc::now(), uid("org"));
-    db.create_organization(&Organization { id: org.clone(), name: org.clone(), slug: org.clone(), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now }).await.unwrap();
+    db.create_organization(&Organization {
+        id: org.clone(),
+        name: org.clone(),
+        slug: org.clone(),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    })
+    .await
+    .unwrap();
     let mut apps = Vec::new();
     for name in ["stays", "goes"] {
         let id = uid(name);
-        db.create_application(&Application { id: id.clone(), org_id: org.clone(), name: name.into(), slug: id.clone(), status: "active".into(), created_at: now, updated_at: now }).await.unwrap();
+        db.create_application(&Application {
+            id: id.clone(),
+            org_id: org.clone(),
+            name: name.into(),
+            slug: id.clone(),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
         apps.push(id);
     }
     let goes = apps.pop().unwrap();
@@ -35,7 +55,19 @@ async fn org_with_two_apps(db: &dyn DatabaseStore) -> (String, String, String) {
 }
 
 fn request<'a>(id: &'a str, org: &'a str, app: &'a str, whose: &'a Attribution) -> LoggedRequest<'a> {
-    LoggedRequest { id, model: "mock/a", provider: "mock", status: "completed", media_type: "image", cost_usd: 1.0, latency_ms: 100, org_id: Some(org), app_id: Some(app), attributed: Some(whose), ..Default::default() }
+    LoggedRequest {
+        id,
+        model: "mock/a",
+        provider: "mock",
+        status: "completed",
+        media_type: "image",
+        cost_usd: 1.0,
+        latency_ms: 100,
+        org_id: Some(org),
+        app_id: Some(app),
+        attributed: Some(whose),
+        ..Default::default()
+    }
 }
 
 /// The sums of a deleted application's requests stand in for them in each report, on the day they were made. `made_at` stamps a
@@ -48,7 +80,10 @@ async fn the_sums_stand_in_for_the_rows(db: &dyn DatabaseStore, made_at: impl As
     let rows = [
         (request(&ids[0], &org, &goes, &whose), "2001-10-03T11:00:00Z"),
         (LoggedRequest { status: "failed", cost_usd: 0.0, ..request(&ids[1], &org, &goes, &whose) }, "2001-10-03T23:30:00Z"),
-        (LoggedRequest { model: "mock/b", media_type: "video", cost_usd: 2.0, latency_ms: 400, ..request(&ids[2], &org, &goes, &whose) }, "2001-10-05T00:10:00Z"),
+        (
+            LoggedRequest { model: "mock/b", media_type: "video", cost_usd: 2.0, latency_ms: 400, ..request(&ids[2], &org, &goes, &whose) },
+            "2001-10-05T00:10:00Z",
+        ),
         (LoggedRequest { cost_usd: 4.0, ..request(&ids[3], &org, &stays, &whose) }, "2001-10-03T12:00:00Z"),
     ];
     for (row, when) in &rows {
@@ -69,7 +104,9 @@ async fn the_sums_stand_in_for_the_rows(db: &dyn DatabaseStore, made_at: impl As
         SpendFilter { provider: Some("mock".into()), status: Some("failed".into()), ..all.clone() },
     ];
     let known = [SpendGroupBy::Day, SpendGroupBy::Model, SpendGroupBy::Provider, SpendGroupBy::MediaType, SpendGroupBy::Status, SpendGroupBy::Org];
-    let report = async |filter: &SpendFilter, by: SpendGroupBy| store.spend_report(filter, by).await.unwrap().0.into_iter().map(|r| (r.group, r.requests, r.failed_requests, r.cost_usd)).collect::<Vec<_>>();
+    let report = async |filter: &SpendFilter, by: SpendGroupBy| {
+        store.spend_report(filter, by).await.unwrap().0.into_iter().map(|r| (r.group, r.requests, r.failed_requests, r.cost_usd)).collect::<Vec<_>>()
+    };
     let mut before = Vec::new();
     for filter in &asked {
         for by in known {
@@ -98,7 +135,12 @@ async fn the_sums_stand_in_for_the_rows(db: &dyn DatabaseStore, made_at: impl As
     ] {
         assert_eq!(store.spend_totals(&of).await.unwrap(), (0, 0.0), "{of:?}");
     }
-    for of in [SpendFilter { key_id: Some("k1".into()), ..all.clone() }, SpendFilter { user_id: Some("ann".into()), ..all.clone() }, SpendFilter { end_user: Some("cust-1".into()), ..all.clone() }, SpendFilter { tag: Some("spring".into()), ..all.clone() }] {
+    for of in [
+        SpendFilter { key_id: Some("k1".into()), ..all.clone() },
+        SpendFilter { user_id: Some("ann".into()), ..all.clone() },
+        SpendFilter { end_user: Some("cust-1".into()), ..all.clone() },
+        SpendFilter { tag: Some("spring".into()), ..all.clone() },
+    ] {
         assert_eq!(store.spend_totals(&of).await.unwrap(), (1, 4.0), "only the row that is there says whose it is: {of:?}");
     }
 

@@ -38,19 +38,8 @@ pub enum Format {
 
 impl Format {
     /// Every format, in the converter's stable order.
-    pub const ALL: [Format; 11] = [
-        Format::Glb,
-        Format::Gltf,
-        Format::Obj,
-        Format::Stl,
-        Format::Ply,
-        Format::ThreeMf,
-        Format::Dae,
-        Format::Fbx,
-        Format::Usdz,
-        Format::Usda,
-        Format::Usdc,
-    ];
+    pub const ALL: [Format; 11] =
+        [Format::Glb, Format::Gltf, Format::Obj, Format::Stl, Format::Ply, Format::ThreeMf, Format::Dae, Format::Fbx, Format::Usdz, Format::Usda, Format::Usdc];
 
     /// The lowercase extension, without a dot: litegen's spelling.
     pub fn as_str(self) -> &'static str {
@@ -370,17 +359,7 @@ fn keeps(c: litegen_mesh::Capabilities) -> Keeps {
         points,
         lines,
     } = c;
-    let litegen_mesh::scene::LayerSupport {
-        clearcoat,
-        transmission,
-        volume,
-        ior,
-        specular,
-        sheen,
-        iridescence,
-        anisotropy,
-        dispersion,
-    } = layers;
+    let litegen_mesh::scene::LayerSupport { clearcoat, transmission, volume, ior, specular, sheen, iridescence, anisotropy, dispersion } = layers;
     let layers = [
         (clearcoat, MaterialLayer::Clearcoat),
         (transmission, MaterialLayer::Transmission),

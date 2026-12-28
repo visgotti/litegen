@@ -148,10 +148,7 @@ pub(super) fn inflate_zlib(data: &[u8], expected: usize, what: &str) -> Result<V
     let out = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(data, expected)
         .map_err(|e| malformed(format!("{what}: compressed array does not inflate to its declared size ({:?})", e.status)))?;
     if out.len() != expected {
-        return Err(malformed(format!(
-            "{what}: compressed array inflates to {} bytes, not the declared {expected}",
-            out.len()
-        )));
+        return Err(malformed(format!("{what}: compressed array inflates to {} bytes, not the declared {expected}", out.len())));
     }
     Ok(out)
 }
@@ -222,15 +219,11 @@ pub(super) fn parse<'a>(bytes: &'a [u8], budget: &'a Budget) -> Result<super::fb
         // a NUL: seen when a binary FBX went through a text-mode transfer that
         // replaced its NUL bytes — the document is destroyed, and saying so is
         // more useful than "not an FBX".
-        return Err(malformed(
-            "binary header magic is damaged (its NUL byte was replaced); the file was corrupted in transfer",
-        ));
+        return Err(malformed("binary header magic is damaged (its NUL byte was replaced); the file was corrupted in transfer"));
     } else if fbx_dom::looks_like_ascii(bytes) {
         fbx_dom::parse_ascii(bytes, budget)?
     } else {
-        return Err(not_fbx(
-            "neither the binary magic `Kaydara FBX Binary` nor an ASCII FBX header (`; FBX` / `FBXHeaderExtension:`)",
-        ));
+        return Err(not_fbx("neither the binary magic `Kaydara FBX Binary` nor an ASCII FBX header (`; FBX` / `FBXHeaderExtension:`)"));
     };
     if dom.version < MIN_READ_VERSION {
         return Err(unsupported(format!(
@@ -266,15 +259,13 @@ pub(super) fn read_scene_within(
     // in a legacy code page, from an older tool) is read with U+FFFD for
     // each, as binary FBX strings are, rather than refused.
     let recoded;
-    let (bytes, lossy) = if !bytes.starts_with(&super::fbx_dom::BINARY_MAGIC[..18])
-        && super::fbx_dom::looks_like_ascii(bytes)
-        && std::str::from_utf8(bytes).is_err()
-    {
-        recoded = String::from_utf8_lossy(bytes).into_owned();
-        (recoded.as_bytes(), true)
-    } else {
-        (bytes, false)
-    };
+    let (bytes, lossy) =
+        if !bytes.starts_with(&super::fbx_dom::BINARY_MAGIC[..18]) && super::fbx_dom::looks_like_ascii(bytes) && std::str::from_utf8(bytes).is_err() {
+            recoded = String::from_utf8_lossy(bytes).into_owned();
+            (recoded.as_bytes(), true)
+        } else {
+            (bytes, false)
+        };
     let dom = parse(bytes, budget)?;
     let read = super::fbx_read::read(&dom, sidecars, colors, light_units);
     // What was not looked through for a cap can look like a fault of the
@@ -432,8 +423,7 @@ pub fn prepare(scene: &Scene, opts: WriteOptions) -> Result<Scene, MeshError> {
         let sets = mesh.primitives.iter().map(|p| p.uvs.len()).max().unwrap_or(0);
         let any_colors = mesh.primitives.iter().any(|p| p.colors.is_some());
         let targets = mesh.target_count();
-        let target_normals: Vec<bool> =
-            (0..targets).map(|t| mesh.primitives.iter().any(|p| p.targets[t].normals.is_some())).collect();
+        let target_normals: Vec<bool> = (0..targets).map(|t| mesh.primitives.iter().any(|p| p.targets[t].normals.is_some())).collect();
         for p in mesh.primitives.iter_mut() {
             let n = p.positions.len();
             if any_normals && p.normals.is_none() {
@@ -508,19 +498,11 @@ pub fn losses(scene: &Scene) -> Vec<Loss> {
     let count = |f: &dyn Fn(&super::scene::Material) -> bool| scene.materials.iter().filter(|m| f(m)).count();
     let n = count(&|m| m.double_sided);
     if n > 0 {
-        push(
-            LossKind::Materials,
-            format!("double-sidedness of {n} material(s)"),
-            "has no per-material double-sided flag; faces render one-sided",
-        );
+        push(LossKind::Materials, format!("double-sidedness of {n} material(s)"), "has no per-material double-sided flag; faces render one-sided");
     }
     let n = count(&|m| m.alpha_mode == AlphaMode::Mask);
     if n > 0 {
-        push(
-            LossKind::Alpha,
-            format!("alpha cutoff of {n} material(s)"),
-            "has no alpha test; masked materials become opaque",
-        );
+        push(LossKind::Alpha, format!("alpha cutoff of {n} material(s)"), "has no alpha test; masked materials become opaque");
     }
     let n = count(&|m| m.alpha_mode == AlphaMode::Blend && m.base_color[3] >= 1.0);
     if n > 0 {
@@ -537,9 +519,7 @@ pub fn losses(scene: &Scene) -> Vec<Loss> {
     // A colour beside a map: readers disagree whether it replaces or tints
     // the map, so the writer leaves only what both read the same.
     let portable = |r: &Option<super::scene::TextureRef>| {
-        r.as_ref().is_some_and(|r| {
-            scene.textures.get(r.texture).and_then(|t| scene.images.get(t.image)).is_some_and(|i| i.format.is_universal())
-        })
+        r.as_ref().is_some_and(|r| scene.textures.get(r.texture).and_then(|t| scene.images.get(t.image)).is_some_and(|i| i.format.is_universal()))
     };
     let n = count(&|m| portable(&m.base_color_texture) && m.base_color[..3].iter().any(|c| *c != 1.0));
     if n > 0 {
@@ -557,11 +537,7 @@ pub fn losses(scene: &Scene) -> Vec<Loss> {
             "scales an emissive map by one factor; the tint's brightest channel is kept",
         );
     }
-    let n = scene
-        .textures
-        .iter()
-        .filter(|t| t.sampler.wrap_s == Wrap::MirroredRepeat || t.sampler.wrap_t == Wrap::MirroredRepeat)
-        .count();
+    let n = scene.textures.iter().filter(|t| t.sampler.wrap_s == Wrap::MirroredRepeat || t.sampler.wrap_t == Wrap::MirroredRepeat).count();
     if n > 0 {
         push(
             LossKind::TextureSampling,
@@ -824,12 +800,9 @@ pub(super) fn unset_far(znear: f32) -> f32 {
 /// ratio are sizes).
 pub(super) fn held_projection(p: Projection) -> Projection {
     match p {
-        Projection::Perspective { yfov, aspect, znear, zfar } => Projection::Perspective {
-            yfov,
-            aspect: Some(aspect.unwrap_or(UNSET_ASPECT)),
-            znear,
-            zfar: Some(zfar.unwrap_or_else(|| unset_far(znear))),
-        },
+        Projection::Perspective { yfov, aspect, znear, zfar } => {
+            Projection::Perspective { yfov, aspect: Some(aspect.unwrap_or(UNSET_ASPECT)), znear, zfar: Some(zfar.unwrap_or_else(|| unset_far(znear))) }
+        }
         Projection::Orthographic { xmag, ymag, znear, zfar } => Projection::Orthographic { xmag: xmag.abs(), ymag: ymag.abs(), znear, zfar },
     }
 }
@@ -843,22 +816,17 @@ mod tests {
     use super::super::fixtures;
     use super::super::fixtures::lightcam;
     use super::super::fixtures::sweeps::{layer_sweep, span};
+    use super::super::math;
     use super::super::package::{MemorySidecars, NoSidecars, PackageFile};
     use super::super::pose;
     use super::super::scene::{
-        AnimPath, Animation, Camera, Channel, Interpolation, Light, LightKind, Material, MorphTarget, Node, Primitive,
-        Projection, SceneMesh, Skin, SkinWeights, Transform,
+        AnimPath, Animation, Camera, Channel, Interpolation, Light, LightKind, Material, MorphTarget, Node, Primitive, Projection, SceneMesh, Skin,
+        SkinWeights, Transform,
     };
-    use super::super::math;
     use super::*;
 
     fn write_prepared(scene: &Scene) -> Vec<u8> {
-        super::super::write_scene(scene, MeshFormat::Fbx, WriteOptions::default())
-            .unwrap_or_else(|e| panic!("write: {e}"))
-            .package
-            .files
-            .remove(0)
-            .bytes
+        super::super::write_scene(scene, MeshFormat::Fbx, WriteOptions::default()).unwrap_or_else(|e| panic!("write: {e}")).package.files.remove(0).bytes
     }
 
     fn read_back(bytes: &[u8]) -> SceneRead {
@@ -887,9 +855,7 @@ mod tests {
         let ta = posed_triangles(a, pa);
         let tb = posed_triangles(b, pb);
         assert_eq!(ta.len(), tb.len(), "{ctx}: triangle count");
-        let close = |x: &[[f64; 3]; 3], y: &[[f64; 3]; 3], r: usize| {
-            (0..3).all(|k| (0..3).all(|c| (x[k][c] - y[(k + r) % 3][c]).abs() <= eps))
-        };
+        let close = |x: &[[f64; 3]; 3], y: &[[f64; 3]; 3], r: usize| (0..3).all(|k| (0..3).all(|c| (x[k][c] - y[(k + r) % 3][c]).abs() <= eps));
         for (i, x) in ta.iter().enumerate() {
             let found = tb.iter().any(|y| (0..3).any(|r| close(x, y, r)));
             assert!(found, "{ctx}: triangle {i} {x:?} has no counterpart within {eps}");
@@ -911,14 +877,7 @@ mod tests {
             // reader returns each (the `clips` fixture has three).
             assert_eq!(got.animations.len(), prepared.animations.len(), "{name}: animations");
             for t in fixtures::sample_times(&fixture) {
-                assert_same_geometry(
-                    &prepared,
-                    &pose::sample_pose(&prepared, 0, t),
-                    got,
-                    &pose::sample_pose(got, 0, t),
-                    2e-3,
-                    &format!("{name} @ {t}"),
-                );
+                assert_same_geometry(&prepared, &pose::sample_pose(&prepared, 0, t), got, &pose::sample_pose(got, 0, t), 2e-3, &format!("{name} @ {t}"));
             }
             // Structure that must survive exactly.
             assert_eq!(got.skins.len(), prepared.skins.len(), "{name}: skins");
@@ -930,11 +889,7 @@ mod tests {
             }
             // Materials: colour, metallic and roughness come back exactly.
             for m in &prepared.materials {
-                let other = got
-                    .materials
-                    .iter()
-                    .find(|g| g.name == m.name)
-                    .unwrap_or_else(|| panic!("{name}: material {:?} lost", m.name));
+                let other = got.materials.iter().find(|g| g.name == m.name).unwrap_or_else(|| panic!("{name}: material {:?} lost", m.name));
                 for k in 0..4 {
                     assert!((other.base_color[k] - m.base_color[k]).abs() < 1e-6, "{name}: {:?} colour", m.name);
                 }
@@ -986,7 +941,19 @@ mod tests {
         assert_eq!(bytes.len() % 16, 0);
         let dom = parse(&bytes, Budget::leaked()).unwrap();
         use super::super::fbx_dom::ROOT;
-        for top in ["FBXHeaderExtension", "FileId", "CreationTime", "Creator", "GlobalSettings", "Documents", "References", "Definitions", "Objects", "Connections", "Takes"] {
+        for top in [
+            "FBXHeaderExtension",
+            "FileId",
+            "CreationTime",
+            "Creator",
+            "GlobalSettings",
+            "Documents",
+            "References",
+            "Definitions",
+            "Objects",
+            "Connections",
+            "Takes",
+        ] {
             assert!(dom.child(ROOT, top).is_some(), "missing {top}");
         }
         let objects = dom.child(ROOT, "Objects").unwrap();
@@ -1069,11 +1036,7 @@ mod tests {
         let objects = dom.child(ROOT, "Objects").unwrap();
         let mat = dom.child(objects, "Material").unwrap();
         let p70 = dom.child(mat, "Properties70").unwrap();
-        let diffuse = dom
-            .children_named(p70, "P")
-            .map(|p| dom.props(p).unwrap())
-            .find(|p| p[0].as_str().as_deref() == Some("DiffuseColor"))
-            .unwrap();
+        let diffuse = dom.children_named(p70, "P").map(|p| dom.props(p).unwrap()).find(|p| p[0].as_str().as_deref() == Some("DiffuseColor")).unwrap();
         // linear 0.5 is sRGB 0.7354.
         assert!((diffuse[4].as_f64().unwrap() - 0.735_356_983_052).abs() < 1e-6);
         let back = read_back(&bytes).scene;
@@ -1638,7 +1601,9 @@ Connections:  {
         let n = s.meshes[0].primitives[0].positions.len();
         s.meshes[0].primitives[0].colors = Some(vec![[0.5, 0.25, 0.75, 1.0]; n]);
         let write = |space: FbxColorSpace| {
-            super::super::write_scene(&s, MeshFormat::Fbx, WriteOptions { fbx_color_space: space, ..Default::default() }).unwrap().package.files[0].bytes.clone()
+            super::super::write_scene(&s, MeshFormat::Fbx, WriteOptions { fbx_color_space: space, ..Default::default() }).unwrap().package.files[0]
+                .bytes
+                .clone()
         };
         // Written: linear as is; by default (unchanged) sRGB-encoded.
         let linear = write(FbxColorSpace::Linear);
@@ -1659,7 +1624,13 @@ Connections:  {
         // Read: a classic file (Blender's, Meshy's) with DiffuseColor 0.8 is
         // 0.8 linear when the caller says linear, 0.604 decoded as sRGB.
         let classic = phong_doc(1.0, false);
-        let read = |space| read_scene_with(classic.as_bytes(), MeshFormat::Fbx, &NoSidecars, ReadOptions { fbx_color_space: space, ..Default::default() }).unwrap().scene.materials[0].base_color[0];
+        let read = |space| {
+            read_scene_with(classic.as_bytes(), MeshFormat::Fbx, &NoSidecars, ReadOptions { fbx_color_space: space, ..Default::default() })
+                .unwrap()
+                .scene
+                .materials[0]
+                .base_color[0]
+        };
         assert!((read(FbxColorSpace::Linear) - 0.8).abs() < 1e-6, "{}", read(FbxColorSpace::Linear));
         assert!((read(FbxColorSpace::Srgb) - math::srgb_to_linear(0.8)).abs() < 1e-6);
     }
@@ -1811,8 +1782,7 @@ Connections:  {
         // Each distinct vertex as its position and its uv sets, in position
         // order: the reader welds the corners of its polygons.
         let corners = |p: &Primitive| {
-            let mut out: Vec<([f32; 3], Vec<[f32; 2]>)> =
-                (0..p.positions.len()).map(|v| (p.positions[v], p.uvs.iter().map(|set| set[v]).collect())).collect();
+            let mut out: Vec<([f32; 3], Vec<[f32; 2]>)> = (0..p.positions.len()).map(|v| (p.positions[v], p.uvs.iter().map(|set| set[v]).collect())).collect();
             out.sort_by_key(|(at, _)| at.map(f32::to_bits));
             out.dedup();
             out
@@ -1982,7 +1952,10 @@ Connections:  {
         let props = "\t\t\tP: \"RotationPivot\", \"Vector3D\", \"Vector\", \"\",0,1,0\n\t\t\tP: \"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A+\",0,0,0";
         let curves = "\tAnimationStack: 1, \"AnimStack::spin\", \"\" {\n\t}\n\tAnimationLayer: 2, \"AnimLayer::base\", \"\" {\n\t}\n\tAnimationCurveNode: 3, \"AnimCurveNode::R\", \"\" {\n\t\tProperties70:  {\n\t\t\tP: \"d|X\", \"Number\", \"\", \"A\",0\n\t\t\tP: \"d|Y\", \"Number\", \"\", \"A\",0\n\t\t\tP: \"d|Z\", \"Number\", \"\", \"A\",0\n\t\t}\n\t}\n\tAnimationCurve: 4, \"AnimCurve::\", \"\" {\n\t\tKeyTime: *2 {\n\t\t\ta: 0,46186158000\n\t\t}\n\t\tKeyValueFloat: *2 {\n\t\t\ta: 0,180\n\t\t}\n\t\tKeyAttrFlags: *1 {\n\t\t\ta: 4\n\t\t}\n\t\tKeyAttrDataFloat: *4 {\n\t\t\ta: 0,0,0,0\n\t\t}\n\t\tKeyAttrRefCount: *1 {\n\t\t\ta: 2\n\t\t}\n\t}\n";
         let mut src = transform_doc(&[(10, 0, props)], curves);
-        src = src.replace("\tC: \"OO\",10,0\n", "\tC: \"OO\",10,0\n\tC: \"OO\",2,1\n\tC: \"OO\",3,2\n\tC: \"OP\",3,10, \"Lcl Rotation\"\n\tC: \"OP\",4,3, \"d|Z\"\n");
+        src = src.replace(
+            "\tC: \"OO\",10,0\n",
+            "\tC: \"OO\",10,0\n\tC: \"OO\",2,1\n\tC: \"OO\",3,2\n\tC: \"OP\",3,10, \"Lcl Rotation\"\n\tC: \"OP\",4,3, \"d|Z\"\n",
+        );
         for t in [0.25f32, 0.5, 0.75] {
             let got = world_triangle(&src, Some(t));
             // Corner 0 (the origin) orbits the pivot (0,1,0) at radius 1.
@@ -2106,14 +2079,7 @@ Connections:  {
         // README), which Euler keys at the same times reproduce exactly; so
         // compare BETWEEN keys, where an interpolation mistake shows.
         for t in fixtures::sample_times(&src) {
-            assert_same_geometry(
-                &src,
-                &pose::sample_pose(&src, 0, t),
-                &r.scene,
-                &pose::sample_pose(&r.scene, 0, t),
-                1e-3,
-                &format!("assimp skin @ {t}"),
-            );
+            assert_same_geometry(&src, &pose::sample_pose(&src, 0, t), &r.scene, &pose::sample_pose(&r.scene, 0, t), 1e-3, &format!("assimp skin @ {t}"));
         }
     }
 
@@ -2298,8 +2264,7 @@ Connections:  {
 
     #[test]
     fn a_model_cycle_is_malformed_not_a_hang() {
-        let src = super::super::fbx_write::tests_support::ascii_cube()
-            .replace("C: \"OO\",10,0", "C: \"OO\",10,11\n\tC: \"OO\",11,10");
+        let src = super::super::fbx_write::tests_support::ascii_cube().replace("C: \"OO\",10,0", "C: \"OO\",10,11\n\tC: \"OO\",11,10");
         let src = src.replace("Objects:  {", "Objects:  {\n\tModel: 11, \"Model::loop\", \"Null\" {\n\t}");
         let e = super::super::read_scene(src.as_bytes(), MeshFormat::Fbx, &NoSidecars);
         assert!(e.is_err(), "{e:?}");
@@ -2392,7 +2357,9 @@ Connections:  {
             let (id, cn, cu) = (1_000_000 + i, 2_000_000 + i, 3_000_000 + i);
             let parent = if i == 0 { 0 } else { id - 1 };
             objects.push_str(&format!("\tModel: {id}, \"Model::m{i}\", \"Null\" {{\n\t\tProperties70:  {{\n\t\t\tP: \"InheritType\", \"enum\", \"\", \"\",2\n\t\t}}\n\t}}\n\tAnimationCurveNode: {cn}, \"AnimCurveNode::T\", \"\" {{\n\t}}\n\tAnimationCurve: {cu}, \"AnimCurve::\", \"\" {{\n\t\tKeyTime: *2 {{\n\t\t\ta: 0,46186158000\n\t\t}}\n\t\tKeyValueFloat: *2 {{\n\t\t\ta: 0,1\n\t\t}}\n\t\tKeyAttrFlags: *1 {{\n\t\t\ta: 4\n\t\t}}\n\t\tKeyAttrDataFloat: *4 {{\n\t\t\ta: 0,0,0,0\n\t\t}}\n\t\tKeyAttrRefCount: *1 {{\n\t\t\ta: 2\n\t\t}}\n\t}}\n"));
-            links.push_str(&format!("\tC: \"OO\",{id},{parent}\n\tC: \"OO\",{cn},41\n\tC: \"OP\",{cn},{id},\"Lcl Translation\"\n\tC: \"OP\",{cu},{cn},\"d|X\"\n"));
+            links.push_str(&format!(
+                "\tC: \"OO\",{id},{parent}\n\tC: \"OO\",{cn},41\n\tC: \"OP\",{cn},{id},\"Lcl Translation\"\n\tC: \"OP\",{cu},{cn},\"d|X\"\n"
+            ));
         }
         links.push_str(&format!("\tC: \"OO\",99,{}\n", 1_000_000 + depth - 1));
         format!("; FBX 7.4.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 7400\n}}\nObjects:  {{\n{objects}}}\nConnections:  {{\n{links}}}\n")
@@ -2450,8 +2417,10 @@ Connections:  {
     /// `s` written in both encodings.
     fn both(s: &Scene) -> [super::super::SceneWrite; 2] {
         use super::super::FbxEncoding::{Ascii, Binary};
-        [Binary, Ascii]
-            .map(|fbx_encoding| super::super::write_scene(s, MeshFormat::Fbx, WriteOptions { fbx_encoding, ..Default::default() }).unwrap_or_else(|e| panic!("{fbx_encoding:?}: {e}")))
+        [Binary, Ascii].map(|fbx_encoding| {
+            super::super::write_scene(s, MeshFormat::Fbx, WriteOptions { fbx_encoding, ..Default::default() })
+                .unwrap_or_else(|e| panic!("{fbx_encoding:?}: {e}"))
+        })
     }
 
     /// The two encodings are one document: whatever is written, each reads back
@@ -2546,8 +2515,7 @@ Connections:  {
     /// The model named `name`: its record, its class, and the class of the
     /// `NodeAttribute` connected to it, if any.
     fn fbx_model(dom: &Dom<'_>, name: &str) -> (RecId, String, Option<String>) {
-        let (rec, id, _, class) =
-            fbx_objects(dom, "Model").into_iter().find(|o| o.2 == name).unwrap_or_else(|| panic!("the file has no model {name:?}"));
+        let (rec, id, _, class) = fbx_objects(dom, "Model").into_iter().find(|o| o.2 == name).unwrap_or_else(|| panic!("the file has no model {name:?}"));
         let attributes = fbx_objects(dom, "NodeAttribute");
         let conns = dom.child(super::super::fbx_dom::ROOT, "Connections").expect("a Connections section");
         let attribute = dom.children_named(conns, "C").find_map(|c| {
@@ -3132,7 +3100,8 @@ Connections:  {
         let mut s = Scene::default();
         let tri = Primitive { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
         s.meshes.push(SceneMesh { primitives: vec![tri], ..Default::default() });
-        s.cameras.push(Camera { name: Some("eye".into()), projection: Projection::Perspective { yfov: 0.8, aspect: Some(1.5), znear: 0.1, zfar: Some(100.0) } });
+        s.cameras
+            .push(Camera { name: Some("eye".into()), projection: Projection::Perspective { yfov: 0.8, aspect: Some(1.5), znear: 0.1, zfar: Some(100.0) } });
         // Its Z axis leans half a unit toward +X, which no TRS holds.
         let shear = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 2.0, 3.0, 1.0];
         let placed = Transform::Trs { translation: [0.5, 1.0, 4.0], rotation: math::quat_from_axis_angle([0.0, 1.0, 0.0], 0.5), scale: [1.0; 3] };
@@ -3256,17 +3225,16 @@ Connections:  {
         let mut s = fixtures::staged();
         s.cameras[0].projection = Projection::Perspective { yfov: 0.8, aspect: None, znear: 0.125, zfar: None };
         s.cameras[1].projection = Projection::Orthographic { xmag: -3.0, ymag: 2.0, znear: 0.0625, zfar: 20.0 };
-        s.cameras.push(Camera { name: Some("far_camera".into()), projection: Projection::Perspective { yfov: 0.5, aspect: Some(2.0), znear: 2000.0, zfar: None } });
+        s.cameras
+            .push(Camera { name: Some("far_camera".into()), projection: Projection::Perspective { yfov: 0.5, aspect: Some(2.0), znear: 2000.0, zfar: None } });
         s.add_root(Node { name: Some("far_camera_node".into()), camera: Some(2), ..Default::default() });
         s.validate().unwrap();
         let w = super::super::write_scene(&s, MeshFormat::Fbx, WriteOptions::default()).unwrap();
         let named: Vec<&Loss> = w.losses.iter().filter(|l| l.kind == LossKind::Cameras).collect();
         assert_eq!(named.len(), 3, "{:#?}", w.losses);
-        for (what, cameras, why) in [
-            ("aspect ratio", "[persp_camera]", "16:9"),
-            ("far plane", "[persp_camera, far_camera]", "1000"),
-            ("mirroring", "[ortho_camera]", "unmirrored"),
-        ] {
+        for (what, cameras, why) in
+            [("aspect ratio", "[persp_camera]", "16:9"), ("far plane", "[persp_camera, far_camera]", "1000"), ("mirroring", "[ortho_camera]", "unmirrored")]
+        {
             let found = named.iter().any(|l| l.what.contains(what) && l.what.contains(cameras) && l.why.contains(why));
             assert!(found, "no cameras loss names the {what} of {cameras} with {why:?}: {named:#?}");
         }
@@ -3300,7 +3268,8 @@ Connections:  {
         let mut s = fixtures::staged();
         let cube = node_named(&s, "cube_node");
         s.lights.push(Light { name: Some("cube_lamp".into()), kind: LightKind::Point, color: [1.0; 3], intensity: 5.0, range: None });
-        s.cameras.push(Camera { name: Some("cube_eye".into()), projection: Projection::Perspective { yfov: 0.6, aspect: Some(1.0), znear: 0.25, zfar: Some(8.0) } });
+        s.cameras
+            .push(Camera { name: Some("cube_eye".into()), projection: Projection::Perspective { yfov: 0.6, aspect: Some(1.0), znear: 0.25, zfar: Some(8.0) } });
         (s.nodes[cube].light, s.nodes[cube].camera) = (Some(3), Some(2));
         s.validate().unwrap();
         let prepared = prepare(&s, WriteOptions::default()).unwrap();
@@ -3322,7 +3291,13 @@ Connections:  {
 
         let mut k = fixtures::skinned();
         let knee = node_named(&k, "knee");
-        k.lights.push(Light { name: Some("knee_lamp".into()), kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 }, color: [1.0; 3], intensity: 9.0, range: Some(4.0) });
+        k.lights.push(Light {
+            name: Some("knee_lamp".into()),
+            kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 },
+            color: [1.0; 3],
+            intensity: 9.0,
+            range: Some(4.0),
+        });
         k.nodes[knee].light = Some(0);
         k.validate().unwrap();
         let prepared = prepare(&k, WriteOptions::default()).unwrap();
@@ -3355,8 +3330,16 @@ Connections:  {
         let attribute = |id: i64, name: &str, class: &str, props: &str| {
             format!("\tNodeAttribute: {id}, \"NodeAttribute::{name}\", \"{class}\" {{\n\t\tProperties70:  {{\n{props}\t\t}}\n\t}}\n")
         };
-        let rig = "\tModel: 300, \"Model::rig\", \"Light\" {\n\t\tProperties70:  {\n\t\t\tP: \"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\",45,0,0\n\t\t}\n\t}\n";
-        let objects = [attribute(200, "lamp", "Light", &light), attribute(210, "eye", "Camera", &camera), attribute(220, "rig_lamp", "Light", &light), attribute(230, "rig_eye", "Camera", &camera), rig.to_string()].concat();
+        let rig =
+            "\tModel: 300, \"Model::rig\", \"Light\" {\n\t\tProperties70:  {\n\t\t\tP: \"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\",45,0,0\n\t\t}\n\t}\n";
+        let objects = [
+            attribute(200, "lamp", "Light", &light),
+            attribute(210, "eye", "Camera", &camera),
+            attribute(220, "rig_lamp", "Light", &light),
+            attribute(230, "rig_eye", "Camera", &camera),
+            rig.to_string(),
+        ]
+        .concat();
         let links = "\tC: \"OO\",200,10\n\tC: \"OO\",210,10\n\tC: \"OO\",300,0\n\tC: \"OO\",220,300\n\tC: \"OO\",230,300\n";
         let doc = lit_doc("test", 100.0, &objects, links).replacen(
             "\tModel: 10, \"Model::tri\", \"Mesh\" {\n\t}",
@@ -3614,7 +3597,8 @@ Connections:  {
         let read = |units| read_units(doc.as_bytes(), units).scene;
         let blender = read(LightUnits::Blender);
         let candela = (2000.0 / 100.0) * 683.0 / (4.0 * std::f64::consts::PI);
-        let by_name = |s: &Scene, name: &str| f64::from(s.lights.iter().find(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no light {name}")).intensity);
+        let by_name =
+            |s: &Scene, name: &str| f64::from(s.lights.iter().find(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no light {name}")).intensity);
         assert_close_rel(by_name(&blender, "bulb"), candela, 1e-6, "a point light of Intensity 2000");
         assert_close_rel(by_name(&blender, "bulb_exposed"), candela, 1e-6, "Exposure is not read");
         assert_close_rel(by_name(&blender, "sun"), 3.0 * 683.0, 1e-6, "a sun of Intensity 300, in lux");
@@ -3658,7 +3642,8 @@ Connections:  {
             }
         }
         let huge = |intensity: &str, kind: i64, units: LightUnits| {
-            let (objects, links) = light_or_camera(100, "far", "Light", &format!("{}\t\t\tP: \"Intensity\", \"Number\", \"\", \"A\",{intensity}\n", pe("LightType", kind)));
+            let (objects, links) =
+                light_or_camera(100, "far", "Light", &format!("{}\t\t\tP: \"Intensity\", \"Number\", \"\", \"A\",{intensity}\n", pe("LightType", kind)));
             read_units(lit_doc("test", 100.0, &objects, &links).as_bytes(), units)
         };
         let dropped = "light \"far\" is dropped: its intensity inf is not finite";
@@ -3748,7 +3733,8 @@ Connections:  {
     #[test]
     fn vertices_and_joints_are_charged_as_they_are_read() {
         let skinned = super::super::write_scene(&fixtures::skinned(), MeshFormat::Fbx, WriteOptions::default()).unwrap().package.files.remove(0).bytes;
-        let read = |bytes: &[u8], budget: &Budget| read_scene_within(bytes, &NoSidecars, FbxColorSpace::default(), LightUnits::default(), budget).map(|r| r.scene);
+        let read =
+            |bytes: &[u8], budget: &Budget| read_scene_within(bytes, &NoSidecars, FbxColorSpace::default(), LightUnits::default(), budget).map(|r| r.scene);
         let budget = Budget::default();
         let s = read(&skinned, &budget).unwrap();
         assert_eq!((budget.spent(Cost::Vertices), budget.spent(Cost::SkinEntries)), (s.vertex_count(), s.skins[0].joints.len()));
@@ -3772,7 +3758,11 @@ Connections:  {
 
     /// An ASCII FBX of these objects and links, a line of each to an entry.
     fn doc_of(objects: &[String], links: &[String]) -> String {
-        format!("; FBX 7.4.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 7400\n}}\nObjects:  {{\n{}}}\nConnections:  {{\n{}}}\n", objects.concat(), links.concat())
+        format!(
+            "; FBX 7.4.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 7400\n}}\nObjects:  {{\n{}}}\nConnections:  {{\n{}}}\n",
+            objects.concat(),
+            links.concat()
+        )
     }
 
     /// A triangle: geometry `id`, called `name`.
@@ -3886,13 +3876,16 @@ Connections:  {
         let files = [PackageFile { path: "t.png".into(), bytes: fixtures::quadrant_png() }];
         let looked = |links: usize| {
             let says = "\t\t\tP: \"Note\", \"int\", \"Integer\", \"\",1\n".repeat(500);
-            let texture = format!("\tTexture: 60, \"Texture::t\", \"\" {{\n\t\tFileName: \"t.png\"\n\t\tRelativeFilename: \"t.png\"\n\t\tProperties70:  {{\n{says}\t\t}}\n\t}}\n");
+            let texture = format!(
+                "\tTexture: 60, \"Texture::t\", \"\" {{\n\t\tFileName: \"t.png\"\n\t\tRelativeFilename: \"t.png\"\n\t\tProperties70:  {{\n{says}\t\t}}\n\t}}\n"
+            );
             let (m, placed) = model(10, "");
             let objects = [triangle(99, "tri"), m, "\tMaterial: 50, \"Material::m\", \"\" {\n\t}\n".into(), texture];
             let drawn = format!("{placed}\tC: \"OO\",99,10\n\tC: \"OO\",50,10\n");
             let src = doc_of(&objects, &[drawn, "\tC: \"OP\",60,50,\"DiffuseColor\"\n".repeat(links)]);
             let budget = Budget::default();
-            let s = read_scene_within(src.as_bytes(), &MemorySidecars { files: &files }, FbxColorSpace::default(), LightUnits::default(), &budget).unwrap().scene;
+            let s =
+                read_scene_within(src.as_bytes(), &MemorySidecars { files: &files }, FbxColorSpace::default(), LightUnits::default(), &budget).unwrap().scene;
             assert!(s.materials[0].base_color_texture.is_some());
             budget.spent(Cost::Visits)
         };

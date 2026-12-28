@@ -109,9 +109,8 @@ fn data_of(obj: &Bound<'_, PyAny>) -> PyResult<Data> {
         if let Ok(mapping) = obj.cast::<PyMapping>() {
             let mut sources = Vec::new();
             for item in mapping.items()?.iter() {
-                let (name, value): (String, Bound<'_, PyAny>) = item.extract().map_err(|_| {
-                    error::raise(py, "param_invalid", "`data`, as a mapping, must map file names (str) to bytes", Some("data"))
-                })?;
+                let (name, value): (String, Bound<'_, PyAny>) =
+                    item.extract().map_err(|_| error::raise(py, "param_invalid", "`data`, as a mapping, must map file names (str) to bytes", Some("data")))?;
                 let source = Source::of(&value, &format!("data[{name:?}]"))?;
                 sources.push((name, source));
             }
@@ -159,7 +158,13 @@ fn read_options(
         file_name,
         from_units: optional(py, from_units, "from_units", core::Unit::parse, &core::Unit::ALL.map(core::Unit::as_str))?,
         from_up: optional(py, from_up, "from_up", core::UpAxis::parse, &core::UpAxis::ALL.map(core::UpAxis::as_str))?,
-        fbx_color_space: optional(py, fbx_color_space, "fbx_color_space", core::FbxColorSpace::parse, &core::FbxColorSpace::ALL.map(core::FbxColorSpace::as_str))?,
+        fbx_color_space: optional(
+            py,
+            fbx_color_space,
+            "fbx_color_space",
+            core::FbxColorSpace::parse,
+            &core::FbxColorSpace::ALL.map(core::FbxColorSpace::as_str),
+        )?,
         fbx_light_units: light_units(py, fbx_light_units, "fbx_light_units")?,
         usd_light_units: light_units(py, usd_light_units, "usd_light_units")?,
     })
@@ -183,9 +188,8 @@ fn write_options(
 ) -> PyResult<core::WriteOptions> {
     let fps = fps
         .map(|FpsArg(f)| {
-            u32::try_from(f).map_err(|_| {
-                error::raise(py, "param_invalid", &format!("`fps` is {f}; it takes a whole number of frames per second, 1 or more"), Some("fps"))
-            })
+            u32::try_from(f)
+                .map_err(|_| error::raise(py, "param_invalid", &format!("`fps` is {f}; it takes a whole number of frames per second, 1 or more"), Some("fps")))
         })
         .transpose()?;
     Ok(core::WriteOptions {
@@ -193,7 +197,13 @@ fn write_options(
         package: optional(py, package, "package", core::Packaging::parse, &core::Packaging::ALL.map(core::Packaging::as_str))?.unwrap_or(core::Packaging::File),
         units: optional(py, units, "units", core::Unit::parse, &core::Unit::ALL.map(core::Unit::as_str))?,
         up: optional(py, up, "up", core::UpAxis::parse, &core::UpAxis::ALL.map(core::UpAxis::as_str))?,
-        fbx_color_space: optional(py, fbx_color_space, "fbx_color_space", core::FbxColorSpace::parse, &core::FbxColorSpace::ALL.map(core::FbxColorSpace::as_str))?,
+        fbx_color_space: optional(
+            py,
+            fbx_color_space,
+            "fbx_color_space",
+            core::FbxColorSpace::parse,
+            &core::FbxColorSpace::ALL.map(core::FbxColorSpace::as_str),
+        )?,
         fbx_light_units: light_units(py, fbx_light_units, "fbx_light_units")?,
         fbx_encoding: optional(py, fbx_encoding, "fbx_encoding", core::FbxEncoding::parse, &core::FbxEncoding::ALL.map(core::FbxEncoding::as_str))?,
         usd_light_units: light_units(py, usd_light_units, "usd_light_units")?,
@@ -438,7 +448,8 @@ fn litegen_3d_converter(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_INPUT_BYTES", core::MAX_INPUT_BYTES)?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     // Every public name, as the stub's __all__ lists them.
-    let mut public: Vec<String> = m.dict().keys().iter().filter_map(|k| k.extract::<String>().ok()).filter(|k| !k.starts_with('_') || k == "__version__").collect();
+    let mut public: Vec<String> =
+        m.dict().keys().iter().filter_map(|k| k.extract::<String>().ok()).filter(|k| !k.starts_with('_') || k == "__version__").collect();
     public.sort();
     m.add("__all__", public)?;
     Ok(())

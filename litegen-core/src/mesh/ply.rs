@@ -211,9 +211,7 @@ impl Scalar {
             Scalar::I32 => i32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]) as f64,
             Scalar::U32 => u32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]) as f64,
             Scalar::F32 => f32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]) as f64,
-            Scalar::F64 => f64::from_le_bytes([
-                byte(0), byte(1), byte(2), byte(3), byte(4), byte(5), byte(6), byte(7),
-            ]),
+            Scalar::F64 => f64::from_le_bytes([byte(0), byte(1), byte(2), byte(3), byte(4), byte(5), byte(6), byte(7)]),
         })
     }
 
@@ -223,13 +221,9 @@ impl Scalar {
     /// file.
     fn parse_ascii(self, tok: &str) -> Result<f64, MeshError> {
         if self.is_float() {
-            return tok
-                .parse::<f64>()
-                .map_err(|_| bad(format!("{} is not a {} value", quoted(tok), self.name())));
+            return tok.parse::<f64>().map_err(|_| bad(format!("{} is not a {} value", quoted(tok), self.name())));
         }
-        let v: i64 = tok
-            .parse()
-            .map_err(|_| bad(format!("{} is not a {} value", quoted(tok), self.name())))?;
+        let v: i64 = tok.parse().map_err(|_| bad(format!("{} is not a {} value", quoted(tok), self.name())))?;
         let (lo, hi) = self.range();
         let v = v as f64;
         if v < lo || v > hi {
@@ -243,7 +237,10 @@ impl Scalar {
 enum Kind {
     Scalar(Scalar),
     /// `property list <count> <item> <name>` — a per-record variable-length run.
-    List { count: Scalar, item: Scalar },
+    List {
+        count: Scalar,
+        item: Scalar,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -315,9 +312,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
             return Err(bad("header ended without an end_header line"));
         }
         if pos > MAX_HEADER_BYTES {
-            return Err(bad(format!(
-                "no end_header within the first {MAX_HEADER_BYTES} bytes"
-            )));
+            return Err(bad(format!("no end_header within the first {MAX_HEADER_BYTES} bytes")));
         }
         // Search only within the header budget, not to the end of the file.
         // Bounding `pos` alone does not bound the WORK: a file that opens with
@@ -330,10 +325,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
         let (raw, next) = match bytes[pos..window_end].iter().position(|b| *b == b'\n') {
             Some(k) => (&bytes[pos..pos + k], pos + k + 1),
             None if window_end < bytes.len() => {
-                return Err(bad(format!(
-                    "header line {} exceeds the {MAX_HEADER_BYTES}-byte limit",
-                    lineno + 1
-                )));
+                return Err(bad(format!("header line {} exceeds the {MAX_HEADER_BYTES}-byte limit", lineno + 1)));
             }
             // A final line with no newline can only be a truncated header: the
             // body, if any, starts after end_header's own newline.
@@ -355,10 +347,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
             continue;
         }
 
-        let line = std::str::from_utf8(raw)
-            .map_err(|_| bad(format!("header line {lineno} is not text")))?
-            .trim_end_matches('\r')
-            .trim();
+        let line = std::str::from_utf8(raw).map_err(|_| bad(format!("header line {lineno} is not text")))?.trim_end_matches('\r').trim();
 
         if line.is_empty() {
             continue;
@@ -399,9 +388,7 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
                 // omitted one is unambiguous rather than suspicious.
                 let version = tok.next().unwrap_or("1.0");
                 if version != "1.0" {
-                    return Err(MeshError::Unsupported(format!(
-                        "PLY format version {version}; this module reads 1.0"
-                    )));
+                    return Err(MeshError::Unsupported(format!("PLY format version {version}; this module reads 1.0")));
                 }
                 encoding = Some(match kind {
                     "ascii" => Encoding::Ascii,
@@ -417,14 +404,9 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
                     return Err(not_ply("element line before the format line"));
                 }
                 let ename = tok.next().ok_or_else(|| bad("element line has no name"))?;
-                let count_tok = tok.next().ok_or_else(|| {
-                    bad(format!("element {} has no count", quoted(ename)))
-                })?;
-                let count: u64 = count_tok
-                    .parse()
-                    .map_err(|_| bad(format!("element {} count {} is not a number", quoted(ename), quoted(count_tok))))?;
-                let count = usize::try_from(count)
-                    .map_err(|_| bad(format!("element {} count {count} does not fit in memory", quoted(ename))))?;
+                let count_tok = tok.next().ok_or_else(|| bad(format!("element {} has no count", quoted(ename))))?;
+                let count: u64 = count_tok.parse().map_err(|_| bad(format!("element {} count {} is not a number", quoted(ename), quoted(count_tok))))?;
+                let count = usize::try_from(count).map_err(|_| bad(format!("element {} count {count} does not fit in memory", quoted(ename))))?;
                 if !element_names.insert(ename.to_string()) {
                     // Two elements of the same name make "which one is the
                     // vertex list?" unanswerable; the spec does not allow it.
@@ -433,17 +415,13 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
                 elements.push(Element { name: ename.to_string(), count, props: Vec::new() });
             }
             "property" => {
-                let elem = elements
-                    .last_mut()
-                    .ok_or_else(|| bad("property line before any element line"))?;
+                let elem = elements.last_mut().ok_or_else(|| bad("property line before any element line"))?;
                 let ty = tok.next().ok_or_else(|| bad("property line has no type"))?;
                 let (kind, pname) = if ty == "list" {
                     let c = tok.next().ok_or_else(|| bad("list property has no count type"))?;
                     let it = tok.next().ok_or_else(|| bad("list property has no item type"))?;
-                    let c = Scalar::parse(c)
-                        .ok_or_else(|| bad(format!("unknown list count type {}", quoted(c))))?;
-                    let it = Scalar::parse(it)
-                        .ok_or_else(|| bad(format!("unknown list item type {}", quoted(it))))?;
+                    let c = Scalar::parse(c).ok_or_else(|| bad(format!("unknown list count type {}", quoted(c))))?;
+                    let it = Scalar::parse(it).ok_or_else(|| bad(format!("unknown list item type {}", quoted(it))))?;
                     // A float count or a float index is not a thing any reader
                     // can act on, and silently truncating one would be a guess.
                     //
@@ -453,15 +431,11 @@ fn parse_header(bytes: &[u8]) -> Result<Header, MeshError> {
                     // — the exact guess this rejection exists to prevent, made
                     // silently, on geometry.
                     if c.is_float() {
-                        return Err(bad(format!(
-                            "list count type is {}; it must be an integer type",
-                            c.name()
-                        )));
+                        return Err(bad(format!("list count type is {}; it must be an integer type", c.name())));
                     }
                     (Kind::List { count: c, item: it }, tok.next())
                 } else {
-                    let t = Scalar::parse(ty)
-                        .ok_or_else(|| bad(format!("unknown property type {}", quoted(ty))))?;
+                    let t = Scalar::parse(ty).ok_or_else(|| bad(format!("unknown property type {}", quoted(ty))))?;
                     (Kind::Scalar(t), tok.next())
                 };
                 let pname = pname.ok_or_else(|| bad("property line has no name"))?;
@@ -532,13 +506,10 @@ impl<'a> Binary<'a> {
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], MeshError> {
         let end = self.pos.checked_add(n).ok_or_else(|| bad("record length overflows"))?;
-        let s = self.buf.get(self.pos..end).ok_or_else(|| {
-            bad(format!(
-                "truncated body: wanted {n} bytes at body offset {}, {} remain",
-                self.pos,
-                self.remaining()
-            ))
-        })?;
+        let s = self
+            .buf
+            .get(self.pos..end)
+            .ok_or_else(|| bad(format!("truncated body: wanted {n} bytes at body offset {}, {} remain", self.pos, self.remaining())))?;
         self.pos = end;
         Ok(s)
     }
@@ -587,17 +558,9 @@ impl<'a> Body for Binary<'a> {
         // has no size until its counts are read, so those are caught by
         // truncation during the walk instead.
         if let Some(size) = elem.fixed_size() {
-            let needed = elem
-                .count
-                .checked_mul(size)
-                .ok_or_else(|| bad(format!("element '{}' size overflows", elem.name)))?;
+            let needed = elem.count.checked_mul(size).ok_or_else(|| bad(format!("element '{}' size overflows", elem.name)))?;
             if needed > self.remaining() {
-                return Err(bad(format!(
-                    "element '{}' declares {} records ({needed} bytes) but {} bytes remain",
-                    elem.name,
-                    elem.count,
-                    self.remaining()
-                )));
+                return Err(bad(format!("element '{}' declares {} records ({needed} bytes) but {} bytes remain", elem.name, elem.count, self.remaining())));
             }
         }
         Ok(())
@@ -606,10 +569,7 @@ impl<'a> Body for Binary<'a> {
     fn skip_element(&mut self, elem: &Element) -> Result<bool, MeshError> {
         match elem.fixed_size() {
             Some(size) => {
-                let bytes = elem
-                    .count
-                    .checked_mul(size)
-                    .ok_or_else(|| bad(format!("element '{}' size overflows", elem.name)))?;
+                let bytes = elem.count.checked_mul(size).ok_or_else(|| bad(format!("element '{}' size overflows", elem.name)))?;
                 self.take(bytes)?;
                 Ok(true)
             }
@@ -628,10 +588,7 @@ impl<'a> Binary<'a> {
         let n = raw as usize;
         let bytes = n.checked_mul(item.size()).ok_or_else(|| bad("list length overflows"))?;
         if bytes > self.remaining() {
-            return Err(bad(format!(
-                "list declares {n} items ({bytes} bytes) but {} bytes remain",
-                self.remaining()
-            )));
+            return Err(bad(format!("list declares {n} items ({bytes} bytes) but {} bytes remain", self.remaining())));
         }
         Ok(n)
     }
@@ -670,9 +627,7 @@ impl<'a> Body for Ascii<'a> {
     fn end_record(&mut self) -> Result<(), MeshError> {
         if let Some(it) = self.cur.as_mut() {
             if let Some(extra) = it.next() {
-                return Err(bad(format!(
-                    "record has more values than the header declares (trailing {})", quoted(extra)
-                )));
+                return Err(bad(format!("record has more values than the header declares (trailing {})", quoted(extra))));
             }
         }
         self.cur = None;
@@ -785,13 +740,7 @@ fn color_scales(elem: &Element, at: &[Option<usize>; SLOTS]) -> Result<[f64; 4],
             // Float colour is already normalised; anything else has no agreed
             // full-scale value, and inventing one would be a silent tint.
             Scalar::F32 | Scalar::F64 => 1.0,
-            other => {
-                return Err(bad(format!(
-                    "colour property '{}' has type {}; PLY colour is uchar, ushort or float",
-                    elem.props[i].name,
-                    other.name()
-                )))
-            }
+            other => return Err(bad(format!("colour property '{}' has type {}; PLY colour is uchar, ushort or float", elem.props[i].name, other.name()))),
         };
     }
     Ok(color_scale)
@@ -862,15 +811,7 @@ fn plan_vertex(elem: &Element) -> Result<VertexPlan, MeshError> {
         }
     }
 
-    Ok(VertexPlan {
-        slot_of,
-        has_normals: normal_present == 3,
-        has_color: color_present == 3,
-        has_alpha,
-        has_uv,
-        half_uv,
-        color_scale,
-    })
+    Ok(VertexPlan { slot_of, has_normals: normal_present == 3, has_color: color_present == 3, has_alpha, has_uv, half_uv, color_scale })
 }
 
 /// Index of the face element's vertex-index list property.
@@ -911,16 +852,11 @@ fn face_indices(elem: &Element) -> Result<usize, MeshError> {
                 // on geometry. Checked here rather than at property-parse time
                 // so that a coordinate wrongly declared as a list still gets its
                 // own, more specific diagnosis.
-                Kind::List { item, .. } if item.is_float() => Err(bad(format!(
-                    "face property '{}' has {} items; vertex indices must be an integer type",
-                    p.name,
-                    item.name()
-                ))),
+                Kind::List { item, .. } if item.is_float() => {
+                    Err(bad(format!("face property '{}' has {} items; vertex indices must be an integer type", p.name, item.name())))
+                }
                 Kind::List { .. } => Ok(i),
-                Kind::Scalar(_) => Err(bad(format!(
-                    "face property '{}' is a scalar; it must be a list",
-                    p.name
-                ))),
+                Kind::Scalar(_) => Err(bad(format!("face property '{}' is a scalar; it must be a list", p.name))),
             };
         }
     }
@@ -1007,11 +943,7 @@ fn fits_as_corners(n: usize, budget: &Budget) -> Result<(), MeshError> {
     budget.fits(Cost::Indices, n.saturating_sub(2).saturating_mul(3), format_args!("a face of {n} corners"))
 }
 
-fn read_vertex<B: Body>(
-    b: &mut B,
-    elem: &Element,
-    plan: &VertexPlan,
-) -> Result<[f64; SLOTS], MeshError> {
+fn read_vertex<B: Body>(b: &mut B, elem: &Element, plan: &VertexPlan) -> Result<[f64; SLOTS], MeshError> {
     let mut v = [0.0f64; SLOTS];
     b.start_record()?;
     for (i, p) in elem.props.iter().enumerate() {
@@ -1250,13 +1182,7 @@ fn gather<T: Copy>(a: &[T], ends: &[u32]) -> Vec<T> {
 /// The vertices `ends` name and no others, in the order the file has them,
 /// with `ends` renumbered over them. `ends` are indices into `positions`,
 /// which the caller has checked.
-fn compact(
-    positions: &[[f32; 3]],
-    normals: Option<&[[f32; 3]]>,
-    uvs: Option<&[[f32; 2]]>,
-    colors: Option<&[[f32; 4]]>,
-    ends: &[u32],
-) -> PlyPart {
+fn compact(positions: &[[f32; 3]], normals: Option<&[[f32; 3]]>, uvs: Option<&[[f32; 2]]>, colors: Option<&[[f32; 4]]>, ends: &[u32]) -> PlyPart {
     let mut used = vec![false; positions.len()];
     for &i in ends {
         used[i as usize] = true;
@@ -1326,16 +1252,10 @@ fn read_body<B: Body>(b: &mut B, h: &Header, budget: &Budget) -> Result<PlyData,
                 }
                 for i in 0..elem.count {
                     let v = read_vertex(b, elem, &plan).map_err(|e| at_record("vertex", i, e))?;
-                    let f = |slot: usize, what: &str| {
-                        finite(v[slot], what).map_err(|e| at_record("vertex", i, e))
-                    };
+                    let f = |slot: usize, what: &str| finite(v[slot], what).map_err(|e| at_record("vertex", i, e));
                     positions.push([f(SLOT_X, "x")?, f(SLOT_X + 1, "y")?, f(SLOT_X + 2, "z")?]);
                     if plan.has_normals {
-                        normals.push([
-                            f(SLOT_NX, "nx")?,
-                            f(SLOT_NX + 1, "ny")?,
-                            f(SLOT_NX + 2, "nz")?,
-                        ]);
+                        normals.push([f(SLOT_NX, "nx")?, f(SLOT_NX + 1, "ny")?, f(SLOT_NX + 2, "nz")?]);
                     }
                     if plan.has_color {
                         let c = |slot: usize, k: usize| decode_color(v[slot], plan.color_scale[k], k == 3);
@@ -1358,8 +1278,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header, budget: &Budget) -> Result<PlyData,
                 for i in 0..elem.count {
                     let before = indices.len();
                     let mut c = [0.0f64; 4];
-                    let (fanned, blind) =
-                        read_face(b, elem, &plan, &positions, &mut indices, budget, &mut c).map_err(|e| at_record("face", i, e))?;
+                    let (fanned, blind) = read_face(b, elem, &plan, &positions, &mut indices, budget, &mut c).map_err(|e| at_record("face", i, e))?;
                     fanned_concave += usize::from(fanned);
                     fanned_blind += usize::from(blind);
                     if let Some((_, alpha, scale)) = &plan.color {
@@ -1382,10 +1301,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header, budget: &Budget) -> Result<PlyData,
                 // model is, and named.
                 None => {
                     if elem.count > 0 {
-                        warnings.push(format!(
-                            "the edge element has no vertex1 and vertex2 properties, so its {} edge(s) were not read",
-                            elem.count
-                        ));
+                        warnings.push(format!("the edge element has no vertex1 and vertex2 properties, so its {} edge(s) were not read", elem.count));
                     }
                     skip_records(b, elem)?;
                 }
@@ -1418,21 +1334,13 @@ fn read_body<B: Body>(b: &mut B, h: &Header, budget: &Budget) -> Result<PlyData,
     // the element, and because `face` may legally precede `vertex` in the
     // header, in which case the count is not known until now.
     if let Some(bad_idx) = indices.iter().find(|i| **i as usize >= positions.len()) {
-        return Err(bad(format!(
-            "face index {bad_idx} out of range for {} vertices",
-            positions.len()
-        )));
+        return Err(bad(format!("face index {bad_idx} out of range for {} vertices", positions.len())));
     }
     if fanned_blind > 0 {
-        warnings.push(format!(
-            "{fanned_blind} face(s) of more than three corners came before the vertices and were fanned; a concave one may be drawn wrong"
-        ));
+        warnings.push(format!("{fanned_blind} face(s) of more than three corners came before the vertices and were fanned; a concave one may be drawn wrong"));
     }
     if let Some(bad_idx) = edge_ends.iter().find(|i| **i as usize >= positions.len()) {
-        return Err(bad(format!(
-            "edge vertex index {bad_idx} is out of range for {} vertices",
-            positions.len()
-        )));
+        return Err(bad(format!("edge vertex index {bad_idx} is out of range for {} vertices", positions.len())));
     }
     let mut normals = (!normals.is_empty()).then_some(normals);
     let mut colors = (!colors.is_empty()).then_some(colors);
@@ -1504,18 +1412,7 @@ fn read_body<B: Body>(b: &mut B, h: &Header, budget: &Budget) -> Result<PlyData,
     }
     budget.charge(Cost::Vertices, positions.len() + lines.as_ref().map_or(0, |l| l.positions.len()), "the faces and the edges")?;
 
-    Ok(PlyData {
-        positions,
-        normals,
-        uvs,
-        colors,
-        indices,
-        topology,
-        lines,
-        name: h.name.clone(),
-        fanned_concave,
-        warnings,
-    })
+    Ok(PlyData { positions, normals, uvs, colors, indices, topology, lines, name: h.name.clone(), fanned_concave, warnings })
 }
 
 /// Read a PLY file (ASCII, or binary in either byte order) into the flat mesh.
@@ -1529,14 +1426,7 @@ pub fn read(bytes: &[u8]) -> Result<Mesh, MeshError> {
     // The flat mesh draws triangles only: a file of points or of edges has
     // none (and `mesh::read` calls it empty).
     let indices = if d.topology == Topology::Triangles { d.indices } else { Vec::new() };
-    Ok(Mesh {
-        positions: d.positions,
-        indices,
-        normals: d.normals,
-        uvs: d.uvs,
-        base_color: d.colors.as_ref().and_then(|c| c.first().copied()),
-        name: d.name,
-    })
+    Ok(Mesh { positions: d.positions, indices, normals: d.normals, uvs: d.uvs, base_color: d.colors.as_ref().and_then(|c| c.first().copied()), name: d.name })
 }
 
 /// Read a PLY file as a one-mesh scene with its per-vertex colours.
@@ -1554,11 +1444,7 @@ pub(super) fn read_scene_within(bytes: &[u8], budget: &Budget) -> Result<(Scene,
     let d = read_data(bytes, budget)?;
     let mut warnings = d.warnings;
     if d.fanned_concave > 0 {
-        warnings.push(format!(
-            "{} concave face(s) of more than {} corners were fan-triangulated",
-            d.fanned_concave,
-            super::polygon::MAX_EAR_CLIP
-        ));
+        warnings.push(format!("{} concave face(s) of more than {} corners were fan-triangulated", d.fanned_concave, super::polygon::MAX_EAR_CLIP));
     }
     let mut scene = Scene::default();
     let mut primitives = vec![Primitive {
@@ -1594,8 +1480,7 @@ fn read_data(bytes: &[u8], budget: &Budget) -> Result<PlyData, MeshError> {
         Encoding::BinaryLe => ByteOrder::Little,
         Encoding::BinaryBe => ByteOrder::Big,
         Encoding::Ascii => {
-            let text = std::str::from_utf8(body)
-                .map_err(|_| bad("ascii PLY body is not valid UTF-8"))?;
+            let text = std::str::from_utf8(body).map_err(|_| bad("ascii PLY body is not valid UTF-8"))?;
             let mut b = Ascii { lines: text.lines(), cur: None };
             return read_body(&mut b, &h, budget);
         }
@@ -1617,12 +1502,8 @@ fn read_data(bytes: &[u8], budget: &Budget) -> Result<PlyData, MeshError> {
 /// reader recovers the name by re-joining tokens; collapsing on write is what
 /// makes that recovery exact rather than approximate.
 fn header_name(raw: &str) -> Option<String> {
-    let cleaned = raw
-        .split_whitespace()
-        .map(|w| w.chars().filter(|c| c.is_ascii_graphic()).collect::<String>())
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let cleaned =
+        raw.split_whitespace().map(|w| w.chars().filter(|c| c.is_ascii_graphic()).collect::<String>()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
     let cleaned: String = cleaned.chars().take(MAX_NAME_CHARS).collect();
     let cleaned = cleaned.trim_end().to_string();
     if cleaned.is_empty() {
@@ -1760,14 +1641,10 @@ pub fn write_scene(scene: &Scene) -> Result<Vec<u8>, MeshError> {
     let of = |t: Topology| -> Vec<&Primitive> { prims.iter().copied().filter(|p| p.topology == t).collect() };
     let (tris, lines, points) = (of(Topology::Triangles), of(Topology::Lines), of(Topology::Points));
     if prims.is_empty() || tris.len() > 1 || lines.len() > 1 || points.len() > 1 {
-        return Err(MeshError::Malformed(
-            "ply write: the scene must be merged into one primitive of each topology first".into(),
-        ));
+        return Err(MeshError::Malformed("ply write: the scene must be merged into one primitive of each topology first".into()));
     }
     if !points.is_empty() && !(tris.is_empty() && lines.is_empty()) {
-        return Err(MeshError::Malformed(
-            "ply write: points cannot share a file with faces or edges; the scene must be prepared first".into(),
-        ));
+        return Err(MeshError::Malformed("ply write: points cannot share a file with faces or edges; the scene must be prepared first".into()));
     }
     let parts: Vec<&Primitive> = tris.iter().chain(&lines).chain(&points).copied().collect();
     // One pool has one set of columns: all of the primitives have each, or none.
@@ -1855,9 +1732,7 @@ fn write_file(
         header.push_str("property float s\nproperty float t\n");
     }
     if colors.is_some() {
-        header.push_str(
-            "property uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\n",
-        );
+        header.push_str("property uchar red\nproperty uchar green\nproperty uchar blue\nproperty uchar alpha\n");
     }
     if faces.is_some() {
         header.push_str(&format!("element face {triangle_count}\n"));
@@ -2007,19 +1882,9 @@ mod tests {
     #[test]
     fn round_trip_everything_at_once() {
         let m = Mesh {
-            positions: vec![
-                [-1.5, 2.25, 0.125],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ],
+            positions: vec![[-1.5, 2.25, 0.125], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             indices: vec![0, 1, 2, 0, 2, 3],
-            normals: Some(vec![
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-                [-1.0, 0.0, 0.0],
-            ]),
+            normals: Some(vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]]),
             uvs: None,
             base_color: Some([0.0, 1.0, srgb_to_linear(51.0 / 255.0), 1.0]),
             name: Some("widget".into()),
@@ -2120,11 +1985,7 @@ mod tests {
         // A newline here would inject header lines if it were written raw.
         m.name = Some("  evil\nply\nformat ascii 1.0  ".into());
         let bytes = write(&m).unwrap();
-        assert_eq!(
-            bytes.windows(4).filter(|w| *w == b"ply\n").count(),
-            1,
-            "only the magic line may say ply"
-        );
+        assert_eq!(bytes.windows(4).filter(|w| *w == b"ply\n").count(), 1, "only the magic line may say ply");
         assert_eq!(read(&bytes).unwrap().name.as_deref(), Some("evil ply format ascii 1.0"));
     }
 
@@ -2209,21 +2070,10 @@ mod tests {
                    property list uchar int vertex_indices\nend_header\n\
                    0 0 0 0 0 1 10 20 30 40\n1 0 0 0 1 0 1 2 3 4\n0 1 0 1 0 0 5 6 7 8\n3 0 1 2\n";
         let m = read(src.as_bytes()).unwrap();
-        assert_eq!(
-            m.normals,
-            Some(vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
-        );
+        assert_eq!(m.normals, Some(vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]));
         // First vertex wins in the flat view; the scene keeps all three.
         // RGB is sRGB-decoded, alpha is not.
-        assert_eq!(
-            m.base_color,
-            Some([
-                srgb_to_linear(10.0 / 255.0),
-                srgb_to_linear(20.0 / 255.0),
-                srgb_to_linear(30.0 / 255.0),
-                40.0 / 255.0
-            ])
-        );
+        assert_eq!(m.base_color, Some([srgb_to_linear(10.0 / 255.0), srgb_to_linear(20.0 / 255.0), srgb_to_linear(30.0 / 255.0), 40.0 / 255.0]));
     }
 
     #[test]
@@ -2340,11 +2190,10 @@ mod tests {
 
     #[test]
     fn ascii_body_that_is_not_utf8() {
-        let mut v =
-            b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\n\
+        let mut v = b"ply\nformat ascii 1.0\nelement vertex 1\nproperty float x\nproperty float y\n\
               property float z\nelement face 0\nproperty list uchar int vertex_indices\n\
               end_header\n"
-                .to_vec();
+            .to_vec();
         v.extend_from_slice(&[0xff, 0xfe, 0x0a]);
         let e = read(&v).unwrap_err();
         assert!(malformed(&e).contains("not valid UTF-8"), "{e}");
@@ -2362,10 +2211,7 @@ mod tests {
 
     /// The three vertices `BIN_HEAD` declares.
     fn bin_vertices() -> Buf {
-        Buf::default()
-            .f32(0.0).f32(0.0).f32(0.0)
-            .f32(1.0).f32(0.0).f32(0.0)
-            .f32(0.0).f32(1.0).f32(0.0)
+        Buf::default().f32(0.0).f32(0.0).f32(0.0).f32(1.0).f32(0.0).f32(0.0).f32(0.0).f32(1.0).f32(0.0)
     }
 
     fn bin_body() -> Buf {
@@ -2390,9 +2236,24 @@ mod tests {
                     property uchar blue\nelement face 1\n\
                     property list uchar uint vertex_indices\nend_header\n";
         let body = Buf::default()
-            .u8(255).f32(2.0).f64(3.0).i32(-7).f32(1.0).u8(128).u8(0)
-            .u8(17).f32(5.0).f64(6.0).i32(-7).f32(4.0).u8(0).u8(0)
-            .u8(3).u32(0).u32(1).u32(0);
+            .u8(255)
+            .f32(2.0)
+            .f64(3.0)
+            .i32(-7)
+            .f32(1.0)
+            .u8(128)
+            .u8(0)
+            .u8(17)
+            .f32(5.0)
+            .f64(6.0)
+            .i32(-7)
+            .f32(4.0)
+            .u8(0)
+            .u8(0)
+            .u8(3)
+            .u32(0)
+            .u32(1)
+            .u32(0);
         with_header(head, body)
     }
 
@@ -2413,10 +2274,31 @@ mod tests {
                     property ushort alpha\nelement face 1\n\
                     property list uchar int vertex_indices\nend_header\n";
         let body = Buf::default()
-            .f32(0.0).f32(0.0).f32(0.0).u16(0xFF00).u16(0x8000).u16(0x00FF).u16(0x4000)
-            .f32(1.0).f32(0.0).f32(0.0).u16(0xFF00).u16(0x8000).u16(0x00FF).u16(0x4000)
-            .f32(0.0).f32(1.0).f32(0.0).u16(0xFF00).u16(0x8000).u16(0x00FF).u16(0x4000)
-            .u8(3).i32(0).i32(1).i32(2);
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .u16(0xFF00)
+            .u16(0x8000)
+            .u16(0x00FF)
+            .u16(0x4000)
+            .f32(1.0)
+            .f32(0.0)
+            .f32(0.0)
+            .u16(0xFF00)
+            .u16(0x8000)
+            .u16(0x00FF)
+            .u16(0x4000)
+            .f32(0.0)
+            .f32(1.0)
+            .f32(0.0)
+            .u16(0xFF00)
+            .u16(0x8000)
+            .u16(0x00FF)
+            .u16(0x4000)
+            .u8(3)
+            .i32(0)
+            .i32(1)
+            .i32(2);
         with_header(head, body)
     }
 
@@ -2429,12 +2311,7 @@ mod tests {
         let m = read(&bin_ushort_colour()).unwrap();
         assert_eq!(
             m.base_color,
-            Some([
-                srgb_to_linear(65280.0 / 65535.0),
-                srgb_to_linear(32768.0 / 65535.0),
-                srgb_to_linear(255.0 / 65535.0),
-                16384.0 / 65535.0
-            ])
+            Some([srgb_to_linear(65280.0 / 65535.0), srgb_to_linear(32768.0 / 65535.0), srgb_to_linear(255.0 / 65535.0), 16384.0 / 65535.0])
         );
     }
 
@@ -2445,9 +2322,21 @@ mod tests {
                     element face 1\nproperty list uchar int vertex_indices\nend_header\n";
         let body = bin_vertices()
             // edge 0: two ends + flags; edge 1: three ends + flags
-            .u8(2).i32(0).i32(1).u8(9).u8(9)
-            .u8(3).i32(0).i32(1).i32(2).u8(9).u8(9)
-            .u8(3).i32(0).i32(1).i32(2);
+            .u8(2)
+            .i32(0)
+            .i32(1)
+            .u8(9)
+            .u8(9)
+            .u8(3)
+            .i32(0)
+            .i32(1)
+            .i32(2)
+            .u8(9)
+            .u8(9)
+            .u8(3)
+            .i32(0)
+            .i32(1)
+            .i32(2);
         with_header(head, body)
     }
 
@@ -2478,11 +2367,7 @@ mod tests {
         let head = "ply\nformat binary_little_endian 1.0\nelement vertex 3\n\
                     property double x\nproperty double y\nproperty double z\n\
                     element face 1\nproperty list uchar int vertex_indices\nend_header\n";
-        let body = Buf::default()
-            .f64(0.5).f64(0.25).f64(0.125)
-            .f64(1.0).f64(0.0).f64(0.0)
-            .f64(0.0).f64(1.0).f64(0.0)
-            .u8(3).i32(0).i32(1).i32(2);
+        let body = Buf::default().f64(0.5).f64(0.25).f64(0.125).f64(1.0).f64(0.0).f64(0.0).f64(0.0).f64(1.0).f64(0.0).u8(3).i32(0).i32(1).i32(2);
         with_header(head, body)
     }
 
@@ -2606,11 +2491,7 @@ mod tests {
         let head = "ply\nformat binary_little_endian 1.0\nelement face 1\n\
                     property list uchar int vertex_indices\nelement vertex 3\n\
                     property float x\nproperty float y\nproperty float z\nend_header\n";
-        let body = Buf::default()
-            .u8(3).i32(0).i32(1).i32(2)
-            .f32(0.0).f32(0.0).f32(0.0)
-            .f32(1.0).f32(0.0).f32(0.0)
-            .f32(0.0).f32(1.0).f32(0.0);
+        let body = Buf::default().u8(3).i32(0).i32(1).i32(2).f32(0.0).f32(0.0).f32(0.0).f32(1.0).f32(0.0).f32(0.0).f32(0.0).f32(1.0).f32(0.0);
         with_header(head, body)
     }
 
@@ -2693,7 +2574,7 @@ mod tests {
         const F0: &[u8] = &[0x00, 0x00, 0x00, 0x00]; // float 0
         const F1: &[u8] = &[0x3F, 0x80, 0x00, 0x00]; // float 1
         const F2: &[u8] = &[0x40, 0x00, 0x00, 0x00]; // float 2
-        // A dart, (0,0) (2,1) (0,2) (1,1): corner 3 is its notch.
+                                                     // A dart, (0,0) (2,1) (0,2) (1,1): corner 3 is its notch.
         let vertices: [&[u8]; 12] = [F0, F0, F0, F2, F1, F0, F0, F2, F0, F1, F1, F0];
         // Corners 0 1 2 3, the same bytes as int or uint.
         let corners: [&[u8]; 4] = [&[0, 0, 0, 0], &[0, 0, 0, 1], &[0, 0, 0, 2], &[0, 0, 0, 3]];
@@ -2756,7 +2637,11 @@ mod tests {
             Scalar(usize),
             /// The widths of the count and of each item, and whether the
             /// count is signed.
-            List { count: usize, signed: bool, item: usize },
+            List {
+                count: usize,
+                signed: bool,
+                item: usize,
+            },
         }
         // Widths by type name, written out apart from `Scalar::size`.
         let width = |ty: &str| match ty {
@@ -2898,10 +2783,25 @@ mod tests {
                  property list uchar int vertex_indices\nend_header\n"
             );
             let body = Buf::default()
-                .f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0)
-                .f32(1.0).f32(0.0).f32(0.0).f32(1.0).f32(0.0)
-                .f32(0.0).f32(1.0).f32(0.0).f32(0.0).f32(1.0)
-                .u8(3).i32(0).i32(1).i32(2);
+                .f32(0.0)
+                .f32(0.0)
+                .f32(0.0)
+                .f32(0.0)
+                .f32(0.0)
+                .f32(1.0)
+                .f32(0.0)
+                .f32(0.0)
+                .f32(1.0)
+                .f32(0.0)
+                .f32(0.0)
+                .f32(1.0)
+                .f32(0.0)
+                .f32(0.0)
+                .f32(1.0)
+                .u8(3)
+                .i32(0)
+                .i32(1)
+                .i32(2);
             let file = with_header(&head, body);
             let (scene, _) = read_scene_warned(&file).unwrap();
             assert_eq!(scene.meshes[0].primitives[0].uvs, vec![vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]], "{s}/{t}");
@@ -2911,9 +2811,7 @@ mod tests {
         let head = "ply\nformat binary_little_endian 1.0\nelement vertex 4\nproperty float x\nproperty float y\n\
                     property float z\nelement face 2\nproperty list uchar int vertex_indices\n\
                     property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n";
-        let body = bin_vertices().f32(1.0).f32(1.0).f32(0.0)
-            .u8(3).i32(0).i32(1).i32(2).u8(255).u8(0).u8(0)
-            .u8(3).i32(1).i32(3).i32(2).u8(0).u8(0).u8(255);
+        let body = bin_vertices().f32(1.0).f32(1.0).f32(0.0).u8(3).i32(0).i32(1).i32(2).u8(255).u8(0).u8(0).u8(3).i32(1).i32(3).i32(2).u8(0).u8(0).u8(255);
         let file = with_header(head, body);
         let (scene, _) = read_scene_warned(&file).unwrap();
         let p = &scene.meshes[0].primitives[0];
@@ -2925,8 +2823,7 @@ mod tests {
         let head = "ply\nformat binary_little_endian 1.0\nelement vertex 3\nproperty float x\nproperty float y\n\
                     property float z\nelement face 1\nproperty list uchar int vertex_indices\n\
                     property list uchar float texcoord\nend_header\n";
-        let body = bin_vertices().u8(3).i32(0).i32(1).i32(2)
-            .u8(6).f32(0.0).f32(0.0).f32(1.0).f32(0.0).f32(0.0).f32(1.0);
+        let body = bin_vertices().u8(3).i32(0).i32(1).i32(2).u8(6).f32(0.0).f32(0.0).f32(1.0).f32(0.0).f32(0.0).f32(1.0);
         let file = with_header(head, body);
         let (_, warnings) = read_scene_warned(&file).unwrap();
         assert!(warnings.iter().any(|w| w.contains("texcoord")), "{warnings:?}");
@@ -2951,10 +2848,28 @@ mod tests {
                     property float z\nproperty float red\nproperty float green\nproperty float blue\n\
                     element face 1\nproperty list uchar int vertex_indices\nend_header\n";
         let body = Buf::default()
-            .f32(0.0).f32(0.0).f32(0.0).f32(1.0).f32(0.5).f32(0.0)
-            .f32(1.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0)
-            .f32(0.0).f32(1.0).f32(0.0).f32(0.0).f32(0.0).f32(0.0)
-            .u8(3).i32(0).i32(1).i32(2);
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(1.0)
+            .f32(0.5)
+            .f32(0.0)
+            .f32(1.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(1.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .f32(0.0)
+            .u8(3)
+            .i32(0)
+            .i32(1)
+            .i32(2);
         let file = with_header(head, body);
         assert_eq!(read(&file).unwrap().base_color, Some([1.0, srgb_to_linear(0.5), 0.0, 1.0]), "float colour");
         files.push(("float colour".to_string(), file));
@@ -3140,16 +3055,45 @@ mod tests {
                       property ushort flags\nelement face 1\nproperty list uchar int vertex_indices\n";
         let body: &[&[u8]] = &[
             // junk: a double, a ushort and a char, twice.
-            &[0x3F, 0xF8, 0, 0, 0, 0, 0, 0], &[0x01, 0x02], &[0xFE],
-            &[0xC0, 0x02, 0, 0, 0, 0, 0, 0], &[0xAB, 0xCD], &[0x7F],
+            &[0x3F, 0xF8, 0, 0, 0, 0, 0, 0],
+            &[0x01, 0x02],
+            &[0xFE],
+            &[0xC0, 0x02, 0, 0, 0, 0, 0, 0],
+            &[0xAB, 0xCD],
+            &[0x7F],
             // vertex: (0, 0, 0), (1, 0, 0), (0, 1, 0).
-            F0, F0, F0, F1, F0, F0, F0, F1, F0,
+            F0,
+            F0,
+            F0,
+            F1,
+            F0,
+            F0,
+            F0,
+            F1,
+            F0,
             // range_grid: two ends and a tag; neither; three ends and two tags.
-            &[0x00, 0x02], &[0, 0, 0, 7], &[0, 0, 0, 8], &[0, 0, 0, 1], &[5], &[0x12, 0x34],
-            &[0x00, 0x00], &[0, 0, 0, 0], &[0x00, 0x01],
-            &[0x00, 0x03], &[0, 0, 0, 9], &[0, 0, 0, 10], &[0, 0, 0, 11], &[0, 0, 0, 2], &[1], &[2], &[0xFF, 0xFE],
+            &[0x00, 0x02],
+            &[0, 0, 0, 7],
+            &[0, 0, 0, 8],
+            &[0, 0, 0, 1],
+            &[5],
+            &[0x12, 0x34],
+            &[0x00, 0x00],
+            &[0, 0, 0, 0],
+            &[0x00, 0x01],
+            &[0x00, 0x03],
+            &[0, 0, 0, 9],
+            &[0, 0, 0, 10],
+            &[0, 0, 0, 11],
+            &[0, 0, 0, 2],
+            &[1],
+            &[2],
+            &[0xFF, 0xFE],
             // face: 0 1 2.
-            &[3], &[0, 0, 0, 0], &[0, 0, 0, 1], &[0, 0, 0, 2],
+            &[3],
+            &[0, 0, 0, 0],
+            &[0, 0, 0, 1],
+            &[0, 0, 0, 2],
         ];
         twins(header, body)
     }
@@ -3224,11 +3168,8 @@ mod tests {
         let e = mislabelled(&bin_minimal()).unwrap_err();
         assert!(malformed(&e).contains("face index 16777216 out of range for 3 vertices"), "{e:?}");
         // x = 1.0078124 (bits 3F80FFFF), stored FF FF 80 3F, reads as a NaN.
-        let body = Buf::default()
-            .f32(f32::from_bits(0x3F80_FFFF)).f32(0.0).f32(0.0)
-            .f32(1.0).f32(0.0).f32(0.0)
-            .f32(0.0).f32(1.0).f32(0.0)
-            .u8(3).i32(0).i32(1).i32(2);
+        let body =
+            Buf::default().f32(f32::from_bits(0x3F80_FFFF)).f32(0.0).f32(0.0).f32(1.0).f32(0.0).f32(0.0).f32(0.0).f32(1.0).f32(0.0).u8(3).i32(0).i32(1).i32(2);
         let e = mislabelled(&with_header(BIN_HEAD, body)).unwrap_err();
         assert!(malformed(&e).contains("x is NaN, which is not a finite number"), "{e:?}");
         // A ushort count of 3, stored 03 00, reads as 768.
@@ -3297,10 +3238,7 @@ mod tests {
 
     #[test]
     fn a_prefix_of_ply_is_not_a_ply() {
-        assert!(matches!(
-            read(b"plyfile\nformat ascii 1.0\nend_header\n"),
-            Err(MeshError::NotThisFormat { .. })
-        ));
+        assert!(matches!(read(b"plyfile\nformat ascii 1.0\nend_header\n"), Err(MeshError::NotThisFormat { .. })));
     }
 
     #[test]
@@ -3334,10 +3272,7 @@ mod tests {
 
     #[test]
     fn unknown_property_type() {
-        let e = read(
-            b"ply\nformat ascii 1.0\nelement vertex 1\nproperty quad x\nend_header\n0\n",
-        )
-        .unwrap_err();
+        let e = read(b"ply\nformat ascii 1.0\nelement vertex 1\nproperty quad x\nend_header\n0\n").unwrap_err();
         assert!(malformed(&e).contains("unknown property type"), "{e}");
     }
 
@@ -3513,11 +3448,7 @@ mod tests {
     fn a_point_cloud_round_trips_to_zero_faces() {
         // Not this codec's call to reject: `super::read` owns the Empty policy,
         // and rejecting here would make ply the only format that disagrees.
-        let m = Mesh {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
-            indices: vec![],
-            ..Default::default()
-        };
+        let m = Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], indices: vec![], ..Default::default() };
         let back = read(&write(&m).unwrap()).unwrap();
         assert_eq!(back.positions, m.positions);
         assert!(back.indices.is_empty());
@@ -3535,8 +3466,7 @@ mod tests {
     fn large_mesh_round_trips_exactly() {
         // Enough vertices that any per-record width mistake compounds visibly.
         let n = 2000u32;
-        let positions: Vec<[f32; 3]> =
-            (0..n).map(|i| [i as f32 * 0.5, -(i as f32), i as f32 / 3.0]).collect();
+        let positions: Vec<[f32; 3]> = (0..n).map(|i| [i as f32 * 0.5, -(i as f32), i as f32 / 3.0]).collect();
         let indices: Vec<u32> = (0..n - 2).flat_map(|i| [i, i + 1, i + 2]).collect();
         let m = Mesh { positions, indices, ..Default::default() };
         let back = read(&write(&m).unwrap()).unwrap();
@@ -3564,10 +3494,7 @@ mod tests {
                    0 0 0 255 0 0\n1 0 0 0 255 0\n0 1 0 0 0 255\n3 0 1 2\n";
         let scene = read_scene(src.as_bytes()).unwrap();
         let p = &scene.meshes[0].primitives[0];
-        assert_eq!(
-            p.colors.as_deref(),
-            Some(&[[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]][..])
-        );
+        assert_eq!(p.colors.as_deref(), Some(&[[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]][..]));
         // And they survive a write.
         let back = read_scene(&write_scene(&scene).unwrap()).unwrap();
         assert_eq!(back.meshes[0].primitives[0].colors, p.colors);
@@ -3628,8 +3555,8 @@ mod tests {
     // ---- points and lines (mesh-gaps item 10, Task 3) -------------------------
 
     mod points_and_lines {
-        use super::*;
         use super::super::super as mesh;
+        use super::*;
         use mesh::package::NoSidecars;
         use mesh::scene::{LossKind, Topology};
 
@@ -3653,12 +3580,7 @@ mod tests {
         }
 
         fn elements(s: &Scene, topology: Topology) -> usize {
-            s.meshes
-                .iter()
-                .flat_map(|m| &m.primitives)
-                .filter(|p| p.topology == topology)
-                .map(|p| p.indices.len() / topology.indices_per_element())
-                .sum()
+            s.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology == topology).map(|p| p.indices.len() / topology.indices_per_element()).sum()
         }
 
         /// The topologies of a scene's primitives, in scene order.
@@ -3668,7 +3590,11 @@ mod tests {
 
         /// The first primitive of `topology`.
         fn first(s: &Scene, topology: Topology) -> &Primitive {
-            s.meshes.iter().flat_map(|m| &m.primitives).find(|p| p.topology == topology).unwrap_or_else(|| panic!("no {topology:?} primitive in {:?}", topologies(s)))
+            s.meshes
+                .iter()
+                .flat_map(|m| &m.primitives)
+                .find(|p| p.topology == topology)
+                .unwrap_or_else(|| panic!("no {topology:?} primitive in {:?}", topologies(s)))
         }
 
         const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -3693,7 +3619,11 @@ mod tests {
                 body = body.f32(p[0]).f32(p[1]).f32(p[2]).u8(c[0]).u8(c[1]).u8(c[2]);
             }
             let binary_file = binary(&head, body);
-            let no_faces = ascii(&format!("{head}element face 0\nproperty list uchar int vertex_indices\n"), "0 0 0 255 0 0\n1 0 0 0 255 0\n1 1 0 0 0 255\n0 1 0 255 255 0\n").into_bytes();
+            let no_faces = ascii(
+                &format!("{head}element face 0\nproperty list uchar int vertex_indices\n"),
+                "0 0 0 255 0 0\n1 0 0 0 255 0\n1 1 0 0 0 255\n0 1 0 255 255 0\n",
+            )
+            .into_bytes();
             for (label, file) in [("ascii", ascii_file), ("binary", binary_file), ("a face element of no faces", no_faces)] {
                 let (s, warnings) = read_ok(&file);
                 assert!(warnings.is_empty(), "{label}: {warnings:?}");
@@ -3715,7 +3645,9 @@ mod tests {
         #[test]
         fn ply_edges_are_lines() {
             let ring = "0 0 0\n1 0 0\n1 1 0\n0 1 0\n";
-            let ascii_file = ascii(&format!("element vertex 4\n{XYZ}element edge 4\nproperty int vertex1\nproperty int vertex2\n"), &format!("{ring}0 1\n1 2\n2 3\n3 0\n")).into_bytes();
+            let ascii_file =
+                ascii(&format!("element vertex 4\n{XYZ}element edge 4\nproperty int vertex1\nproperty int vertex2\n"), &format!("{ring}0 1\n1 2\n2 3\n3 0\n"))
+                    .into_bytes();
             let mut body = Buf::default();
             for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]] {
                 body = body.f32(p[0]).f32(p[1]).f32(p[2]);
@@ -4135,7 +4067,8 @@ mod tests {
             let edges = "element edge 6000001\nproperty int vertex1\nproperty int vertex2\n";
             let e = mesh::read_scene(&zeros(3, edges, 3 * 12 + 6_000_001 * 8), MeshFormat::Ply, &NoSidecars).err();
             assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("limit of 12000000 indices")), "{e:?}");
-            let ascii_edges = ascii(&format!("element vertex 2\n{XYZ}element edge 4000000000\nproperty int vertex1\nproperty int vertex2\n"), "0 0 0\n1 0 0\n0 1\n");
+            let ascii_edges =
+                ascii(&format!("element vertex 2\n{XYZ}element edge 4000000000\nproperty int vertex1\nproperty int vertex2\n"), "0 0 0\n1 0 0\n0 1\n");
             let e = read_scene_warned(ascii_edges.as_bytes()).err();
             assert!(matches!(&e, Some(MeshError::Unsupported(m)) if m.contains("limit of 12000000 indices")), "{e:?}");
         }
@@ -4204,7 +4137,11 @@ mod tests {
                 },
             );
             // A coloured ASCII point cloud.
-            let cloud = ascii(&format!("element vertex 4\n{XYZ}property uchar red\nproperty uchar green\nproperty uchar blue\n"), &ring.lines().map(|l| format!("{l} 10 20 30\n")).collect::<String>()).into_bytes();
+            let cloud = ascii(
+                &format!("element vertex 4\n{XYZ}property uchar red\nproperty uchar green\nproperty uchar blue\n"),
+                &ring.lines().map(|l| format!("{l} 10 20 30\n")).collect::<String>(),
+            )
+            .into_bytes();
             // A splat: the properties it names and skips, with a colour.
             let splat = binary(
                 &format!("element vertex 2\n{XYZ}property float f_dc_0\nproperty float opacity\nproperty float scale_0\nproperty float rot_0\nproperty uchar red\nproperty uchar green\nproperty uchar blue\n"),

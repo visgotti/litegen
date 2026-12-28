@@ -3,11 +3,11 @@
 //! vendor would refuse before anything is billed, converts it to a container
 //! the vendor takes, and records the lineage on the operation's row.
 
-use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::prelude::*;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -38,8 +38,9 @@ async fn a_rig_chained_by_generation_id_records_its_lineage() {
     let (app, db) = harness::app_with_mock_3d().await;
     let source = finished_mesh(&app).await;
     let source_row = db.get_generation(&source).await.unwrap().unwrap();
-    let source_sha = source_row.metadata.as_ref().unwrap()["assets"].as_array().unwrap().iter()
-        .find(|a| a["kind"] == "mesh" && a["format"] == "glb").unwrap()["sha256"].clone();
+    let source_sha = source_row.metadata.as_ref().unwrap()["assets"].as_array().unwrap().iter().find(|a| a["kind"] == "mesh" && a["format"] == "glb").unwrap()
+        ["sha256"]
+        .clone();
 
     let (status, sub) = post(&app, json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": source } })).await;
     assert_eq!(status, StatusCode::OK, "{sub}");
@@ -136,10 +137,14 @@ async fn a_base64_source_in_another_container_reaches_a_glb_only_model_as_glb() 
     let (app, db) = harness::app_with_mock_3d().await;
     let cube = litegen::providers::model3d::glb::generate_cube_glb("a crate");
     let fbx = litegen::mesh::convert(&cube, litegen::mesh::MeshFormat::Glb, litegen::mesh::MeshFormat::Fbx).unwrap();
-    let (status, sub) = post(&app, json!({
-        "model": "mock/rig-3d",
-        "source_model": { "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(&fbx), "format": "fbx" },
-    })).await;
+    let (status, sub) = post(
+        &app,
+        json!({
+            "model": "mock/rig-3d",
+            "source_model": { "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(&fbx), "format": "fbx" },
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{sub}");
     let row = db.get_generation(sub["id"].as_str().unwrap()).await.unwrap().unwrap();
     let src = &row.metadata.unwrap()["source"];
@@ -159,10 +164,14 @@ async fn a_zipped_source_reaches_the_vendor_as_one_file() {
     let options = mesh::WriteOptions { self_contained: false, ..Default::default() };
     let package = mesh::write_scene(&mesh::fixtures::textured(), MeshFormat::Obj, options).unwrap().package;
     let zip = mesh::zip::write_package(&package).unwrap();
-    let (status, sub) = post(&app, json!({
-        "model": "mock/rig-3d",
-        "source_model": { "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(&zip), "format": "obj" },
-    })).await;
+    let (status, sub) = post(
+        &app,
+        json!({
+            "model": "mock/rig-3d",
+            "source_model": { "type": "base64", "value": base64::engine::general_purpose::STANDARD.encode(&zip), "format": "obj" },
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{sub}");
     let row = db.get_generation(sub["id"].as_str().unwrap()).await.unwrap().unwrap();
     let src = &row.metadata.unwrap()["source"];
@@ -213,11 +222,7 @@ async fn a_draco_source_is_read_under_the_servers_draco_settings() {
 // ─── reference_images by generation id (3D doc §2 rule 2) ────────────────────
 
 async fn post_to(app: &axum::Router, path: &str, body: Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -230,7 +235,8 @@ async fn a_stored_image_is_a_reference_by_its_generation_id() {
     let image_id = img["id"].as_str().unwrap();
     let as_ref = json!([{ "type": "generation", "value": image_id, "role": "init" }]);
 
-    let (s, body) = post_to(&app, "/v1/images/generations", json!({ "model": "mock/base64-refs-image", "prompt": "the hero, waving", "reference_images": as_ref })).await;
+    let (s, body) =
+        post_to(&app, "/v1/images/generations", json!({ "model": "mock/base64-refs-image", "prompt": "the hero, waving", "reference_images": as_ref })).await;
     assert_eq!(s, StatusCode::OK, "an image edit from a stored image: {body}");
     let (s, body) = post(&app, json!({ "model": "mock/mesh-3d", "prompt": "the hero in 3D", "reference_images": as_ref })).await;
     assert_eq!(s, StatusCode::OK, "image-to-3D from a stored image: {body}");
@@ -240,10 +246,15 @@ async fn a_stored_image_is_a_reference_by_its_generation_id() {
 async fn an_image_reference_another_org_owns_is_not_found() {
     let (app, db) = harness::app_with_mock_3d().await;
     db.insert_generation("litegen-img-theirs", None, "mock/image-gen", "mock", "image", None, 0.0, Some("another-org"), Some("another-app")).await.unwrap();
-    let (s, body) = post_to(&app, "/v1/images/generations", json!({
-        "model": "mock/base64-refs-image", "prompt": "x",
-        "reference_images": [{ "type": "generation", "value": "litegen-img-theirs", "role": "init" }],
-    })).await;
+    let (s, body) = post_to(
+        &app,
+        "/v1/images/generations",
+        json!({
+            "model": "mock/base64-refs-image", "prompt": "x",
+            "reference_images": [{ "type": "generation", "value": "litegen-img-theirs", "role": "init" }],
+        }),
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["error"]["code"], "source_not_found", "{body}");
     assert_eq!(body["error"]["param"], "reference_images", "{body}");
@@ -253,10 +264,15 @@ async fn an_image_reference_another_org_owns_is_not_found() {
 async fn a_mesh_is_not_an_image_reference() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let mesh = finished_mesh(&app).await;
-    let (s, body) = post_to(&app, "/v1/images/generations", json!({
-        "model": "mock/base64-refs-image", "prompt": "x",
-        "reference_images": [{ "type": "generation", "value": mesh, "role": "init" }],
-    })).await;
+    let (s, body) = post_to(
+        &app,
+        "/v1/images/generations",
+        json!({
+            "model": "mock/base64-refs-image", "prompt": "x",
+            "reference_images": [{ "type": "generation", "value": mesh, "role": "init" }],
+        }),
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "{body}");
     assert_eq!(body["error"]["code"], "source_not_found", "{body}");
 }

@@ -145,7 +145,11 @@ fn declared_tables(stream: &[u8]) -> u64 {
         rest.varint()?;
         rest.byte()
     };
-    if stream.get(8) == Some(&EDGEBREAKER) { read().map_or(0, u64::from) } else { 0 }
+    if stream.get(8) == Some(&EDGEBREAKER) {
+        read().map_or(0, u64::from)
+    } else {
+        0
+    }
 }
 
 /// What a stream has behind its 11 header bytes and its metadata, and how many
@@ -458,10 +462,7 @@ fn points_of(stream: &[u8], limits: Limits) -> Result<u64, MeshError> {
 
 /// `limits` as draco-core takes them.
 fn ceilings(limits: Limits) -> DecodeLimits {
-    DecodeLimits::default()
-        .with_max_points(limits.max_points as u64)
-        .with_max_faces(limits.max_faces as u64)
-        .with_max_decoded_bytes(limits.max_bytes as u64)
+    DecodeLimits::default().with_max_points(limits.max_points as u64).with_max_faces(limits.max_faces as u64).with_max_decoded_bytes(limits.max_bytes as u64)
 }
 
 /// One attribute of a decoded primitive: every point's components, in point
@@ -531,9 +532,7 @@ pub fn admit(stream: &[u8], limits: Limits) -> Result<Option<(u64, u64)>, MeshEr
     let ends = || malformed("the Draco stream ends before it says how many faces and points it has");
     let (_, held) = past_metadata(stream).ok_or_else(ends)?;
     if held > MAX_METADATA {
-        return Err(unsupported(format!(
-            "the Draco stream's metadata holds {held} elements and entries, past this reader's limit of {MAX_METADATA}"
-        )));
+        return Err(unsupported(format!("the Draco stream's metadata holds {held} elements and entries, past this reader's limit of {MAX_METADATA}")));
     }
     let declared = declared_counts(stream);
     if declared.is_none() && matches!(stream[8], SEQUENTIAL | EDGEBREAKER) {
@@ -541,16 +540,10 @@ pub fn admit(stream: &[u8], limits: Limits) -> Result<Option<(u64, u64)>, MeshEr
     }
     if let Some((faces, points)) = declared {
         if points > limits.max_points as u64 {
-            return Err(unsupported(format!(
-                "the Draco stream declares {points} points, past this reader's limit of {}",
-                limits.max_points
-            )));
+            return Err(unsupported(format!("the Draco stream declares {points} points, past this reader's limit of {}", limits.max_points)));
         }
         if faces > limits.max_faces as u64 {
-            return Err(unsupported(format!(
-                "the Draco stream declares {faces} faces, past this reader's limit of {}",
-                limits.max_faces
-            )));
+            return Err(unsupported(format!("the Draco stream declares {faces} faces, past this reader's limit of {}", limits.max_faces)));
         }
         if past_faces_per_point(faces, points, limits.max_faces_per_point) {
             return Err(unsupported(format!(
@@ -596,10 +589,7 @@ pub fn decode_primitive(stream: &[u8], attributes: &[(String, u32)], mut limits:
     // may have split past its declared vertices.
     let points = mesh.num_points();
     if points > limits.max_points {
-        return Err(unsupported(format!(
-            "the Draco stream decodes {points} points, past this reader's limit of {}",
-            limits.max_points
-        )));
+        return Err(unsupported(format!("the Draco stream decodes {points} points, past this reader's limit of {}", limits.max_points)));
     }
     let faces = mesh.num_faces();
     if faces > limits.max_faces {
@@ -615,9 +605,8 @@ pub fn decode_primitive(stream: &[u8], attributes: &[(String, u32)], mut limits:
         }
     }
     let found: Vec<&PointAttribute> = (0..mesh.num_attributes()).map(|i| mesh.attribute(i)).collect();
-    let built = found.iter().fold(faces.saturating_mul(12), |sum, a| {
-        sum.saturating_add(points.saturating_mul(usize::try_from(a.byte_stride()).unwrap_or(0).max(1)))
-    });
+    let built =
+        found.iter().fold(faces.saturating_mul(12), |sum, a| sum.saturating_add(points.saturating_mul(usize::try_from(a.byte_stride()).unwrap_or(0).max(1))));
     let mut decoded = Vec::with_capacity(attributes.len());
     for (name, id) in attributes {
         let Some(attribute) = found.iter().find(|a| a.unique_id() == *id) else {
@@ -655,7 +644,9 @@ fn values(a: &PointAttribute, points: usize, name: &str, max_bytes: usize) -> Re
         return Err(malformed(format!("{name}'s Draco attribute has {components} components at a {stride}-byte stride")));
     }
     if points.checked_mul(width).is_none_or(|n| n > max_bytes) {
-        return Err(unsupported(format!("{name}'s Draco attribute decodes {points} values of {width} bytes, past this reader's limit of {max_bytes} {OF_DECODED}")));
+        return Err(unsupported(format!(
+            "{name}'s Draco attribute decodes {points} values of {width} bytes, past this reader's limit of {max_bytes} {OF_DECODED}"
+        )));
     }
     // Values sit `stride` apart from the buffer's start, as draco-core's own
     // `read_f32s` reads them.
@@ -765,11 +756,9 @@ mod tests {
     fn the_limits_reach_the_decoder() {
         let stream = box_stream();
         assert!(decode_primitive(&stream, &box_names(), BOX_NEEDS).is_ok(), "exactly Box's needs");
-        for (limits, what) in [
-            (Limits { max_points: 23, ..BOX_NEEDS }, "23"),
-            (Limits { max_faces: 11, ..BOX_NEEDS }, "11"),
-            (Limits { max_bytes: 575, ..BOX_NEEDS }, "575"),
-        ] {
+        for (limits, what) in
+            [(Limits { max_points: 23, ..BOX_NEEDS }, "23"), (Limits { max_faces: 11, ..BOX_NEEDS }, "11"), (Limits { max_bytes: 575, ..BOX_NEEDS }, "575")]
+        {
             match refusal(&stream, &box_names(), limits) {
                 MeshError::Unsupported(m) => assert!(m.contains(what), "{limits:?}: {m}"),
                 other => panic!("{limits:?}: {other:?}"),
@@ -880,7 +869,9 @@ mod tests {
     /// took, and grows with what its limits let through.
     #[test]
     fn what_a_decode_may_take_follows_its_limits() {
-        let most = |mb: usize, faces: usize| Limits { max_points: 4_000_000, max_faces: 4_000_000, max_bytes: mb * 1_000_000, max_faces_per_point: faces }.most_memory() as f64 / 1e6;
+        let most = |mb: usize, faces: usize| {
+            Limits { max_points: 4_000_000, max_faces: 4_000_000, max_bytes: mb * 1_000_000, max_faces_per_point: faces }.most_memory() as f64 / 1e6
+        };
         // The worst square grids: two faces a point, 1,494 MB measured at 24 MB and 2,974 at 48.
         for (mb, measured) in [(24, 1_494.0), (48, 2_974.0)] {
             let said = most(mb, 2);
@@ -1136,7 +1127,8 @@ mod tests {
         assert!(decode(&attributes_behind(&nothing, &[], 5, 0), 4).is_ok_and(|mesh| mesh.indices.is_empty()));
         // The same as EdgeBreaker has it: no vertices, faces, tables, symbols or splits.
         let no_edges = [&MAGIC[..], &[2, 2, 1, EDGEBREAKER, 0, 0], &[0; 7]].concat();
-        for (what, stream) in [("sequential", attributes_behind(&nothing, &[], 1400, 0)), ("EdgeBreaker", attributes_behind(&no_edges, &[0xff, 0, 0], 1400, 0))] {
+        for (what, stream) in [("sequential", attributes_behind(&nothing, &[], 1400, 0)), ("EdgeBreaker", attributes_behind(&no_edges, &[0xff, 0, 0], 1400, 0))]
+        {
             let before = DECODER_CALLS.with(|n| n.get());
             match decode(&stream, 1023) {
                 Err(MeshError::Unsupported(m)) => assert!(m.contains("no points"), "{what}: {m}"),
@@ -1191,11 +1183,12 @@ mod tests {
     /// checked here: `mesh/` takes no crate for it.
     fn sha256(data: &[u8]) -> String {
         const K: [u32; 64] = [
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74,
-            0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d,
-            0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e,
-            0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
-            0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+            0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+            0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+            0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
         ];
         let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
         let mut message = data.to_vec();
@@ -1285,12 +1278,28 @@ mod tests {
                         ["google-refused", "expected-from", from] => Some(*from),
                         other => panic!("{}: {other:?}", f[1]),
                     };
-                    streams.push(ExpectedStream { file: f[1], points: f[2].parse().unwrap(), faces: f[3].parse().unwrap(), indices_sha: f[4], encoding: f[5], metadata, expected_from, attributes: Vec::new() });
+                    streams.push(ExpectedStream {
+                        file: f[1],
+                        points: f[2].parse().unwrap(),
+                        faces: f[3].parse().unwrap(),
+                        indices_sha: f[4],
+                        encoding: f[5],
+                        metadata,
+                        expected_from,
+                        attributes: Vec::new(),
+                    });
                 }
                 "attribute" => {
                     assert_eq!(f.len(), 8, "{line}");
                     let stream = streams.last_mut().expect("an attribute row follows its stream");
-                    stream.attributes.push(ExpectedAttribute { id: f[1].parse().unwrap(), kind: kind(f[3]), components: f[4].parse().unwrap(), normalized: f[5] == "1", sha: f[6], name: f[7] });
+                    stream.attributes.push(ExpectedAttribute {
+                        id: f[1].parse().unwrap(),
+                        kind: kind(f[3]),
+                        components: f[4].parse().unwrap(),
+                        normalized: f[5] == "1",
+                        sha: f[6],
+                        name: f[7],
+                    });
                 }
                 "same" => same.push((f[1], f[2])),
                 other => panic!("manifest row {other}"),
@@ -1355,7 +1364,12 @@ mod tests {
             if let Some(from) = s.expected_from {
                 assert!(rows.contains(from), "{}: expected-from names a stream the manifest lacks, {from}", s.file);
                 let substitute = expected.iter().find(|r| r.file == from).unwrap();
-                assert_eq!((s.points, s.faces, s.indices_sha), (substitute.points, substitute.faces, substitute.indices_sha), "{}: its counts and connectivity are {from}'s", s.file);
+                assert_eq!(
+                    (s.points, s.faces, s.indices_sha),
+                    (substitute.points, substitute.faces, substitute.indices_sha),
+                    "{}: its counts and connectivity are {from}'s",
+                    s.file
+                );
                 assert_eq!(shape(s), shape(substitute), "{}: its attributes are {from}'s", s.file);
             }
         }
@@ -1375,7 +1389,14 @@ mod tests {
                 }
             };
             if d.indices.len() != s.faces * 3 || d.indices.iter().any(|&i| i as usize >= s.points) {
-                failures.push(format!("{}: {} indices, max {:?}; Google has {} faces of {} points", s.file, d.indices.len(), d.indices.iter().max(), s.faces, s.points));
+                failures.push(format!(
+                    "{}: {} indices, max {:?}; Google has {} faces of {} points",
+                    s.file,
+                    d.indices.len(),
+                    d.indices.iter().max(),
+                    s.faces,
+                    s.points
+                ));
             }
             let indices: Vec<u8> = d.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
             if sha256(&indices) != s.indices_sha {

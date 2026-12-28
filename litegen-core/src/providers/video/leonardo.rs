@@ -5,15 +5,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::providers::auth::AuthSpec;
 use crate::providers::image::leonardo::upload_init_image;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{no_job, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
 };
+use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 use crate::types::*;
 
 /// Leonardo.Ai video generation provider (image-to-video / Motion / Veo 3.1 / Kling).
@@ -123,7 +123,8 @@ impl VideoProvider for LeonardoVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let leo_model = Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "leonardo".into() })?;
+        let leo_model =
+            Self::resolve_model(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "leonardo".into() })?;
 
         // The start frame is the request's own image, uploaded here; nothing
         // else names one. An image id from `extra` would animate any image on
@@ -136,9 +137,7 @@ impl VideoProvider for LeonardoVideoProvider {
                 break;
             }
         }
-        let image_id = image_id.ok_or_else(|| {
-            ProviderError::InvalidRequest("leonardo video requires a start-frame reference image".into())
-        })?;
+        let image_id = image_id.ok_or_else(|| ProviderError::InvalidRequest("leonardo video requires a start-frame reference image".into()))?;
 
         let mut body = json!({
             "prompt": base.prompt,
@@ -181,17 +180,10 @@ impl VideoProvider for LeonardoVideoProvider {
             .or_else(|| submit["motionSvdGenerationJob"]["generationId"].as_str())
             .ok_or_else(|| no_job(&submit, "generationId", "Leonardo"))?;
 
-        Ok(VideoGenerationHandle {
-            provider_job_id: gen_id.to_string(),
-            provider: "leonardo".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: gen_id.to_string(), provider: "leonardo".to_string(), model: model.id.clone() })
     }
 
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let builder = self.api.get(&format!("generations/{}", handle.provider_job_id))?;
         let data = send(builder, "Leonardo", Call::Free).await?.json()?;
 
@@ -270,8 +262,15 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
@@ -282,8 +281,13 @@ mod tests {
             resolution: Some("720p".to_string()),
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -361,10 +365,9 @@ mod tests {
 
     #[tokio::test]
     async fn submits_image_to_video_and_polls() {
-        let (server, provider) = leonardo(
-            ResponseTemplate::new(200).set_body_json(json!({ "motionVideoGenerationJob": { "generationId": "leo-vid-1", "apiCreditCost": 2500 } })),
-        )
-        .await;
+        let (server, provider) =
+            leonardo(ResponseTemplate::new(200).set_body_json(json!({ "motionVideoGenerationJob": { "generationId": "leo-vid-1", "apiCreditCost": 2500 } })))
+                .await;
         Mock::given(method("GET"))
             .and(path_regex(r"/generations/leo-vid-1"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -437,16 +440,12 @@ mod tests {
     #[tokio::test]
     async fn a_start_frame_is_never_uploaded_to_an_internal_address() {
         let (server, s3) = leonardo_with_a_redirecting_upload().await;
-        let got = make_provider(&server.uri())
-            .generate(&ref_schema("leonardo/veo3.1"), &make_base("x", "leonardo/veo3.1"), &extras(), &one_start_frame())
-            .await;
+        let got =
+            make_provider(&server.uri()).generate(&ref_schema("leonardo/veo3.1"), &make_base("x", "leonardo/veo3.1"), &extras(), &one_start_frame()).await;
         let seen: Vec<String> = s3.received_requests().await.unwrap().iter().map(|r| format!("{} {}", r.method, r.url.path())).collect();
         assert!(seen.is_empty(), "the start frame went to an internal address: {seen:?}");
         let err = got.expect_err("refused before the upload");
-        assert!(
-            matches!(&err, ProviderError::RequestFailed { retryable: false, status_code: None, message, .. } if message.contains("upload URL")),
-            "{err:?}"
-        );
+        assert!(matches!(&err, ProviderError::RequestFailed { retryable: false, status_code: None, message, .. } if message.contains("upload URL")), "{err:?}");
         let received = server.received_requests().await.unwrap();
         assert!(received.iter().all(|r| r.url.path() != "/generations-image-to-video"), "a job was created after a refused upload");
     }
@@ -563,9 +562,7 @@ mod tests {
             "imageId": "img-1", "imageType": "GENERATED", "model": "MOTION2", "prompt": "other", "resolution": "RESOLUTION_480",
             "duration": 4, "isPublic": true, "promptEnhance": true
         }));
-        let _ = provider
-            .generate(&ref_schema("leonardo/veo3.1"), &make_base("a fox runs", "leonardo/veo3.1"), &extras, &one_start_frame())
-            .await;
+        let _ = provider.generate(&ref_schema("leonardo/veo3.1"), &make_base("a fox runs", "leonardo/veo3.1"), &extras, &one_start_frame()).await;
         let body = created(&server).await;
         assert_eq!(body["model"], "VEO3_1");
         assert_eq!(body["prompt"], "a fox runs");
@@ -589,9 +586,8 @@ mod tests {
             .await;
         let mut extras = extras();
         extras.extra = Some(json!({ "imageId": "img-on-the-gateways-account", "imageType": "GENERATED" }));
-        let got = make_provider(&server.uri())
-            .generate(&ref_schema("leonardo/motion2"), &make_base("a fox runs", "leonardo/motion2"), &extras, &no_refs())
-            .await;
+        let got =
+            make_provider(&server.uri()).generate(&ref_schema("leonardo/motion2"), &make_base("a fox runs", "leonardo/motion2"), &extras, &no_refs()).await;
         let sent: Vec<String> = server.received_requests().await.unwrap().iter().map(|r| String::from_utf8_lossy(&r.body).into_owned()).collect();
         assert!(matches!(got, Err(ProviderError::InvalidRequest(_))), "{got:?}; sent {sent:?}");
         assert!(sent.is_empty(), "nothing reaches Leonardo: {sent:?}");

@@ -260,14 +260,9 @@ async fn an_unknown_token_gets_the_hooks_401() {
         return;
     }
     let server = start(CHAIN, &chain_files()).await;
-    let (status, headers, body) = call(
-        &server,
-        reqwest::Method::POST,
-        "/v1/images/generations",
-        &[("x-acme-token", "wrong")],
-        Some(json!({ "model": "fast-image", "prompt": "a fox" })),
-    )
-    .await;
+    let (status, headers, body) =
+        call(&server, reqwest::Method::POST, "/v1/images/generations", &[("x-acme-token", "wrong")], Some(json!({ "model": "fast-image", "prompt": "a fox" })))
+            .await;
     assert_eq!(status, 401, "{body}");
     assert_eq!(body["error"]["code"], "refused_by_hook", "{body}");
     assert_eq!(body["error"]["hook"], "custom_auth.py", "{body}");
@@ -453,7 +448,14 @@ async fn the_node_file_access_example_keeps_customers_to_their_own_files() {
 async fn signed_links_open_files_over_real_http_until_they_expire() {
     let server = start("storage_access:\n  mode: signed\n  signed_url_ttl_seconds: 60\n", &[]).await;
     let auth = format!("Bearer {MASTER}");
-    let (status, _, body) = call(&server, reqwest::Method::POST, "/v1/models3d/generations", &[("authorization", &auth)], Some(json!({ "model": "mock/mesh-3d", "prompt": "a chair" }))).await;
+    let (status, _, body) = call(
+        &server,
+        reqwest::Method::POST,
+        "/v1/models3d/generations",
+        &[("authorization", &auth)],
+        Some(json!({ "model": "mock/mesh-3d", "prompt": "a chair" })),
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     let done = poll(&server, "/v1/models3d", body["id"].as_str().unwrap(), &[("authorization", &auth)]).await;
     let link = done["assets"][0]["url"].as_str().unwrap().to_string();
@@ -488,11 +490,9 @@ fn litegen_refuses_to_start_on_a_storage_access_it_cannot_read() {
 fn litegen_refuses_to_start_on_any_config_it_cannot_read() {
     // A config that doesn't load used to be replaced by the defaults, which
     // dropped everything it set: the master key, the database, the cache.
-    for (yaml, says) in [
-        ("cache:\n  max_items: 0\n", "max_items"),
-        ("retries:\n  max_retries: 9\n", "max_retries"),
-        ("cost_markup_percent: lots\n", "cost_markup_percent"),
-    ] {
+    for (yaml, says) in
+        [("cache:\n  max_items: 0\n", "max_items"), ("retries:\n  max_retries: 9\n", "max_retries"), ("cost_markup_percent: lots\n", "cost_markup_percent")]
+    {
         let (status, out) = refuses(yaml, &[]);
         assert!(!status.success() && out.contains("did not load") && out.contains(says), "{yaml}: {status}: {out}");
     }

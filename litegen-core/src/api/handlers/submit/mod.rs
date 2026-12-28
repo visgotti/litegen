@@ -19,9 +19,7 @@ pub(super) fn validation_rejection_with_code(code: &str, message: &str, model: &
 /// could not apply. `param` names the option; every opt-in output option
 /// refuses this way (the mesh-gaps overview, "Options users choose").
 pub(crate) fn option_needs_keeping(param: &str, what: &str, model: &str) -> axum::response::Response {
-    let message = format!(
-        "{param} needs a kept output: litegen {what} from the file it keeps, and this request keeps nothing (keep_outputs: false)"
-    );
+    let message = format!("{param} needs a kept output: litegen {what} from the file it keeps, and this request keeps nothing (keep_outputs: false)");
     param_rejection("option_needs_keeping", param, &message, model)
 }
 
@@ -113,7 +111,10 @@ fn how_to_set_up(provider: &str, mode: Mode) -> String {
     }
     let how = match mode {
         Mode::Hosted => "add your own in the dashboard, under Providers".to_string(),
-        Mode::SingleTenant => format!("add one in the dashboard, under Providers, or set {} and start litegen again", crate::util::words::listed(crate::config::key_variables(provider), "and")),
+        Mode::SingleTenant => format!(
+            "add one in the dashboard, under Providers, or set {} and start litegen again",
+            crate::util::words::listed(crate::config::key_variables(provider), "and")
+        ),
     };
     format!("no key for '{provider}' is set up: {how}")
 }
@@ -162,7 +163,11 @@ pub(super) async fn resolve_org_provider_credential(
 }
 
 /// The credential that `org_id` has stored for `provider`, as [`resolve_org_provider_credential`] answers it.
-pub(in crate::api::handlers) async fn own_credential_of(state: &AppState, org_id: &str, provider: &str) -> Result<Option<crate::providers::ProviderCredentials>, axum::response::Response> {
+pub(in crate::api::handlers) async fn own_credential_of(
+    state: &AppState,
+    org_id: &str,
+    provider: &str,
+) -> Result<Option<crate::providers::ProviderCredentials>, axum::response::Response> {
     match state.db.get_org_provider_credential(org_id, provider).await {
         Ok(Some((ciphertext, nonce))) => stored_keys::open(state.secrets_key, &ciphertext, &nonce).map(Some).map_err(|unopened| {
             tracing::error!(org_id, provider, error = %unopened.cause, "an organization's own vendor key can't be used: {}", unopened.said);
@@ -183,17 +188,19 @@ pub(super) async fn refuse_unserved(
     schema: &crate::capabilities::ModelSchema,
     org: &crate::proxy::router::OrgCredentials,
 ) -> Result<(), axum::response::Response> {
-    crate::proxy::router::Reach::new(&state.router, &state.registry, org)
-        .serves(schema)
-        .await
-        .map_err(|e| generation_error_response(state.mode, &e, None))
+    crate::proxy::router::Reach::new(&state.router, &state.registry, org).serves(schema).await.map_err(|e| generation_error_response(state.mode, &e, None))
 }
 
 /// What a generation that failed with `e` counts for, at its `price`. It isn't
 /// charged. But where nobody says that its vendor, the `asked` provider, made
 /// nothing, that may bill it to the gateway, on whose key it was asked, and it
 /// counts against what the gateway's operator lets the org use.
-pub(super) fn charge_of_failure(e: &crate::proxy::router::ProxyError, org: &crate::proxy::router::OrgCredentials, asked: &str, price: f64) -> crate::management::enforce::Charge {
+pub(super) fn charge_of_failure(
+    e: &crate::proxy::router::ProxyError,
+    org: &crate::proxy::router::OrgCredentials,
+    asked: &str,
+    price: f64,
+) -> crate::management::enforce::Charge {
     use crate::management::enforce::Charge;
     use crate::providers::Made;
     match e.made() {
@@ -224,7 +231,11 @@ pub(super) async fn org_credentials_for<R>(
 }
 
 /// [`org_credentials_for`] a request that goes to `provider` alone, by no route.
-pub(super) async fn org_credentials_at(state: &AppState, key_ctx: &Option<KeyContext>, provider: &str) -> Result<crate::proxy::router::OrgCredentials, axum::response::Response> {
+pub(super) async fn org_credentials_at(
+    state: &AppState,
+    key_ctx: &Option<KeyContext>,
+    provider: &str,
+) -> Result<crate::proxy::router::OrgCredentials, axum::response::Response> {
     let own = resolve_org_provider_credential(state, key_ctx, provider).await?;
     Ok(whose(state, key_ctx, crate::proxy::router::OrgCredentials::of(provider, own)))
 }
@@ -297,7 +308,14 @@ mod error_response_tests {
     /// asked again; nothing reached a vendor, so no key is spent.
     #[tokio::test]
     async fn a_request_whose_vendors_are_left_alone_answers_503_with_retry_after() {
-        for (why, code) in [(LeftAlone::Failing, "circuit_open"), (LeftAlone::AtTheirLimits, "route_rate_limited"), (LeftAlone::Uncounted, "rate_limit_unverifiable"), (LeftAlone::NoRoom, "server_at_capacity"), (LeftAlone::Unreadable, "source_unavailable"), (LeftAlone::HookFailed, "hook_failed")] {
+        for (why, code) in [
+            (LeftAlone::Failing, "circuit_open"),
+            (LeftAlone::AtTheirLimits, "route_rate_limited"),
+            (LeftAlone::Uncounted, "rate_limit_unverifiable"),
+            (LeftAlone::NoRoom, "server_at_capacity"),
+            (LeftAlone::Unreadable, "source_unavailable"),
+            (LeftAlone::HookFailed, "hook_failed"),
+        ] {
             let e = ProxyError::CoolingDown { model: "m".into(), retry_after_secs: 7, skipped: "fal: circuit open".into(), why };
             let resp = generation_error_response(Mode::SingleTenant, &e, None);
             let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);

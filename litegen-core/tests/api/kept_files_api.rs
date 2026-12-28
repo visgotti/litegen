@@ -125,7 +125,8 @@ async fn a_change_of_address_loses_no_file() {
     assert!(kept.iter().any(|path| std::fs::read(path).unwrap() == file.bytes), "the mesh itself");
     let url = assets[at]["url"].as_str().unwrap();
     assert!(url.starts_with(&format!("{NEW}/v1/models3d/assets/")), "handed out at the address it has now: {url}");
-    let reused = send(&now, "POST", "/v1/models3d/generations", Some(json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": id } }))).await;
+    let reused =
+        send(&now, "POST", "/v1/models3d/generations", Some(json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": id } }))).await;
     assert_eq!(reused.status, 200, "{}", reused.body);
 
     let deleted = send(&now, "DELETE", &format!("/v1/generations/{id}"), None).await;
@@ -176,7 +177,8 @@ async fn an_image_asked_for_as_base64_is_stored_once_and_goes_with_its_generatio
     let d = Deployment::new().await;
     let (app, _) = d.at(OLD).await;
     let (_server, bucket) = OwnBucket::of_the_app(&app).await;
-    let made = send(&app, "POST", "/v1/images/generations", Some(json!({ "model": "mock/image-gen", "prompt": "a crane", "response_format": "b64_json" }))).await;
+    let made =
+        send(&app, "POST", "/v1/images/generations", Some(json!({ "model": "mock/image-gen", "prompt": "a crane", "response_format": "b64_json" }))).await;
     assert_eq!(made.status, 200, "{}", made.body);
     let image = base64::engine::general_purpose::STANDARD.decode(made.body["data"][0]["b64_json"].as_str().expect("the bytes")).unwrap();
     assert!(bucket.holds(&image) && bucket.paths().len() == 1, "one image, one file: {:?}", bucket.paths());
@@ -200,10 +202,11 @@ async fn a_published_reference_is_deleted_once_it_has_expired() {
     let made = send(&app, "POST", "/v1/images/generations", Some(body)).await;
     assert_eq!(made.status, 200, "{}", made.body);
     assert_eq!(d.files("litegen/refs").len(), 1);
-    let due: Option<f64> = sqlx::query_scalar("SELECT (julianday(next_attempt_at) - julianday('now')) * 86400 FROM tenant_file_deletions WHERE url LIKE '%litegen/refs/%'")
-        .fetch_optional(&d.side)
-        .await
-        .unwrap();
+    let due: Option<f64> =
+        sqlx::query_scalar("SELECT (julianday(next_attempt_at) - julianday('now')) * 86400 FROM tenant_file_deletions WHERE url LIKE '%litegen/refs/%'")
+            .fetch_optional(&d.side)
+            .await
+            .unwrap();
     assert!(due.is_some_and(|s| (3500.0..=3600.0).contains(&s)), "deleted when it stops answering, in an hour: {due:?}");
     d.a_worker_passes(&state).await;
     assert_eq!(d.files("litegen/refs"), Vec::<PathBuf>::new());
@@ -429,10 +432,14 @@ async fn a_file_that_cannot_be_read_now_is_not_called_gone() {
     let (still, solid) = (image(&app, "url").await, mesh(&app).await);
     let clip = clip(&app).await;
     let on = |id: &str| json!({ "type": "generation", "value": id });
-    let edit = json!({ "model": "mock/base64-refs-image", "prompt": "at dusk", "reference_images": [{ "type": "generation", "value": still, "role": "init" }] });
+    let edit =
+        json!({ "model": "mock/base64-refs-image", "prompt": "at dusk", "reference_images": [{ "type": "generation", "value": still, "role": "init" }] });
     let uses = [
         ("/v1/images/generations", edit),
-        ("/v1/videos/generations", json!({ "model": "mock/extend-video", "prompt": "he walks on", "source_video": on(&clip), "direction": "forward", "duration_seconds": 1 })),
+        (
+            "/v1/videos/generations",
+            json!({ "model": "mock/extend-video", "prompt": "he walks on", "source_video": on(&clip), "direction": "forward", "duration_seconds": 1 }),
+        ),
         ("/v1/models3d/generations", json!({ "model": "mock/rig-3d", "source_model": on(&solid) })),
     ];
     let unavailable = async |why: &str| {

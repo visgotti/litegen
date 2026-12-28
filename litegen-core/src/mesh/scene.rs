@@ -88,7 +88,11 @@ pub struct Scene {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Transform {
-    Trs { translation: [f64; 3], rotation: [f64; 4], scale: [f64; 3] },
+    Trs {
+        translation: [f64; 3],
+        rotation: [f64; 4],
+        scale: [f64; 3],
+    },
     /// Column-major. Kept as a matrix only when it does not decompose (shear);
     /// readers decompose everything else so animation, which needs TRS, can
     /// address any node.
@@ -251,7 +255,11 @@ impl Primitive {
 
     /// The triangles it draws: none for lines or points.
     pub fn triangle_count(&self) -> usize {
-        if self.topology == Topology::Triangles { self.indices.len() / 3 } else { 0 }
+        if self.topology == Topology::Triangles {
+            self.indices.len() / 3
+        } else {
+            0
+        }
     }
 }
 
@@ -535,20 +543,14 @@ impl Material {
     /// [`Material::texture_slots_mut`], shared.
     fn texture_slots(&self) -> impl Iterator<Item = (TextureSlot, &Option<TextureRef>)> {
         let clearcoat = self.clearcoat.as_ref().map(|c| {
-            [
-                (TextureSlot::Clearcoat, &c.texture),
-                (TextureSlot::ClearcoatRoughness, &c.roughness_texture),
-                (TextureSlot::ClearcoatNormal, &c.normal_texture),
-            ]
+            [(TextureSlot::Clearcoat, &c.texture), (TextureSlot::ClearcoatRoughness, &c.roughness_texture), (TextureSlot::ClearcoatNormal, &c.normal_texture)]
         });
         let transmission = self.transmission.as_ref().map(|t| [(TextureSlot::Transmission, &t.texture)]);
         let volume = self.volume.as_ref().map(|v| [(TextureSlot::VolumeThickness, &v.thickness_texture)]);
         let specular = self.specular.as_ref().map(|s| [(TextureSlot::Specular, &s.texture), (TextureSlot::SpecularColor, &s.color_texture)]);
         let sheen = self.sheen.as_ref().map(|s| [(TextureSlot::SheenColor, &s.color_texture), (TextureSlot::SheenRoughness, &s.roughness_texture)]);
-        let iridescence = self
-            .iridescence
-            .as_ref()
-            .map(|i| [(TextureSlot::Iridescence, &i.texture), (TextureSlot::IridescenceThickness, &i.thickness_texture)]);
+        let iridescence =
+            self.iridescence.as_ref().map(|i| [(TextureSlot::Iridescence, &i.texture), (TextureSlot::IridescenceThickness, &i.thickness_texture)]);
         let anisotropy = self.anisotropy.as_ref().map(|a| [(TextureSlot::Anisotropy, &a.texture)]);
         [
             (TextureSlot::BaseColor, &self.base_color_texture),
@@ -581,16 +583,10 @@ impl Material {
         });
         let transmission = self.transmission.as_mut().map(|t| [(TextureSlot::Transmission, &mut t.texture)]);
         let volume = self.volume.as_mut().map(|v| [(TextureSlot::VolumeThickness, &mut v.thickness_texture)]);
-        let specular =
-            self.specular.as_mut().map(|s| [(TextureSlot::Specular, &mut s.texture), (TextureSlot::SpecularColor, &mut s.color_texture)]);
-        let sheen = self
-            .sheen
-            .as_mut()
-            .map(|s| [(TextureSlot::SheenColor, &mut s.color_texture), (TextureSlot::SheenRoughness, &mut s.roughness_texture)]);
-        let iridescence = self
-            .iridescence
-            .as_mut()
-            .map(|i| [(TextureSlot::Iridescence, &mut i.texture), (TextureSlot::IridescenceThickness, &mut i.thickness_texture)]);
+        let specular = self.specular.as_mut().map(|s| [(TextureSlot::Specular, &mut s.texture), (TextureSlot::SpecularColor, &mut s.color_texture)]);
+        let sheen = self.sheen.as_mut().map(|s| [(TextureSlot::SheenColor, &mut s.color_texture), (TextureSlot::SheenRoughness, &mut s.roughness_texture)]);
+        let iridescence =
+            self.iridescence.as_mut().map(|i| [(TextureSlot::Iridescence, &mut i.texture), (TextureSlot::IridescenceThickness, &mut i.thickness_texture)]);
         let anisotropy = self.anisotropy.as_mut().map(|a| [(TextureSlot::Anisotropy, &mut a.texture)]);
         [
             (TextureSlot::BaseColor, &mut self.base_color_texture),
@@ -1306,11 +1302,7 @@ impl Scene {
     /// each point (a primitive's indices over [`Topology::indices_per_element`]).
     /// A scene is empty when this is 0.
     pub fn drawable_count(&self) -> usize {
-        self.meshes
-            .iter()
-            .flat_map(|m| &m.primitives)
-            .map(|p| p.indices.len() / p.topology.indices_per_element())
-            .sum()
+        self.meshes.iter().flat_map(|m| &m.primitives).map(|p| p.indices.len() / p.topology.indices_per_element()).sum()
     }
 
     /// Every invariant a writer is entitled to assume.
@@ -1320,10 +1312,7 @@ impl Scene {
     /// on the poll path — the failure is attributed to the input instead.
     pub fn validate(&self) -> Result<(), MeshError> {
         if self.nodes.len() > MAX_NODES {
-            return Err(MeshError::Unsupported(format!(
-                "{} nodes exceeds the {MAX_NODES}-node limit",
-                self.nodes.len()
-            )));
+            return Err(MeshError::Unsupported(format!("{} nodes exceeds the {MAX_NODES}-node limit", self.nodes.len())));
         }
         let n_nodes = self.nodes.len();
         let (mut verts, mut idx) = (0usize, 0usize);
@@ -1336,9 +1325,7 @@ impl Scene {
                     return Err(malformed(format!("node {i} child {c} is out of range")));
                 }
                 if c == i || parent[c].is_some() {
-                    return Err(malformed(format!(
-                        "node {c} has more than one parent; the node graph is not a tree"
-                    )));
+                    return Err(malformed(format!("node {c} has more than one parent; the node graph is not a tree")));
                 }
                 parent[c] = Some(i);
             }
@@ -1368,10 +1355,7 @@ impl Scene {
             if let Some(w) = &node.weights {
                 let expected = node.mesh.map_or(0, |m| self.meshes[m].target_count());
                 if w.len() != expected {
-                    return Err(malformed(format!(
-                        "node {i} has {} morph weights for {expected} targets",
-                        w.len()
-                    )));
+                    return Err(malformed(format!("node {i} has {} morph weights for {expected} targets", w.len())));
                 }
             }
             match &node.transform {
@@ -1426,21 +1410,13 @@ impl Scene {
         for (mi, mesh) in self.meshes.iter().enumerate() {
             let targets = mesh.target_count();
             if targets > MAX_MORPH_TARGETS {
-                return Err(MeshError::Unsupported(format!(
-                    "mesh {mi} has {targets} morph targets, over the {MAX_MORPH_TARGETS} limit"
-                )));
+                return Err(MeshError::Unsupported(format!("mesh {mi} has {targets} morph targets, over the {MAX_MORPH_TARGETS} limit")));
             }
             if !mesh.weights.is_empty() && mesh.weights.len() != targets {
-                return Err(malformed(format!(
-                    "mesh {mi} has {} default weights for {targets} targets",
-                    mesh.weights.len()
-                )));
+                return Err(malformed(format!("mesh {mi} has {} default weights for {targets} targets", mesh.weights.len())));
             }
             if !mesh.target_names.is_empty() && mesh.target_names.len() != targets {
-                return Err(malformed(format!(
-                    "mesh {mi} names {} targets but has {targets}",
-                    mesh.target_names.len()
-                )));
+                return Err(malformed(format!("mesh {mi} names {} targets but has {targets}", mesh.target_names.len())));
             }
             for (pi, p) in mesh.primitives.iter().enumerate() {
                 let at = format!("mesh {mi} primitive {pi}");
@@ -1448,20 +1424,14 @@ impl Scene {
                 verts = verts.saturating_add(n);
                 idx = idx.saturating_add(p.indices.len());
                 if p.targets.len() != targets {
-                    return Err(malformed(format!(
-                        "{at} has {} morph targets where its siblings have {targets}",
-                        p.targets.len()
-                    )));
+                    return Err(malformed(format!("{at} has {} morph targets where its siblings have {targets}", p.targets.len())));
                 }
                 if let Some((i, v)) = p.positions.iter().enumerate().find(|(_, v)| !finite3(v)) {
                     return Err(malformed(format!("{at} position {i} is not finite ({v:?})")));
                 }
                 let per = p.topology.indices_per_element();
                 if !p.indices.len().is_multiple_of(per) {
-                    return Err(malformed(format!(
-                        "{at} index count {} is not a multiple of {per}",
-                        p.indices.len()
-                    )));
+                    return Err(malformed(format!("{at} index count {} is not a multiple of {per}", p.indices.len())));
                 }
                 if let Some(bad) = p.indices.iter().find(|i| **i as usize >= n) {
                     return Err(malformed(format!("{at} index {bad} out of range for {n} vertices")));
@@ -1496,18 +1466,11 @@ impl Scene {
                 }
                 if let Some(s) = &p.skin {
                     if s.influences == 0 || !s.influences.is_multiple_of(4) {
-                        return Err(malformed(format!(
-                            "{at} skin has {} influences per vertex; it must be a positive multiple of 4",
-                            s.influences
-                        )));
+                        return Err(malformed(format!("{at} skin has {} influences per vertex; it must be a positive multiple of 4", s.influences)));
                     }
                     let want = n.checked_mul(s.influences).ok_or_else(|| malformed("skin size overflows"))?;
                     if s.joints.len() != want || s.weights.len() != want {
-                        return Err(malformed(format!(
-                            "{at} skin arrays are {}/{} long, expected {want}",
-                            s.joints.len(),
-                            s.weights.len()
-                        )));
+                        return Err(malformed(format!("{at} skin arrays are {}/{} long, expected {want}", s.joints.len(), s.weights.len())));
                     }
                     if s.weights.iter().any(|w| !w.is_finite()) {
                         return Err(malformed(format!("{at} has a non-finite skin weight")));
@@ -1530,14 +1493,10 @@ impl Scene {
             }
         }
         if verts > MAX_SCENE_VERTICES {
-            return Err(MeshError::Unsupported(format!(
-                "the scene has {verts} vertices, over the {MAX_SCENE_VERTICES} limit"
-            )));
+            return Err(MeshError::Unsupported(format!("the scene has {verts} vertices, over the {MAX_SCENE_VERTICES} limit")));
         }
         if idx > MAX_SCENE_INDICES {
-            return Err(MeshError::Unsupported(format!(
-                "the scene has {idx} indices, over the {MAX_SCENE_INDICES} limit"
-            )));
+            return Err(MeshError::Unsupported(format!("the scene has {idx} indices, over the {MAX_SCENE_INDICES} limit")));
         }
 
         // Skinned primitives must point at joints their node's skin has. The
@@ -1556,26 +1515,18 @@ impl Scene {
             if named.is_some_and(|j| usize::from(j) >= count) {
                 let first = weights().find_map(|(pi, sw)| Some((pi, *sw.joints.iter().find(|j| usize::from(**j) >= count)?)));
                 let (pi, bad) = first.unwrap_or_default();
-                return Err(malformed(format!(
-                    "node {i} mesh {m} primitive {pi} uses joint {bad} of a {count}-joint skin"
-                )));
+                return Err(malformed(format!("node {i} mesh {m} primitive {pi} uses joint {bad} of a {count}-joint skin")));
             }
         }
 
         for (mi, mat) in self.materials.iter().enumerate() {
             for (slot, r) in mat.texture_refs() {
                 if r.texture >= self.textures.len() {
-                    return Err(malformed(format!(
-                        "material {mi} {} texture {} is out of range",
-                        slot.as_str(),
-                        r.texture
-                    )));
+                    return Err(malformed(format!("material {mi} {} texture {} is out of range", slot.as_str(), r.texture)));
                 }
             }
             let fin = mat.base_color.iter().chain(&mat.emissive).all(|v| v.is_finite())
-                && [mat.metallic, mat.roughness, mat.normal_scale, mat.occlusion_strength, mat.alpha_cutoff]
-                    .iter()
-                    .all(|v| v.is_finite());
+                && [mat.metallic, mat.roughness, mat.normal_scale, mat.occlusion_strength, mat.alpha_cutoff].iter().all(|v| v.is_finite());
             if !fin {
                 return Err(malformed(format!("material {mi} has a non-finite factor")));
             }
@@ -1605,17 +1556,10 @@ impl Scene {
 
         for (si, skin) in self.skins.iter().enumerate() {
             if skin.joints.len() > MAX_JOINTS {
-                return Err(MeshError::Unsupported(format!(
-                    "skin {si} has {} joints, over the {MAX_JOINTS} limit",
-                    skin.joints.len()
-                )));
+                return Err(MeshError::Unsupported(format!("skin {si} has {} joints, over the {MAX_JOINTS} limit", skin.joints.len())));
             }
             if skin.inverse_bind_matrices.len() != skin.joints.len() {
-                return Err(malformed(format!(
-                    "skin {si} has {} inverse bind matrices for {} joints",
-                    skin.inverse_bind_matrices.len(),
-                    skin.joints.len()
-                )));
+                return Err(malformed(format!("skin {si} has {} inverse bind matrices for {} joints", skin.inverse_bind_matrices.len(), skin.joints.len())));
             }
             if let Some(bad) = skin.joints.iter().find(|j| **j >= n_nodes) {
                 return Err(malformed(format!("skin {si} joint {bad} is out of range")));
@@ -1637,9 +1581,7 @@ impl Scene {
                 }
                 let targets = self.nodes[ch.node].mesh.map_or(0, |m| self.meshes[m].target_count());
                 if ch.path == AnimPath::Weights && targets == 0 {
-                    return Err(malformed(format!(
-                        "{at} animates morph weights on a node with no morph targets"
-                    )));
+                    return Err(malformed(format!("{at} animates morph weights on a node with no morph targets")));
                 }
                 if ch.times.is_empty() {
                     return Err(malformed(format!("{at} has no keyframes")));
@@ -1651,11 +1593,7 @@ impl Scene {
                 let stride = ch.stride(targets);
                 let per_key = if ch.interpolation == Interpolation::CubicSpline { stride * 3 } else { stride };
                 if ch.values.len() != ch.times.len() * per_key {
-                    return Err(malformed(format!(
-                        "{at} has {} values for {} keys of {per_key}",
-                        ch.values.len(),
-                        ch.times.len()
-                    )));
+                    return Err(malformed(format!("{at} has {} values for {} keys of {per_key}", ch.values.len(), ch.times.len())));
                 }
                 if ch.values.iter().any(|v| !v.is_finite()) {
                     return Err(malformed(format!("{at} has a non-finite value")));
@@ -1663,9 +1601,7 @@ impl Scene {
             }
         }
         if keys > MAX_ANIMATION_KEYS {
-            return Err(MeshError::Unsupported(format!(
-                "{keys} animation keys exceeds the {MAX_ANIMATION_KEYS} limit"
-            )));
+            return Err(MeshError::Unsupported(format!("{keys} animation keys exceeds the {MAX_ANIMATION_KEYS} limit")));
         }
         Ok(())
     }
@@ -2084,20 +2020,13 @@ impl std::fmt::Display for Loss {
 /// primitives; everything else is judged on the primitives it keeps.
 pub fn losses(scene: &Scene, caps: &Capabilities, target: &str) -> Vec<Loss> {
     let mut out = Vec::new();
-    let mut push =
-        |kind: LossKind, what: String, why: &str| out.push(Loss::new(kind, what, format!("{target} {why}")));
+    let mut push = |kind: LossKind, what: String, why: &str| out.push(Loss::new(kind, what, format!("{target} {why}")));
 
     // The primitives the target keeps: points and lines it lacks are named
     // below, once, and are not judged again under the other kinds.
-    let prims: Vec<&Primitive> =
-        scene.meshes.iter().flat_map(|m| &m.primitives).filter(|p| caps.holds(p.topology)).collect();
+    let prims: Vec<&Primitive> = scene.meshes.iter().flat_map(|m| &m.primitives).filter(|p| caps.holds(p.topology)).collect();
     if !caps.animation && !scene.animations.is_empty() {
-        let names: Vec<String> = scene
-            .animations
-            .iter()
-            .enumerate()
-            .map(|(i, a)| a.name.clone().unwrap_or_else(|| format!("#{i}")))
-            .collect();
+        let names: Vec<String> = scene.animations.iter().enumerate().map(|(i, a)| a.name.clone().unwrap_or_else(|| format!("#{i}"))).collect();
         push(
             LossKind::Animation,
             format!("{} animation(s) [{}]", names.len(), names.join(", ")),
@@ -2105,30 +2034,18 @@ pub fn losses(scene: &Scene, caps: &Capabilities, target: &str) -> Vec<Loss> {
         );
     }
     if !caps.skinning && !scene.skins.is_empty() {
-        push(
-            LossKind::Skins,
-            format!("{} skin(s)", scene.skins.len()),
-            "cannot hold a skeleton; skinned geometry is baked into its current pose",
-        );
+        push(LossKind::Skins, format!("{} skin(s)", scene.skins.len()), "cannot hold a skeleton; skinned geometry is baked into its current pose");
     }
     let morphs = scene.meshes.iter().filter(|m| m.target_count() > 0).count();
     if !caps.morph_targets && morphs > 0 {
-        push(
-            LossKind::MorphTargets,
-            format!("morph targets on {morphs} mesh(es)"),
-            "cannot hold morph targets; they are applied at their default weights",
-        );
+        push(LossKind::MorphTargets, format!("morph targets on {morphs} mesh(es)"), "cannot hold morph targets; they are applied at their default weights");
     }
     if !caps.normals && prims.iter().any(|p| p.normals.is_some()) {
         push(LossKind::Normals, "vertex normals".into(), "stores no per-vertex normals; readers recompute them");
     }
     let max_uv = prims.iter().map(|p| p.uvs.len()).max().unwrap_or(0);
     if max_uv > caps.uv_sets {
-        push(
-            LossKind::Uvs,
-            format!("{} of {max_uv} uv set(s)", max_uv - caps.uv_sets),
-            "cannot hold that many uv sets",
-        );
+        push(LossKind::Uvs, format!("{} of {max_uv} uv set(s)", max_uv - caps.uv_sets), "cannot hold that many uv sets");
     }
     if !caps.vertex_colors && prims.iter().any(|p| p.colors.is_some()) {
         push(LossKind::VertexColors, "vertex colours".into(), "cannot hold per-vertex colour");
@@ -2157,13 +2074,8 @@ pub fn losses(scene: &Scene, caps: &Capabilities, target: &str) -> Vec<Loss> {
         );
     }
     if caps.textures {
-        let unportable: Vec<String> = scene
-            .images
-            .iter()
-            .enumerate()
-            .filter(|(_, im)| !im.format.is_universal())
-            .map(|(i, im)| format!("image {i} ({})", im.format.mime()))
-            .collect();
+        let unportable: Vec<String> =
+            scene.images.iter().enumerate().filter(|(_, im)| !im.format.is_universal()).map(|(i, im)| format!("image {i} ({})", im.format.mime())).collect();
         if !unportable.is_empty() && !target.starts_with("gl") {
             push(LossKind::ImageFormats, unportable.join(", "), "accepts only PNG and JPEG textures; these are dropped");
         }
@@ -2173,25 +2085,15 @@ pub fn losses(scene: &Scene, caps: &Capabilities, target: &str) -> Vec<Loss> {
             push(LossKind::Materials, format!("{} material(s)", scene.materials.len()), "has no materials");
         }
         MaterialSupport::VertexColor if !scene.materials.is_empty() => {
-            push(
-                LossKind::Materials,
-                "materials".into(),
-                "has no materials; each material's base colour is baked into its vertices' colours",
-            );
+            push(LossKind::Materials, "materials".into(), "has no materials; each material's base colour is baked into its vertices' colours");
         }
         MaterialSupport::ColorOnly if !scene.materials.is_empty() => {
             push(LossKind::Materials, "material properties other than colour".into(), "stores colour only");
         }
         MaterialSupport::Phong
-            if scene.materials.iter().any(|m| {
-                m.metallic_roughness_texture.is_some() || m.occlusion_texture.is_some() || m.metallic > 0.0
-            }) =>
+            if scene.materials.iter().any(|m| m.metallic_roughness_texture.is_some() || m.occlusion_texture.is_some() || m.metallic > 0.0) =>
         {
-            push(
-                LossKind::Materials,
-                "metallic/roughness/occlusion".into(),
-                "has a diffuse-specular material model; PBR terms are approximated",
-            );
+            push(LossKind::Materials, "metallic/roughness/occlusion".into(), "has a diffuse-specular material model; PBR terms are approximated");
         }
         _ => {}
     }
@@ -2244,22 +2146,12 @@ pub fn losses(scene: &Scene, caps: &Capabilities, target: &str) -> Vec<Loss> {
         }
     }
     if !caps.lights && !scene.lights.is_empty() {
-        let names: Vec<String> =
-            scene.lights.iter().enumerate().map(|(i, l)| l.name.clone().unwrap_or_else(|| format!("#{i}"))).collect();
-        push(
-            LossKind::Lights,
-            format!("{} light(s) [{}]", names.len(), names.join(", ")),
-            "cannot hold lights; readers light the model their own way",
-        );
+        let names: Vec<String> = scene.lights.iter().enumerate().map(|(i, l)| l.name.clone().unwrap_or_else(|| format!("#{i}"))).collect();
+        push(LossKind::Lights, format!("{} light(s) [{}]", names.len(), names.join(", ")), "cannot hold lights; readers light the model their own way");
     }
     if !caps.cameras && !scene.cameras.is_empty() {
-        let names: Vec<String> =
-            scene.cameras.iter().enumerate().map(|(i, c)| c.name.clone().unwrap_or_else(|| format!("#{i}"))).collect();
-        push(
-            LossKind::Cameras,
-            format!("{} camera(s) [{}]", names.len(), names.join(", ")),
-            "cannot hold cameras; readers frame the model their own way",
-        );
+        let names: Vec<String> = scene.cameras.iter().enumerate().map(|(i, c)| c.name.clone().unwrap_or_else(|| format!("#{i}"))).collect();
+        push(LossKind::Cameras, format!("{} camera(s) [{}]", names.len(), names.join(", ")), "cannot hold cameras; readers frame the model their own way");
     }
     for (topology, kind, noun) in [(Topology::Points, LossKind::Points, "point"), (Topology::Lines, LossKind::Lines, "line")] {
         let n = scene.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology == topology).count();
@@ -2303,18 +2195,11 @@ mod tests {
     use super::*;
 
     pub(crate) fn tri_prim() -> Primitive {
-        Primitive {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        }
+        Primitive { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() }
     }
 
     fn one_node_scene() -> Scene {
-        let mut s = Scene {
-            meshes: vec![SceneMesh { primitives: vec![tri_prim()], ..Default::default() }],
-            ..Default::default()
-        };
+        let mut s = Scene { meshes: vec![SceneMesh { primitives: vec![tri_prim()], ..Default::default() }], ..Default::default() };
         s.add_root(Node { mesh: Some(0), ..Default::default() });
         s
     }
@@ -2354,8 +2239,7 @@ mod tests {
     #[test]
     fn skin_influences_must_be_a_multiple_of_four() {
         let mut s = one_node_scene();
-        s.meshes[0].primitives[0].skin =
-            Some(SkinWeights { influences: 3, joints: vec![0; 9], weights: vec![1.0; 9] });
+        s.meshes[0].primitives[0].skin = Some(SkinWeights { influences: 3, joints: vec![0; 9], weights: vec![1.0; 9] });
         assert!(matches!(s.validate(), Err(MeshError::Malformed(_))));
     }
 
@@ -2364,13 +2248,7 @@ mod tests {
         let mut s = one_node_scene();
         s.animations.push(Animation {
             name: None,
-            channels: vec![Channel {
-                node: 0,
-                path: AnimPath::Translation,
-                interpolation: Interpolation::Linear,
-                times: vec![0.0, 1.0],
-                values: vec![0.0; 5],
-            }],
+            channels: vec![Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: vec![0.0; 5] }],
         });
         assert!(matches!(s.validate(), Err(MeshError::Malformed(_))));
     }
@@ -2380,13 +2258,7 @@ mod tests {
         let mut s = one_node_scene();
         s.animations.push(Animation {
             name: None,
-            channels: vec![Channel {
-                node: 0,
-                path: AnimPath::Translation,
-                interpolation: Interpolation::Step,
-                times: vec![1.0, 1.0],
-                values: vec![0.0; 6],
-            }],
+            channels: vec![Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Step, times: vec![1.0, 1.0], values: vec![0.0; 6] }],
         });
         assert!(matches!(s.validate(), Err(MeshError::Malformed(_))));
     }
@@ -2401,13 +2273,7 @@ mod tests {
         s.meshes[0].primitives[0].material = Some(0);
         s.animations.push(Animation {
             name: Some("Wave".into()),
-            channels: vec![Channel {
-                node: 0,
-                path: AnimPath::Translation,
-                interpolation: Interpolation::Linear,
-                times: vec![0.0],
-                values: vec![0.0; 3],
-            }],
+            channels: vec![Channel { node: 0, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0], values: vec![0.0; 3] }],
         });
         let l = losses(&s, &Capabilities::none(), "stl");
         let text: Vec<String> = l.iter().map(|l| l.to_string()).collect();
@@ -2670,11 +2536,7 @@ mod tests {
         let mut s = material_scene(
             vec![Material {
                 base_color_texture: Some(TextureRef { texture: 0, uv_set: 0, transform: None }),
-                sheen: Some(Sheen {
-                    color: [1.0; 3],
-                    color_texture: Some(TextureRef { texture: 0, uv_set: 0, transform: shifted }),
-                    ..Default::default()
-                }),
+                sheen: Some(Sheen { color: [1.0; 3], color_texture: Some(TextureRef { texture: 0, uv_set: 0, transform: shifted }), ..Default::default() }),
                 ..Default::default()
             }],
             1,
@@ -2843,12 +2705,7 @@ mod tests {
 
     /// A primitive of `topology` over `n` vertices in a row, drawing `indices`.
     fn drawing(topology: Topology, n: usize, indices: &[u32]) -> Primitive {
-        Primitive {
-            positions: (0..n).map(|i| [i as f32, 0.0, 0.0]).collect(),
-            indices: indices.to_vec(),
-            topology,
-            ..Default::default()
-        }
+        Primitive { positions: (0..n).map(|i| [i as f32, 0.0, 0.0]).collect(), indices: indices.to_vec(), topology, ..Default::default() }
     }
 
     /// A scene of `prims`, each in a mesh and a root node of its own.
@@ -2979,10 +2836,7 @@ mod tests {
         let points = |n: usize| drawing(Topology::Points, n, &(0..n as u32).collect::<Vec<_>>());
         let s = beside_a_triangle(vec![points(9), points(4), points(1)]);
         let lacks = Capabilities { points: false, ..Capabilities::full() };
-        assert_eq!(
-            what_and_why(&s, &lacks, LossKind::Points),
-            [("3 point primitive(s)".to_string(), "stl cannot hold points; they are left out".to_string())]
-        );
+        assert_eq!(what_and_why(&s, &lacks, LossKind::Points), [("3 point primitive(s)".to_string(), "stl cannot hold points; they are left out".to_string())]);
         assert_eq!(LossKind::Points.as_str(), "points");
         // Not lines, which it holds; not where it holds points; not where the
         // scene has none, or has lines alone.
@@ -3000,10 +2854,7 @@ mod tests {
     fn losses_name_lines_by_count() {
         let s = beside_a_triangle(vec![drawing(Topology::Lines, 4, &[0, 1, 1, 2, 2, 3, 3, 0]), drawing(Topology::Lines, 2, &[0, 1])]);
         let lacks = Capabilities { lines: false, ..Capabilities::full() };
-        assert_eq!(
-            what_and_why(&s, &lacks, LossKind::Lines),
-            [("2 line primitive(s)".to_string(), "stl cannot hold lines; they are left out".to_string())]
-        );
+        assert_eq!(what_and_why(&s, &lacks, LossKind::Lines), [("2 line primitive(s)".to_string(), "stl cannot hold lines; they are left out".to_string())]);
         assert_eq!(LossKind::Lines.as_str(), "lines");
         assert!(what_and_why(&s, &Capabilities { points: false, ..Capabilities::full() }, LossKind::Lines).is_empty());
         assert!(losses(&s, &Capabilities::full(), "stl").is_empty());

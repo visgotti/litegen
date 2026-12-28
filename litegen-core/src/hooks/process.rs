@@ -141,7 +141,11 @@ struct Shared {
 impl Shared {
     fn tail(&self) -> String {
         let tail = locked(&self.stderr_tail);
-        if tail.is_empty() { String::new() } else { format!("; last output: {}", tail.iter().cloned().collect::<Vec<_>>().join(" | ")) }
+        if tail.is_empty() {
+            String::new()
+        } else {
+            format!("; last output: {}", tail.iter().cloned().collect::<Vec<_>>().join(" | "))
+        }
     }
 }
 
@@ -204,8 +208,8 @@ impl HookProcess {
     /// Run `f` with `args`. Calls overlap; each waits at most `timeout`.
     pub async fn call(&self, f: HookFn, args: &[&Value], timeout: Duration) -> Result<HookOutcome, HookCallError> {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
-        let line = serde_json::to_string(&Call { id, function: f.name(), args })
-            .map_err(|e| HookCallError::Malformed(format!("cannot encode the call: {e}")))?;
+        let line =
+            serde_json::to_string(&Call { id, function: f.name(), args }).map_err(|e| HookCallError::Malformed(format!("cannot encode the call: {e}")))?;
         let rx = {
             let mut conn = locked(&self.shared.conn);
             let Some(writer) = conn.writer.clone() else {
@@ -269,18 +273,14 @@ fn outcome(f: HookFn, answer: Answer) -> Result<HookOutcome, HookCallError> {
         (_, None | Some(Value::Null)) => Ok(HookOutcome::Unchanged),
         // `file_access` answers yes or no.
         (HookFn::FileAccess, Some(Value::Bool(true))) => Ok(HookOutcome::Unchanged),
-        (HookFn::FileAccess, Some(Value::Bool(false))) => Ok(HookOutcome::Refused(Refusal {
-            status: 403,
-            message: "the file_access hook refused this file".into(),
-            headers: Vec::new(),
-        })),
-        (HookFn::FileAccess, Some(other)) => Err(HookCallError::Malformed(format!(
-            "returned {other}; file_access returns nothing or true to serve the file, false or a string to refuse"
-        ))),
+        (HookFn::FileAccess, Some(Value::Bool(false))) => {
+            Ok(HookOutcome::Refused(Refusal { status: 403, message: "the file_access hook refused this file".into(), headers: Vec::new() }))
+        }
+        (HookFn::FileAccess, Some(other)) => {
+            Err(HookCallError::Malformed(format!("returned {other}; file_access returns nothing or true to serve the file, false or a string to refuse")))
+        }
         (_, Some(v @ Value::Object(_))) => Ok(HookOutcome::Replaced(v)),
-        (_, Some(other)) => Err(HookCallError::Malformed(format!(
-            "returned {other}; a hook returns its argument changed, a string to refuse, or nothing"
-        ))),
+        (_, Some(other)) => Err(HookCallError::Malformed(format!("returned {other}; a hook returns its argument changed, a string to refuse, or nothing"))),
     }
 }
 

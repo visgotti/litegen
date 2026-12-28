@@ -30,105 +30,223 @@ pub const CORE_BONES: [&str; 7] = ["hips", "spine", "head", "leftUpperArm", "rig
 type Table = &'static [(&'static str, &'static str)];
 
 const VRM: Table = &[
-    ("hips", "hips"), ("spine", "spine"), ("chest", "chest"), ("upperChest", "upperChest"), ("neck", "neck"), ("head", "head"),
-    ("leftShoulder", "leftShoulder"), ("leftUpperArm", "leftUpperArm"), ("leftLowerArm", "leftLowerArm"), ("leftHand", "leftHand"),
-    ("rightShoulder", "rightShoulder"), ("rightUpperArm", "rightUpperArm"), ("rightLowerArm", "rightLowerArm"), ("rightHand", "rightHand"),
-    ("leftUpperLeg", "leftUpperLeg"), ("leftLowerLeg", "leftLowerLeg"), ("leftFoot", "leftFoot"), ("leftToes", "leftToes"),
-    ("rightUpperLeg", "rightUpperLeg"), ("rightLowerLeg", "rightLowerLeg"), ("rightFoot", "rightFoot"), ("rightToes", "rightToes"),
+    ("hips", "hips"),
+    ("spine", "spine"),
+    ("chest", "chest"),
+    ("upperChest", "upperChest"),
+    ("neck", "neck"),
+    ("head", "head"),
+    ("leftShoulder", "leftShoulder"),
+    ("leftUpperArm", "leftUpperArm"),
+    ("leftLowerArm", "leftLowerArm"),
+    ("leftHand", "leftHand"),
+    ("rightShoulder", "rightShoulder"),
+    ("rightUpperArm", "rightUpperArm"),
+    ("rightLowerArm", "rightLowerArm"),
+    ("rightHand", "rightHand"),
+    ("leftUpperLeg", "leftUpperLeg"),
+    ("leftLowerLeg", "leftLowerLeg"),
+    ("leftFoot", "leftFoot"),
+    ("leftToes", "leftToes"),
+    ("rightUpperLeg", "rightUpperLeg"),
+    ("rightLowerLeg", "rightLowerLeg"),
+    ("rightFoot", "rightFoot"),
+    ("rightToes", "rightToes"),
     // Optional: eyes, jaw, fingers (humanoid.md).
-    ("leftEye", "leftEye"), ("rightEye", "rightEye"), ("jaw", "jaw"), ("leftThumbMetacarpal", "leftThumbMetacarpal"),
-    ("leftThumbProximal", "leftThumbProximal"), ("leftThumbDistal", "leftThumbDistal"),
-    ("leftIndexProximal", "leftIndexProximal"), ("leftIndexIntermediate", "leftIndexIntermediate"),
-    ("leftIndexDistal", "leftIndexDistal"), ("leftMiddleProximal", "leftMiddleProximal"),
-    ("leftMiddleIntermediate", "leftMiddleIntermediate"), ("leftMiddleDistal", "leftMiddleDistal"),
-    ("leftRingProximal", "leftRingProximal"), ("leftRingIntermediate", "leftRingIntermediate"),
-    ("leftRingDistal", "leftRingDistal"), ("leftLittleProximal", "leftLittleProximal"),
-    ("leftLittleIntermediate", "leftLittleIntermediate"), ("leftLittleDistal", "leftLittleDistal"),
-    ("rightThumbMetacarpal", "rightThumbMetacarpal"), ("rightThumbProximal", "rightThumbProximal"),
-    ("rightThumbDistal", "rightThumbDistal"), ("rightIndexProximal", "rightIndexProximal"),
-    ("rightIndexIntermediate", "rightIndexIntermediate"), ("rightIndexDistal", "rightIndexDistal"),
-    ("rightMiddleProximal", "rightMiddleProximal"), ("rightMiddleIntermediate", "rightMiddleIntermediate"),
-    ("rightMiddleDistal", "rightMiddleDistal"), ("rightRingProximal", "rightRingProximal"),
-    ("rightRingIntermediate", "rightRingIntermediate"), ("rightRingDistal", "rightRingDistal"),
-    ("rightLittleProximal", "rightLittleProximal"), ("rightLittleIntermediate", "rightLittleIntermediate"),
+    ("leftEye", "leftEye"),
+    ("rightEye", "rightEye"),
+    ("jaw", "jaw"),
+    ("leftThumbMetacarpal", "leftThumbMetacarpal"),
+    ("leftThumbProximal", "leftThumbProximal"),
+    ("leftThumbDistal", "leftThumbDistal"),
+    ("leftIndexProximal", "leftIndexProximal"),
+    ("leftIndexIntermediate", "leftIndexIntermediate"),
+    ("leftIndexDistal", "leftIndexDistal"),
+    ("leftMiddleProximal", "leftMiddleProximal"),
+    ("leftMiddleIntermediate", "leftMiddleIntermediate"),
+    ("leftMiddleDistal", "leftMiddleDistal"),
+    ("leftRingProximal", "leftRingProximal"),
+    ("leftRingIntermediate", "leftRingIntermediate"),
+    ("leftRingDistal", "leftRingDistal"),
+    ("leftLittleProximal", "leftLittleProximal"),
+    ("leftLittleIntermediate", "leftLittleIntermediate"),
+    ("leftLittleDistal", "leftLittleDistal"),
+    ("rightThumbMetacarpal", "rightThumbMetacarpal"),
+    ("rightThumbProximal", "rightThumbProximal"),
+    ("rightThumbDistal", "rightThumbDistal"),
+    ("rightIndexProximal", "rightIndexProximal"),
+    ("rightIndexIntermediate", "rightIndexIntermediate"),
+    ("rightIndexDistal", "rightIndexDistal"),
+    ("rightMiddleProximal", "rightMiddleProximal"),
+    ("rightMiddleIntermediate", "rightMiddleIntermediate"),
+    ("rightMiddleDistal", "rightMiddleDistal"),
+    ("rightRingProximal", "rightRingProximal"),
+    ("rightRingIntermediate", "rightRingIntermediate"),
+    ("rightRingDistal", "rightRingDistal"),
+    ("rightLittleProximal", "rightLittleProximal"),
+    ("rightLittleIntermediate", "rightLittleIntermediate"),
     ("rightLittleDistal", "rightLittleDistal"),
 ];
 
 const UNITY: Table = &[
-    ("hips", "Hips"), ("spine", "Spine"), ("chest", "Chest"), ("upperChest", "UpperChest"), ("neck", "Neck"), ("head", "Head"),
-    ("leftShoulder", "LeftShoulder"), ("leftUpperArm", "LeftUpperArm"), ("leftLowerArm", "LeftLowerArm"), ("leftHand", "LeftHand"),
-    ("rightShoulder", "RightShoulder"), ("rightUpperArm", "RightUpperArm"), ("rightLowerArm", "RightLowerArm"), ("rightHand", "RightHand"),
-    ("leftUpperLeg", "LeftUpperLeg"), ("leftLowerLeg", "LeftLowerLeg"), ("leftFoot", "LeftFoot"), ("leftToes", "LeftToes"),
-    ("rightUpperLeg", "RightUpperLeg"), ("rightLowerLeg", "RightLowerLeg"), ("rightFoot", "RightFoot"), ("rightToes", "RightToes"),
+    ("hips", "Hips"),
+    ("spine", "Spine"),
+    ("chest", "Chest"),
+    ("upperChest", "UpperChest"),
+    ("neck", "Neck"),
+    ("head", "Head"),
+    ("leftShoulder", "LeftShoulder"),
+    ("leftUpperArm", "LeftUpperArm"),
+    ("leftLowerArm", "LeftLowerArm"),
+    ("leftHand", "LeftHand"),
+    ("rightShoulder", "RightShoulder"),
+    ("rightUpperArm", "RightUpperArm"),
+    ("rightLowerArm", "RightLowerArm"),
+    ("rightHand", "RightHand"),
+    ("leftUpperLeg", "LeftUpperLeg"),
+    ("leftLowerLeg", "LeftLowerLeg"),
+    ("leftFoot", "LeftFoot"),
+    ("leftToes", "LeftToes"),
+    ("rightUpperLeg", "RightUpperLeg"),
+    ("rightLowerLeg", "RightLowerLeg"),
+    ("rightFoot", "RightFoot"),
+    ("rightToes", "RightToes"),
     // HumanBodyBones 21-53; a thumb counts Proximal, Intermediate, Distal from the hand.
-    ("leftEye", "LeftEye"), ("rightEye", "RightEye"), ("jaw", "Jaw"), ("leftThumbMetacarpal", "LeftThumbProximal"),
-    ("leftThumbProximal", "LeftThumbIntermediate"), ("leftThumbDistal", "LeftThumbDistal"),
-    ("leftIndexProximal", "LeftIndexProximal"), ("leftIndexIntermediate", "LeftIndexIntermediate"),
-    ("leftIndexDistal", "LeftIndexDistal"), ("leftMiddleProximal", "LeftMiddleProximal"),
-    ("leftMiddleIntermediate", "LeftMiddleIntermediate"), ("leftMiddleDistal", "LeftMiddleDistal"),
-    ("leftRingProximal", "LeftRingProximal"), ("leftRingIntermediate", "LeftRingIntermediate"),
-    ("leftRingDistal", "LeftRingDistal"), ("leftLittleProximal", "LeftLittleProximal"),
-    ("leftLittleIntermediate", "LeftLittleIntermediate"), ("leftLittleDistal", "LeftLittleDistal"),
-    ("rightThumbMetacarpal", "RightThumbProximal"), ("rightThumbProximal", "RightThumbIntermediate"),
-    ("rightThumbDistal", "RightThumbDistal"), ("rightIndexProximal", "RightIndexProximal"),
-    ("rightIndexIntermediate", "RightIndexIntermediate"), ("rightIndexDistal", "RightIndexDistal"),
-    ("rightMiddleProximal", "RightMiddleProximal"), ("rightMiddleIntermediate", "RightMiddleIntermediate"),
-    ("rightMiddleDistal", "RightMiddleDistal"), ("rightRingProximal", "RightRingProximal"),
-    ("rightRingIntermediate", "RightRingIntermediate"), ("rightRingDistal", "RightRingDistal"),
-    ("rightLittleProximal", "RightLittleProximal"), ("rightLittleIntermediate", "RightLittleIntermediate"),
+    ("leftEye", "LeftEye"),
+    ("rightEye", "RightEye"),
+    ("jaw", "Jaw"),
+    ("leftThumbMetacarpal", "LeftThumbProximal"),
+    ("leftThumbProximal", "LeftThumbIntermediate"),
+    ("leftThumbDistal", "LeftThumbDistal"),
+    ("leftIndexProximal", "LeftIndexProximal"),
+    ("leftIndexIntermediate", "LeftIndexIntermediate"),
+    ("leftIndexDistal", "LeftIndexDistal"),
+    ("leftMiddleProximal", "LeftMiddleProximal"),
+    ("leftMiddleIntermediate", "LeftMiddleIntermediate"),
+    ("leftMiddleDistal", "LeftMiddleDistal"),
+    ("leftRingProximal", "LeftRingProximal"),
+    ("leftRingIntermediate", "LeftRingIntermediate"),
+    ("leftRingDistal", "LeftRingDistal"),
+    ("leftLittleProximal", "LeftLittleProximal"),
+    ("leftLittleIntermediate", "LeftLittleIntermediate"),
+    ("leftLittleDistal", "LeftLittleDistal"),
+    ("rightThumbMetacarpal", "RightThumbProximal"),
+    ("rightThumbProximal", "RightThumbIntermediate"),
+    ("rightThumbDistal", "RightThumbDistal"),
+    ("rightIndexProximal", "RightIndexProximal"),
+    ("rightIndexIntermediate", "RightIndexIntermediate"),
+    ("rightIndexDistal", "RightIndexDistal"),
+    ("rightMiddleProximal", "RightMiddleProximal"),
+    ("rightMiddleIntermediate", "RightMiddleIntermediate"),
+    ("rightMiddleDistal", "RightMiddleDistal"),
+    ("rightRingProximal", "RightRingProximal"),
+    ("rightRingIntermediate", "RightRingIntermediate"),
+    ("rightRingDistal", "RightRingDistal"),
+    ("rightLittleProximal", "RightLittleProximal"),
+    ("rightLittleIntermediate", "RightLittleIntermediate"),
     ("rightLittleDistal", "RightLittleDistal"),
 ];
 
 /// Mixamo's names without the `mixamorig:` namespace (matched with it).
 const MIXAMO: Table = &[
-    ("hips", "Hips"), ("spine", "Spine"), ("chest", "Spine1"), ("upperChest", "Spine2"), ("neck", "Neck"), ("head", "Head"),
-    ("leftShoulder", "LeftShoulder"), ("leftUpperArm", "LeftArm"), ("leftLowerArm", "LeftForeArm"), ("leftHand", "LeftHand"),
-    ("rightShoulder", "RightShoulder"), ("rightUpperArm", "RightArm"), ("rightLowerArm", "RightForeArm"), ("rightHand", "RightHand"),
-    ("leftUpperLeg", "LeftUpLeg"), ("leftLowerLeg", "LeftLeg"), ("leftFoot", "LeftFoot"), ("leftToes", "LeftToeBase"),
-    ("rightUpperLeg", "RightUpLeg"), ("rightLowerLeg", "RightLeg"), ("rightFoot", "RightFoot"), ("rightToes", "RightToeBase"),
+    ("hips", "Hips"),
+    ("spine", "Spine"),
+    ("chest", "Spine1"),
+    ("upperChest", "Spine2"),
+    ("neck", "Neck"),
+    ("head", "Head"),
+    ("leftShoulder", "LeftShoulder"),
+    ("leftUpperArm", "LeftArm"),
+    ("leftLowerArm", "LeftForeArm"),
+    ("leftHand", "LeftHand"),
+    ("rightShoulder", "RightShoulder"),
+    ("rightUpperArm", "RightArm"),
+    ("rightLowerArm", "RightForeArm"),
+    ("rightHand", "RightHand"),
+    ("leftUpperLeg", "LeftUpLeg"),
+    ("leftLowerLeg", "LeftLeg"),
+    ("leftFoot", "LeftFoot"),
+    ("leftToes", "LeftToeBase"),
+    ("rightUpperLeg", "RightUpLeg"),
+    ("rightLowerLeg", "RightLeg"),
+    ("rightFoot", "RightFoot"),
+    ("rightToes", "RightToeBase"),
     // X Bot's eyes and fingers (no jaw); 1, 2, 3 out from the hand, 4 the tip.
-    ("leftEye", "LeftEye"), ("rightEye", "RightEye"), ("leftThumbMetacarpal", "LeftHandThumb1"),
-    ("leftThumbProximal", "LeftHandThumb2"), ("leftThumbDistal", "LeftHandThumb3"),
-    ("leftIndexProximal", "LeftHandIndex1"), ("leftIndexIntermediate", "LeftHandIndex2"),
-    ("leftIndexDistal", "LeftHandIndex3"), ("leftMiddleProximal", "LeftHandMiddle1"),
-    ("leftMiddleIntermediate", "LeftHandMiddle2"), ("leftMiddleDistal", "LeftHandMiddle3"),
-    ("leftRingProximal", "LeftHandRing1"), ("leftRingIntermediate", "LeftHandRing2"),
-    ("leftRingDistal", "LeftHandRing3"), ("leftLittleProximal", "LeftHandPinky1"),
-    ("leftLittleIntermediate", "LeftHandPinky2"), ("leftLittleDistal", "LeftHandPinky3"),
-    ("rightThumbMetacarpal", "RightHandThumb1"), ("rightThumbProximal", "RightHandThumb2"),
-    ("rightThumbDistal", "RightHandThumb3"), ("rightIndexProximal", "RightHandIndex1"),
-    ("rightIndexIntermediate", "RightHandIndex2"), ("rightIndexDistal", "RightHandIndex3"),
-    ("rightMiddleProximal", "RightHandMiddle1"), ("rightMiddleIntermediate", "RightHandMiddle2"),
-    ("rightMiddleDistal", "RightHandMiddle3"), ("rightRingProximal", "RightHandRing1"),
-    ("rightRingIntermediate", "RightHandRing2"), ("rightRingDistal", "RightHandRing3"),
-    ("rightLittleProximal", "RightHandPinky1"), ("rightLittleIntermediate", "RightHandPinky2"),
+    ("leftEye", "LeftEye"),
+    ("rightEye", "RightEye"),
+    ("leftThumbMetacarpal", "LeftHandThumb1"),
+    ("leftThumbProximal", "LeftHandThumb2"),
+    ("leftThumbDistal", "LeftHandThumb3"),
+    ("leftIndexProximal", "LeftHandIndex1"),
+    ("leftIndexIntermediate", "LeftHandIndex2"),
+    ("leftIndexDistal", "LeftHandIndex3"),
+    ("leftMiddleProximal", "LeftHandMiddle1"),
+    ("leftMiddleIntermediate", "LeftHandMiddle2"),
+    ("leftMiddleDistal", "LeftHandMiddle3"),
+    ("leftRingProximal", "LeftHandRing1"),
+    ("leftRingIntermediate", "LeftHandRing2"),
+    ("leftRingDistal", "LeftHandRing3"),
+    ("leftLittleProximal", "LeftHandPinky1"),
+    ("leftLittleIntermediate", "LeftHandPinky2"),
+    ("leftLittleDistal", "LeftHandPinky3"),
+    ("rightThumbMetacarpal", "RightHandThumb1"),
+    ("rightThumbProximal", "RightHandThumb2"),
+    ("rightThumbDistal", "RightHandThumb3"),
+    ("rightIndexProximal", "RightHandIndex1"),
+    ("rightIndexIntermediate", "RightHandIndex2"),
+    ("rightIndexDistal", "RightHandIndex3"),
+    ("rightMiddleProximal", "RightHandMiddle1"),
+    ("rightMiddleIntermediate", "RightHandMiddle2"),
+    ("rightMiddleDistal", "RightHandMiddle3"),
+    ("rightRingProximal", "RightHandRing1"),
+    ("rightRingIntermediate", "RightHandRing2"),
+    ("rightRingDistal", "RightHandRing3"),
+    ("rightLittleProximal", "RightHandPinky1"),
+    ("rightLittleIntermediate", "RightHandPinky2"),
     ("rightLittleDistal", "RightHandPinky3"),
 ];
 
 const MESHY: Table = &[
-    ("hips", "Hips"), ("spine", "Spine02"), ("chest", "Spine01"), ("upperChest", "Spine"), ("neck", "neck"), ("head", "Head"),
-    ("leftShoulder", "LeftShoulder"), ("leftUpperArm", "LeftArm"), ("leftLowerArm", "LeftForeArm"), ("leftHand", "LeftHand"),
-    ("rightShoulder", "RightShoulder"), ("rightUpperArm", "RightArm"), ("rightLowerArm", "RightForeArm"), ("rightHand", "RightHand"),
-    ("leftUpperLeg", "LeftUpLeg"), ("leftLowerLeg", "LeftLeg"), ("leftFoot", "LeftFoot"), ("leftToes", "LeftToeBase"),
-    ("rightUpperLeg", "RightUpLeg"), ("rightLowerLeg", "RightLeg"), ("rightFoot", "RightFoot"), ("rightToes", "RightToeBase"),
+    ("hips", "Hips"),
+    ("spine", "Spine02"),
+    ("chest", "Spine01"),
+    ("upperChest", "Spine"),
+    ("neck", "neck"),
+    ("head", "Head"),
+    ("leftShoulder", "LeftShoulder"),
+    ("leftUpperArm", "LeftArm"),
+    ("leftLowerArm", "LeftForeArm"),
+    ("leftHand", "LeftHand"),
+    ("rightShoulder", "RightShoulder"),
+    ("rightUpperArm", "RightArm"),
+    ("rightLowerArm", "RightForeArm"),
+    ("rightHand", "RightHand"),
+    ("leftUpperLeg", "LeftUpLeg"),
+    ("leftLowerLeg", "LeftLeg"),
+    ("leftFoot", "LeftFoot"),
+    ("leftToes", "LeftToeBase"),
+    ("rightUpperLeg", "RightUpLeg"),
+    ("rightLowerLeg", "RightLeg"),
+    ("rightFoot", "RightFoot"),
+    ("rightToes", "RightToeBase"),
 ];
 
 /// `mock/rig-3d`'s seven joints (3D doc §3I).
 const LITEGEN_MOCK: Table = &[
-    ("hips", "hips"), ("spine", "torso"), ("head", "head"),
-    ("leftUpperArm", "arm_l"), ("rightUpperArm", "arm_r"), ("leftUpperLeg", "leg_l"), ("rightUpperLeg", "leg_r"),
+    ("hips", "hips"),
+    ("spine", "torso"),
+    ("head", "head"),
+    ("leftUpperArm", "arm_l"),
+    ("rightUpperArm", "arm_r"),
+    ("leftUpperLeg", "leg_l"),
+    ("rightUpperLeg", "leg_r"),
 ];
 
 /// Tables in the order they are tried; the first that matches wins. Mixamo
 /// needs its namespace, so a bare Meshy rig (which shares Mixamo's limb names)
 /// never reads as Mixamo.
-const TABLES: [(&str, Table, bool); 5] = [
-    ("vrm", VRM, false),
-    ("unity", UNITY, false),
-    ("mixamo", MIXAMO, true),
-    ("meshy", MESHY, false),
-    ("litegen-mock", LITEGEN_MOCK, false),
-];
+const TABLES: [(&str, Table, bool); 5] =
+    [("vrm", VRM, false), ("unity", UNITY, false), ("mixamo", MIXAMO, true), ("meshy", MESHY, false), ("litegen-mock", LITEGEN_MOCK, false)];
 
 /// A joint name without its `mixamorig` namespace, or `None` when it has
 /// none: `mixamorig:` as Mixamo writes it, `mixamorig1:` as Blender
@@ -150,24 +268,13 @@ fn strip_mixamo_namespace(name: &str) -> Option<&str> {
 pub fn humanoid_map(joints: &[String]) -> Option<(&'static str, Vec<(String, String)>)> {
     for (name, table, namespaced) in TABLES {
         let find = |wanted: &str| -> Option<&String> {
-            joints.iter().find(|j| {
-                if namespaced {
-                    strip_mixamo_namespace(j) == Some(wanted)
-                } else {
-                    j.as_str() == wanted
-                }
-            })
+            joints.iter().find(|j| if namespaced { strip_mixamo_namespace(j) == Some(wanted) } else { j.as_str() == wanted })
         };
-        let core_present = CORE_BONES.iter().all(|bone| {
-            table.iter().find(|(b, _)| b == bone).is_some_and(|(_, joint)| find(joint).is_some())
-        });
+        let core_present = CORE_BONES.iter().all(|bone| table.iter().find(|(b, _)| b == bone).is_some_and(|(_, joint)| find(joint).is_some()));
         if !core_present {
             continue;
         }
-        let map = table
-            .iter()
-            .filter_map(|(bone, joint)| find(joint).map(|j| (bone.to_string(), j.clone())))
-            .collect();
+        let map = table.iter().filter_map(|(bone, joint)| find(joint).map(|j| (bone.to_string(), j.clone()))).collect();
         return Some((name, map));
     }
     None
@@ -220,7 +327,11 @@ mod tests {
         assert!(mixamo.contains(&("arm_l".into(), "mixamorig:LeftArm".into())), "{mixamo:?}");
         assert_eq!(renames_to("vrm", &names(&["root", "bone1"])), None, "a rig no table matches");
         assert_eq!(renames_to("unreal", &mock), None, "no table names UE5 Manny's bones");
-        assert_eq!(renames_to("vrm", &names(&["hips", "spine", "head", "leftUpperArm", "rightUpperArm", "leftUpperLeg", "rightUpperLeg"])), Some(vec![]), "already VRM");
+        assert_eq!(
+            renames_to("vrm", &names(&["hips", "spine", "head", "leftUpperArm", "rightUpperArm", "leftUpperLeg", "rightUpperLeg"])),
+            Some(vec![]),
+            "already VRM"
+        );
     }
 
     fn names(v: &[&str]) -> Vec<String> {
@@ -252,11 +363,28 @@ mod tests {
     #[test]
     fn a_mixamo_rig_maps_through_its_namespace_prefix() {
         let joints = names(&[
-            "mixamorig:Hips", "mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2", "mixamorig:Neck", "mixamorig:Head",
-            "mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand",
-            "mixamorig:RightShoulder", "mixamorig:RightArm", "mixamorig:RightForeArm", "mixamorig:RightHand",
-            "mixamorig:LeftUpLeg", "mixamorig:LeftLeg", "mixamorig:LeftFoot", "mixamorig:LeftToeBase",
-            "mixamorig:RightUpLeg", "mixamorig:RightLeg", "mixamorig:RightFoot", "mixamorig:RightToeBase",
+            "mixamorig:Hips",
+            "mixamorig:Spine",
+            "mixamorig:Spine1",
+            "mixamorig:Spine2",
+            "mixamorig:Neck",
+            "mixamorig:Head",
+            "mixamorig:LeftShoulder",
+            "mixamorig:LeftArm",
+            "mixamorig:LeftForeArm",
+            "mixamorig:LeftHand",
+            "mixamorig:RightShoulder",
+            "mixamorig:RightArm",
+            "mixamorig:RightForeArm",
+            "mixamorig:RightHand",
+            "mixamorig:LeftUpLeg",
+            "mixamorig:LeftLeg",
+            "mixamorig:LeftFoot",
+            "mixamorig:LeftToeBase",
+            "mixamorig:RightUpLeg",
+            "mixamorig:RightLeg",
+            "mixamorig:RightFoot",
+            "mixamorig:RightToeBase",
         ]);
         let (table, map) = humanoid_map(&joints).unwrap();
         assert_eq!(table, "mixamo");
@@ -291,15 +419,41 @@ mod tests {
     #[test]
     fn fingers_eyes_and_jaw_map_and_rename() {
         let xbot = names(&[
-            "mixamorig:Hips", "mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2", "mixamorig:Neck", "mixamorig:Head",
-            "mixamorig:HeadTop_End", "mixamorig:LeftEye", "mixamorig:RightEye",
-            "mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand",
-            "mixamorig:LeftHandThumb1", "mixamorig:LeftHandThumb2", "mixamorig:LeftHandThumb3", "mixamorig:LeftHandThumb4",
-            "mixamorig:LeftHandIndex1", "mixamorig:LeftHandIndex2", "mixamorig:LeftHandIndex3",
-            "mixamorig:RightShoulder", "mixamorig:RightArm", "mixamorig:RightForeArm", "mixamorig:RightHand",
-            "mixamorig:RightHandPinky1", "mixamorig:RightHandPinky2", "mixamorig:RightHandPinky3",
-            "mixamorig:LeftUpLeg", "mixamorig:LeftLeg", "mixamorig:LeftFoot", "mixamorig:LeftToeBase",
-            "mixamorig:RightUpLeg", "mixamorig:RightLeg", "mixamorig:RightFoot", "mixamorig:RightToeBase",
+            "mixamorig:Hips",
+            "mixamorig:Spine",
+            "mixamorig:Spine1",
+            "mixamorig:Spine2",
+            "mixamorig:Neck",
+            "mixamorig:Head",
+            "mixamorig:HeadTop_End",
+            "mixamorig:LeftEye",
+            "mixamorig:RightEye",
+            "mixamorig:LeftShoulder",
+            "mixamorig:LeftArm",
+            "mixamorig:LeftForeArm",
+            "mixamorig:LeftHand",
+            "mixamorig:LeftHandThumb1",
+            "mixamorig:LeftHandThumb2",
+            "mixamorig:LeftHandThumb3",
+            "mixamorig:LeftHandThumb4",
+            "mixamorig:LeftHandIndex1",
+            "mixamorig:LeftHandIndex2",
+            "mixamorig:LeftHandIndex3",
+            "mixamorig:RightShoulder",
+            "mixamorig:RightArm",
+            "mixamorig:RightForeArm",
+            "mixamorig:RightHand",
+            "mixamorig:RightHandPinky1",
+            "mixamorig:RightHandPinky2",
+            "mixamorig:RightHandPinky3",
+            "mixamorig:LeftUpLeg",
+            "mixamorig:LeftLeg",
+            "mixamorig:LeftFoot",
+            "mixamorig:LeftToeBase",
+            "mixamorig:RightUpLeg",
+            "mixamorig:RightLeg",
+            "mixamorig:RightFoot",
+            "mixamorig:RightToeBase",
         ]);
         let (table, map) = humanoid_map(&xbot).unwrap();
         assert_eq!(table, "mixamo");
@@ -333,9 +487,30 @@ mod tests {
     fn a_meshy_rig_is_told_apart_from_mixamo_by_its_reversed_spine() {
         // Recorded from fal-ai/meshy/rigging's example output, 2026-10-30.
         let joints = names(&[
-            "Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase", "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase",
-            "Spine02", "Spine01", "Spine", "LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand",
-            "RightShoulder", "RightArm", "RightForeArm", "RightHand", "neck", "Head", "head_end", "headfront",
+            "Hips",
+            "LeftUpLeg",
+            "LeftLeg",
+            "LeftFoot",
+            "LeftToeBase",
+            "RightUpLeg",
+            "RightLeg",
+            "RightFoot",
+            "RightToeBase",
+            "Spine02",
+            "Spine01",
+            "Spine",
+            "LeftShoulder",
+            "LeftArm",
+            "LeftForeArm",
+            "LeftHand",
+            "RightShoulder",
+            "RightArm",
+            "RightForeArm",
+            "RightHand",
+            "neck",
+            "Head",
+            "head_end",
+            "headfront",
         ]);
         let (table, map) = humanoid_map(&joints).unwrap();
         assert_eq!(table, "meshy");
@@ -347,7 +522,25 @@ mod tests {
 
     #[test]
     fn a_unity_humanoid_rig_maps() {
-        let joints = names(&["Hips", "Spine", "Chest", "Neck", "Head", "LeftUpperArm", "LeftLowerArm", "LeftHand", "RightUpperArm", "RightLowerArm", "RightHand", "LeftUpperLeg", "LeftLowerLeg", "LeftFoot", "RightUpperLeg", "RightLowerLeg", "RightFoot"]);
+        let joints = names(&[
+            "Hips",
+            "Spine",
+            "Chest",
+            "Neck",
+            "Head",
+            "LeftUpperArm",
+            "LeftLowerArm",
+            "LeftHand",
+            "RightUpperArm",
+            "RightLowerArm",
+            "RightHand",
+            "LeftUpperLeg",
+            "LeftLowerLeg",
+            "LeftFoot",
+            "RightUpperLeg",
+            "RightLowerLeg",
+            "RightFoot",
+        ]);
         assert_eq!(humanoid_map(&joints).unwrap().0, "unity");
     }
 

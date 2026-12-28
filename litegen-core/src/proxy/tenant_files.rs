@@ -60,10 +60,7 @@ pub const BATCH: u32 = 4;
 /// How long finding and deleting one file may take before it counts as failed.
 pub const DELETE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-const _: () = assert!(
-    BATCH as u64 * DELETE_TIMEOUT.as_secs() + 60 <= HOLD.as_secs(),
-    "a batch's deletes must end within its hold"
-);
+const _: () = assert!(BATCH as u64 * DELETE_TIMEOUT.as_secs() + 60 <= HOLD.as_secs(), "a batch's deletes must end within its hold");
 
 /// [`HOLD`], as the database takes it.
 fn hold() -> chrono::Duration {
@@ -196,7 +193,9 @@ pub(crate) async fn delete_unnamed(db: &dyn DatabaseStore, store: Arc<dyn ImageS
             for file in &files {
                 match in_time(stores.delete(id, file)).await {
                     Ok(_) => report.deleted += 1,
-                    Err(error) => warn!(generation_id = id, url = %file.url, error = %error, "a file stored for a generation that ended without it could not be deleted, and stays"),
+                    Err(error) => {
+                        warn!(generation_id = id, url = %file.url, error = %error, "a file stored for a generation that ended without it could not be deleted, and stays")
+                    }
                 }
             }
         }
@@ -299,7 +298,13 @@ async fn record_files(db: &dyn DatabaseStore, scope: &str, tenant: &str, generat
         return;
     }
     match db.record_tenant_file_deletions(scope, tenant, generation_id, files, chrono::Duration::zero()).await {
-        Ok(_) => info!(generation_id, scope, tenant_id = tenant, files = files.len(), "a job finished after its org or app was deleted: its files are recorded for deletion"),
+        Ok(_) => info!(
+            generation_id,
+            scope,
+            tenant_id = tenant,
+            files = files.len(),
+            "a job finished after its org or app was deleted: its files are recorded for deletion"
+        ),
         Err(e) => warn!(generation_id, error = %e, "a job finished after its org or app was deleted, and its files could not be recorded for deletion"),
     }
 }
@@ -320,10 +325,7 @@ pub fn start_deleting(with: Presenting, scope: &str, id: &str) {
 /// Every replica's worker: a pass over every file that is due, at once and
 /// every [`TICK`], until `shutdown`. A pass cut by the stop leaves its rows due
 /// again once their hold passes.
-pub fn spawn_tenant_file_deleter(
-    with: Presenting,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> tokio::task::JoinHandle<()> {
+pub fn spawn_tenant_file_deleter(with: Presenting, shutdown: impl std::future::Future<Output = ()> + Send + 'static) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut shutdown = std::pin::pin!(shutdown);
         let mut tick = tokio::time::interval(TICK);
@@ -414,9 +416,25 @@ mod tests {
     /// with one file kept in `store`: (org, app, the files' keys).
     async fn app_with_files(db: &SqliteDatabase, store: &dyn ImageStorage, tag: &str, n: usize) -> (String, String, Vec<String>) {
         let now = chrono::Utc::now();
-        let org = Organization { id: format!("org-{tag}"), name: tag.into(), slug: format!("org-{tag}"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+        let org = Organization {
+            id: format!("org-{tag}"),
+            name: tag.into(),
+            slug: format!("org-{tag}"),
+            plan: "free".into(),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_organization(&org).await.unwrap();
-        let app = Application { id: format!("app-{tag}"), org_id: org.id.clone(), name: tag.into(), slug: format!("app-{tag}"), status: "active".into(), created_at: now, updated_at: now };
+        let app = Application {
+            id: format!("app-{tag}"),
+            org_id: org.id.clone(),
+            name: tag.into(),
+            slug: format!("app-{tag}"),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_application(&app).await.unwrap();
         let mut keys = Vec::new();
         for i in 0..n {
@@ -438,10 +456,7 @@ mod tests {
 
     /// Time passes: every file deletion is due now.
     async fn due_now(db: &SqliteDatabase) {
-        sqlx::query("UPDATE tenant_file_deletions SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-1 seconds')")
-            .execute(db.pool())
-            .await
-            .unwrap();
+        sqlx::query("UPDATE tenant_file_deletions SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-1 seconds')").execute(db.pool()).await.unwrap();
     }
 
     async fn pending(db: &SqliteDatabase) -> i64 {
@@ -665,9 +680,9 @@ mod after_the_delete_tests {
 
     use crate::api::extract::ApiPath;
     use crate::api::middleware::{AppState, KeyContext, DEFAULT_APP_ID};
+    use crate::db::prelude::*;
     use crate::db::sqlite::SqliteDatabase;
     use crate::db::DatabaseStore;
-    use crate::db::prelude::*;
     use crate::proxy::storage::{ImageStorage, ImageStoreError, LocalModel3dStorage};
     use crate::types::*;
 
@@ -746,9 +761,25 @@ mod after_the_delete_tests {
     /// An org of its own and an app of it: (org, app).
     async fn tenant(db: &dyn DatabaseStore, tag: &str) -> (String, String) {
         let now = chrono::Utc::now();
-        let org = Organization { id: format!("org-{tag}"), name: tag.into(), slug: format!("org-{tag}"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+        let org = Organization {
+            id: format!("org-{tag}"),
+            name: tag.into(),
+            slug: format!("org-{tag}"),
+            plan: "free".into(),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_organization(&org).await.unwrap();
-        let app = Application { id: format!("app-{tag}"), org_id: org.id.clone(), name: tag.into(), slug: format!("app-{tag}"), status: "active".into(), created_at: now, updated_at: now };
+        let app = Application {
+            id: format!("app-{tag}"),
+            org_id: org.id.clone(),
+            name: tag.into(),
+            slug: format!("app-{tag}"),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_application(&app).await.unwrap();
         (org.id, app.id)
     }
@@ -833,7 +864,12 @@ mod after_the_delete_tests {
             _e: &crate::providers::Model3dExtras,
             _mat: &crate::proxy::materializer::MaterializedRequest,
         ) -> Result<crate::providers::Model3dGenerationHandle, crate::providers::ProviderError> {
-            Ok(crate::providers::Model3dGenerationHandle { provider_job_id: "done-job".into(), provider: "mock".into(), model: m.id.clone(), stage_context: None })
+            Ok(crate::providers::Model3dGenerationHandle {
+                provider_job_id: "done-job".into(),
+                provider: "mock".into(),
+                model: m.id.clone(),
+                stage_context: None,
+            })
         }
         async fn poll_status(
             &self,
@@ -895,14 +931,27 @@ mod after_the_delete_tests {
         }
 
         async fn insert_generation(
-            &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
-            provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
+            &self,
+            id: &str,
+            key_id: Option<&uuid::Uuid>,
+            model: &str,
+            provider: &str,
+            media_type: &str,
+            provider_job_id: Option<&str>,
+            cost_usd: f64,
+            org_id: Option<&str>,
+            app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
 
         async fn update_generation_status(
-            &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
+            &self,
+            id: &str,
+            status: &str,
+            progress: i32,
+            result_url: Option<&str>,
+            error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
@@ -922,8 +971,7 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl IdempotencyStore for Held {
-    }
+    impl IdempotencyStore for Held {}
 
     #[async_trait::async_trait]
     impl RequestLogStore for Held {
@@ -941,12 +989,10 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl StatsStore for Held {
-    }
+    impl StatsStore for Held {}
 
     #[async_trait::async_trait]
-    impl AuditStore for Held {
-    }
+    impl AuditStore for Held {}
 
     #[async_trait::async_trait]
     impl ApiKeyStore for Held {
@@ -954,7 +1000,12 @@ mod after_the_delete_tests {
             self.inner.get_api_key(id).await
         }
 
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+        async fn update_api_key(
+            &self,
+            id: &uuid::Uuid,
+            req: &UpdateApiKeyRequest,
+            by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
             self.inner.update_api_key(id, req, by).await
         }
 
@@ -976,12 +1027,10 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl WebhookStore for Held {
-    }
+    impl WebhookStore for Held {}
 
     #[async_trait::async_trait]
-    impl AccountStore for Held {
-    }
+    impl AccountStore for Held {}
 
     #[async_trait::async_trait]
     impl OrgStore for Held {
@@ -1003,12 +1052,10 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl FileStore for Held {
-    }
+    impl FileStore for Held {}
 
     #[async_trait::async_trait]
-    impl DatabaseStore for Held {
-    }
+    impl DatabaseStore for Held {}
 
     // ─── a job delivered after its app was deleted ──────────────────────
 
@@ -1105,7 +1152,13 @@ mod after_the_delete_tests {
         (org, app, secret)
     }
 
-    async fn as_key(app: &axum::Router, method: &str, uri: &str, secret: &str, body: Option<serde_json::Value>) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+    async fn as_key(
+        app: &axum::Router,
+        method: &str,
+        uri: &str,
+        secret: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
         let req = Request::builder().method(method).uri(uri).header("authorization", format!("Bearer {secret}"));
         let req = match body {
             Some(b) => req.header("content-type", "application/json").body(Body::from(b.to_string())).unwrap(),
@@ -1129,12 +1182,18 @@ mod after_the_delete_tests {
         let store: Arc<dyn ImageStorage> = Arc::new(DeletesTheAppFirst::new(dir.path(), db.clone(), &app));
         let router = crate::api::handlers::create_router(state_over_with(db.clone(), store.clone(), Some(MASTER_KEY), |_| {}).await);
 
-        let (status, _, body) = as_key(&router, "POST", "/v1/images/generations", &secret, Some(serde_json::json!({ "model": "mock/image-gen", "prompt": "a fox" }))).await;
+        let (status, _, body) =
+            as_key(&router, "POST", "/v1/images/generations", &secret, Some(serde_json::json!({ "model": "mock/image-gen", "prompt": "a fox" }))).await;
         assert_eq!(status, StatusCode::OK, "the caller gets its image: {body}");
         let id = body["id"].as_str().unwrap().to_string();
         assert!(files_of(dir.path(), &id).is_empty(), "no file of the deleted app's");
         let left = db.get_generation(&id).await.unwrap();
-        assert!(left.is_none(), "no generation row of the deleted app's: {:?} (app {app} still there: {:?})", left.map(|g| (g.org_id, g.app_id)), db.get_application(&app).await.unwrap().map(|a| a.id));
+        assert!(
+            left.is_none(),
+            "no generation row of the deleted app's: {:?} (app {app} still there: {:?})",
+            left.map(|g| (g.org_id, g.app_id)),
+            db.get_application(&app).await.unwrap().map(|a| a.id)
+        );
         let (rows, _) = db.get_request_logs(1, 100).await.unwrap();
         assert!(rows.iter().all(|r| r.id != id), "no request-log row of the deleted app's");
         let due = db.claim_tenant_file_deletions(Some(("app", &app)), 100, chrono::Duration::seconds(60)).await.unwrap();
@@ -1219,7 +1278,12 @@ mod after_the_delete_tests {
             if !self.fails {
                 return Ok(());
             }
-            Err(crate::providers::ProviderError::RequestFailed { message: "the vendor is down".into(), status_code: Some(500), provider_error: None, retryable: false })
+            Err(crate::providers::ProviderError::RequestFailed {
+                message: "the vendor is down".into(),
+                status_code: Some(500),
+                provider_error: None,
+                retryable: false,
+            })
         }
     }
 
@@ -1248,10 +1312,19 @@ mod after_the_delete_tests {
         fn resumable(&self, m: &crate::capabilities::ModelSchema) -> bool {
             crate::providers::ImageProvider::resumable(&self.image, m)
         }
-        async fn poll_job(&self, m: &str, job: &str, resume: Option<&serde_json::Value>) -> Result<crate::providers::ImageJobPoll, crate::providers::ProviderError> {
+        async fn poll_job(
+            &self,
+            m: &str,
+            job: &str,
+            resume: Option<&serde_json::Value>,
+        ) -> Result<crate::providers::ImageJobPoll, crate::providers::ProviderError> {
             crate::providers::ImageProvider::poll_job(&self.image, m, job, resume).await
         }
-        async fn segment(&self, m: &crate::capabilities::ModelSchema, input: &crate::providers::SegmentationInput) -> Result<Vec<crate::providers::VendorMask>, crate::providers::ProviderError> {
+        async fn segment(
+            &self,
+            m: &crate::capabilities::ModelSchema,
+            input: &crate::providers::SegmentationInput,
+        ) -> Result<Vec<crate::providers::VendorMask>, crate::providers::ProviderError> {
             self.delete_the_app().await?;
             crate::providers::ImageProvider::segment(&self.image, m, input).await
         }
@@ -1276,7 +1349,10 @@ mod after_the_delete_tests {
             self.delete_the_app().await?;
             crate::providers::Model3dProvider::generate(&self.mesh, m, b, e, mat).await
         }
-        async fn poll_status(&self, h: &crate::providers::Model3dGenerationHandle) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
+        async fn poll_status(
+            &self,
+            h: &crate::providers::Model3dGenerationHandle,
+        ) -> Result<crate::providers::Model3dGenerationPollResult, crate::providers::ProviderError> {
             crate::providers::Model3dProvider::poll_status(&self.mesh, h).await
         }
         async fn check_key(&self) -> crate::providers::KeyCheck {
@@ -1303,7 +1379,13 @@ mod after_the_delete_tests {
     /// A tenant's request whose app is deleted while it is with the vendor,
     /// which then fails it when it `fails`: nothing of the app's stays
     /// behind, its tags included.
-    async fn a_request_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_on(rows: Rows, tag: &str, caller: Caller, fails: bool, call: Call) -> (StatusCode, serde_json::Value) {
+    async fn a_request_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_on(
+        rows: Rows,
+        tag: &str,
+        caller: Caller,
+        fails: bool,
+        call: Call,
+    ) -> (StatusCode, serde_json::Value) {
         let db = rows.db();
         let (org, app, secret) = tenant_with_key(&*db, tag).await;
         let dir = tempfile::tempdir().unwrap();
@@ -1346,7 +1428,8 @@ mod after_the_delete_tests {
         let req = req.body(Body::from(call.body.to_string())).unwrap();
         let resp = router.oneshot(req).await.unwrap();
         let status = resp.status();
-        let answer: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 64 << 20).await.unwrap()).unwrap_or(serde_json::Value::Null);
+        let answer: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 64 << 20).await.unwrap()).unwrap_or(serde_json::Value::Null);
         let left = rows.left_of(&app, &spend_tag).await;
         assert!(left.iter().all(|(_, n)| *n == 0), "nothing of the deleted app's stays: {left:?} ({status} {answer})");
         (status, answer)
@@ -1370,7 +1453,11 @@ mod after_the_delete_tests {
     /// An image the vendor runs as a job, which its caller doesn't wait for:
     /// it is answered once the vendor took the job (a late image).
     fn a_late_image() -> Call {
-        Call { uri: "/v1/images/generations", body: serde_json::json!({ "model": "mock/priced-image", "prompt": "a lighthouse job_ms=60000" }), prefer: Some("respond-async") }
+        Call {
+            uri: "/v1/images/generations",
+            body: serde_json::json!({ "model": "mock/priced-image", "prompt": "a lighthouse job_ms=60000" }),
+            prefer: Some("respond-async"),
+        }
     }
 
     /// A 3D job whose app is deleted at its vendor is let go there, and its
@@ -1416,11 +1503,18 @@ mod after_the_delete_tests {
     #[tokio::test]
     async fn a_late_image_from_the_dashboard_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_against_postgres() {
         let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
-            eprintln!("skipping a_late_image_from_the_dashboard_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_against_postgres: set LITEGEN_PG_TEST_URL");
+            eprintln!(
+                "skipping a_late_image_from_the_dashboard_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_against_postgres: set LITEGEN_PG_TEST_URL"
+            );
             return;
         };
         let db = Arc::new(crate::db::PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
-        a_late_image_whose_app_is_deleted_at_the_vendor_on(Rows::Postgres(db), &format!("board-late-gone-{}", uuid::Uuid::new_v4().simple()), Caller::Dashboard).await;
+        a_late_image_whose_app_is_deleted_at_the_vendor_on(
+            Rows::Postgres(db),
+            &format!("board-late-gone-{}", uuid::Uuid::new_v4().simple()),
+            Caller::Dashboard,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1432,11 +1526,14 @@ mod after_the_delete_tests {
     #[tokio::test]
     async fn a_3d_submit_from_the_dashboard_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_against_postgres() {
         let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
-            eprintln!("skipping a_3d_submit_from_the_dashboard_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_against_postgres: set LITEGEN_PG_TEST_URL");
+            eprintln!(
+                "skipping a_3d_submit_from_the_dashboard_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_against_postgres: set LITEGEN_PG_TEST_URL"
+            );
             return;
         };
         let db = Arc::new(crate::db::PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
-        a_3d_submit_whose_app_is_deleted_at_the_vendor_on(Rows::Postgres(db), &format!("board-mesh-gone-{}", uuid::Uuid::new_v4().simple()), Caller::Dashboard).await;
+        a_3d_submit_whose_app_is_deleted_at_the_vendor_on(Rows::Postgres(db), &format!("board-mesh-gone-{}", uuid::Uuid::new_v4().simple()), Caller::Dashboard)
+            .await;
     }
 
     /// A request the vendor fails once its app is deleted: the vendor's
@@ -1459,7 +1556,12 @@ mod after_the_delete_tests {
             return;
         };
         let db = Arc::new(crate::db::PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
-        a_failed_request_whose_app_is_deleted_at_the_vendor_on(Rows::Postgres(db), &format!("failed-mesh-gone-{}", uuid::Uuid::new_v4().simple()), a_3d_submit()).await;
+        a_failed_request_whose_app_is_deleted_at_the_vendor_on(
+            Rows::Postgres(db),
+            &format!("failed-mesh-gone-{}", uuid::Uuid::new_v4().simple()),
+            a_3d_submit(),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1475,7 +1577,12 @@ mod after_the_delete_tests {
             return;
         };
         let db = Arc::new(crate::db::PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
-        a_failed_request_whose_app_is_deleted_at_the_vendor_on(Rows::Postgres(db), &format!("failed-seg-gone-{}", uuid::Uuid::new_v4().simple()), a_segmentation()).await;
+        a_failed_request_whose_app_is_deleted_at_the_vendor_on(
+            Rows::Postgres(db),
+            &format!("failed-seg-gone-{}", uuid::Uuid::new_v4().simple()),
+            a_segmentation(),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1499,7 +1606,8 @@ mod after_the_delete_tests {
     #[tokio::test]
     async fn a_segmentation_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind() {
         let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
-        let (status, answer) = a_request_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_on(Rows::Sqlite(db), "seg-gone", Caller::Key, false, a_segmentation()).await;
+        let (status, answer) =
+            a_request_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_on(Rows::Sqlite(db), "seg-gone", Caller::Key, false, a_segmentation()).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
 
@@ -1510,7 +1618,14 @@ mod after_the_delete_tests {
             return;
         };
         let db = Arc::new(crate::db::PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
-        let (status, answer) = a_request_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_on(Rows::Postgres(db), &format!("seg-gone-{}", uuid::Uuid::new_v4().simple()), Caller::Key, false, a_segmentation()).await;
+        let (status, answer) = a_request_whose_app_is_deleted_at_the_vendor_leaves_nothing_behind_on(
+            Rows::Postgres(db),
+            &format!("seg-gone-{}", uuid::Uuid::new_v4().simple()),
+            Caller::Key,
+            false,
+            a_segmentation(),
+        )
+        .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
     }
 
@@ -1533,7 +1648,8 @@ mod after_the_delete_tests {
         for route in routes {
             let (status, _, page) = as_key(&router, "GET", route, &secret, None).await;
             assert_eq!(status, StatusCode::OK, "{route}: {page}");
-            let ids: std::collections::HashSet<String> = page["data"].as_array().into_iter().flatten().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
+            let ids: std::collections::HashSet<String> =
+                page["data"].as_array().into_iter().flatten().filter_map(|r| r["id"].as_str().map(str::to_string)).collect();
             before.insert(route, ids);
         }
         let image = serde_json::json!({ "model": "mock/expensive-image", "prompt": "a red cube" });
@@ -1570,14 +1686,27 @@ mod after_the_delete_tests {
     #[async_trait::async_trait]
     impl GenerationStore for CountsTenantReads {
         async fn insert_generation(
-            &self, id: &str, key_id: Option<&uuid::Uuid>, model: &str, provider: &str, media_type: &str,
-            provider_job_id: Option<&str>, cost_usd: f64, org_id: Option<&str>, app_id: Option<&str>,
+            &self,
+            id: &str,
+            key_id: Option<&uuid::Uuid>,
+            model: &str,
+            provider: &str,
+            media_type: &str,
+            provider_job_id: Option<&str>,
+            cost_usd: f64,
+            org_id: Option<&str>,
+            app_id: Option<&str>,
         ) -> Result<(), sqlx::Error> {
             self.inner.insert_generation(id, key_id, model, provider, media_type, provider_job_id, cost_usd, org_id, app_id).await
         }
 
         async fn update_generation_status(
-            &self, id: &str, status: &str, progress: i32, result_url: Option<&str>, error: Option<&str>,
+            &self,
+            id: &str,
+            status: &str,
+            progress: i32,
+            result_url: Option<&str>,
+            error: Option<&str>,
             completed_at: Option<chrono::DateTime<chrono::Utc>>,
         ) -> Result<(), sqlx::Error> {
             self.inner.update_generation_status(id, status, progress, result_url, error, completed_at).await
@@ -1597,8 +1726,7 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl IdempotencyStore for CountsTenantReads {
-    }
+    impl IdempotencyStore for CountsTenantReads {}
 
     #[async_trait::async_trait]
     impl RequestLogStore for CountsTenantReads {
@@ -1612,12 +1740,10 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl StatsStore for CountsTenantReads {
-    }
+    impl StatsStore for CountsTenantReads {}
 
     #[async_trait::async_trait]
-    impl AuditStore for CountsTenantReads {
-    }
+    impl AuditStore for CountsTenantReads {}
 
     #[async_trait::async_trait]
     impl ApiKeyStore for CountsTenantReads {
@@ -1625,7 +1751,12 @@ mod after_the_delete_tests {
             self.inner.get_api_key(id).await
         }
 
-        async fn update_api_key(&self, id: &uuid::Uuid, req: &UpdateApiKeyRequest, by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+        async fn update_api_key(
+            &self,
+            id: &uuid::Uuid,
+            req: &UpdateApiKeyRequest,
+            by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
             self.inner.update_api_key(id, req, by).await
         }
 
@@ -1647,12 +1778,10 @@ mod after_the_delete_tests {
     }
 
     #[async_trait::async_trait]
-    impl WebhookStore for CountsTenantReads {
-    }
+    impl WebhookStore for CountsTenantReads {}
 
     #[async_trait::async_trait]
-    impl AccountStore for CountsTenantReads {
-    }
+    impl AccountStore for CountsTenantReads {}
 
     #[async_trait::async_trait]
     impl OrgStore for CountsTenantReads {
@@ -1678,15 +1807,19 @@ mod after_the_delete_tests {
         }
 
         async fn record_tenant_file_deletions(
-            &self, scope: &str, tenant_id: &str, generation_id: &str, files: &[super::KeptFile], after: chrono::Duration,
+            &self,
+            scope: &str,
+            tenant_id: &str,
+            generation_id: &str,
+            files: &[super::KeptFile],
+            after: chrono::Duration,
         ) -> Result<Vec<crate::db::TenantFileDeletion>, sqlx::Error> {
             self.inner.record_tenant_file_deletions(scope, tenant_id, generation_id, files, after).await
         }
     }
 
     #[async_trait::async_trait]
-    impl DatabaseStore for CountsTenantReads {
-    }
+    impl DatabaseStore for CountsTenantReads {}
 
     /// A member's context in `org`'s `app`.
     fn member_of(org: &str, app: &str) -> KeyContext {
@@ -1782,17 +1915,21 @@ mod after_the_delete_tests {
         let logging = async move {
             let error = crate::proxy::router::ProxyError::Internal("the vendor is down".into());
             let attributed = crate::management::types::Attribution::default();
-            crate::api::handlers::log_failed_generation(&state, None, crate::api::handlers::FailedGeneration {
-                what: "Image generation",
-                id_prefix: "litegen-img",
-                media_type: "image",
-                schema: &schema,
-                latency_ms: 5,
-                error: &error,
-                prompt: Some("a fox"),
-                metadata: None,
-                attributed: &attributed,
-            })
+            crate::api::handlers::log_failed_generation(
+                &state,
+                None,
+                crate::api::handlers::FailedGeneration {
+                    what: "Image generation",
+                    id_prefix: "litegen-img",
+                    media_type: "image",
+                    schema: &schema,
+                    latency_ms: 5,
+                    error: &error,
+                    prompt: Some("a fox"),
+                    metadata: None,
+                    attributed: &attributed,
+                },
+            )
             .await;
         };
         let mut request = Box::pin(logging);

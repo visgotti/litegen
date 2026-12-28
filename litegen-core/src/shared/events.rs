@@ -123,20 +123,13 @@ pub async fn publish_event(shared: &SharedRedis, event: SharedEvent) {
 ///   `shared`, which carry its id), and ignores ones it cannot read.
 ///
 /// The task never ends on its own: abort the handle to stop it.
-pub fn spawn_event_listener(
-    shared: Arc<SharedRedis>,
-    on_event: impl Fn(SharedEvent) + Send + Sync + 'static,
-) -> tokio::task::JoinHandle<()> {
+pub fn spawn_event_listener(shared: Arc<SharedRedis>, on_event: impl Fn(SharedEvent) + Send + Sync + 'static) -> tokio::task::JoinHandle<()> {
     spawn_listener(shared, on_event, Liveness::PRODUCTION)
 }
 
 /// [`spawn_event_listener`] with the ping timing given, so a test need not
 /// wait 30 s.
-fn spawn_listener(
-    shared: Arc<SharedRedis>,
-    on_event: impl Fn(SharedEvent) + Send + Sync + 'static,
-    liveness: Liveness,
-) -> tokio::task::JoinHandle<()> {
+fn spawn_listener(shared: Arc<SharedRedis>, on_event: impl Fn(SharedEvent) + Send + Sync + 'static, liveness: Liveness) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let channel = shared.key(&[CHANNEL]);
         // Events from this client are this replica's own.
@@ -237,15 +230,7 @@ mod tests {
 
     #[test]
     fn what_this_version_cannot_read_is_ignored() {
-        for payload in [
-            "",
-            "reload",
-            "{",
-            r#"{"event":"reload"}"#,
-            r#"{"from":"r1"}"#,
-            r#"{"event":"explode","from":"r1"}"#,
-            r#"{"event":7,"from":"r1"}"#,
-        ] {
+        for payload in ["", "reload", "{", r#"{"event":"reload"}"#, r#"{"from":"r1"}"#, r#"{"event":"explode","from":"r1"}"#, r#"{"event":7,"from":"r1"}"#] {
             assert!(matches!(decode(payload, "r2"), Incoming::Unreadable(_)), "{payload}");
         }
         // Fields a newer version adds do not make an event unreadable.
@@ -255,9 +240,12 @@ mod tests {
     /// A listener on `shared` whose events arrive on the returned channel.
     fn listen(shared: Arc<SharedRedis>) -> (tokio::task::JoinHandle<()>, mpsc::UnboundedReceiver<SharedEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (spawn_event_listener(shared, move |event| {
-            let _ = tx.send(event);
-        }), rx)
+        (
+            spawn_event_listener(shared, move |event| {
+                let _ = tx.send(event);
+            }),
+            rx,
+        )
     }
 
     async fn next(rx: &mut mpsc::UnboundedReceiver<SharedEvent>, within: Duration) -> Option<SharedEvent> {
@@ -365,9 +353,13 @@ mod tests {
         let other = SharedRedis::connect(&RedisSettings::from_url(&url), &prefix).await.unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let liveness = Liveness { every: Duration::from_millis(200), within: Duration::from_millis(300) };
-        let task = spawn_listener(listening, move |event| {
-            let _ = tx.send(event);
-        }, liveness);
+        let task = spawn_listener(
+            listening,
+            move |event| {
+                let _ = tx.send(event);
+            },
+            liveness,
+        );
         assert_eq!(next(&mut rx, Duration::from_secs(5)).await, Some(SharedEvent::Reload), "subscribed");
 
         proxy.hang();
@@ -378,23 +370,12 @@ mod tests {
         assert!(logs.text().contains("stopped answering"), "the listener noticed the silence on its own: {}", logs.text());
 
         proxy.restore();
-        assert_eq!(
-            next(&mut rx, Duration::from_secs(10)).await,
-            Some(SharedEvent::Reload),
-            "it subscribed again, with the catch-up reload"
-        );
+        assert_eq!(next(&mut rx, Duration::from_secs(10)).await, Some(SharedEvent::Reload), "it subscribed again, with the catch-up reload");
         publish_event(&other, SharedEvent::CacheClear).await;
-        assert_eq!(
-            next(&mut rx, Duration::from_secs(5)).await,
-            Some(SharedEvent::CacheClear),
-            "and what another replica publishes afterwards arrives"
-        );
+        assert_eq!(next(&mut rx, Duration::from_secs(5)).await, Some(SharedEvent::CacheClear), "and what another replica publishes afterwards arrives");
 
         let text = logs.text();
-        assert!(
-            !text.contains(&proxy.addr().to_string()) && !text.contains("redis://"),
-            "the warning never shows the URL: {text}"
-        );
+        assert!(!text.contains(&proxy.addr().to_string()) && !text.contains("redis://"), "the warning never shows the URL: {text}");
         task.abort();
     }
 

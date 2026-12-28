@@ -183,10 +183,13 @@ pub(super) async fn keep_image_result(
                 late = so_far == SoFar::NotYet;
                 _ = told.send(so_far);
             };
-            let not_yet = |e: &sqlx::Error| tracing::warn!(generation_id = %id, error = %e, "an image result can't be recorded just now; it is tried again until it is");
+            let not_yet =
+                |e: &sqlx::Error| tracing::warn!(generation_id = %id, error = %e, "an image result can't be recorded just now; it is tried again until it is");
             match until_it_stands(Duration::ZERO, tell, not_yet, || state.db.record_job(&made)).await {
                 // Its app or org may have been deleted since the request looked.
-                Ok(()) if late => _ = crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx.as_ref(), &id, Some(&id), &urls).await,
+                Ok(()) if late => {
+                    _ = crate::proxy::tenant_files::forget_a_request_of_a_vanished_tenant(&*state.db, key_ctx.as_ref(), &id, Some(&id), &urls).await
+                }
                 Ok(()) => {}
                 // With no row, nothing names what was kept.
                 Err(e) => {
@@ -321,11 +324,11 @@ mod cache_scope_tests {
         let kid = uuid::Uuid::new_v4();
         let scopes = [
             cache_scope(&ctx(None, Some("u1"), Some("orgA"), Some("app1"))),
-            cache_scope(&ctx(None, Some("u1"), Some("orgA"), None)),       // org-scoped ≠ app-scoped
+            cache_scope(&ctx(None, Some("u1"), Some("orgA"), None)),         // org-scoped ≠ app-scoped
             cache_scope(&ctx(None, Some("u2"), Some("orgB"), Some("app1"))), // different org
-            cache_scope(&ctx(Some(kid), None, None, None)),                // bearer key, no tenant
-            cache_scope(&ctx(None, Some("u3"), None, None)),               // session, no org
-            cache_scope(&ctx(None, None, None, None)),                     // master key
+            cache_scope(&ctx(Some(kid), None, None, None)),                  // bearer key, no tenant
+            cache_scope(&ctx(None, Some("u3"), None, None)),                 // session, no org
+            cache_scope(&ctx(None, None, None, None)),                       // master key
         ];
         let unique: std::collections::HashSet<_> = scopes.iter().collect();
         assert_eq!(unique.len(), scopes.len(), "cache scopes collided: {scopes:?}");
@@ -334,15 +337,9 @@ mod cache_scope_tests {
     #[test]
     fn same_tenant_is_stable_and_distinct_from_global() {
         // Two members of the same org+app share a bucket (cache hits per tenant)...
-        assert_eq!(
-            cache_scope(&ctx(None, Some("u1"), Some("orgA"), Some("app1"))),
-            cache_scope(&ctx(None, Some("u2"), Some("orgA"), Some("app1"))),
-        );
+        assert_eq!(cache_scope(&ctx(None, Some("u1"), Some("orgA"), Some("app1"))), cache_scope(&ctx(None, Some("u2"), Some("orgA"), Some("app1"))),);
         // ...but a real tenant never collides with the master/global bucket.
-        assert_ne!(
-            cache_scope(&ctx(None, Some("u1"), Some("orgA"), None)),
-            cache_scope(&ctx(None, None, None, None)),
-        );
+        assert_ne!(cache_scope(&ctx(None, Some("u1"), Some("orgA"), None)), cache_scope(&ctx(None, None, None, None)),);
     }
 }
 
@@ -368,11 +365,8 @@ mod cache_row_window_tests {
         registry.register_mock_image(Arc::new(mock)).await;
         let mut config = crate::config::AppConfig::default();
         config.cache.enabled = true;
-        let router = Arc::new(crate::proxy::router::ProxyRouter::new(
-            registry,
-            Arc::new(crate::proxy::cache::GenerationCache::new(&config.cache)),
-            Arc::new(config),
-        ));
+        let router =
+            Arc::new(crate::proxy::router::ProxyRouter::new(registry, Arc::new(crate::proxy::cache::GenerationCache::new(&config.cache)), Arc::new(config)));
         let state = Arc::new(AppState {
             router,
             db,
@@ -453,7 +447,8 @@ mod tests {
         }
         let shown = |index: u32| serde_json::json!({ "content_type": "image/png", "index": index });
         let response: ImageGenerationResponse =
-            serde_json::from_value(serde_json::json!({ "id": "gen", "created": 0, "model": "m", "provider": "p", "data": [shown(0), shown(1), shown(2)] })).unwrap();
+            serde_json::from_value(serde_json::json!({ "id": "gen", "created": 0, "model": "m", "provider": "p", "data": [shown(0), shown(1), shown(2)] }))
+                .unwrap();
         let images = [bytes::Bytes::from(vec![7u8; 4 << 20]), bytes::Bytes::from(vec![8u8; 4 << 20]), bytes::Bytes::from(vec![9u8; 4 << 20])];
         let began = tokio::time::Instant::now();
         let store = TakesOne::default();

@@ -71,13 +71,7 @@ fn install() {
 }
 
 fn selects() -> Vec<String> {
-    STATEMENTS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .iter()
-        .filter(|s| s.trim_start().to_ascii_uppercase().starts_with("SELECT"))
-        .cloned()
-        .collect()
+    STATEMENTS.lock().unwrap_or_else(|p| p.into_inner()).iter().filter(|s| s.trim_start().to_ascii_uppercase().starts_with("SELECT")).cloned().collect()
 }
 
 fn reset() {
@@ -163,7 +157,8 @@ async fn app_and_owner_with(tweak: impl FnOnce(&mut litegen::config::AppConfig))
 async fn a_key_its_owner_made_is_checked_in_one_statement() {
     let _one = ONE_AT_A_TIME.lock().await;
     let (app, _dir, cookie, csrf) = app_and_owner().await;
-    let made = send(&app, "POST", "/v1/keys", Some(json!({ "name": "a key", "scopes": "generate,read" })), &[("cookie", &cookie), ("x-csrf-token", &csrf)]).await;
+    let made =
+        send(&app, "POST", "/v1/keys", Some(json!({ "name": "a key", "scopes": "generate,read" })), &[("cookie", &cookie), ("x-csrf-token", &csrf)]).await;
     assert_eq!(made.status, StatusCode::CREATED, "create key: {:?}", made.body);
     let key = format!("Bearer {}", made.body["key"].as_str().unwrap());
 
@@ -191,7 +186,8 @@ async fn an_anonymous_file_request_reads_its_generation_and_access_in_one_statem
     let (app, _dir, _cookie, _csrf) = app_and_owner().await;
     // Made with the master key: no webhook task reads the database after.
     let master = format!("Bearer {MASTER_KEY}");
-    let submitted = send(&app, "POST", "/v1/models3d/generations", Some(json!({ "model": "mock/mesh-3d", "prompt": "a chair" })), &[("authorization", &master)]).await;
+    let submitted =
+        send(&app, "POST", "/v1/models3d/generations", Some(json!({ "model": "mock/mesh-3d", "prompt": "a chair" })), &[("authorization", &master)]).await;
     let id = submitted.body["id"].as_str().expect("submitted").to_string();
     let mut done = Value::Null;
     for _ in 0..10 {
@@ -229,7 +225,9 @@ async fn a_model_listing_opens_an_orgs_vendor_key_once_at_most() {
         ("openai", json!({ "api_key": "sk-2" })),
         ("fal", json!({ "api_key": "k-3" })),
     ] {
-        let stored = send(&app, "POST", &format!("/v1/orgs/{org}/provider-credentials"), Some(json!({ "provider": provider, "credentials": credentials })), &signed_in).await;
+        let stored =
+            send(&app, "POST", &format!("/v1/orgs/{org}/provider-credentials"), Some(json!({ "provider": provider, "credentials": credentials })), &signed_in)
+                .await;
         assert_eq!(stored.status, StatusCode::OK, "{provider}: {:?}", stored.body);
     }
     let req = Request::get("/v1/models?available=true").header("cookie", &cookie).body(Body::empty()).unwrap();

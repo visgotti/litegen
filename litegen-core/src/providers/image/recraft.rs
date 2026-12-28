@@ -3,24 +3,20 @@ use reqwest::Client;
 use serde_json::{json, Value};
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Call};
-use crate::providers::{
-    BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// Recraft's free question about a key: who it belongs to.
 /// @see <https://www.recraft.ai/docs/api-reference/endpoints.md> (2026-12-23) — `GET /users/me`: "Returns information of
 ///   the current user including credits balance."
 /// @see <https://www.recraft.ai/docs/api-reference/error-handling.md> (2026-12-23) — "`401` | The `Authorization` header is
 ///   missing, or the token is invalid | `text/plain`: `request unauthorized`", which a made-up key got (2026-12-23)
-pub(crate) const KEY_QUESTION: Question = Question::get("Recraft", "/users/me", |a| {
-    a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
-});
+pub(crate) const KEY_QUESTION: Question =
+    Question::get("Recraft", "/users/me", |a| a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit()));
 
 /// One of Recraft's image tools: `POST /images/{path}` with the image it works
 /// on in `image_url`.
@@ -104,8 +100,25 @@ impl RecraftProvider {
 /// What litegen itself sends to Recraft; `extra` cannot replace it
 /// (`extra.model` would run another model at this row's price).
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "model", "n", "response_format", "image_format", "size", "style", "negative_prompt", "random_seed", "text_layout",
-    "image_url", "mask_url", "strength", "style_reference_urls", "expand_left", "expand_top", "expand_right", "expand_bottom", "version",
+    "prompt",
+    "model",
+    "n",
+    "response_format",
+    "image_format",
+    "size",
+    "style",
+    "negative_prompt",
+    "random_seed",
+    "text_layout",
+    "image_url",
+    "mask_url",
+    "strength",
+    "style_reference_urls",
+    "expand_left",
+    "expand_top",
+    "expand_right",
+    "expand_bottom",
+    "version",
 ];
 
 impl Default for RecraftProvider {
@@ -336,11 +349,7 @@ mod tests {
 
     fn make_provider(api_base: &str) -> RecraftProvider {
         let mut p = RecraftProvider::new();
-        let mut cfg = ProviderInstanceConfig {
-            api_key: "rc-token".to_string(),
-            api_base: Some(api_base.to_string()),
-            ..Default::default()
-        };
+        let mut cfg = ProviderInstanceConfig { api_key: "rc-token".to_string(), api_base: Some(api_base.to_string()), ..Default::default() };
         cfg.credentials.api_key = Some("rc-token".to_string());
         p.configure(cfg);
         p.public_assets_only = false;
@@ -365,20 +374,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: Some("1024x1024".to_string()),
-            resolution: None, aspect_ratio: None,
+            resolution: None,
+            aspect_ratio: None,
             quality: None,
             style: Some("digital_illustration".to_string()),
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -394,12 +409,8 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "data": [{ "b64_json": "iVBORw0KGgo=" }] })))
                 .mount(&server)
                 .await;
-            let extras = ImageExtras {
-                size: size.map(str::to_string),
-                resolution: None, aspect_ratio: ratio.map(str::to_string),
-                style: None,
-                ..make_extras()
-            };
+            let extras =
+                ImageExtras { size: size.map(str::to_string), resolution: None, aspect_ratio: ratio.map(str::to_string), style: None, ..make_extras() };
             let _ = make_provider(&server.uri())
                 .generate(&ref_schema("recraft/recraftv4_1"), &make_base("a lighthouse", "recraft/recraftv4_1"), &extras, &MaterializedRequest { refs: vec![] })
                 .await;
@@ -462,15 +473,7 @@ mod tests {
         let mut base = make_base("a race car", "recraft/recraftv3");
         base.seed = Some(4242);
 
-        provider
-            .generate(
-                &schema,
-                &base,
-                &make_extras(),
-                &MaterializedRequest { refs: vec![] },
-            )
-            .await
-            .expect("generate");
+        provider.generate(&schema, &base, &make_extras(), &MaterializedRequest { refs: vec![] }).await.expect("generate");
 
         let received = server.received_requests().await.unwrap();
         let body: Value = serde_json::from_slice(&received[0].body).unwrap();
@@ -521,11 +524,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "b64_json": B64.encode(b"png") }] })))
             .mount(&server)
             .await;
-        let extras = ImageExtras {
-            palette: Some(vec!["#ff6432".into(), "#081820".into()]),
-            extra: Some(json!({ "controls": { "no_text": true } })),
-            ..make_extras()
-        };
+        let extras =
+            ImageExtras { palette: Some(vec!["#ff6432".into(), "#081820".into()]), extra: Some(json!({ "controls": { "no_text": true } })), ..make_extras() };
         make_provider(&server.uri())
             .generate(&ref_schema("recraft/recraftv3"), &make_base("a fox", "recraft/recraftv3"), &extras, &MaterializedRequest { refs: vec![] })
             .await
@@ -542,10 +542,7 @@ mod tests {
 
     async fn refusing_server() -> MockServer {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(400).set_body_json(json!({ "code": "stop" }))).mount(&server).await;
         server
     }
 
@@ -560,7 +557,8 @@ mod tests {
         extras.extra = Some(json!({
             "model": "recraftv4_1_pro_vector", "response_format": "url", "image_format": "webp", "n": 4, "prompt": "other", "style_id": "abc"
         }));
-        let _ = make_provider(&server.uri()).generate(&ref_schema("recraft/recraftv3"), &make_base("a lighthouse", "recraft/recraftv3"), &extras, &no_refs()).await;
+        let _ =
+            make_provider(&server.uri()).generate(&ref_schema("recraft/recraftv3"), &make_base("a lighthouse", "recraft/recraftv3"), &extras, &no_refs()).await;
         let mut vector = make_extras();
         vector.style = None;
         vector.size = None;
@@ -630,10 +628,7 @@ mod tests {
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\n".to_vec())).mount(&cdn).await;
         let mut provider = make_provider(&server.uri());
         provider.public_assets_only = true;
-        let err = provider
-            .generate(&ref_schema("recraft/recraftv3"), &make_base("x", "recraft/recraftv3"), &make_extras(), &no_refs())
-            .await
-            .unwrap_err();
+        let err = provider.generate(&ref_schema("recraft/recraftv3"), &make_base("x", "recraft/recraftv3"), &make_extras(), &no_refs()).await.unwrap_err();
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
@@ -647,7 +642,10 @@ mod tests {
     /// A PNG (or a mask) of each role, as the base64 rows hand it over.
     fn images(roles: &[&str]) -> MaterializedRequest {
         MaterializedRequest {
-            refs: roles.iter().map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Base64(B64.encode(PNG)), time_s: None }).collect(),
+            refs: roles
+                .iter()
+                .map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Base64(B64.encode(PNG)), time_s: None })
+                .collect(),
         }
     }
 
@@ -681,10 +679,13 @@ mod tests {
         let _ = p.generate(&ref_schema(id), &make_base("a lighthouse", id), &with(json!({ "style_id": "abc", "zdr": true })), &no_refs()).await;
         let sent = bodies(&server).await;
         assert_eq!(sent[0].0, "/images/generations");
-        assert_eq!(sent[0].1, json!({
-            "prompt": "a lighthouse", "model": "recraftv4_styles_pro", "n": 1, "response_format": "b64_json", "image_format": "png",
-            "style_reference_urls": [png_url(), png_url()], "style_match": "precise"
-        }));
+        assert_eq!(
+            sent[0].1,
+            json!({
+                "prompt": "a lighthouse", "model": "recraftv4_styles_pro", "n": 1, "response_format": "b64_json", "image_format": "png",
+                "style_reference_urls": [png_url(), png_url()], "style_match": "precise"
+            })
+        );
         assert_eq!((&sent[1].1["style_id"], &sent[1].1["zdr"]), (&json!("abc"), &json!(true)));
         assert!(sent[1].1.get("style_reference_urls").is_none());
         for (extras, refs, why) in [
@@ -717,10 +718,13 @@ mod tests {
         let _ = p.generate(&ref_schema(vector), &make_base("winter", vector), &plain(), &images(&["init"])).await;
         let sent = bodies(&server).await;
         assert!(sent.iter().all(|(path, _)| path == "/images/imageToImage"));
-        assert_eq!(sent[0].1, json!({
-            "prompt": "winter", "model": "recraftv3", "n": 1, "response_format": "b64_json", "image_format": "png", "image_url": png_url(),
-            "strength": 0.2, "style": "digital_illustration", "negative_prompt": "people", "random_seed": 7
-        }));
+        assert_eq!(
+            sent[0].1,
+            json!({
+                "prompt": "winter", "model": "recraftv3", "n": 1, "response_format": "b64_json", "image_format": "png", "image_url": png_url(),
+                "strength": 0.2, "style": "digital_illustration", "negative_prompt": "people", "random_seed": 7
+            })
+        );
         assert_eq!((&sent[1].1["model"], &sent[1].1["strength"]), (&json!("recraftv3_vector"), &json!(0.5)), "the row's default strength");
         assert!(sent[1].1.get("image_format").is_none(), "an SVG has no raster format");
         for extras in [ImageExtras { size: Some("1024x1024".into()), ..plain() }, ImageExtras { aspect_ratio: Some("16:9".into()), ..plain() }] {
@@ -754,7 +758,13 @@ mod tests {
         let v3 = and(&raster, json!({ "prompt": "a wooden bridge", "model": "recraftv3" }));
         let extra = |v: Value| ImageExtras { extra: Some(v), ..plain() };
         let cases: Vec<(&str, &str, ImageExtras, &[&str], Value)> = vec![
-            ("inpaint", "inpaint", extra(json!({ "style": "Illustration", "model": "recraftv4_1_pro" })), &masked, and(&v3, json!({ "mask_url": png_url(), "style": "Illustration" }))),
+            (
+                "inpaint",
+                "inpaint",
+                extra(json!({ "style": "Illustration", "model": "recraftv4_1_pro" })),
+                &masked,
+                and(&v3, json!({ "mask_url": png_url(), "style": "Illustration" })),
+            ),
             ("generate-background", "generateBackground", plain(), &masked, and(&v3, json!({ "mask_url": png_url() }))),
             (
                 "outpaint",
@@ -763,8 +773,20 @@ mod tests {
                 &["init"],
                 and(&v3, json!({ "expand_left": 256, "expand_top": 0, "expand_right": 0, "expand_bottom": 64 })),
             ),
-            ("erase-region", "eraseRegion", ImageExtras { output_format: Some("webp".into()), ..plain() }, &masked, and(&raster, json!({ "mask_url": png_url(), "image_format": "webp" }))),
-            ("vectorize", "vectorize", extra(json!({ "shape_stacking": "cut_out", "version": "v1_pro" })), &["init"], and(&svg, json!({ "shape_stacking": "cut_out" }))),
+            (
+                "erase-region",
+                "eraseRegion",
+                ImageExtras { output_format: Some("webp".into()), ..plain() },
+                &masked,
+                and(&raster, json!({ "mask_url": png_url(), "image_format": "webp" })),
+            ),
+            (
+                "vectorize",
+                "vectorize",
+                extra(json!({ "shape_stacking": "cut_out", "version": "v1_pro" })),
+                &["init"],
+                and(&svg, json!({ "shape_stacking": "cut_out" })),
+            ),
             ("vectorize-pro", "vectorize", plain(), &["init"], and(&svg, json!({ "version": "v1_pro" }))),
             ("upscale-crisp", "crispUpscale", plain(), &["init"], raster.clone()),
             ("upscale-creative", "creativeUpscale", extra(json!({ "zdr": true })), &["init"], and(&raster, json!({ "zdr": true }))),
@@ -774,7 +796,13 @@ mod tests {
             // These two uploaded their image as multipart, one of
             // them as `file`, which Recraft's OpenAPI names `image`.
             ("remove-background", "removeBackground", extra(json!({ "zdr": true })), &["init"], and(&raster, json!({ "zdr": true }))),
-            ("replace-background", "replaceBackground", extra(json!({ "style": "Illustration", "zdr": true })), &["init"], and(&v3, json!({ "style": "Illustration", "zdr": true }))),
+            (
+                "replace-background",
+                "replaceBackground",
+                extra(json!({ "style": "Illustration", "zdr": true })),
+                &["init"],
+                and(&v3, json!({ "style": "Illustration", "zdr": true })),
+            ),
         ];
         for (tool, _, extras, roles, _) in &cases {
             let id = format!("recraft/{tool}");
@@ -837,7 +865,8 @@ mod tests {
     async fn a_key_is_checked_by_asking_who_it_belongs_to() {
         use crate::providers::key_check::testing::{answer, image, plain, reads};
         use crate::providers::KeyVerdict::*;
-        let user = |credits: i64| json!({ "credits": credits, "email": "test@example.com", "id": "c18a1988-45e7-4c00-82c4-4ad7d3dbce3a", "name": "Recraft Test" });
+        let user =
+            |credits: i64| json!({ "credits": credits, "email": "test@example.com", "id": "c18a1988-45e7-4c00-82c4-4ad7d3dbce3a", "name": "Recraft Test" });
         reads(
             &[image::<RecraftProvider>()],
             "GET /users/me",

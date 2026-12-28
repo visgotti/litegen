@@ -609,7 +609,10 @@ fn comments_and_strings_are_not_code() {
 fn super_paths_resolve_from_the_module_they_are_in() {
     let at = |file: &str, src: &str| violations_in(Path::new(file), &module_of(Path::new(file)), src);
     // In an inline module, `super` is the file's own module.
-    assert_eq!(at("proxy/materializer.rs", "mod tests {\n    use super::super::router::sha256_hex;\n}"), ["proxy/materializer.rs:2: super::super::router::sha256_hex"]);
+    assert_eq!(
+        at("proxy/materializer.rs", "mod tests {\n    use super::super::router::sha256_hex;\n}"),
+        ["proxy/materializer.rs:2: super::super::router::sha256_hex"]
+    );
     assert!(at("providers/mod.rs", "#[cfg(test)]\nmod tests {\n    use super::auth::AuthSpec;\n    use super::*;\n}").is_empty());
     // A glob of the proxy root or of the crate root takes in the server.
     assert_eq!(at("proxy/materializer_tests.rs", "use super::*;"), ["proxy/materializer_tests.rs:1: super::*"]);
@@ -647,7 +650,11 @@ fn a_folder_in_proxy_needs_a_side_and_its_files_are_read() {
 fn including_a_file_outside_the_engine_is_a_violation() {
     let module = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let included = [
-        Included { by: "proxy/circuit_breaker.rs".into(), file: "proxy/circuit_breaker_tests.rs".into(), module: module(&["proxy", "circuit_breaker", "circuit_breaker_tests"]) },
+        Included {
+            by: "proxy/circuit_breaker.rs".into(),
+            file: "proxy/circuit_breaker_tests.rs".into(),
+            module: module(&["proxy", "circuit_breaker", "circuit_breaker_tests"]),
+        },
         Included { by: "proxy/materializer.rs".into(), file: "db/raw.rs".into(), module: module(&["proxy", "materializer", "raw"]) },
     ];
     let files = [PathBuf::from("proxy/circuit_breaker_tests.rs"), PathBuf::from("proxy/materializer.rs")];

@@ -103,7 +103,11 @@ fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            if e.path().is_dir() { dirs.push(e.path()) } else { found.push(e.path()) }
+            if e.path().is_dir() {
+                dirs.push(e.path())
+            } else {
+                found.push(e.path())
+            }
         }
     }
     found
@@ -139,7 +143,13 @@ async fn a_role_bucket_signs_with_the_assumed_credentials() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!((v["credential_mode"].as_str(), v["role_arn"].as_str()), (Some("assume_role"), Some(ROLE)), "{v}");
 
-    let assumed = sts.received_requests().await.unwrap().into_iter().find(|r| String::from_utf8_lossy(&r.body).contains("Action=AssumeRole")).expect("the role was assumed on save");
+    let assumed = sts
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| String::from_utf8_lossy(&r.body).contains("Action=AssumeRole"))
+        .expect("the role was assumed on save");
     let body = String::from_utf8_lossy(&assumed.body).to_string();
     assert!(body.contains(&format!("ExternalId={external}")), "with the app's external id: {body}");
     assert!(body.contains("RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Flitegen-writer"), "{body}");
@@ -181,7 +191,8 @@ async fn a_bad_role_arn_is_refused() {
     let bucket = bucket().await;
     let (app, _dir) = app(&sts).await;
     for bad in ["arn:aws:s3:::customer-bucket", "arn:aws:iam::12345:role/x", "litegen-writer", ""] {
-        let (s, v) = call(&app, "PUT", &format!("/v1/apps/{DEFAULT_APP_ID}/storage"), Some(role_storage(&bucket, serde_json::json!({ "role_arn": bad })))).await;
+        let (s, v) =
+            call(&app, "PUT", &format!("/v1/apps/{DEFAULT_APP_ID}/storage"), Some(role_storage(&bucket, serde_json::json!({ "role_arn": bad })))).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?}: {v}");
         assert_eq!(v["error"]["code"], "invalid_role_arn", "{bad:?}: {v}");
     }
@@ -246,12 +257,23 @@ async fn without_fallback_a_broken_bucket_keeps_nothing_in_litegens_store() {
     let sts = sts(chrono::Duration::minutes(4)).await;
     let bucket = bucket().await;
     let (app, dir) = app(&sts).await;
-    let (s, v) = call(&app, "PUT", &format!("/v1/apps/{DEFAULT_APP_ID}/storage"), Some(role_storage(&bucket, serde_json::json!({ "fallback_to_litegen_store": false })))).await;
+    let (s, v) = call(
+        &app,
+        "PUT",
+        &format!("/v1/apps/{DEFAULT_APP_ID}/storage"),
+        Some(role_storage(&bucket, serde_json::json!({ "fallback_to_litegen_store": false }))),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["fallback_to_litegen_store"], false, "{v}");
     // The role stops working.
     sts.reset().await;
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(403).set_body_string("<ErrorResponse><Error><Code>AccessDenied</Code><Message>revoked</Message></Error></ErrorResponse>")).mount(&sts).await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_string("<ErrorResponse><Error><Code>AccessDenied</Code><Message>revoked</Message></Error></ErrorResponse>"),
+        )
+        .mount(&sts)
+        .await;
     let before = files_under(&dir);
 
     let (s, v) = call(&app, "POST", "/v1/images/generations", Some(serde_json::json!({ "model": "mock/image-gen", "prompt": "a fox" }))).await;
@@ -287,7 +309,12 @@ async fn a_role_that_was_refused_is_asked_for_again_when_it_is_saved() {
     assert!(link().await.contains("X-Amz-Signature="), "the bucket's own");
 
     sts.reset().await;
-    Mock::given(method("POST")).respond_with(ResponseTemplate::new(403).set_body_string("<ErrorResponse><Error><Code>AccessDenied</Code><Message>no trust</Message></Error></ErrorResponse>")).mount(&sts).await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(403).set_body_string("<ErrorResponse><Error><Code>AccessDenied</Code><Message>no trust</Message></Error></ErrorResponse>"),
+        )
+        .mount(&sts)
+        .await;
     for _ in 0..3 {
         assert!(link().await.contains("/assets/0/signed?"), "litegen's");
     }

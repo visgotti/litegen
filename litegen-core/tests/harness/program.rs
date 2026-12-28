@@ -55,9 +55,7 @@ pub fn command(dir: &Path) -> Command {
 /// `command` on 127.0.0.1:`port`, with the master key.
 pub fn served(dir: &Path, port: u16) -> Command {
     let mut cmd = command(dir);
-    cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1")
-        .env("LITEGEN__SERVER__PORT", port.to_string())
-        .env("LITEGEN__MASTER_KEY", MASTER);
+    cmd.env("LITEGEN__SERVER__HOST", "127.0.0.1").env("LITEGEN__SERVER__PORT", port.to_string()).env("LITEGEN__MASTER_KEY", MASTER);
     cmd
 }
 

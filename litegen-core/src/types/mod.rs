@@ -170,9 +170,11 @@ pub struct ImageGenerationRequest {
     pub background: Option<String>,
     /// Width by height in pixels, `1024x1024`, as the model's `params.size` allows.
     /// `auto`, which OpenAI's clients send, is the same as none.
-    #[serde(default)] pub size: Option<String>,
+    #[serde(default)]
+    pub size: Option<String>,
     /// Width to height, `16:9`: one of the model's `params.aspect_ratio` values.
-    #[serde(default)] pub aspect_ratio: Option<String>,
+    #[serde(default)]
+    pub aspect_ratio: Option<String>,
     /// The output tier, on a model that has tiers: one of its
     /// `params.resolution` values, on one scale for every vendor (`0.5K`,
     /// `0.75K`, `1K`, `1.5K`, `2K`, `4K`, about that many thousand pixels a
@@ -182,16 +184,21 @@ pub struct ImageGenerationRequest {
     pub resolution: Option<String>,
     /// One of the model's `params.quality` values, such as `high`. The price
     /// often goes by it.
-    #[serde(default)] pub quality: Option<String>,
+    #[serde(default)]
+    pub quality: Option<String>,
     /// One of the model's `params.style` values.
-    #[serde(default)] pub style: Option<String>,
+    #[serde(default)]
+    pub style: Option<String>,
     /// How many denoising steps to take, within the model's range. More take longer.
-    #[serde(default)] pub steps: Option<u32>,
+    #[serde(default)]
+    pub steps: Option<u32>,
     /// How closely to follow the prompt, within the model's range: higher is closer.
-    #[serde(default)] pub guidance_scale: Option<f64>,
+    #[serde(default)]
+    pub guidance_scale: Option<f64>,
     /// How far to go from the `init` image, within the model's range: near 0
     /// keeps it, near 1 makes it anew.
-    #[serde(default)] pub strength: Option<f64>,
+    #[serde(default)]
+    pub strength: Option<f64>,
     /// What the answer's images hold. `url` (the default): a link to the kept
     /// file, with its bytes in `b64_json` beside it when litegen has no object
     /// storage to answer from; a request that keeps nothing has no link, and
@@ -223,12 +230,15 @@ pub struct VideoGenerationRequest {
     #[schema(exclusive_minimum = 0)]
     pub duration_seconds: Option<f64>,
     /// Width to height, `16:9`: one of the model's `params.aspect_ratio` values.
-    #[serde(default)] pub aspect_ratio: Option<String>,
+    #[serde(default)]
+    pub aspect_ratio: Option<String>,
     /// The clip's size, `720p` or `1080p`: one of the model's
     /// `params.resolution` values. The price often goes by it.
-    #[serde(default)] pub resolution: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
     /// Frames a second, as the model's `params.fps` allows.
-    #[serde(default)] pub fps: Option<u32>,
+    #[serde(default)]
+    pub fps: Option<u32>,
     /// `fixed` for a still camera, where the model takes one
     /// (`supports_fixed_camera`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,9 +363,15 @@ pub enum RefImageKind {
     Upload,
 }
 
-fn default_n() -> u32 { 1 }
-fn default_response_format() -> String { "url".to_string() }
-fn default_true() -> bool { true }
+fn default_n() -> u32 {
+    1
+}
+fn default_response_format() -> String {
+    "url".to_string()
+}
+fn default_true() -> bool {
+    true
+}
 
 /// A single generated image in the response.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -647,8 +663,7 @@ pub enum Model3dSymmetry {
 }
 
 impl Model3dSymmetry {
-    pub const ALL: [Model3dSymmetry; 3] =
-        [Model3dSymmetry::Off, Model3dSymmetry::Auto, Model3dSymmetry::On];
+    pub const ALL: [Model3dSymmetry; 3] = [Model3dSymmetry::Off, Model3dSymmetry::Auto, Model3dSymmetry::On];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -855,13 +870,8 @@ pub enum Model3dJointNaming {
 }
 
 impl Model3dJointNaming {
-    pub const ALL: [Model3dJointNaming; 5] = [
-        Model3dJointNaming::Vendor,
-        Model3dJointNaming::Vrm,
-        Model3dJointNaming::Mixamo,
-        Model3dJointNaming::Unity,
-        Model3dJointNaming::Unreal,
-    ];
+    pub const ALL: [Model3dJointNaming; 5] =
+        [Model3dJointNaming::Vendor, Model3dJointNaming::Vrm, Model3dJointNaming::Mixamo, Model3dJointNaming::Unity, Model3dJointNaming::Unreal];
 
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -1298,12 +1308,15 @@ pub struct Model3dGenerationRequest {
     #[schema(schema_with = deprecated_output_format_schema, required = false)]
     pub output_format: Option<String>,
     /// Texture the mesh, rather than returning bare geometry.
-    #[serde(default)] pub texture: Option<bool>,
+    #[serde(default)]
+    pub texture: Option<bool>,
     /// PBR materials. `false` asks for flat shading, not "no material".
-    #[serde(default)] pub pbr: Option<bool>,
+    #[serde(default)]
+    pub pbr: Option<bool>,
     /// Approximate triangle budget for the mesh, within the model's declared
     /// `target_polycount` range.
-    #[serde(default)] pub target_polycount: Option<u32>,
+    #[serde(default)]
+    pub target_polycount: Option<u32>,
     /// Symmetry handling.
     #[serde(default)]
     #[schema(value_type = Option<Model3dSymmetry>)]
@@ -1313,7 +1326,8 @@ pub struct Model3dGenerationRequest {
     #[schema(value_type = Option<Model3dTopology>)]
     pub topology: Option<String>,
     /// Auto-rig: deliver the mesh with a skeleton.
-    #[serde(default)] pub rig: Option<bool>,
+    #[serde(default)]
+    pub rig: Option<bool>,
     /// The skeleton to rig for, from the model's `skeleton` enum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Model3dSkeleton>)]
@@ -1910,9 +1924,7 @@ impl Model3dGenerationResponse {
     /// dashboard viewer can render.
     pub fn mesh(&self) -> Option<&Model3dAsset> {
         let meshes = || self.assets.iter().filter(|a| a.kind == Model3dAssetKind::Mesh);
-        meshes()
-            .find(|a| a.format.eq_ignore_ascii_case(DEFAULT_MODEL3D_FORMAT))
-            .or_else(|| meshes().next())
+        meshes().find(|a| a.format.eq_ignore_ascii_case(DEFAULT_MODEL3D_FORMAT)).or_else(|| meshes().next())
     }
 
     /// Distinct mesh containers present, lowercased — the delivered half of the
@@ -1935,11 +1947,7 @@ impl Model3dGenerationResponse {
 /// in by each adapter, and a vendor answering `"GLB"` is a spelling difference,
 /// not a missing file.
 pub fn missing_model3d_formats(requested: &[String], delivered: &[String]) -> Vec<String> {
-    requested
-        .iter()
-        .filter(|r| !delivered.iter().any(|d| d.eq_ignore_ascii_case(r)))
-        .cloned()
-        .collect()
+    requested.iter().filter(|r| !delivered.iter().any(|d| d.eq_ignore_ascii_case(r))).cloned().collect()
 }
 
 // ─── Shared Types ───────────────────────────────────────────────────────────
@@ -3594,9 +3602,15 @@ mod tests {
 
     #[test]
     fn org_and_app_serde_roundtrip() {
-        let org = Organization { id: "o1".into(), name: "Acme".into(), slug: "acme".into(),
-            plan: "free".into(), status: "active".into(),
-            created_at: chrono::Utc::now(), updated_at: chrono::Utc::now() };
+        let org = Organization {
+            id: "o1".into(),
+            name: "Acme".into(),
+            slug: "acme".into(),
+            plan: "free".into(),
+            status: "active".into(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        };
         let j = serde_json::to_string(&org).unwrap();
         let back: Organization = serde_json::from_str(&j).unwrap();
         assert_eq!(back.slug, "acme");
@@ -3696,8 +3710,7 @@ mod model3d_vocab_tests {
         // applied by the validator with a precise `prompt_required` — never a
         // JSON shape error. An image-to-3D model with no prompt field takes none.
         let r: Model3dGenerationRequest =
-            serde_json::from_str(r#"{"model":"fal/trellis","reference_images":[{"type":"url","value":"https://x/a.png"}]}"#)
-                .unwrap();
+            serde_json::from_str(r#"{"model":"fal/trellis","reference_images":[{"type":"url","value":"https://x/a.png"}]}"#).unwrap();
         assert_eq!(r.base.prompt, "");
     }
 }

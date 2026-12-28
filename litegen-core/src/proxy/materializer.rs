@@ -1,7 +1,7 @@
-use std::sync::Arc;
-use std::collections::HashMap;
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use bytes::Bytes;
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use crate::capabilities::*;
 use crate::providers::ProviderError;
@@ -227,8 +227,7 @@ impl Materializer {
         };
         let mut out_refs = Vec::with_capacity(refs.len());
         for r in refs {
-            let role = r.role.clone().or_else(|| ri.default_role.clone())
-                .ok_or_else(|| MaterializeError::Ref("ref missing role".into()))?;
+            let role = r.role.clone().or_else(|| ri.default_role.clone()).ok_or_else(|| MaterializeError::Ref("ref missing role".into()))?;
             let time_s = r.time_s;
             let form = self.convert(&role, r, &ri.provider_format, ri.data_uri, ctx).await?;
             // An image that travels as text is held twice more while its
@@ -251,9 +250,9 @@ impl Materializer {
         // A generation reference is read back into bytes by the handler, which
         // holds the storage and the caller's access, before this runs.
         match (r.kind, target) {
-            (RefImageKind::Generation | RefImageKind::Upload, _) => Err(MaterializeError::Ref(format!(
-                "reference '{}' names a stored file that was not read before materialising", r.value
-            ))),
+            (RefImageKind::Generation | RefImageKind::Upload, _) => {
+                Err(MaterializeError::Ref(format!("reference '{}' names a stored file that was not read before materialising", r.value)))
+            }
             (RefImageKind::Url, RefProviderFormat::Url) => Ok(MaterializedRefForm::Url(r.value)),
             (RefImageKind::Base64, RefProviderFormat::Base64) => {
                 let mut text = r.value;
@@ -261,9 +260,7 @@ impl Materializer {
                 Ok(MaterializedRefForm::Base64(text))
             }
             (RefImageKind::Blob, RefProviderFormat::Multipart(form)) => {
-                let (bytes, ct) = ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| {
-                    MaterializeError::Ref(format!("blob part '{}' not present", r.value))
-                })?;
+                let (bytes, ct) = ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| MaterializeError::Ref(format!("blob part '{}' not present", r.value)))?;
                 file_field(form, role, bytes, Some(&ct))
             }
             (RefImageKind::Url, RefProviderFormat::Base64) => {
@@ -297,16 +294,13 @@ impl Materializer {
             }
             // Inline for the same reason as a base64 upload above.
             (RefImageKind::Blob, RefProviderFormat::Url) => {
-                let (bytes, ct) = ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| {
-                    MaterializeError::Ref(format!("blob part '{}' not present", r.value))
-                })?;
+                let (bytes, ct) = ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| MaterializeError::Ref(format!("blob part '{}' not present", r.value)))?;
                 let mime = sniff_image_mime(&bytes).or_else(|| image_mime(&ct)).unwrap_or("application/octet-stream");
                 Ok(MaterializedRefForm::Url(self.as_url(&bytes, mime, data_uri, &ctx.room).await?))
             }
             (RefImageKind::Blob, RefProviderFormat::Base64) => {
-                let (bytes, _ct) = ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| {
-                    MaterializeError::Ref(format!("blob part '{}' not present", r.value))
-                })?;
+                let (bytes, _ct) =
+                    ctx.blob_parts.get(&r.value).cloned().ok_or_else(|| MaterializeError::Ref(format!("blob part '{}' not present", r.value)))?;
                 Ok(MaterializedRefForm::Base64(ctx.room.base64_copy("", &bytes)?))
             }
         }

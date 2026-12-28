@@ -7,8 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
 use crate::names::{
-    PyBindPose, PyFileRole, PyFormat, PyHumanoidNaming, PyLossKind, PyMaterialLayer, PyMaterialSupport, PyOptionName, PyStoredFrame, PyTextureMap,
-    PyVrmBone,
+    PyBindPose, PyFileRole, PyFormat, PyHumanoidNaming, PyLossKind, PyMaterialLayer, PyMaterialSupport, PyOptionName, PyStoredFrame, PyTextureMap, PyVrmBone,
 };
 
 #[cfg(feature = "stubgen")]
@@ -44,7 +43,13 @@ impl OutputFile {
 
     /// Its name, media type, role and size.
     fn __repr__(&self, py: Python<'_>) -> String {
-        format!("OutputFile(name={:?}, media_type={:?}, role={:?}, size={})", self.name, self.media_type, self.role.0.as_str(), self.data.bind(py).as_bytes().len())
+        format!(
+            "OutputFile(name={:?}, media_type={:?}, role={:?}, size={})",
+            self.name,
+            self.media_type,
+            self.role.0.as_str(),
+            self.data.bind(py).as_bytes().len()
+        )
     }
 }
 
@@ -467,18 +472,7 @@ pub struct FormatInfo {
 
 impl From<core::FormatInfo> for FormatInfo {
     fn from(i: core::FormatInfo) -> FormatInfo {
-        let core::FormatInfo {
-            format,
-            label,
-            extensions,
-            media_type,
-            writes_sidecars,
-            stored_frame,
-            keeps,
-            keeps_in_package,
-            read_options,
-            write_options,
-        } = i;
+        let core::FormatInfo { format, label, extensions, media_type, writes_sidecars, stored_frame, keeps, keeps_in_package, read_options, write_options } = i;
         FormatInfo {
             format: PyFormat(format),
             label: label.to_string(),

@@ -1,33 +1,25 @@
+pub mod account;
 pub mod auth_key;
 pub mod auth_password;
-pub mod oauth;
-pub mod users;
-pub mod account;
-pub mod orgs;
 pub mod convert;
 pub mod management;
+pub mod oauth;
+pub mod orgs;
 pub mod uploads;
+pub mod users;
 
-pub use auth_password::{
-    auth_config, csrf_token, login, logout, me, password_reset_confirm, password_reset_request,
-    signup,
-};
+pub use account::{get_account, list_sessions, patch_account, revoke_session};
+pub use auth_password::{auth_config, csrf_token, login, logout, me, password_reset_confirm, password_reset_request, signup};
 pub use oauth::{github_start, google_start, oauth_redirect};
-pub use users::{
-    accept_invitation, delete_user, get_invitation, invite_user, list_users, patch_user,
-    transfer_owner,
-};
-pub use account::{
-    get_account, list_sessions, patch_account, revoke_session,
-};
+pub use users::{accept_invitation, delete_user, get_invitation, invite_user, list_users, patch_user, transfer_owner};
 
 mod extract;
 pub use extract::*;
 mod respond;
 use respond::*;
+mod catalog;
 #[cfg(test)]
 mod tests;
-mod catalog;
 pub use catalog::*;
 mod system;
 pub use system::*;
@@ -41,8 +33,8 @@ mod buckets;
 pub(crate) use buckets::*;
 mod files;
 pub use files::*;
-mod thumbnail;
 mod generations;
+mod thumbnail;
 pub use generations::*;
 mod submit;
 pub use submit::*;
@@ -73,8 +65,8 @@ pub(crate) use crate::types::generation::{generation_assets, model3d_response_fr
 use crate::providers::{ImageExtras, Model3dExtras, VideoExtras};
 use crate::types::*;
 
+use super::middleware::validator::{dropped_header, ValidatedImage, ValidatedModel3d, ValidatedVideo};
 use super::middleware::{no_active_org_response, AppState, KeyContext};
-use super::middleware::validator::{ValidatedImage, ValidatedModel3d, ValidatedVideo, dropped_header};
 
 /// The router with no generation call hooks.
 pub fn create_router(state: Arc<AppState>) -> axum::Router {
@@ -86,11 +78,11 @@ pub fn create_router(state: Arc<AppState>) -> axum::Router {
 /// and `post_call` on the finished response.
 /// With `None` the routes are exactly as [`create_router`] makes them.
 pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::hooks::HookSet>>) -> axum::Router {
-    use axum::routing::{delete, get, patch, post, put};
-    use axum::middleware;
     use super::extract::known_names_only;
     use super::metrics::metrics_handler;
     use super::middleware::{address_limit, auth_middleware, check_any_scope, check_generation_principal, check_scope, csrf_middleware, Scope};
+    use axum::middleware;
+    use axum::routing::{delete, get, patch, post, put};
 
     // The request fields the validator knows (E2) come from the OpenAPI
     // document: build them now, so no request waits for the document and a
@@ -143,15 +135,10 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
             // An org to act in (a person's; in hosted mode every caller's) and a
             // person's `generation:create` (runs after the scope check).
             .layer(middleware::from_fn_with_state(state.mode, check_generation_principal))
-            .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
-                check_scope(Scope::Generate, req, next).await
-            }))
+            .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async { check_scope(Scope::Generate, req, next).await }))
             // CSRF: no-ops for safe methods and Bearer/API-key auth; only enforces
             // on mutating cookie-session requests. Same layer as auth_required_routes.
-            .layer(middleware::from_fn_with_state(
-                csrf_state.clone(),
-                csrf_middleware,
-            ))
+            .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware))
     };
 
     // AI read routes — the model catalog and the caller's generations. Open to
@@ -170,10 +157,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         }))
         // CSRF: no-ops for safe methods and Bearer/API-key auth; only enforces
         // on mutating cookie-session requests.
-        .layer(middleware::from_fn_with_state(
-            csrf_state.clone(),
-            csrf_middleware,
-        ));
+        .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware));
 
     // Reading one generation, open to the same scopes as the reads above. A
     // hook can cover it (the `jobs` group below): an image that runs on after
@@ -183,10 +167,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
             check_any_scope(&[Scope::Generate, Scope::Read], req, next).await
         }))
-        .layer(middleware::from_fn_with_state(
-            csrf_state.clone(),
-            csrf_middleware,
-        ));
+        .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware));
 
     // What else a key that can make generations may do: change one
     // (cancelling it, or its files or links: docs/storage-access.md) that its
@@ -198,13 +179,8 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/generations/{id}", delete(delete_generation).patch(cancel_generation))
         .layer(middleware::from_fn(super::middleware::finish_changes))
         .layer(middleware::from_fn_with_state(state.mode, check_generation_principal))
-        .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
-            check_scope(Scope::Generate, req, next).await
-        }))
-        .layer(middleware::from_fn_with_state(
-            csrf_state.clone(),
-            csrf_middleware,
-        ));
+        .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async { check_scope(Scope::Generate, req, next).await }))
+        .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware));
 
     // What the gateway was asked, and the figures over it: for `read` and, as
     // the spend and the limits are, for `admin`.
@@ -226,10 +202,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         }))
         // CSRF: no-ops for safe methods and Bearer/API-key auth; same layer as
         // the other route groups.
-        .layer(middleware::from_fn_with_state(
-            csrf_state.clone(),
-            csrf_middleware,
-        ));
+        .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware));
 
     // Admin routes — require Scope::Admin
     let admin_routes = axum::Router::new()
@@ -247,16 +220,11 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/audit", get(list_audit))
         .route("/v1/audit/{id}", get(get_audit_entry))
         .layer(axum::Extension(super::extract::KnownFieldsOnly))
-        .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
-            check_scope(Scope::Admin, req, next).await
-        }))
+        .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async { check_scope(Scope::Admin, req, next).await }))
         // CSRF: no-ops for safe methods and Bearer/API-key auth; only enforces
         // on mutating cookie-session requests (POST/DELETE/PATCH /v1/keys,
         // DELETE /v1/cache, etc.). Same layer as auth_required_routes.
-        .layer(middleware::from_fn_with_state(
-            csrf_state.clone(),
-            csrf_middleware,
-        ));
+        .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware));
 
     // Auth-required routes (auth middleware inserts KeyContext)
     let auth_required_routes = axum::Router::new()
@@ -291,31 +259,14 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/orgs/{id}/transfer-owner", post(orgs::transfer_owner))
         .route("/v1/orgs/{id}/apps", get(orgs::list_apps).post(orgs::create_app))
         .route("/v1/apps/{app_id}", get(orgs::get_app).patch(orgs::patch_app).delete(orgs::delete_app))
-        .route(
-            "/v1/orgs/{org_id}/provider-credentials",
-            get(orgs::list_org_provider_credentials).post(orgs::create_org_provider_credential),
-        )
-        .route(
-            "/v1/orgs/{org_id}/provider-credentials/{provider}",
-            delete(orgs::delete_org_provider_credential),
-        )
+        .route("/v1/orgs/{org_id}/provider-credentials", get(orgs::list_org_provider_credentials).post(orgs::create_org_provider_credential))
+        .route("/v1/orgs/{org_id}/provider-credentials/{provider}", delete(orgs::delete_org_provider_credential))
         .route("/v1/orgs/{org_id}/provider-credentials/{provider}/check", post(orgs::check_org_provider_credential))
-        .route(
-            "/v1/apps/{app_id}/storage",
-            get(orgs::get_app_storage)
-                .put(orgs::put_app_storage)
-                .delete(orgs::delete_app_storage),
-        )
+        .route("/v1/apps/{app_id}/storage", get(orgs::get_app_storage).put(orgs::put_app_storage).delete(orgs::delete_app_storage))
         .route("/v1/apps/{app_id}/access", get(orgs::get_app_access).put(orgs::put_app_access))
         .route("/v1/apps/{app_id}/access/revoke-links", post(orgs::revoke_app_links))
-        .route(
-            "/v1/orgs/{id}/allowed-models",
-            get(orgs::get_org_allowed_models).put(orgs::put_org_allowed_models),
-        )
-        .route(
-            "/v1/apps/{app_id}/allowed-models",
-            get(orgs::get_app_allowed_models).put(orgs::put_app_allowed_models),
-        )
+        .route("/v1/orgs/{id}/allowed-models", get(orgs::get_org_allowed_models).put(orgs::put_org_allowed_models))
+        .route("/v1/apps/{app_id}/allowed-models", get(orgs::get_app_allowed_models).put(orgs::put_app_allowed_models))
         // MCP OAuth consent: the dashboard's consent page reads a sign-in
         // request and records the signed-in person's decision.
         .route("/v1/oauth/requests/{id}", get(crate::mcp::oauth::authorize::get_request))
@@ -325,10 +276,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .route("/v1/oauth/grants", get(crate::mcp::oauth::grants::list_grants))
         .route("/v1/oauth/grants/{id}", delete(crate::mcp::oauth::grants::revoke_grant))
         .layer(axum::Extension(super::extract::KnownFieldsOnly))
-        .layer(middleware::from_fn_with_state(
-            csrf_state.clone(),
-            csrf_middleware,
-        ));
+        .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware));
 
     // Open to anyone, and each may check or set a password, which costs 64 MiB
     // and a good part of a second: an address gets so many a minute, over all
@@ -375,10 +323,7 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
         .layer(middleware::from_fn(|req: axum::extract::Request, next: middleware::Next| async {
             check_any_scope(&[Scope::Generate, Scope::Read], req, next).await
         }))
-        .layer(middleware::from_fn_with_state(
-            csrf_state.clone(),
-            csrf_middleware,
-        ));
+        .layer(middleware::from_fn_with_state(csrf_state.clone(), csrf_middleware));
 
     // Each group of hooked routes carries its own auth layer so hooks can sit
     // around it: `pre_call` outside, on the request before authentication;
@@ -428,7 +373,8 @@ pub fn create_router_with_hooks(state: Arc<AppState>, hooks: Option<Arc<crate::h
             .route_layer(middleware::from_fn_with_state(state.mode, super::middleware::require_deployment_reader))
             .route_layer(auth_layer.clone());
         match observability.metrics_token().map(Arc::<str>::from) {
-            Some(token) => guarded.route_layer(middleware::from_fn(move |req: axum::extract::Request, next: middleware::Next| super::metrics::open_to(token.clone(), req, next))),
+            Some(token) => guarded
+                .route_layer(middleware::from_fn(move |req: axum::extract::Request, next: middleware::Next| super::metrics::open_to(token.clone(), req, next))),
             None => guarded,
         }
     } else {

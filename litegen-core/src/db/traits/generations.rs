@@ -84,11 +84,7 @@ pub fn lease_is_free(meta: Option<&serde_json::Value>, work: &str, claimant: &st
 /// clock (`Some`), or released (`None`), as the patch to merge:
 /// `{"leases": …}`, or `{"leases": null}` when no lease is left.
 pub fn leases_patch(meta: Option<&serde_json::Value>, work: &str, claimant: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> serde_json::Value {
-    let mut leases = meta
-        .and_then(|m| m.get("leases"))
-        .filter(|l| l.is_object())
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut leases = meta.and_then(|m| m.get("leases")).filter(|l| l.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
     let map = leases.as_object_mut().expect("an object");
     match claimant {
         Some(c) => {

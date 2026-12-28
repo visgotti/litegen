@@ -10,8 +10,7 @@ use crate::providers::key_check::KeyCheck;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
@@ -39,8 +38,22 @@ const APART_S: f64 = 1.0 / 3.0;
 /// `seconds` and `input_reference` are xAI's other names for two of them.
 /// `reference_audios` comes from `extra`, checked ([`XaiVideoProvider::voices`]).
 const OWNED_FIELDS: &[&str] = &[
-    "model", "prompt", "duration", "seconds", "resolution", "aspect_ratio", "image", "input_reference", "last_frame", "keyframes",
-    "reference_images", "reference_audios", "generate_audio", "output", "storage_options", "video",
+    "model",
+    "prompt",
+    "duration",
+    "seconds",
+    "resolution",
+    "aspect_ratio",
+    "image",
+    "input_reference",
+    "last_frame",
+    "keyframes",
+    "reference_images",
+    "reference_audios",
+    "generate_audio",
+    "output",
+    "storage_options",
+    "video",
 ];
 
 /// The endpoint of a row that works on a clip. One model does both, so the
@@ -111,9 +124,8 @@ impl XaiVideoProvider {
         let Some(voices) = extras.extra.as_ref().map(|e| &e["reference_audios"]).filter(|v| !v.is_null() && **v != json!([])) else {
             return Ok(None);
         };
-        let preset = |voice: &Value| {
-            voice.as_object().is_some_and(|fields| fields.len() == 1) && voice["voice_id"].as_str().is_some_and(|id| !id.trim().is_empty())
-        };
+        let preset =
+            |voice: &Value| voice.as_object().is_some_and(|fields| fields.len() == 1) && voice["voice_id"].as_str().is_some_and(|id| !id.trim().is_empty());
         match voices.as_array() {
             Some(list) if list.len() <= 3 && list.iter().all(preset) => Ok(Some(voices)),
             _ => Err(ProviderError::InvalidRequest(format!(
@@ -128,13 +140,7 @@ impl XaiVideoProvider {
     /// it, so a request is refused at both or at neither, in the same words.
     /// `keyframe_times` are the keyframes' `time_s`, in the order the request
     /// lists them.
-    fn spots(
-        model: &ModelSchema,
-        prompt: &str,
-        extras: &VideoExtras,
-        roles: &[&str],
-        keyframe_times: &[Option<f64>],
-    ) -> Result<Vec<Spot>, ProviderError> {
+    fn spots(model: &ModelSchema, prompt: &str, extras: &VideoExtras, roles: &[&str], keyframe_times: &[Option<f64>]) -> Result<Vec<Spot>, ProviderError> {
         let refuse = |why: String| Err(ProviderError::InvalidRequest(format!("{}: {why}", model.id)));
         let seconds = extras.duration_seconds;
         let mut times = keyframe_times.iter();
@@ -221,8 +227,7 @@ impl VideoProvider for XaiVideoProvider {
     /// What xAI can't make, refused before anything is quoted, reserved or
     /// sent: [`XaiVideoProvider::spots`], which the submit asks too.
     fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
-        let times: Vec<Option<f64>> =
-            base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
+        let times: Vec<Option<f64>> = base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
         Self::spots(model, &base.prompt, extras, roles, &times).map(drop)
     }
 
@@ -353,7 +358,11 @@ fn failure(job: &Value) -> Failure {
         (None, None) => "xAI could not make the video, and gave no reason".to_string(),
     };
     let charged = job["usage"]["cost_in_usd_ticks"].as_i64().map_or_else(|| charged_all_the_same(&why), |ticks| ticks > 0);
-    if charged { why.into() } else { Failure::by_vendor(why) }
+    if charged {
+        why.into()
+    } else {
+        Failure::by_vendor(why)
+    }
 }
 
 #[cfg(test)]
@@ -398,9 +407,18 @@ mod tests {
 
     fn make_extras(seconds: f64) -> VideoExtras {
         VideoExtras {
-            source: None, direction: None, time_range: None, replace: None,
-            duration_seconds: seconds, aspect_ratio: None, resolution: None, fps: None, extra: None,
-            camera: None, audio: None, r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+            duration_seconds: seconds,
+            aspect_ratio: None,
+            resolution: None,
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
         }
     }
 
@@ -471,10 +489,7 @@ mod tests {
     async fn text_to_video_sends_xais_own_fields() {
         for (id, model) in [(VIDEO_1_5, "grok-imagine-video-1.5"), (LITE, "grok-imagine-video-1.5-lite"), (VIDEO_1, "grok-imagine-video")] {
             let mut extras = make_extras(8.0);
-            assert_eq!(
-                sent(id, &make_base(id, &[]), &extras, &[]).await,
-                json!({ "model": model, "prompt": "x", "duration": 8, "resolution": "480p" })
-            );
+            assert_eq!(sent(id, &make_base(id, &[]), &extras, &[]).await, json!({ "model": model, "prompt": "x", "duration": 8, "resolution": "480p" }));
             extras.duration_seconds = 15.0;
             extras.resolution = Some("720p".into());
             extras.aspect_ratio = Some("21:9".into());
@@ -518,7 +533,12 @@ mod tests {
     #[tokio::test]
     async fn a_clip_is_edited_or_extended_at_its_own_endpoint() {
         let clip = |bytes: Vec<u8>, content_type: &str| crate::providers::VideoSource {
-            bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.4, fps: Some(24.0), width: Some(854), height: Some(480),
+            bytes: bytes.into(),
+            content_type: content_type.into(),
+            duration_s: 6.4,
+            fps: Some(24.0),
+            width: Some(854),
+            height: Some(480),
         };
         let on = |seconds: f64, source| VideoExtras { source: Some(source), ..make_extras(seconds) };
         for (id, at, seconds, extra, body) in [
@@ -545,7 +565,8 @@ mod tests {
                 (make_extras(5.0), "needs a source_video to work on"),
                 (on(5.0, clip(b"MOV".to_vec(), "video/quicktime")), "takes an MP4 source, not video/quicktime"),
             ] {
-                let err = make_provider("http://127.0.0.1:9").generate(&ref_schema(id), &make_base(id, &[]), &extras, &materialized(&[])).await.expect_err(says);
+                let err =
+                    make_provider("http://127.0.0.1:9").generate(&ref_schema(id), &make_base(id, &[]), &extras, &materialized(&[])).await.expect_err(says);
                 assert!(matches!(&err, ProviderError::InvalidRequest(why) if why == &format!("{id}: {says}")), "{err:?}");
             }
         }
@@ -586,12 +607,7 @@ mod tests {
             (vec![("last_frame", None)], None, Some(0), json!(null)),
             (vec![("last_frame", None), ("first_frame", None)], Some(1), Some(0), json!(null)),
             (vec![at(2.0), at(4.5)], None, None, json!([{ "image": image(0), "timestamp_s": 2.0 }, { "image": image(1), "timestamp_s": 4.5 }])),
-            (
-                vec![("first_frame", None), at(4.0), ("last_frame", None)],
-                Some(0),
-                Some(2),
-                json!([{ "image": image(1), "timestamp_s": 4.0 }]),
-            ),
+            (vec![("first_frame", None), at(4.0), ("last_frame", None)], Some(0), Some(2), json!([{ "image": image(1), "timestamp_s": 4.0 }])),
             (vec![at(0.0), at(4.0), at(8.0)], Some(0), Some(2), json!([{ "image": image(1), "timestamp_s": 4.0 }])),
         ] {
             let body = sent(VIDEO_1_5, &make_base(VIDEO_1_5, &images), &make_extras(8.0), &images).await;
@@ -607,11 +623,9 @@ mod tests {
     #[tokio::test]
     async fn images_pinned_closer_than_a_third_of_a_second_are_refused() {
         let at = |s: f64| ("keyframe", Some(s));
-        for (images, a, b) in [
-            (vec![at(2.0), at(2.3)], "2", "2.3"),
-            (vec![("first_frame", None), at(0.0)], "0", "0"),
-            (vec![at(7.8), ("last_frame", None)], "7.8", "8"),
-        ] {
+        for (images, a, b) in
+            [(vec![at(2.0), at(2.3)], "2", "2.3"), (vec![("first_frame", None), at(0.0)], "0", "0"), (vec![at(7.8), ("last_frame", None)], "7.8", "8")]
+        {
             assert_eq!(
                 refused(VIDEO_1_5, &make_base(VIDEO_1_5, &images), &make_extras(8.0), &images).await,
                 format!("xai/grok-imagine-video-1.5: images are pinned at {a} s and {b} s; keep them at least 1/3 s apart"),
@@ -711,10 +725,7 @@ mod tests {
         for images in [vec![], vec![("reference", None)]] {
             let mut base = make_base(VIDEO_1_5, &images);
             base.prompt = String::new();
-            assert_eq!(
-                refused(VIDEO_1_5, &base, &make_extras(8.0), &images).await,
-                "xai/grok-imagine-video-1.5: needs a prompt, or a frame to start from"
-            );
+            assert_eq!(refused(VIDEO_1_5, &base, &make_extras(8.0), &images).await, "xai/grok-imagine-video-1.5: needs a prompt, or a frame to start from");
         }
     }
 
@@ -767,10 +778,9 @@ mod tests {
     #[tokio::test]
     async fn a_pooled_key_is_the_bearer_key() {
         let server = MockServer::start().await;
-        for (verb, at, body) in [
-            ("POST", "/videos/generations", json!({ "request_id": "job-1" })),
-            ("GET", "/videos/job-1", json!({ "status": "pending", "progress": 3 })),
-        ] {
+        for (verb, at, body) in
+            [("POST", "/videos/generations", json!({ "request_id": "job-1" })), ("GET", "/videos/job-1", json!({ "status": "pending", "progress": 3 }))]
+        {
             Mock::given(method(verb))
                 .and(path(at))
                 .and(header("authorization", "Bearer pooled"))

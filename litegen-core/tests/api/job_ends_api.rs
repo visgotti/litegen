@@ -8,8 +8,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use litegen::db::sqlite::SqliteDatabase;
+use litegen::db::testing::TestStore;
 use litegen::types::GenerationStatus;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -202,10 +202,10 @@ async fn a_slow_delivery_holds_up_no_other_job() {
     let (store, go) = slow_store(&state.router.model3d_store);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     finished_video(&db, "litegen-vid-slow", "org-a").await;
-    let poller = litegen::proxy::spawn_poller(
-        db.clone(), state.router.registry.clone(), None, litegen::config::Mode::SingleTenant, store.clone(), None,
-        async move { drop(stopped.await) },
-    );
+    let poller =
+        litegen::proxy::spawn_poller(db.clone(), state.router.registry.clone(), None, litegen::config::Mode::SingleTenant, store.clone(), None, async move {
+            drop(stopped.await)
+        });
     while store.handed.load(std::sync::atomic::Ordering::SeqCst) == 0 {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }

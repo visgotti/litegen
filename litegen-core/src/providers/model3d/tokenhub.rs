@@ -37,8 +37,8 @@ use crate::providers::image::tokenhub::{vendor_reason, TOKENHUB_API_BASE};
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, Call, Refusal, Refused};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle,
-    Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError, ProviderInstanceConfig,
+    BaseGenerationRequest, Failure, KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, Preflight, ProviderError,
+    ProviderInstanceConfig,
 };
 use crate::proxy::materializer::{strip_data_prefix, MaterializedRefForm, MaterializedRequest};
 use crate::proxy::model3d_convert::asks_vendor_for;
@@ -76,14 +76,30 @@ fn served(model_id: &str) -> Option<(&'static str, Kind)> {
 /// 为准，例如面对镜头时，其左手侧在画面右侧，拍该侧即 left。"
 /// @see <https://cloud.tencent.com/document/product/1823/141364> (2026-12-23)
 const VIEWS: &[(&str, &str)] = &[
-    ("front", "front"), ("back", "back"), ("left", "left"), ("right", "right"),
-    ("top", "top"), ("bottom", "bottom"), ("front-left", "left_front"), ("front-right", "right_front"),
+    ("front", "front"),
+    ("back", "back"),
+    ("left", "left"),
+    ("right", "right"),
+    ("top", "top"),
+    ("bottom", "bottom"),
+    ("front-left", "left_front"),
+    ("front-right", "right_front"),
 ];
 
 /// Body fields litegen sets itself; `extra` cannot replace them.
 const OWNED_FIELDS: &[&str] = &[
-    "model", "prompt", "image_url", "image_base64", "multi_view_images", "generate_type", "enable_pbr", "face_count", "tex_res",
-    "result_format", "num_of_faces", "polygon_type",
+    "model",
+    "prompt",
+    "image_url",
+    "image_base64",
+    "multi_view_images",
+    "generate_type",
+    "enable_pbr",
+    "face_count",
+    "tex_res",
+    "result_format",
+    "num_of_faces",
+    "polygon_type",
 ];
 
 /// Tencent's own fields that shape a texture: "Geometry 时 enable_pbr、seam_less、
@@ -123,8 +139,9 @@ fn texture_conflict(model: &ModelSchema, extras: &Model3dExtras) -> Option<Strin
         return Some(format!("{}: texture: false makes a white model, which has no texture for {setting} to set", model.id));
     }
     let png = extra("tex_fmt").is_some_and(|v| v == "png");
-    (png && extras.texture_resolution == Some(8192))
-        .then(|| format!("{}: 8K textures as png can outgrow the {} MiB litegen reads back; ask for jpeg or webp", model.id, crate::mesh::MAX_INPUT_BYTES >> 20))
+    (png && extras.texture_resolution == Some(8192)).then(|| {
+        format!("{}: 8K textures as png can outgrow the {} MiB litegen reads back; ask for jpeg or webp", model.id, crate::mesh::MAX_INPUT_BYTES >> 20)
+    })
 }
 
 /// The container of Tencent's own to ask for beside the GLB: the first one
@@ -177,10 +194,7 @@ impl Default for TokenHubModel3dProvider {
 
 impl TokenHubModel3dProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("tokenhub", TOKENHUB_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)),
-            files: ResultFiles::of("TokenHub"),
-        }
+        Self { api: VendorApi::new("tokenhub", TOKENHUB_API_BASE, AuthSpec::bearer(), Duration::from_secs(120)), files: ResultFiles::of("TokenHub") }
     }
 
     /// `POST {base}/api/3d/{action}` with `body`.
@@ -346,12 +360,10 @@ impl Model3dProvider for TokenHubModel3dProvider {
         extras: &Model3dExtras,
         materialized: &MaterializedRequest,
     ) -> Result<Model3dGenerationHandle, ProviderError> {
-        let (native, kind) =
-            served(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "tokenhub".into() })?;
+        let (native, kind) = served(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "tokenhub".into() })?;
         let native = self.api.wire_model(&model.id, native);
-        let mut body: Map<String, Value> = crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let mut body: Map<String, Value> =
+            crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)).map(|(k, v)| (k.clone(), v.clone())).collect();
         body.insert("model".into(), json!(native));
         let want = match kind {
             Kind::Polygen => Self::polygen_body(model, extras, materialized, &mut body)?,
@@ -386,10 +398,8 @@ impl Model3dProvider for TokenHubModel3dProvider {
         let id = ctx["task_id"].as_str().unwrap_or(&handle.provider_job_id);
         // The model the submit named (the operator may map it).
         let model = ctx["model"].as_str().unwrap_or(native);
-        let want: Vec<String> = ctx["want"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-            .unwrap_or_else(|| vec!["glb".to_string()]);
+        let want: Vec<String> =
+            ctx["want"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_else(|| vec!["glb".to_string()]);
         let task = self.query(model, id).await?;
         let mut meta = HashMap::from([("provider".to_string(), json!("tokenhub")), ("task_id".to_string(), json!(id))]);
         // "result_credit_consumed | integer | 本次任务消耗的积分数量。"
@@ -453,8 +463,15 @@ mod tests {
 
     fn base(model: &str, prompt: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.into(), model: model.into(), n: 1, negative_prompt: None, seed: None,
-            reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.into(),
+            model: model.into(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
@@ -469,7 +486,10 @@ mod tests {
     /// Each role with the URL of its image; `data:` stands for an upload.
     fn images(refs: &[(&str, &str)]) -> MaterializedRequest {
         MaterializedRequest {
-            refs: refs.iter().map(|(role, url)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None }).collect(),
+            refs: refs
+                .iter()
+                .map(|(role, url)| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None })
+                .collect(),
         }
     }
 
@@ -631,9 +651,13 @@ mod tests {
     /// 且 generate_type=Normal 时支持" are refused here rather than by TokenHub.
     #[tokio::test]
     async fn tencents_own_fields_pass_through_where_they_apply() {
-        let extra = json!({ "style": "cartoon", "seam_less": true, "model": "hy-3d-3.0", "face_count": 9, "result_format": "OBJ", "image_url": "https://x/y.png" });
+        let extra =
+            json!({ "style": "cartoon", "seam_less": true, "model": "hy-3d-3.0", "face_count": 9, "result_format": "OBJ", "image_url": "https://x/y.png" });
         let (body, _) = submitted(HY3D, "a vase", with_extra(extra), images(&[])).await;
-        assert_eq!((&body["style"], &body["seam_less"], &body["model"], &body["face_count"]), (&json!("cartoon"), &json!(true), &json!("hy-3d-3.6"), &json!(500000)));
+        assert_eq!(
+            (&body["style"], &body["seam_less"], &body["model"], &body["face_count"]),
+            (&json!("cartoon"), &json!(true), &json!("hy-3d-3.6"), &json!(500000))
+        );
         assert!(body.get("result_format").is_none() && body.get("image_url").is_none(), "{body}");
         let one = || images(&[("init", "https://example.com/cup.png")]);
         refused(HY3D, "", with_extra(json!({ "style": "cartoon" })), one(), "style goes with a prompt").await;
@@ -665,7 +689,12 @@ mod tests {
     #[tokio::test]
     async fn a_refused_submit_names_the_vendors_reason() {
         for (status, answer, retryable, words) in [
-            (200, json!({ "status": "failed", "error": { "code": "FailedOperation.ImageDownloadError", "message": "图片下载错误。", "type": "api_error" }, "object": "3d_job" }), false, "图片下载错误"),
+            (
+                200,
+                json!({ "status": "failed", "error": { "code": "FailedOperation.ImageDownloadError", "message": "图片下载错误。", "type": "api_error" }, "object": "3d_job" }),
+                false,
+                "图片下载错误",
+            ),
             (400, json!({ "error": { "code": "1201", "message": "Invalid parameters" } }), false, "Invalid parameters"),
             (503, json!({ "error": { "code": "5001", "message": "Server is temporarily unavailable" } }), true, "temporarily unavailable"),
             (200, json!({ "request_id": "r" }), false, "names no job (id)"),
@@ -706,7 +735,11 @@ mod tests {
         for (answer, want, words) in [
             (json!({ "status": "queued" }), GenerationStatus::Pending, ""),
             (json!({ "status": "in_progress" }), GenerationStatus::Processing, ""),
-            (json!({ "status": "failed", "error": { "code": "FailedOperation.JobNotExist", "message": "任务不存在。" } }), GenerationStatus::Failed, "任务不存在"),
+            (
+                json!({ "status": "failed", "error": { "code": "FailedOperation.JobNotExist", "message": "任务不存在。" } }),
+                GenerationStatus::Failed,
+                "任务不存在",
+            ),
             (json!({ "status": "completed", "data": [] }), GenerationStatus::Failed, "without a glb"),
             (json!({ "status": "paused" }), GenerationStatus::Failed, "paused"),
         ] {
@@ -734,14 +767,18 @@ mod tests {
         mount_file(&server, "/cos/a.fbx", b"Kaydara FBX Binary  ").await;
         mount_file(&server, "/cos/a.png", b"\x89PNG\r\n\x1a\n").await;
         let at = |f: &str| format!("{}/cos/{f}", server.uri());
-        mount_query(&server, json!({
-            "status": "completed", "result_credit_consumed": 45,
-            "data": [
-                { "type": "obj", "url": at("a.zip"), "preview_image_url": at("a.png") },
-                { "type": "glb", "url": at("a.glb"), "preview_image_url": at("a.png") },
-                { "type": "fbx", "url": at("a.fbx") },
-            ],
-        })).await;
+        mount_query(
+            &server,
+            json!({
+                "status": "completed", "result_credit_consumed": 45,
+                "data": [
+                    { "type": "obj", "url": at("a.zip"), "preview_image_url": at("a.png") },
+                    { "type": "glb", "url": at("a.glb"), "preview_image_url": at("a.png") },
+                    { "type": "fbx", "url": at("a.fbx") },
+                ],
+            }),
+        )
+        .await;
         let r = provider(&server).poll_status(&handle(HY3D, json!(["glb", "fbx"]))).await.unwrap();
         assert_eq!((r.status, r.progress), (GenerationStatus::Completed, 100), "{:?}", r.error);
         assert_eq!(r.metadata["tokenhub_credits"], 45);
@@ -822,7 +859,11 @@ mod tests {
         };
         mount_link("/cos/new.glb").mount(&server).await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(403)).with_priority(9).mount(&server).await;
-        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(finished(&server, "/cos/old.glb"))).up_to_n_times(1).mount(&server).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(finished(&server, "/cos/old.glb")))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
         mount_query(&server, finished(&server, "/cos/new.glb")).await;
         let gate = Answers(Fetch::LinksOnly { waited: Duration::from_secs(11) });
         let r = provider(&server).poll_status_gated(&handle(HY3D, json!(["glb"])), &gate).await.unwrap();

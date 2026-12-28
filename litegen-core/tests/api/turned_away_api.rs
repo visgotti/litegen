@@ -95,7 +95,14 @@ async fn a_server_without_a_key_answers_only_to_names_of_its_own() {
     let (app, _dir) = server(None, named).await;
     let signup = json!({ "email": "them@evil.example", "password": "a-long-test-password-1" }).to_string();
     let json = (header::CONTENT_TYPE.as_str(), "application/json");
-    for name in ["evil.example:4000", "evil.example", "localhost.evil.example", "127.0.0.1.evil.example:4000", "evil.localhost.example", "litegen.corp.example.evil.example"] {
+    for name in [
+        "evil.example:4000",
+        "evil.example",
+        "localhost.evil.example",
+        "127.0.0.1.evil.example:4000",
+        "evil.localhost.example",
+        "litegen.corp.example.evil.example",
+    ] {
         for (method, path, body) in [("GET", "/v1/keys", ""), ("POST", "/v1/auth/signup", signup.as_str()), ("GET", "/v1/auth/config", "")] {
             let (status, code, body) = asked(&app, method, path, &[json, ("host", name)], body).await;
             assert_eq!((status, code.as_str()), (403, "forbidden_host"), "{name}: {method} {path}: {body}");
@@ -103,8 +110,19 @@ async fn a_server_without_a_key_answers_only_to_names_of_its_own() {
         }
     }
     for name in [
-        "localhost:4000", "LocalHost", "localhost.", "app.localhost:4000", "127.0.0.1:4000", "127.1.2.3", "[::1]:4000", "192.168.1.20:4000",
-        "litegen:4000", "host.docker.internal:4000", "my-mac.local:4000", "litegen.corp.example", "other.corp.example:8443",
+        "localhost:4000",
+        "LocalHost",
+        "localhost.",
+        "app.localhost:4000",
+        "127.0.0.1:4000",
+        "127.1.2.3",
+        "[::1]:4000",
+        "192.168.1.20:4000",
+        "litegen:4000",
+        "host.docker.internal:4000",
+        "my-mac.local:4000",
+        "litegen.corp.example",
+        "other.corp.example:8443",
     ] {
         let (status, _, body) = asked(&app, "GET", "/v1/keys", &[("host", name)], "").await;
         assert_eq!(status, 200, "{name}: {body}");
@@ -118,79 +136,91 @@ async fn a_server_without_a_key_answers_only_to_names_of_its_own() {
 /// watches the server.
 #[tokio::test]
 async fn an_address_holds_nothing_that_cannot_be_stored() {
-    on_each_database(Mode::Hosted, |_| {}, async |g| {
-        let owner = g.sign_up("owner@example.com").await;
-        for path in [
-            "/v1/auth/invitations/%00",
-            "/v1/models3d/assets/litegen/images/x%00%0A2026-12-27T00%3A00%3A00.000000Z%20ERROR%20litegen%3A%20FORGED/y.png",
-            "/v1/generations/a%00b",
-            "/v1/keys/%00/limits",
-            "/v1/end-users/%00",
-            "/v1/logs/%%00/artifact",
-            "/v1/orgs/%00",
-            "/v1/models/openai/%00",
-            "/nothing/here%00",
-        ] {
-            let r = g.person(&owner, "GET", path, None).await;
-            assert_eq!(r.said(), (400, "nul_character"), "{path}: {}", r.text);
-        }
-        for (path, param) in [
-            ("/v1/logs?model=%00", "model"),
-            ("/v1/logs?status=failed&end_user=a%00b", "end_user"),
-            ("/v1/logs?metadata%5Bproject%00%5D=x", "metadata[project]"),
-            ("/v1/logs?metadata[project]=%25%00", "metadata[project]"),
-            ("/v1/audit?actor=%00", "actor"),
-            ("/v1/spend/report?group_by=model&tag=%00", "tag"),
-            ("/v1/generations/x/assets/0/signed?expires=1&issued=1&signature=%00", "signature"),
-            ("/oauth/authorize?client_id=%00", "client_id"),
-        ] {
-            let r = g.person(&owner, "GET", path, None).await;
-            assert_eq!((r.said(), r.body["error"]["param"].as_str()), ((400, "nul_character"), Some(param)), "{path}: {}", r.text);
-        }
-        // Anything else may be in one, and is looked for.
-        for path in [
-            "/v1/logs?end_user=Zo%C3%AB+Miller",
-            "/v1/logs?end_user=%E6%98%A5",
-            "/v1/logs?tag=100%2500&model=",
-            "/v1/logs?metadata[a]=%F0%9F%A6%8A%20%2F%3F%0Aand%09on",
-            "/v1/logs?metadata[a]=%1b%7f%C2%85",
-        ] {
-            let r = g.person(&owner, "GET", path, None).await;
-            assert_eq!(r.status, 200, "{path}: {}", r.text);
-        }
-        for path in ["/v1/generations/a%0Ab", "/v1/end-users/a%1B%5B31mb", "/v1/keys/%C2%85/limits", "/v1/logs/%7F"] {
-            let r = g.person(&owner, "GET", path, None).await;
-            assert_eq!(r.status, 404, "{path}: {}", r.text);
-        }
-        // A tool's call goes the same way.
-        let (_, key) = g.key_of(&owner).await;
-        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_generation", "arguments": { "id": "a\u{0}b" } } });
-        let bearer = format!("Bearer {key}");
-        let headers = [("authorization", bearer.as_str()), ("accept", "application/json, text/event-stream"), ("host", "localhost")];
-        let r = g.send("POST", "/mcp", Some(call), &headers).await;
-        assert!(r.status == 200 && r.text.contains("U+0000"), "{}", r.text);
-    })
+    on_each_database(
+        Mode::Hosted,
+        |_| {},
+        async |g| {
+            let owner = g.sign_up("owner@example.com").await;
+            for path in [
+                "/v1/auth/invitations/%00",
+                "/v1/models3d/assets/litegen/images/x%00%0A2026-12-27T00%3A00%3A00.000000Z%20ERROR%20litegen%3A%20FORGED/y.png",
+                "/v1/generations/a%00b",
+                "/v1/keys/%00/limits",
+                "/v1/end-users/%00",
+                "/v1/logs/%%00/artifact",
+                "/v1/orgs/%00",
+                "/v1/models/openai/%00",
+                "/nothing/here%00",
+            ] {
+                let r = g.person(&owner, "GET", path, None).await;
+                assert_eq!(r.said(), (400, "nul_character"), "{path}: {}", r.text);
+            }
+            for (path, param) in [
+                ("/v1/logs?model=%00", "model"),
+                ("/v1/logs?status=failed&end_user=a%00b", "end_user"),
+                ("/v1/logs?metadata%5Bproject%00%5D=x", "metadata[project]"),
+                ("/v1/logs?metadata[project]=%25%00", "metadata[project]"),
+                ("/v1/audit?actor=%00", "actor"),
+                ("/v1/spend/report?group_by=model&tag=%00", "tag"),
+                ("/v1/generations/x/assets/0/signed?expires=1&issued=1&signature=%00", "signature"),
+                ("/oauth/authorize?client_id=%00", "client_id"),
+            ] {
+                let r = g.person(&owner, "GET", path, None).await;
+                assert_eq!((r.said(), r.body["error"]["param"].as_str()), ((400, "nul_character"), Some(param)), "{path}: {}", r.text);
+            }
+            // Anything else may be in one, and is looked for.
+            for path in [
+                "/v1/logs?end_user=Zo%C3%AB+Miller",
+                "/v1/logs?end_user=%E6%98%A5",
+                "/v1/logs?tag=100%2500&model=",
+                "/v1/logs?metadata[a]=%F0%9F%A6%8A%20%2F%3F%0Aand%09on",
+                "/v1/logs?metadata[a]=%1b%7f%C2%85",
+            ] {
+                let r = g.person(&owner, "GET", path, None).await;
+                assert_eq!(r.status, 200, "{path}: {}", r.text);
+            }
+            for path in ["/v1/generations/a%0Ab", "/v1/end-users/a%1B%5B31mb", "/v1/keys/%C2%85/limits", "/v1/logs/%7F"] {
+                let r = g.person(&owner, "GET", path, None).await;
+                assert_eq!(r.status, 404, "{path}: {}", r.text);
+            }
+            // A tool's call goes the same way.
+            let (_, key) = g.key_of(&owner).await;
+            let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_generation", "arguments": { "id": "a\u{0}b" } } });
+            let bearer = format!("Bearer {key}");
+            let headers = [("authorization", bearer.as_str()), ("accept", "application/json, text/event-stream"), ("host", "localhost")];
+            let r = g.send("POST", "/mcp", Some(call), &headers).await;
+            assert!(r.status == 200 && r.text.contains("U+0000"), "{}", r.text);
+        },
+    )
     .await;
 }
 
 /// The endpoints that apps sign in at ask nobody for a credential, and failed at it in the same way.
 #[tokio::test]
 async fn an_apps_sign_in_holds_nothing_that_cannot_be_stored() {
-    on_each_database(Mode::Hosted, |_| {}, async |g| {
-        let form = (header::CONTENT_TYPE.as_str(), "application/x-www-form-urlencoded");
-        for client in ["%00", "a%00b", "https%3A%2F%2Fa.example%2F%00"] {
-            let body = format!("grant_type=authorization_code&code=x&redirect_uri=https%3A%2F%2Fa.example%2Fcb&code_verifier={}&client_id={client}", "v".repeat(43));
-            let (status, _, answer) = asked(&g.app, "POST", "/oauth/token", &[form], &body).await;
-            assert_eq!((status, answer["error"].as_str()), (400, Some("invalid_request")), "{client}: {answer}");
-            assert!(answer["error_description"].as_str().unwrap().contains("client_id"), "{answer}");
-        }
-        for (field, value) in [("client_name", "a\u{0}b"), ("software_id", "\u{0}"), ("client_uri", "https://a.example/\u{0}")] {
-            let mut app = json!({ "client_name": "an app", "redirect_uris": ["https://a.example/cb"] });
-            app[field] = value.into();
-            let (status, _, answer) = asked(&g.app, "POST", "/oauth/register", &[(header::CONTENT_TYPE.as_str(), "application/json")], &app.to_string()).await;
-            assert_eq!((status, answer["error"].as_str()), (400, Some("invalid_client_metadata")), "{field}: {answer}");
-            assert!(answer["error_description"].as_str().unwrap().contains(field), "{answer}");
-        }
-    })
+    on_each_database(
+        Mode::Hosted,
+        |_| {},
+        async |g| {
+            let form = (header::CONTENT_TYPE.as_str(), "application/x-www-form-urlencoded");
+            for client in ["%00", "a%00b", "https%3A%2F%2Fa.example%2F%00"] {
+                let body = format!(
+                    "grant_type=authorization_code&code=x&redirect_uri=https%3A%2F%2Fa.example%2Fcb&code_verifier={}&client_id={client}",
+                    "v".repeat(43)
+                );
+                let (status, _, answer) = asked(&g.app, "POST", "/oauth/token", &[form], &body).await;
+                assert_eq!((status, answer["error"].as_str()), (400, Some("invalid_request")), "{client}: {answer}");
+                assert!(answer["error_description"].as_str().unwrap().contains("client_id"), "{answer}");
+            }
+            for (field, value) in [("client_name", "a\u{0}b"), ("software_id", "\u{0}"), ("client_uri", "https://a.example/\u{0}")] {
+                let mut app = json!({ "client_name": "an app", "redirect_uris": ["https://a.example/cb"] });
+                app[field] = value.into();
+                let (status, _, answer) =
+                    asked(&g.app, "POST", "/oauth/register", &[(header::CONTENT_TYPE.as_str(), "application/json")], &app.to_string()).await;
+                assert_eq!((status, answer["error"].as_str()), (400, Some("invalid_client_metadata")), "{field}: {answer}");
+                assert!(answer["error_description"].as_str().unwrap().contains(field), "{answer}");
+            }
+        },
+    )
     .await;
 }

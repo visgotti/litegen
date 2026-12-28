@@ -17,11 +17,7 @@ use tower::ServiceExt;
 use crate::harness;
 
 async fn post_to(app: &axum::Router, path: &str, body: Value) -> (StatusCode, Value) {
-    let resp = app
-        .clone()
-        .oneshot(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    let resp = app.clone().oneshot(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
     let status = resp.status();
     let bytes = axum::body::to_bytes(resp.into_body(), 16 * 1024 * 1024).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
@@ -74,10 +70,7 @@ async fn animate(app: &axum::Router, source: &str, extra: Value) -> Value {
 }
 
 fn glb_mesh(done: &Value) -> Value {
-    done["assets"].as_array().unwrap().iter()
-        .find(|a| a["kind"] == "mesh" && a["format"] == "glb")
-        .unwrap_or_else(|| panic!("no glb: {done}"))
-        .clone()
+    done["assets"].as_array().unwrap().iter().find(|a| a["kind"] == "mesh" && a["format"] == "glb").unwrap_or_else(|| panic!("no glb: {done}")).clone()
 }
 
 fn clips(done: &Value) -> Vec<Value> {
@@ -102,10 +95,15 @@ fn horizontal_travel(clip: &Value) -> f64 {
 async fn one_clip_per_name_in_request_order_kept_in_place_by_the_vendor() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = rigged(&app).await;
-    let done = animate(&app, &src, json!({ "animations": [
+    let done = animate(
+        &app,
+        &src,
+        json!({ "animations": [
         { "name": "walk", "preset": "walk", "in_place": true, "loop": true },
         { "name": "idle", "preset": "mock:idle", "in_place": true },
-    ] })).await;
+    ] }),
+    )
+    .await;
     let c = clips(&done);
     assert_eq!(c.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["walk", "idle"], "{c:?}");
     for clip in &c {
@@ -141,10 +139,15 @@ async fn an_unnamed_clip_is_delivered_under_the_name_litegen_gives_it() {
 async fn a_travelling_clip_moves_one_metre_along_z_and_litegen_holds_the_in_place_one() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = rigged(&app).await;
-    let done = animate(&app, &src, json!({ "animations": [
+    let done = animate(
+        &app,
+        &src,
+        json!({ "animations": [
         { "name": "walk", "preset": "walk", "in_place": true },
         { "name": "run", "preset": "run", "in_place": false },
-    ] })).await;
+    ] }),
+    )
+    .await;
     let c = clips(&done);
     assert_eq!((c[0]["in_place"].as_bool(), c[0]["in_place_by"].as_str()), (Some(true), Some("litegen")), "{}", c[0]);
     assert!(horizontal_travel(&c[0]) < 0.01, "{}", c[0]);
@@ -169,9 +172,14 @@ async fn clips_are_keyed_at_the_requested_fps() {
 async fn a_prompt_clip_lasts_the_duration_asked() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = rigged(&app).await;
-    let done = animate(&app, &src, json!({ "animations": [
+    let done = animate(
+        &app,
+        &src,
+        json!({ "animations": [
         { "name": "cheer", "prompt": "raises both fists and cheers", "duration_s": 3, "in_place": true },
-    ] })).await;
+    ] }),
+    )
+    .await;
     let c = clips(&done);
     assert!((c[0]["duration_s"].as_f64().unwrap() - 3.0).abs() < 1e-4, "{}", c[0]);
 }
@@ -189,11 +197,15 @@ async fn the_animated_mesh_faces_where_its_source_did() {
 async fn an_unrigged_source_is_refused_before_anything_is_billed() {
     let (app, db) = harness::app_with_mock_3d().await;
     let mesh = finished(&app, json!({ "model": "mock/mesh-3d", "prompt": "a crate" })).await;
-    let (status, body) = post(&app, json!({
-        "model": "mock/animate-3d",
-        "source_model": { "type": "generation", "value": mesh["id"] },
-        "animations": [{ "name": "walk", "preset": "walk" }],
-    })).await;
+    let (status, body) = post(
+        &app,
+        json!({
+            "model": "mock/animate-3d",
+            "source_model": { "type": "generation", "value": mesh["id"] },
+            "animations": [{ "name": "walk", "preset": "walk" }],
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"]["code"], "source_not_rigged", "{body}");
     assert_eq!(db.count_generations().await.unwrap(), 1, "only the source");
@@ -253,7 +265,10 @@ async fn row_metadata(db: &litegen::db::SqliteDatabase, generation: &str) -> Val
 
 /// What the delivered meshes' manifests note about joint names.
 fn naming_notes(done: &Value) -> Vec<String> {
-    done["assets"].as_array().unwrap().iter()
+    done["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
         .filter(|a| a["kind"] == "mesh")
         .flat_map(|a| a["scene"]["notes"].as_array().cloned().unwrap_or_default())
         .filter_map(|n| n.as_str().map(str::to_string))
@@ -359,15 +374,7 @@ async fn the_poller_delivers_the_inherited_naming() {
     // Only the poller sees the job finish: the client reads it once the row
     // is terminal, and a terminal row is answered from the row.
     for _ in 0..20 {
-        litegen::proxy::poller::poll_once_presenting(
-            &state.db,
-            &state.router.registry,
-            state.secrets_key,
-            state.mode,
-            &state.router.model3d_store,
-            None,
-        )
-        .await;
+        litegen::proxy::poller::poll_once_presenting(&state.db, &state.router.registry, state.secrets_key, state.mode, &state.router.model3d_store, None).await;
         if db.get_generation(&animated).await.unwrap().unwrap().status.is_terminal() {
             break;
         }

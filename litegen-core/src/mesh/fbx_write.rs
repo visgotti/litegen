@@ -44,13 +44,13 @@
 //! camera, so the name comes back.
 
 use super::fbx::{encode_color, srgb_encode, unsupported, TICKS_PER_SECOND, WRITE_VERSION};
-use super::{FbxColorSpace, FbxEncoding, LightUnits};
 use super::fbx_dom::{write_records, write_records_ascii, WProp, WRec, BINARY_MAGIC};
 use super::math::{self, EulerOrder, Mat4};
 use super::names::FreeNames;
 use super::pose::Moved;
 use super::scene::{blender_energy, AnimPath, Interpolation, LightKind, Primitive, Projection, Scene, Transform, Wrap};
 use super::{memory, pose, MeshError, WriteOptions};
+use super::{FbxColorSpace, FbxEncoding, LightUnits};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// IDs start well above zero (the scene root) and stay far below 2^53, where
@@ -288,12 +288,7 @@ fn influences(p: &Primitive, v: usize) -> Vec<(u16, f32)> {
         // listed joint; the file says so explicitly.
         return vec![(js[0], 1.0)];
     }
-    let mut out: Vec<(u16, f32)> = js
-        .iter()
-        .zip(ws)
-        .filter(|(_, w)| **w > 0.0)
-        .map(|(j, w)| (*j, (*w as f64 / sum) as f32))
-        .collect();
+    let mut out: Vec<(u16, f32)> = js.iter().zip(ws).filter(|(_, w)| **w > 0.0).map(|(j, w)| (*j, (*w as f64 / sum) as f32)).collect();
     // Two slots naming the same joint are one influence.
     out.sort_by_key(|(j, _)| *j);
     let mut merged: Vec<(u16, f32)> = Vec::with_capacity(out.len());
@@ -443,8 +438,7 @@ impl<'s> Writer<'s> {
     fn node_attribute(&mut self, model: i64, name: &str, joint: bool) {
         let id = self.id();
         let (class, flags) = if joint { ("LimbNode", "Skeleton") } else { ("Null", "Null") };
-        let r = rec("NodeAttribute", vec![WProp::I64(id), obj_name(name, "NodeAttribute"), ws(class)])
-            .child(leaf_str("TypeFlags", flags));
+        let r = rec("NodeAttribute", vec![WProp::I64(id), obj_name(name, "NodeAttribute"), ws(class)]).child(leaf_str("TypeFlags", flags));
         self.object("NodeAttribute", r);
         self.oo(id, model);
     }
@@ -701,11 +695,7 @@ impl<'s> Writer<'s> {
         let mut edges: Vec<i32> = Vec::new();
         let mut edge_seen: HashSet<(u32, u32)> = HashSet::new();
         for (pi, prim) in mesh.primitives.iter().enumerate() {
-            let derived = if any_normals && prim.normals.is_none() {
-                Some(pose::derived_normals(&prim.positions, &prim.indices))
-            } else {
-                None
-            };
+            let derived = if any_normals && prim.normals.is_none() { Some(pose::derived_normals(&prim.positions, &prim.indices)) } else { None };
             for tri in prim.indices.chunks_exact(3) {
                 let cps = [cp_of[pi][tri[0] as usize], cp_of[pi][tri[1] as usize], cp_of[pi][tri[2] as usize]];
                 let first = pvi.len();
@@ -734,11 +724,7 @@ impl<'s> Writer<'s> {
                             tangents.push([t[0], t[1], t[2]]);
                             // FBX keeps handedness in the binormal: N × T, signed.
                             let w = if t[3] < 0.0 { -1.0 } else { 1.0 };
-                            let b = [
-                                (n[1] * t[2] - n[2] * t[1]) * w,
-                                (n[2] * t[0] - n[0] * t[2]) * w,
-                                (n[0] * t[1] - n[1] * t[0]) * w,
-                            ];
+                            let b = [(n[1] * t[2] - n[2] * t[1]) * w, (n[2] * t[0] - n[0] * t[2]) * w, (n[0] * t[1] - n[1] * t[0]) * w];
                             binormals.push(b);
                         }
                     }
@@ -817,20 +803,14 @@ impl<'s> Writer<'s> {
         if uv_sets > 0 {
             layer0.push("LayerElementUV");
         }
-        let layer_element = |ty: &str, index: i32| -> WRec {
-            WRec::new("LayerElement").child(leaf_str("Type", ty)).child(leaf_i32("TypedIndex", index))
-        };
+        let layer_element = |ty: &str, index: i32| -> WRec { WRec::new("LayerElement").child(leaf_str("Type", ty)).child(leaf_i32("TypedIndex", index)) };
         let mut l0 = rec("Layer", vec![WProp::I32(0)]).child(leaf_i32("Version", 100));
         for ty in layer0 {
             l0 = l0.child(layer_element(ty, 0));
         }
         g = g.child(l0);
         for set in 1..uv_sets {
-            g = g.child(
-                rec("Layer", vec![WProp::I32(set as i32)])
-                    .child(leaf_i32("Version", 100))
-                    .child(layer_element("LayerElementUV", set as i32)),
-            );
+            g = g.child(rec("Layer", vec![WProp::I32(set as i32)]).child(leaf_i32("Version", 100)).child(layer_element("LayerElementUV", set as i32)));
         }
         self.object("Geometry", g);
 
@@ -943,11 +923,7 @@ impl Writer<'_> {
         }
         let m = self.s.materials[mi].clone();
         let mut slots: Vec<(&'static str, i64)> = Vec::new();
-        for (r, slot) in [
-            (&m.base_color_texture, "DiffuseColor"),
-            (&m.normal_texture, "NormalMap"),
-            (&m.emissive_texture, "EmissiveColor"),
-        ] {
+        for (r, slot) in [(&m.base_color_texture, "DiffuseColor"), (&m.normal_texture, "NormalMap"), (&m.emissive_texture, "EmissiveColor")] {
             if let Some(r) = r {
                 if let Some(tid) = self.texture(r)? {
                     slots.push((slot, tid));
@@ -1223,11 +1199,7 @@ impl Writer<'_> {
             .child(leaf_i32("Version", 100))
             .child(leaf_i32("NbPoseNodes", entries.len() as i32));
         for (model, m) in entries {
-            r = r.child(
-                WRec::new("PoseNode")
-                    .child(rec("Node", vec![WProp::I64(model)]))
-                    .child(rec("Matrix", vec![WProp::ArrF64(m.to_vec())])),
-            );
+            r = r.child(WRec::new("PoseNode").child(rec("Node", vec![WProp::I64(model)])).child(rec("Matrix", vec![WProp::ArrF64(m.to_vec())])));
         }
         self.object("Pose", r);
     }
@@ -1441,10 +1413,7 @@ fn keyed(s: &Scene, ai: usize, fps: f32) -> Result<Option<Keyed<'_>>, MeshError>
         .sum();
     let most = time_budget(curves, s.nodes.len() + anim.channels.len());
     if times.len() > most {
-        return Err(unsupported(format!(
-            "animation {ai} would resample to {} keys on each of {curves} curves, more than this converter writes",
-            times.len(),
-        )));
+        return Err(unsupported(format!("animation {ai} would resample to {} keys on each of {curves} curves, more than this converter writes", times.len(),)));
     }
     let each = (memory::keyed_anew(s, anim) / REFINED).max(1);
     let own = each.saturating_mul((counted * REFINED).saturating_sub(times.len()));
@@ -1908,13 +1877,7 @@ fn definitions(counts: &BTreeMap<&'static str, usize>, has_joints: bool, has_nul
             "AnimationLayer" => {
                 o = o.child(template(
                     "FbxAnimLayer",
-                    vec![
-                        p_num("Weight", 100.0),
-                        p_int("Mute", "bool", 0),
-                        p_int("Solo", "bool", 0),
-                        p_int("Lock", "bool", 0),
-                        p_int("BlendMode", "enum", 0),
-                    ],
+                    vec![p_num("Weight", 100.0), p_int("Mute", "bool", 0), p_int("Solo", "bool", 0), p_int("Lock", "bool", 0), p_int("BlendMode", "enum", 0)],
                 ))
             }
             "AnimationCurveNode" => o = o.child(template("FbxAnimCurveNode", vec![p("d", "Compound", "", "", vec![])])),
@@ -1928,10 +1891,7 @@ fn definitions(counts: &BTreeMap<&'static str, usize>, has_joints: bool, has_nul
 fn documents(active_stack: &str) -> WRec {
     WRec::new("Documents").child(leaf_i32("Count", 1)).child(
         rec("Document", vec![WProp::I64(FIRST_ID - 1), ws("Scene"), ws("Scene")])
-            .child(props70(vec![
-                p("SourceObject", "object", "", "", vec![]),
-                p_str("ActiveAnimStackName", "KString", "", active_stack),
-            ]))
+            .child(props70(vec![p("SourceObject", "object", "", "", vec![]), p_str("ActiveAnimStackName", "KString", "", active_stack)]))
             .child(rec("RootNode", vec![WProp::I64(0)])),
     )
 }
@@ -1953,9 +1913,7 @@ fn takes(stacks: &[(String, i64, i64)]) -> WRec {
 }
 
 fn serialize(b: Built, encoding: FbxEncoding) -> Result<Vec<u8>, MeshError> {
-    let span = b.stacks.iter().fold(None, |acc: Option<(i64, i64)>, (_, t0, t1)| {
-        Some(acc.map_or((*t0, *t1), |(a, z)| (a.min(*t0), z.max(*t1))))
-    });
+    let span = b.stacks.iter().fold(None, |acc: Option<(i64, i64)>, (_, t0, t1)| Some(acc.map_or((*t0, *t1), |(a, z)| (a.min(*t0), z.max(*t1)))));
     let active = b.stacks.first().map_or(String::new(), |s| s.0.clone());
     let mut objects = WRec::new("Objects");
     objects.children = b.objects;
@@ -2173,5 +2131,4 @@ Connections:  {
             assert!(times > 0);
         }
     }
-
 }

@@ -24,13 +24,7 @@ pub enum NotChecked {
 /// Whether `password` is the one `hash` was made from. `hash` is that of `email`'s account, or `None` when no one can
 /// sign in as it (there is none, it is deactivated, or it has no password), which takes as long to answer as a wrong
 /// password does. `address` is where the request came from.
-pub async fn check_password(
-    db: &dyn DatabaseStore,
-    email: &str,
-    address: Option<IpAddr>,
-    password: String,
-    hash: Option<String>,
-) -> Result<bool, NotChecked> {
+pub async fn check_password(db: &dyn DatabaseStore, email: &str, address: Option<IpAddr>, password: String, hash: Option<String>) -> Result<bool, NotChecked> {
     let now = Utc::now();
     let address = address.map(|ip| ip.to_string());
     let check = PasswordCheck { id: uuid::Uuid::new_v4().to_string(), email: email.to_string(), address, at: now, passed: false };

@@ -14,7 +14,25 @@ use crate::management::sql::MOST_OF_AN_ERROR;
 const LOGS_CSV: Csv<RequestLog> = Csv {
     name: "logs",
     // Scripts read them by their place, so a new one comes last.
-    columns: &["id", "model", "provider", "status", "media_type", "cost_usd", "latency_ms", "created_at", "error", "left_out", "key_id", "key_name", "user_id", "user_email", "end_user", "tags", "cache_hit"],
+    columns: &[
+        "id",
+        "model",
+        "provider",
+        "status",
+        "media_type",
+        "cost_usd",
+        "latency_ms",
+        "created_at",
+        "error",
+        "left_out",
+        "key_id",
+        "key_name",
+        "user_id",
+        "user_email",
+        "end_user",
+        "tags",
+        "cache_hit",
+    ],
     record: |l| {
         vec![
             l.id.clone(),
@@ -40,7 +58,19 @@ const LOGS_CSV: Csv<RequestLog> = Csv {
 
 const AUDIT_CSV: Csv<AuditLogEntry> = Csv {
     name: "audit",
-    columns: &["id", "actor_key_id", "actor_label", "action", "target_type", "target_id", "before_json", "after_json", "created_at", "left_out", "actor_user_id"],
+    columns: &[
+        "id",
+        "actor_key_id",
+        "actor_label",
+        "action",
+        "target_type",
+        "target_id",
+        "before_json",
+        "after_json",
+        "created_at",
+        "left_out",
+        "actor_user_id",
+    ],
     record: |e| {
         vec![
             e.id.clone(),
@@ -128,9 +158,7 @@ pub async fn get_stats(
     }
     match state.db.get_stats_for_tenant(org_id, app_id, made_by, &metadata, days).await {
         Ok(stats) => Json(stats).into_response(),
-        Err(e) => {
-            internal_error_response("Failed to get stats", &e)
-        }
+        Err(e) => internal_error_response("Failed to get stats", &e),
     }
 }
 
@@ -182,11 +210,18 @@ pub(super) struct Reader<'a> {
 
 /// Who reads the rows of `org_id`, or of the organization they act in: the master key any organization's, everybody else
 /// their own. `any` and `own` are what a person needs to read everybody's rows, and their own.
-pub(super) fn reader<'a>(key_ctx: Option<&'a KeyContext>, org_id: Option<&'a str>, any: Permission, own: Permission) -> Result<Reader<'a>, axum::response::Response> {
+pub(super) fn reader<'a>(
+    key_ctx: Option<&'a KeyContext>,
+    org_id: Option<&'a str>,
+    any: Permission,
+    own: Permission,
+) -> Result<Reader<'a>, axum::response::Response> {
     let made_by = listed_makers(key_ctx, any, own)?;
     let operator = key_ctx.is_some_and(is_platform_admin);
     match (org_id, key_ctx.and_then(|c| c.org_id.as_deref())) {
-        (named, Some(acts_in)) if named.is_none_or(|named| named == acts_in) => Ok(Reader { org_id: acts_in, app_id: key_ctx.and_then(|c| c.app_id.as_deref()), made_by, outside: false }),
+        (named, Some(acts_in)) if named.is_none_or(|named| named == acts_in) => {
+            Ok(Reader { org_id: acts_in, app_id: key_ctx.and_then(|c| c.app_id.as_deref()), made_by, outside: false })
+        }
         (Some(org_id), _) if operator => Ok(Reader { org_id, app_id: None, made_by: None, outside: true }),
         (Some(_), _) => Err(forbidden("org_id may only name your own organization")),
         (None, _) if operator => Err(error(StatusCode::FORBIDDEN, "no_active_org", "The master key acts in no organization of its own: name one with org_id")),
@@ -380,7 +415,9 @@ fn metadata_filter(pairs: &[(String, String)], outside: bool) -> Result<Vec<(Str
         })
         .collect::<Result<_, _>>()?;
     if outside && !asked.is_empty() {
-        return Err(forbidden("a request's metadata is its organization's own: you read another organization's requests without it, and can't narrow them by it"));
+        return Err(forbidden(
+            "a request's metadata is its organization's own: you read another organization's requests without it, and can't narrow them by it",
+        ));
     }
     Ok(asked)
 }
@@ -561,7 +598,8 @@ pub async fn get_log_artifact(
             // belong to the caller's org. A missing org_id is NOT treated as
             // "visible to everyone" (which would leak any un-scoped artifact);
             // return 404 (same as not-found — don't reveal existence).
-            let logged = FileOwner { generation_id: artifact.request_id.clone(), key_id: None, app_id: artifact.app_id.clone(), org_id: artifact.org_id.clone() };
+            let logged =
+                FileOwner { generation_id: artifact.request_id.clone(), key_id: None, app_id: artifact.app_id.clone(), org_id: artifact.org_id.clone() };
             if !may_know_of(&state, ctx, &logged).await {
                 return error(StatusCode::NOT_FOUND, "artifact_not_found", "Artifact not found");
             }
@@ -603,9 +641,7 @@ pub async fn get_log_artifact(
             // route, which refuses it, never the bytes.
             if artifact.output_kind == "b64" && artifact.output_value.is_some() {
                 let policy = crate::access::policy_for(&state, owner.app_id.as_deref()).await;
-                if policy.mode != crate::access::AccessMode::Public
-                    && !crate::access::present::in_owner_scope(policy.owner_scope, key_ctx.as_ref(), &owner)
-                {
+                if policy.mode != crate::access::AccessMode::Public && !crate::access::present::in_owner_scope(policy.owner_scope, key_ctx.as_ref(), &owner) {
                     // Withheld: always `url`, the file route (which refuses
                     // this caller) or none when nothing was kept, and no
                     // bytes, so nothing is truncated either.
@@ -624,8 +660,6 @@ pub async fn get_log_artifact(
             Json(artifact).into_response()
         }
         Ok(None) => error(StatusCode::NOT_FOUND, "artifact_not_found", "Artifact not found"),
-        Err(e) => {
-            internal_error_response("Failed to get request artifact", &e)
-        }
+        Err(e) => internal_error_response("Failed to get request artifact", &e),
     }
 }

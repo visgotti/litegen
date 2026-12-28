@@ -46,24 +46,13 @@ pub fn sign_at(
     body: &[u8],
     amz_date: &str,
 ) -> Result<Vec<(String, String)>, ProviderError> {
-    let key_id = creds
-        .key_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ProviderError::NotConfigured("sigv4: missing key_id".into()))?;
-    let secret = creds
-        .key_secret
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| ProviderError::NotConfigured("sigv4: missing key_secret".into()))?;
+    let key_id = creds.key_id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| ProviderError::NotConfigured("sigv4: missing key_id".into()))?;
+    let secret = creds.key_secret.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| ProviderError::NotConfigured("sigv4: missing key_secret".into()))?;
     let date_stamp = &amz_date[..8];
 
     // --- Canonical headers: provided + host + x-amz-date, lowercased & sorted ---
     let host = canonical_host(url);
-    let mut canon: Vec<(String, String)> = headers
-        .iter()
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string()))
-        .collect();
+    let mut canon: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string())).collect();
     canon.push(("host".to_string(), host));
     canon.push(("x-amz-date".to_string(), amz_date.to_string()));
     canon.sort_by(|a, b| a.0.cmp(&b.0));
@@ -76,16 +65,11 @@ pub fn sign_at(
     let canonical_uri = canonical_uri(url.path());
     let canonical_query = canonical_query(url.query().unwrap_or(""));
     let payload_hash = sha256_hex(body);
-    let canonical_request = format!(
-        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
-    );
+    let canonical_request = format!("{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}");
 
     // --- String to sign ---
     let scope = format!("{date_stamp}/{region}/{service}/aws4_request");
-    let string_to_sign = format!(
-        "{ALGORITHM}\n{amz_date}\n{scope}\n{}",
-        sha256_hex(canonical_request.as_bytes())
-    );
+    let string_to_sign = format!("{ALGORITHM}\n{amz_date}\n{scope}\n{}", sha256_hex(canonical_request.as_bytes()));
 
     // --- Signing key chain ---
     let k_date = hmac(format!("AWS4{secret}").as_bytes(), date_stamp.as_bytes());
@@ -94,14 +78,9 @@ pub fn sign_at(
     let k_signing = hmac(&k_service, b"aws4_request");
     let signature = hex::encode(hmac(&k_signing, string_to_sign.as_bytes()));
 
-    let authorization = format!(
-        "{ALGORITHM} Credential={key_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}"
-    );
+    let authorization = format!("{ALGORITHM} Credential={key_id}/{scope}, SignedHeaders={signed_headers}, Signature={signature}");
 
-    Ok(vec![
-        ("x-amz-date".to_string(), amz_date.to_string()),
-        ("Authorization".to_string(), authorization),
-    ])
+    Ok(vec![("x-amz-date".to_string(), amz_date.to_string()), ("Authorization".to_string(), authorization)])
 }
 
 fn canonical_host(url: &reqwest::Url) -> String {
@@ -186,36 +165,14 @@ mod tests {
     /// Documented expected signature; proves the full canonicalization chain.
     #[test]
     fn matches_aws_canonical_iam_example() {
-        let url = reqwest::Url::parse(
-            "https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08",
-        )
-        .unwrap();
-        let headers = vec![(
-            "Content-Type".to_string(),
-            "application/x-www-form-urlencoded; charset=utf-8".to_string(),
-        )];
-        let signed = sign_at(
-            &example_creds(),
-            "iam",
-            "us-east-1",
-            "GET",
-            &url,
-            &headers,
-            b"",
-            "20150830T123600Z",
-        )
-        .unwrap();
+        let url = reqwest::Url::parse("https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08").unwrap();
+        let headers = vec![("Content-Type".to_string(), "application/x-www-form-urlencoded; charset=utf-8".to_string())];
+        let signed = sign_at(&example_creds(), "iam", "us-east-1", "GET", &url, &headers, b"", "20150830T123600Z").unwrap();
 
         let auth = &signed.iter().find(|(k, _)| k == "Authorization").unwrap().1;
-        assert!(
-            auth.contains("Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request"),
-            "auth: {auth}"
-        );
+        assert!(auth.contains("Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request"), "auth: {auth}");
         assert!(auth.contains("SignedHeaders=content-type;host;x-amz-date"), "auth: {auth}");
-        assert!(
-            auth.contains("Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"),
-            "auth: {auth}"
-        );
+        assert!(auth.contains("Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"), "auth: {auth}");
     }
 
     #[test]

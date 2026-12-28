@@ -16,15 +16,15 @@ mod tests {
     use crate::api::middleware::AppState;
     use crate::capabilities::CapabilityRegistry;
     use crate::config::{AppConfig, CacheGlobalConfig};
-    use crate::db::DatabaseStore;
     use crate::db::prelude::*;
+    use crate::db::DatabaseStore;
+    use crate::providers::image::mock::MockProvider;
+    use crate::providers::video::mock::MockVideoProvider;
+    use crate::providers::{ImageProvider, ProviderInstanceConfig, VideoProvider};
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::materializer::Materializer;
     use crate::proxy::registry::ProviderRegistry;
     use crate::proxy::router::ProxyRouter;
-    use crate::providers::{ImageProvider, ProviderInstanceConfig, VideoProvider};
-    use crate::providers::image::mock::MockProvider;
-    use crate::providers::video::mock::MockVideoProvider;
     use crate::types::*;
 
     // ─── No-op database ────────────────────────────────────────────────────────
@@ -34,30 +34,53 @@ mod tests {
     #[async_trait::async_trait]
     impl GenerationStore for NoopDb {
         async fn insert_generation(
-            &self, _id: &str, _key_id: Option<&uuid::Uuid>, _model: &str, _provider: &str,
-            _media_type: &str, _provider_job_id: Option<&str>, _cost_usd: f64,
-            _org_id: Option<&str>, _app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _key_id: Option<&uuid::Uuid>,
+            _model: &str,
+            _provider: &str,
+            _media_type: &str,
+            _provider_job_id: Option<&str>,
+            _cost_usd: f64,
+            _org_id: Option<&str>,
+            _app_id: Option<&str>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
         async fn update_generation_status(
-            &self, _id: &str, _status: &str, _progress: i32, _result_url: Option<&str>,
-            _error: Option<&str>, _completed_at: Option<chrono::DateTime<chrono::Utc>>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _status: &str,
+            _progress: i32,
+            _result_url: Option<&str>,
+            _error: Option<&str>,
+            _completed_at: Option<chrono::DateTime<chrono::Utc>>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
+        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
+            Ok(vec![])
+        }
     }
 
     #[async_trait::async_trait]
-    impl IdempotencyStore for NoopDb {
-    }
+    impl IdempotencyStore for NoopDb {}
 
     #[async_trait::async_trait]
     impl RequestLogStore for NoopDb {
-        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
         async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
             Ok(())
@@ -65,22 +88,33 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl StatsStore for NoopDb {
-    }
+    impl StatsStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl AuditStore for NoopDb {
-    }
+    impl AuditStore for NoopDb {}
 
     #[async_trait::async_trait]
     impl ApiKeyStore for NoopDb {
-        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest, _by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> { Ok(None) }
+        async fn update_api_key(
+            &self,
+            _id: &Uuid,
+            _req: &crate::types::UpdateApiKeyRequest,
+            _by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+            Ok(None)
+        }
 
-        async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
+        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> {
+            Ok(0.0)
+        }
 
         async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
             Ok(vec![])
@@ -92,24 +126,19 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl WebhookStore for NoopDb {
-    }
+    impl WebhookStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl AccountStore for NoopDb {
-    }
+    impl AccountStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl OrgStore for NoopDb {
-    }
+    impl OrgStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl FileStore for NoopDb {
-    }
+    impl FileStore for NoopDb {}
 
     #[async_trait::async_trait]
-    impl DatabaseStore for NoopDb {
-    }
+    impl DatabaseStore for NoopDb {}
 
     // ─── Helper: build a CapabilityRegistry from the shipped models/ dir ──────
 
@@ -120,7 +149,9 @@ mod tests {
     /// Build a CapabilityRegistry with just a single model defined inline.
     /// Used for the multipart test where we need `provider_format: url`.
     fn registry_with_url_format() -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("e2e.yaml", r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "e2e.yaml",
+            r#"
 models:
   - id: mock/image-gen-url
     provider: mock
@@ -144,21 +175,21 @@ models:
         init: { required: false, min_count: 0, max_count: 1 }
     extra_allowlist: []
     tags: [mock, test]
-"#)]).expect("inline yaml must parse")
+"#,
+        )])
+        .expect("inline yaml must parse")
     }
 
     // ─── Helper: build AppState with a mock ProviderRegistry ─────────────────
 
-    async fn build_state_with_registry(
-        registry: CapabilityRegistry,
-    ) -> Arc<AppState> {
+    async fn build_state_with_registry(registry: CapabilityRegistry) -> Arc<AppState> {
         let provider_registry = Arc::new(ProviderRegistry::new());
 
         // Register the mock image provider
         {
             let mut ip = MockProvider::new();
             ip.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
+                credentials: Default::default(),
                 api_key: String::new(),
                 api_keys: vec![],
                 api_base: None,
@@ -173,7 +204,7 @@ models:
         {
             let mut vp = MockVideoProvider::new();
             vp.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
+                credentials: Default::default(),
                 api_key: String::new(),
                 api_keys: vec![],
                 api_base: None,
@@ -235,33 +266,16 @@ models:
         }))
         .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/images/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/images/generations").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
-        assert_eq!(
-            json["error"]["code"],
-            "param_unsupported",
-            "unexpected error body: {}",
-            json
-        );
-        assert_eq!(
-            json["error"]["param"],
-            "guidance_scale",
-            "unexpected error body: {}",
-            json
-        );
+        assert_eq!(json["error"]["code"], "param_unsupported", "unexpected error body: {}", json);
+        assert_eq!(json["error"]["param"], "guidance_scale", "unexpected error body: {}", json);
     }
 
     // ─── Test 2: Lax drop — guidance_scale dropped, X-Litegen-Dropped-Params set
@@ -281,32 +295,15 @@ models:
         }))
         .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/images/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/images/generations").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "expected 200, got {}",
-            resp.status()
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200, got {}", resp.status());
 
         let dropped_header = resp.headers().get("x-litegen-dropped-params");
-        assert!(
-            dropped_header.is_some(),
-            "X-Litegen-Dropped-Params header missing"
-        );
+        assert!(dropped_header.is_some(), "X-Litegen-Dropped-Params header missing");
         let header_val = dropped_header.unwrap().to_str().unwrap();
-        assert!(
-            header_val.contains("guidance_scale"),
-            "expected 'guidance_scale' in dropped header, got '{}'",
-            header_val
-        );
+        assert!(header_val.contains("guidance_scale"), "expected 'guidance_scale' in dropped header, got '{}'", header_val);
     }
 
     // ─── Test 3: Multipart blob → URL materializer round-trip ─────────────────
@@ -341,18 +338,12 @@ models:
 
         // Part 1: request JSON
         body_bytes.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{request_json}\r\n",
-            )
-            .as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{request_json}\r\n",).as_bytes(),
         );
 
         // Part 2: image blob
         body_bytes.extend_from_slice(
-            format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"img\"; filename=\"img.png\"\r\nContent-Type: image/png\r\n\r\n",
-            )
-            .as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"img\"; filename=\"img.png\"\r\nContent-Type: image/png\r\n\r\n",).as_bytes(),
         );
         body_bytes.extend_from_slice(image_bytes);
         body_bytes.extend_from_slice(b"\r\n");
@@ -363,21 +354,12 @@ models:
         let req = Request::builder()
             .method("POST")
             .uri("/v1/images/generations")
-            .header(
-                "content-type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
             .body(Body::from(body_bytes))
             .unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "expected 200, got {}",
-            resp.status()
-        );
-
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200, got {}", resp.status());
     }
 
     // ─── Test 4: POST /v1/images/cost returns total_cost_usd: 0.0 for mock/image-gen
@@ -395,23 +377,12 @@ models:
         }))
         .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/images/cost")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/images/cost").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "expected 200 from /v1/images/cost"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200 from /v1/images/cost");
 
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
         assert_eq!(
@@ -438,38 +409,16 @@ models:
         }))
         .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/images/cost")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/images/cost").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::BAD_REQUEST,
-            "expected 400 when strict=true and guidance_scale unsupported, got {}",
-            resp.status()
-        );
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "expected 400 when strict=true and guidance_scale unsupported, got {}", resp.status());
 
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
-        assert_eq!(
-            json["error"]["code"],
-            "param_unsupported",
-            "unexpected error body: {}",
-            json
-        );
-        assert_eq!(
-            json["error"]["param"],
-            "guidance_scale",
-            "unexpected error body: {}",
-            json
-        );
+        assert_eq!(json["error"]["code"], "param_unsupported", "unexpected error body: {}", json);
+        assert_eq!(json["error"]["param"], "guidance_scale", "unexpected error body: {}", json);
     }
 
     // ─── SpyDb: records what is logged ──────────────────────────────────────
@@ -488,30 +437,53 @@ models:
     #[async_trait::async_trait]
     impl GenerationStore for SpyDb {
         async fn insert_generation(
-            &self, _id: &str, _key_id: Option<&uuid::Uuid>, _model: &str, _provider: &str,
-            _media_type: &str, _provider_job_id: Option<&str>, _cost_usd: f64,
-            _org_id: Option<&str>, _app_id: Option<&str>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _key_id: Option<&uuid::Uuid>,
+            _model: &str,
+            _provider: &str,
+            _media_type: &str,
+            _provider_job_id: Option<&str>,
+            _cost_usd: f64,
+            _org_id: Option<&str>,
+            _app_id: Option<&str>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
         async fn update_generation_status(
-            &self, _id: &str, _status: &str, _progress: i32, _result_url: Option<&str>,
-            _error: Option<&str>, _completed_at: Option<chrono::DateTime<chrono::Utc>>,
-        ) -> Result<(), sqlx::Error> { Ok(()) }
+            &self,
+            _id: &str,
+            _status: &str,
+            _progress: i32,
+            _result_url: Option<&str>,
+            _error: Option<&str>,
+            _completed_at: Option<chrono::DateTime<chrono::Utc>>,
+        ) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_generation_metadata(&self, _id: &str, _metadata: &serde_json::Value) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
-        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> { Ok(None) }
+        async fn get_generation(&self, _id: &str) -> Result<Option<crate::types::Generation>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> { Ok(vec![]) }
+        async fn list_active_generations(&self, _limit: u32) -> Result<Vec<crate::types::Generation>, sqlx::Error> {
+            Ok(vec![])
+        }
     }
 
     #[async_trait::async_trait]
-    impl IdempotencyStore for SpyDb {
-    }
+    impl IdempotencyStore for SpyDb {}
 
     #[async_trait::async_trait]
     impl RequestLogStore for SpyDb {
-        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> { Ok(()) }
+        async fn update_request_log_status(&self, _id: &str, _status: &str, _error: Option<&str>) -> Result<(), sqlx::Error> {
+            Ok(())
+        }
 
         async fn log(&self, _: &crate::db::LoggedRequest<'_>) -> Result<(), sqlx::Error> {
             self.log_count.fetch_add(1, Ordering::SeqCst);
@@ -520,63 +492,70 @@ models:
     }
 
     #[async_trait::async_trait]
-    impl StatsStore for SpyDb {
-    }
+    impl StatsStore for SpyDb {}
 
     #[async_trait::async_trait]
-    impl AuditStore for SpyDb {
-    }
+    impl AuditStore for SpyDb {}
 
     #[async_trait::async_trait]
     impl ApiKeyStore for SpyDb {
-        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn get_api_key(&self, _id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn update_api_key(&self, _id: &Uuid, _req: &crate::types::UpdateApiKeyRequest, _by: crate::db::KeyWriter<'_>) -> Result<Option<ApiKey>, crate::db::KeyRefusal> { Ok(None) }
+        async fn update_api_key(
+            &self,
+            _id: &Uuid,
+            _req: &crate::types::UpdateApiKeyRequest,
+            _by: crate::db::KeyWriter<'_>,
+        ) -> Result<Option<ApiKey>, crate::db::KeyRefusal> {
+            Ok(None)
+        }
 
-        async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> { Ok(None) }
+        async fn lookup_api_key_by_hash(&self, _key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
+            Ok(None)
+        }
 
-        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> { Ok(0.0) }
+        async fn atomic_charge_tokens(&self, _id: &Uuid, _cost_usd: f64) -> Result<f64, sqlx::Error> {
+            Ok(0.0)
+        }
 
-        async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> { Ok(vec![]) }
+        async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
+            Ok(vec![])
+        }
 
-        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> { Ok(false) }
+        async fn revoke_api_key(&self, _id: &Uuid) -> Result<bool, sqlx::Error> {
+            Ok(false)
+        }
     }
 
     #[async_trait::async_trait]
-    impl WebhookStore for SpyDb {
-    }
+    impl WebhookStore for SpyDb {}
 
     #[async_trait::async_trait]
-    impl AccountStore for SpyDb {
-    }
+    impl AccountStore for SpyDb {}
 
     #[async_trait::async_trait]
-    impl OrgStore for SpyDb {
-    }
+    impl OrgStore for SpyDb {}
 
     #[async_trait::async_trait]
-    impl FileStore for SpyDb {
-    }
+    impl FileStore for SpyDb {}
 
     #[async_trait::async_trait]
-    impl DatabaseStore for SpyDb {
-    }
+    impl DatabaseStore for SpyDb {}
 
     // ─── G2.6: Async log persistence ──────────────────────────────────────────
     //
     // After a successful POST /v1/images/generations, the handler spawns a
     // tokio task that calls db.log. We verify it is called exactly once.
 
-    async fn build_state_with_spy_db(
-        registry: CapabilityRegistry,
-        db: Arc<dyn DatabaseStore>,
-    ) -> Arc<AppState> {
+    async fn build_state_with_spy_db(registry: CapabilityRegistry, db: Arc<dyn DatabaseStore>) -> Arc<AppState> {
         let provider_registry = Arc::new(ProviderRegistry::new());
 
         {
             let mut ip = MockProvider::new();
             ip.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
+                credentials: Default::default(),
                 api_key: String::new(),
                 api_keys: vec![],
                 api_base: None,
@@ -590,7 +569,7 @@ models:
         {
             let mut vp = MockVideoProvider::new();
             vp.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
+                credentials: Default::default(),
                 api_key: String::new(),
                 api_keys: vec![],
                 api_base: None,
@@ -639,23 +618,17 @@ models:
         }))
         .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/images/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/images/generations").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "expected 200 for generate_image, got {}",
-            resp.status()
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200 for generate_image, got {}", resp.status());
 
         // The row is written in the background, after the answer.
-        let written = async { while log_counter.load(Ordering::SeqCst) == 0 { tokio::time::sleep(std::time::Duration::from_millis(5)).await } };
+        let written = async {
+            while log_counter.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await
+            }
+        };
         tokio::time::timeout(std::time::Duration::from_secs(20), written).await.expect("the row is written");
 
         let count = log_counter.load(Ordering::SeqCst);
@@ -681,22 +654,12 @@ models:
         // Use the full create_router so /metrics is included
         let app = crate::api::handlers::create_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/metrics")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/metrics").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "expected 200 from GET /metrics"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200 from GET /metrics");
 
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body = String::from_utf8(bytes.to_vec()).unwrap();
 
         assert!(
@@ -716,18 +679,26 @@ models:
         {
             let mut ip = MockProvider::new();
             ip.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
-                api_key: String::new(), api_keys: vec![], api_base: None,
-                model_mapping: HashMap::new(), extra_headers: HashMap::new(), options: None,
+                credentials: Default::default(),
+                api_key: String::new(),
+                api_keys: vec![],
+                api_base: None,
+                model_mapping: HashMap::new(),
+                extra_headers: HashMap::new(),
+                options: None,
             });
             provider_registry.register_mock_image(Arc::new(ip)).await;
         }
         {
             let mut vp = MockVideoProvider::new();
             vp.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
-                api_key: String::new(), api_keys: vec![], api_base: None,
-                model_mapping: HashMap::new(), extra_headers: HashMap::new(), options: None,
+                credentials: Default::default(),
+                api_key: String::new(),
+                api_keys: vec![],
+                api_base: None,
+                model_mapping: HashMap::new(),
+                extra_headers: HashMap::new(),
+                options: None,
             });
             provider_registry.register_mock_video(Arc::new(vp)).await;
         }
@@ -756,10 +727,10 @@ models:
     }
 
     fn build_generation_router(state: Arc<AppState>) -> axum::Router {
-        use axum::routing::{get, post};
-        use axum::middleware;
         use crate::api::handlers::{generate_video, get_generation};
         use crate::api::middleware::auth_middleware;
+        use axum::middleware;
+        use axum::routing::{get, post};
         let auth_state = state.clone();
         axum::Router::new()
             .route("/v1/videos/generations", post(generate_video))
@@ -788,14 +759,10 @@ models:
             "model": "mock/video-gen",
             "prompt": "a cinematic sunrise",
             "strict": false,
-        })).unwrap();
+        }))
+        .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/videos/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/videos/generations").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "POST /v1/videos/generations should be 200");
@@ -806,21 +773,14 @@ models:
         assert!(gen_id.starts_with("litegen-vid-"), "id should start with litegen-vid-");
 
         // GET /v1/generations/{id} — should be pending or processing
-        let req = Request::builder()
-            .method("GET")
-            .uri(format!("/v1/generations/{}", gen_id))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri(format!("/v1/generations/{}", gen_id)).body(Body::empty()).unwrap();
         let resp = app.clone().oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "GET /v1/generations/{{id}} should be 200");
 
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let gen: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let initial_status = gen["status"].as_str().unwrap();
-        assert!(
-            initial_status == "pending" || initial_status == "processing",
-            "initial status should be pending or processing, got {initial_status}"
-        );
+        assert!(initial_status == "pending" || initial_status == "processing", "initial status should be pending or processing, got {initial_status}");
 
         // Run one poller iteration
         let db_arc = state.db.clone();
@@ -828,11 +788,7 @@ models:
         crate::proxy::poller::poll_once(&db_arc, &reg_arc, None, crate::config::Mode::SingleTenant, &state.router.model3d_store).await;
 
         // GET again — should be completed
-        let req = Request::builder()
-            .method("GET")
-            .uri(format!("/v1/generations/{}", gen_id))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri(format!("/v1/generations/{}", gen_id)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK, "GET after poll should be 200");
 
@@ -850,11 +806,7 @@ models:
         let state = build_state_with_sqlite(registry).await;
         let app = build_generation_router(state);
 
-        let req = Request::builder()
-            .method("GET")
-            .uri("/v1/generations/litegen-vid-does-not-exist")
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().method("GET").uri("/v1/generations/litegen-vid-does-not-exist").body(Body::empty()).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "unknown generation should return 404");
@@ -868,40 +820,26 @@ models:
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/gen-webhook"))
-            .respond_with(ResponseTemplate::new(200))
-            .expect(1)
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).and(path("/gen-webhook")).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
 
         let registry = shipped_registry();
         let state = build_state_with_sqlite(registry).await;
 
         // Create a key with webhook_url
-        let key = state.db.create_api_key(
-            "wh-e2e-key",
-            "wh-e2e-hash-unique",
-            "lg-we",
-            None, None,
-            "generate,read",
-            Some(&format!("{}/gen-webhook", server.uri())),
-        ).await.unwrap();
+        let key = state
+            .db
+            .create_api_key("wh-e2e-key", "wh-e2e-hash-unique", "lg-we", None, None, "generate,read", Some(&format!("{}/gen-webhook", server.uri())))
+            .await
+            .unwrap();
 
         let _app = build_generation_router(state.clone());
 
         // Insert a generation tied to this key
-        state.db.insert_generation(
-            "litegen-vid-wh-e2e-1",
-            Some(&key.id),
-            "mock/video-gen",
-            "mock",
-            "video",
-            Some("mock-video-job-1"),
-            0.0,
-            None,
-            None,
-        ).await.unwrap();
+        state
+            .db
+            .insert_generation("litegen-vid-wh-e2e-1", Some(&key.id), "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None)
+            .await
+            .unwrap();
 
         // Run one poll iteration
         let db_arc = state.db.clone();
@@ -933,35 +871,18 @@ models:
         }))
         .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/images/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/images/generations").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "mock/all-params-image should return 200 with valid params"
-        );
+        assert_eq!(resp.status(), StatusCode::OK, "mock/all-params-image should return 200 with valid params");
 
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
         // Verify b64_json is present and long enough to be a real image
-        let b64 = json["data"][0]["b64_json"]
-            .as_str()
-            .expect("expected b64_json in response");
+        let b64 = json["data"][0]["b64_json"].as_str().expect("expected b64_json in response");
         // A real PNG encoded in base64 is considerably > 1000 chars
-        assert!(
-            b64.len() > 1000,
-            "expected real PNG b64 > 1000 chars, got {}",
-            b64.len()
-        );
+        assert!(b64.len() > 1000, "expected real PNG b64 > 1000 chars, got {}", b64.len());
     }
 
     // ─── G4.2: mock/expensive-image — quota deducted and 402 on exhaustion ────
@@ -971,11 +892,7 @@ models:
         use crate::db::sqlite::SqliteDatabase;
         use sha2::{Digest, Sha256};
 
-        let db = Arc::new(
-            SqliteDatabase::connect("sqlite::memory:")
-                .await
-                .expect("in-memory sqlite"),
-        );
+        let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite"));
 
         // Create a key with quota = 10.0 (enough for 2 × $5.00 = $10.00)
         let raw_key = "test-expensive-key-quota";
@@ -984,17 +901,14 @@ models:
             h.update(raw_key.as_bytes());
             hex::encode(h.finalize())
         };
-        let _key = db
-            .create_api_key("expensive-test", &hash, "lg-exp", Some(10.0), None, "generate,read", None)
-            .await
-            .unwrap();
+        let _key = db.create_api_key("expensive-test", &hash, "lg-exp", Some(10.0), None, "generate,read", None).await.unwrap();
 
         // Build state with this sqlite DB and a master_key so auth is enforced
         let provider_registry = Arc::new(ProviderRegistry::new());
         {
             let mut ip = MockProvider::new();
             ip.configure(ProviderInstanceConfig {
-            credentials: Default::default(),
+                credentials: Default::default(),
                 api_key: String::new(),
                 api_keys: vec![],
                 api_base: None,
@@ -1027,10 +941,10 @@ models:
         });
 
         // Build a router with auth middleware + the generate handler
+        use crate::api::handlers::generate_image;
+        use crate::api::middleware::auth_middleware;
         use axum::middleware;
         use axum::routing::post;
-        use crate::api::middleware::auth_middleware;
-        use crate::api::handlers::generate_image;
 
         let state_for_mw = state.clone();
         let app = axum::Router::new()
@@ -1062,49 +976,26 @@ models:
 
         // Request 1: should succeed (tokens_used goes to 5.0)
         let resp1 = app.clone().oneshot(make_req()).await.unwrap();
-        assert_eq!(
-            resp1.status(),
-            StatusCode::OK,
-            "first expensive request should succeed"
-        );
+        assert_eq!(resp1.status(), StatusCode::OK, "first expensive request should succeed");
         drop(resp1);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         // Request 2: should succeed (tokens_used goes to 10.0)
         let resp2 = app.clone().oneshot(make_req()).await.unwrap();
-        assert_eq!(
-            resp2.status(),
-            StatusCode::OK,
-            "second expensive request should succeed"
-        );
+        assert_eq!(resp2.status(), StatusCode::OK, "second expensive request should succeed");
         drop(resp2);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         // Verify tokens_used == 10.0 in DB
         let fetched = db.lookup_api_key_by_hash(&hash).await.unwrap().expect("key must exist");
-        assert!(
-            (fetched.tokens_used - 10.0).abs() < 0.01,
-            "expected tokens_used == 10.0, got {}",
-            fetched.tokens_used
-        );
+        assert!((fetched.tokens_used - 10.0).abs() < 0.01, "expected tokens_used == 10.0, got {}", fetched.tokens_used);
 
         // Request 3: pre-flight quota check should reject with 402
         let resp3 = app.clone().oneshot(make_req()).await.unwrap();
-        assert_eq!(
-            resp3.status(),
-            StatusCode::PAYMENT_REQUIRED,
-            "third expensive request should return 402 quota_exceeded"
-        );
-        let bytes = axum::body::to_bytes(resp3.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        assert_eq!(resp3.status(), StatusCode::PAYMENT_REQUIRED, "third expensive request should return 402 quota_exceeded");
+        let bytes = axum::body::to_bytes(resp3.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            json["error"]["type"],
-            "quota_exceeded",
-            "error type should be quota_exceeded, got: {}",
-            json
-        );
+        assert_eq!(json["error"]["type"], "quota_exceeded", "error type should be quota_exceeded, got: {}", json);
     }
 
     // ─── G4.3: mock/strict-duration-video — duration=3.0 rejected (min==max==5) ─
@@ -1123,29 +1014,13 @@ models:
         }))
         .unwrap();
 
-        let req = Request::builder()
-            .method("POST")
-            .uri("/v1/videos/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
+        let req = Request::builder().method("POST").uri("/v1/videos/generations").header("content-type", "application/json").body(Body::from(body)).unwrap();
 
         let resp = app.oneshot(req).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::BAD_REQUEST,
-            "duration_seconds=3.0 should be rejected when min==max==5.0, got {}",
-            resp.status()
-        );
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "duration_seconds=3.0 should be rejected when min==max==5.0, got {}", resp.status());
 
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(
-            json["error"]["code"].as_str().is_some() || json["error"].as_object().is_some(),
-            "expected error body, got: {}",
-            json
-        );
+        assert!(json["error"]["code"].as_str().is_some() || json["error"].as_object().is_some(), "expected error body, got: {}", json);
     }
 }

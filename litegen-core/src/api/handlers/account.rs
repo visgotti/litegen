@@ -10,16 +10,16 @@ use std::sync::Arc;
 
 use crate::api::audit::{audit, Change};
 use crate::api::errors::{error, internal, missing_permission};
+use crate::api::extract::{ApiChange, ApiPath, ApiQuery};
 use crate::api::handlers::auth_password::password_error;
 use crate::api::handlers::users::log_audit_about_account;
 use crate::api::middleware::address_limit::Visitor;
 use crate::api::middleware::{make_clear_session_cookies, person_required, AppState, KeyContext};
-use crate::auth::permissions::Permission;
+use crate::api::pagination::{rows_of, RowsQuery};
 use crate::auth::password_check::check_password;
+use crate::auth::permissions::Permission;
 use crate::db::OwnChange;
 use crate::types::Session;
-use crate::api::extract::{ApiChange, ApiPath, ApiQuery};
-use crate::api::pagination::{rows_of, RowsQuery};
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -122,10 +122,7 @@ impl SessionInfo {
     ),
     tag = "Account"
 )]
-pub async fn get_account(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-) -> Response {
+pub async fn get_account(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>) -> Response {
     let user_id = match person_with(&state, &ctx, Permission::UserReadSelf) {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
@@ -197,7 +194,9 @@ pub async fn patch_account(
         Err(e) => return internal(&e),
     };
     let AccountUser { id, role, is_active, has_password, connected_providers, .. } = AccountUser::from(user.clone());
-    if let Err(resp) = sent_back.still(json!({ "id": id, "role": role, "is_active": is_active, "has_password": has_password, "connected_providers": connected_providers })) {
+    if let Err(resp) =
+        sent_back.still(json!({ "id": id, "role": role, "is_active": is_active, "has_password": has_password, "connected_providers": connected_providers }))
+    {
         return resp;
     }
     let email = email.filter(|new| *new != user.email);
@@ -272,11 +271,7 @@ pub(super) fn email_taken() -> Response {
     ),
     tag = "Account"
 )]
-pub async fn list_sessions(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiQuery(rows): ApiQuery<RowsQuery>,
-) -> Response {
+pub async fn list_sessions(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiQuery(rows): ApiQuery<RowsQuery>) -> Response {
     let user_id = match person_with(&state, &ctx, Permission::SessionRevokeOwn) {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
@@ -304,11 +299,7 @@ pub async fn list_sessions(
     ),
     tag = "Account"
 )]
-pub async fn revoke_session(
-    State(state): State<Arc<AppState>>,
-    Extension(ctx): Extension<KeyContext>,
-    ApiPath(id): ApiPath<String>,
-) -> Response {
+pub async fn revoke_session(State(state): State<Arc<AppState>>, Extension(ctx): Extension<KeyContext>, ApiPath(id): ApiPath<String>) -> Response {
     let user_id = match person_with(&state, &ctx, Permission::SessionRevokeOwn) {
         Ok(user_id) => user_id,
         Err(resp) => return resp,
@@ -346,7 +337,6 @@ pub async fn revoke_session(
 mod tests {
     use super::*;
     use crate::db::prelude::*;
-    use uuid::Uuid;
     use axum::{
         body::Body,
         http::{Request, StatusCode},
@@ -355,6 +345,7 @@ mod tests {
         Router,
     };
     use tower::ServiceExt;
+    use uuid::Uuid;
 
     use crate::api::middleware::{auth_middleware, AppState};
     use crate::auth::password::hash_password;
@@ -396,12 +387,7 @@ mod tests {
         })
     }
 
-    async fn seed_user_with_session(
-        db: &Arc<SqliteDatabase>,
-        role: Role,
-        email: &str,
-        with_password: Option<&str>,
-    ) -> (User, String, String) {
+    async fn seed_user_with_session(db: &Arc<SqliteDatabase>, role: Role, email: &str, with_password: Option<&str>) -> (User, String, String) {
         let password_hash = with_password.map(|pw| hash_password(pw).expect("hash"));
         let user = User {
             id: format!("u-{}", Uuid::new_v4()),
@@ -460,11 +446,7 @@ mod tests {
         let (user, session_tok, _) = seed_user_with_session(&db, Role::Member, "me@test.com", None).await;
         let app = build_account_router(build_state(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/account")
-            .header("cookie", format!("litegen_session={}", session_tok))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/account").header("cookie", format!("litegen_session={}", session_tok)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -478,8 +460,7 @@ mod tests {
     #[tokio::test]
     async fn patch_account_changes_password_when_current_matches() {
         let db = build_db().await;
-        let (user, session_tok, csrf_tok) =
-            seed_user_with_session(&db, Role::Member, "pw@test.com", Some("correct-horse-battery-1")).await;
+        let (user, session_tok, csrf_tok) = seed_user_with_session(&db, Role::Member, "pw@test.com", Some("correct-horse-battery-1")).await;
         let app = build_account_router(build_state(db.clone()).await);
 
         let body = serde_json::to_vec(&serde_json::json!({
@@ -541,7 +522,15 @@ mod tests {
         };
         oauth.insert_grant(&grant).await.unwrap();
         oauth
-            .insert_token(&TokenRow { token_hash: "tok-thief".into(), grant_id: grant.id.clone(), kind: TokenKind::Refresh, created_at: now, expires_at: now + chrono::Duration::days(30), rotated_at: None, revoked_at: None })
+            .insert_token(&TokenRow {
+                token_hash: "tok-thief".into(),
+                grant_id: grant.id.clone(),
+                kind: TokenKind::Refresh,
+                created_at: now,
+                expires_at: now + chrono::Duration::days(30),
+                rotated_at: None,
+                revoked_at: None,
+            })
             .await
             .unwrap();
         let app = build_account_router(build_state(db.clone()).await);
@@ -566,8 +555,7 @@ mod tests {
     #[tokio::test]
     async fn patch_account_with_wrong_current_password_returns_400() {
         let db = build_db().await;
-        let (_, session_tok, csrf_tok) =
-            seed_user_with_session(&db, Role::Member, "wrong@test.com", Some("correct-horse-battery-1")).await;
+        let (_, session_tok, csrf_tok) = seed_user_with_session(&db, Role::Member, "wrong@test.com", Some("correct-horse-battery-1")).await;
         let app = build_account_router(build_state(db).await);
 
         let body = serde_json::to_vec(&serde_json::json!({
@@ -611,11 +599,7 @@ mod tests {
 
         let app = build_account_router(build_state(db).await);
 
-        let req = Request::builder()
-            .uri("/v1/account/sessions")
-            .header("cookie", format!("litegen_session={}", sess1))
-            .body(Body::empty())
-            .unwrap();
+        let req = Request::builder().uri("/v1/account/sessions").header("cookie", format!("litegen_session={}", sess1)).body(Body::empty()).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -762,8 +746,8 @@ mod tests {
     /// so we can verify the second session is invalidated end-to-end.
     fn build_combined_router(state: Arc<AppState>) -> Router {
         use crate::api::handlers::auth_password::me;
-        use axum::routing::get as axum_get;
         use crate::api::middleware::csrf_middleware;
+        use axum::routing::get as axum_get;
         let auth_state = state.clone();
         Router::new()
             .route("/v1/account", get(get_account).patch(patch_account))
@@ -785,8 +769,7 @@ mod tests {
     async fn changing_password_revokes_other_sessions_but_keeps_current() {
         let db = build_db().await;
         // Create user with password
-        let (user, sess_a, csrf_a) =
-            seed_user_with_session(&db, Role::Member, "pwchange@test.com", Some("old-strong-password-12")).await;
+        let (user, sess_a, csrf_a) = seed_user_with_session(&db, Role::Member, "pwchange@test.com", Some("old-strong-password-12")).await;
 
         // Create a second session (sess_b) for the same user
         let sess_b = generate_session_token();
@@ -822,22 +805,12 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::OK, "Password change should return 200");
 
         // sess_a (current session) must still be alive
-        let me_req_a = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/me")
-            .header("cookie", format!("litegen_session={}", sess_a))
-            .body(Body::empty())
-            .unwrap();
+        let me_req_a = Request::builder().method("GET").uri("/v1/auth/me").header("cookie", format!("litegen_session={}", sess_a)).body(Body::empty()).unwrap();
         let resp_a = app.clone().oneshot(me_req_a).await.unwrap();
         assert_eq!(resp_a.status(), StatusCode::OK, "Current session (A) must remain valid after password change");
 
         // sess_b (other session) must be revoked
-        let me_req_b = Request::builder()
-            .method("GET")
-            .uri("/v1/auth/me")
-            .header("cookie", format!("litegen_session={}", sess_b))
-            .body(Body::empty())
-            .unwrap();
+        let me_req_b = Request::builder().method("GET").uri("/v1/auth/me").header("cookie", format!("litegen_session={}", sess_b)).body(Body::empty()).unwrap();
         let resp_b = app.oneshot(me_req_b).await.unwrap();
         assert_eq!(resp_b.status(), StatusCode::UNAUTHORIZED, "Other session (B) must be revoked after password change");
     }

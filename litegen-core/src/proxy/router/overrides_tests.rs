@@ -2,11 +2,7 @@ use super::*;
 use crate::config::{AppConfig, CacheGlobalConfig};
 
 fn router() -> ProxyRouter {
-    ProxyRouter::new(
-        Arc::new(ProviderRegistry::new()),
-        Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-        Arc::new(AppConfig::default()),
-    )
+    ProxyRouter::new(Arc::new(ProviderRegistry::new()), Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(AppConfig::default()))
 }
 
 /// Every signing and verifying path reads `router.link_signer`, so the
@@ -22,10 +18,7 @@ fn with_link_signer_replaces_the_signer() {
 }
 
 fn with_retries(n: u32) -> RuntimeOverrides {
-    RuntimeOverrides {
-        model_routes: None,
-        gateway: crate::management::types::GatewaySettings { retry_max_retries: Some(n), ..Default::default() },
-    }
+    RuntimeOverrides { model_routes: None, gateway: crate::management::types::GatewaySettings { retry_max_retries: Some(n), ..Default::default() } }
 }
 
 /// A settings refresh read the database before a save landed: its stale

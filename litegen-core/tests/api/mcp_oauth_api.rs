@@ -3,8 +3,8 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use litegen::db::prelude::*;
 use litegen::config::{AppConfig, Mode};
+use litegen::db::prelude::*;
 use mcp_support::Mcp;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -100,10 +100,7 @@ async fn challenge_points_at_metadata() {
     assert_eq!(rpc.status, StatusCode::UNAUTHORIZED, "{}", rpc.body);
     let challenge = www_authenticate(&rpc);
     assert!(challenge.starts_with("Bearer "), "{challenge}");
-    assert!(
-        challenge.contains(r#"resource_metadata="https://app.example.com/api/.well-known/oauth-protected-resource/admin/mcp""#),
-        "{challenge}"
-    );
+    assert!(challenge.contains(r#"resource_metadata="https://app.example.com/api/.well-known/oauth-protected-resource/admin/mcp""#), "{challenge}");
     assert!(challenge.contains(r#"scope="admin:read admin:write""#), "{challenge}");
 
     let rpc = Mcp::new(&app, "/mcp/").rpc("server/discover", json!({})).await;
@@ -539,10 +536,9 @@ async fn unknown_scopes_are_ignored() {
     let session = mcp_support::oauth_session(&app).await;
     // Kiro asks for `openid email profile offline_access` unless told
     // otherwise: none is LiteGen's, so the request is for all of /mcp's.
-    for (asked, requested) in [
-        ("openid email profile offline_access", json!(["ai:generate", "ai:read"])),
-        ("openid ai:read offline_access", json!(["ai:read"])),
-    ] {
+    for (asked, requested) in
+        [("openid email profile offline_access", json!(["ai:generate", "ai:read"])), ("openid ai:read offline_access", json!(["ai:read"]))]
+    {
         let id = request_id(&app, &with(authorize_query(&client), "scope", Some(asked))).await;
         let (_, view) = consent(&app, &session, "GET", &format!("/v1/oauth/requests/{id}"), None).await;
         assert_eq!(view["surface"], "ai", "{asked}: {view}");
@@ -625,13 +621,15 @@ async fn member_cannot_approve_admin() {
     assert_eq!(theirs["role"], "member");
     assert_eq!(theirs["grantable_scopes"], json!(["admin:read"]), "a member can't give admin:write: {view}");
 
-    let (status, err) = consent(&app, &member, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["admin:write"] }))).await;
+    let (status, err) =
+        consent(&app, &member, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["admin:write"] }))).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
     assert_eq!(err["error"]["code"], "scope_not_grantable", "{err}");
 
     // Not a member at all.
     let stranger = mcp_support::oauth_session(&app).await;
-    let (status, err) = consent(&app, &stranger, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["admin:read"] }))).await;
+    let (status, err) =
+        consent(&app, &stranger, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["admin:read"] }))).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
 }
 
@@ -652,14 +650,17 @@ async fn a_viewer_may_approve_reading_but_not_generation() {
     let theirs = view["orgs"].as_array().unwrap().iter().find(|o| o["id"] == org.as_str()).expect("the org they joined").clone();
     assert_eq!(theirs["role"], "viewer");
     assert_eq!(theirs["grantable_scopes"], json!(["ai:read"]), "{view}");
-    let (status, err) = consent(&app, &viewer, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["ai:generate"] }))).await;
+    let (status, err) =
+        consent(&app, &viewer, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["ai:generate"] }))).await;
     assert_eq!((status, err["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("scope_not_grantable")), "{err}");
-    let (status, answer) = consent(&app, &viewer, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["ai:read"] }))).await;
+    let (status, answer) =
+        consent(&app, &viewer, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["ai:read"] }))).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 
     // Nor management writes.
     let id = request_id(&app, &with(authorize_query(&client), "scope", Some("admin:read admin:write"))).await;
-    let (status, err) = consent(&app, &viewer, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["admin:write"] }))).await;
+    let (status, err) =
+        consent(&app, &viewer, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["admin:write"] }))).await;
     assert_eq!((status, err["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("scope_not_grantable")), "{err}");
 }
 
@@ -671,7 +672,8 @@ async fn approve_returns_code_redirect() {
     let session = mcp_support::oauth_session(&app).await;
     let org = own_org(&app, &session).await;
     let (status, answer) =
-        consent(&app, &session, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["ai:generate", "ai:read"] }))).await;
+        consent(&app, &session, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": org, "scopes": ["ai:generate", "ai:read"] })))
+            .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let to = answer["redirect_to"].as_str().unwrap();
     assert!(to.starts_with(&format!("{REDIRECT}?")), "{to}");
@@ -720,7 +722,10 @@ async fn deny_returns_access_denied() {
     assert_eq!(params["error"], "access_denied");
     assert_eq!(params["iss"], BASE);
     assert_eq!(params["state"], "st-1");
-    assert_eq!(consent(&app, &session, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": "x", "scopes": ["ai:read"] }))).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        consent(&app, &session, "POST", &format!("/v1/oauth/requests/{id}/approve"), Some(json!({ "org_id": "x", "scopes": ["ai:read"] }))).await.0,
+        StatusCode::CONFLICT
+    );
 }
 
 #[tokio::test]
@@ -959,7 +964,10 @@ async fn token_endpoint_errors() {
     };
     let bad = |e: &str| (StatusCode::BAD_REQUEST, e.to_string());
 
-    assert_eq!(error(form_post(&app, "/oauth/token", &[("grant_type", "client_credentials"), ("client_id", &flow.client)]).await), bad("unsupported_grant_type"));
+    assert_eq!(
+        error(form_post(&app, "/oauth/token", &[("grant_type", "client_credentials"), ("client_id", &flow.client)]).await),
+        bad("unsupported_grant_type")
+    );
     assert_eq!(error(form_post(&app, "/oauth/token", &[("grant_type", "authorization_code"), ("client_id", &flow.client)]).await), bad("invalid_request"));
     assert_eq!(error(form_post(&app, "/oauth/token", &[("client_id", &flow.client)]).await), bad("invalid_request"));
     let code = flow.code(&app, &authorize_query(&flow.client), &["ai:read"]).await;
@@ -1003,7 +1011,15 @@ async fn client_without_refresh_grant_gets_no_refresh_token() {
     let grant_id = store.get_token(&hashed(tokens["access_token"].as_str().unwrap())).await.unwrap().unwrap().grant_id;
     let now = chrono::Utc::now();
     let smuggled = "lgrt_smuggled-refresh-token-0000000000000000000";
-    let row = TokenRow { token_hash: hashed(smuggled), grant_id, kind: TokenKind::Refresh, created_at: now, expires_at: now + chrono::Duration::days(1), rotated_at: None, revoked_at: None };
+    let row = TokenRow {
+        token_hash: hashed(smuggled),
+        grant_id,
+        kind: TokenKind::Refresh,
+        created_at: now,
+        expires_at: now + chrono::Duration::days(1),
+        rotated_at: None,
+        revoked_at: None,
+    };
     store.insert_token(&row).await.unwrap();
     let (status, _, body) = form_post(&app, "/oauth/token", &refresh_with(&client, smuggled)).await;
     assert_eq!((status, body["error"].as_str()), (StatusCode::BAD_REQUEST, Some("unauthorized_client")), "{body}");
@@ -1296,7 +1312,10 @@ async fn a_grant_made_while_a_reset_commits_stops_working() {
 async fn an_app_gets_its_tokens_though_its_visit_cant_be_noted() {
     let (app, pool, _dir) = app_on_file().await;
     let flow = Flow::new(&app).await;
-    sqlx::query("CREATE TRIGGER no_notes BEFORE UPDATE OF last_used_at ON mcp_oauth_clients BEGIN SELECT RAISE(ABORT, 'no'); END").execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER no_notes BEFORE UPDATE OF last_used_at ON mcp_oauth_clients BEGIN SELECT RAISE(ABORT, 'no'); END")
+        .execute(&pool)
+        .await
+        .unwrap();
     let (_, refresh) = flow.tokens(&app, &["ai:read"]).await;
     let (status, _, renewed) = form_post(&app, "/oauth/token", &refresh_with(&flow.client, &refresh)).await;
     assert_eq!(status, StatusCode::OK, "{renewed}");
@@ -1471,7 +1490,11 @@ async fn grant_of_another_user_is_404() {
     let stranger = mcp_support::oauth_session(&app).await;
     assert_eq!(consent(&app, &stranger, "GET", "/v1/oauth/grants", None).await.1, json!([]));
     assert_eq!(consent(&app, &stranger, "DELETE", &format!("/v1/oauth/grants/{id}"), None).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(consent(&app, &stranger, "GET", &format!("/v1/oauth/grants?user_id={id}"), None).await.0, StatusCode::FORBIDDEN, "only the platform admin names a user");
+    assert_eq!(
+        consent(&app, &stranger, "GET", &format!("/v1/oauth/grants?user_id={id}"), None).await.0,
+        StatusCode::FORBIDDEN,
+        "only the platform admin names a user"
+    );
 
     // The platform admin can see and revoke anyone's, naming the person.
     let (user_id, _) = whoami(&app, &flow.session).await;
@@ -1517,10 +1540,7 @@ async fn auth_config_names_the_mcp_endpoints() {
     let (app, _db, _dir) = mcp_support::secured_app_with(Mode::Hosted, public).await;
     let (status, config) = get_json(&app, "/v1/auth/config").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        config["mcp"],
-        json!({ "ai_url": format!("{BASE}/mcp"), "admin_url": format!("{BASE}/admin/mcp"), "oauth": true })
-    );
+    assert_eq!(config["mcp"], json!({ "ai_url": format!("{BASE}/mcp"), "admin_url": format!("{BASE}/admin/mcp"), "oauth": true }));
 
     let (app, _db, _dir) = mcp_support::secured_app_with(Mode::Hosted, |c| {
         public(c);

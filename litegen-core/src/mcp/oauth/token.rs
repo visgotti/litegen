@@ -79,7 +79,9 @@ async fn authenticate(shared: &OAuthShared, store: &dyn McpOAuthStore, params: &
     };
     let client_id = match (params.get("client_id"), assertion) {
         (Some(id), _) => id.to_string(),
-        (None, Some(assertion)) => assertion::claimed_client(assertion).ok_or_else(|| TokenError::unauthenticated("the client assertion names no client (sub)"))?,
+        (None, Some(assertion)) => {
+            assertion::claimed_client(assertion).ok_or_else(|| TokenError::unauthenticated("the client assertion names no client (sub)"))?
+        }
         (None, None) => return Err(TokenError::request("client_id is required")),
     };
     let client = store.get_client(&client_id).await?.ok_or_else(TokenError::client)?;
@@ -192,16 +194,9 @@ async fn refresh(shared: &OAuthShared, store: &dyn McpOAuthStore, params: &Param
     if !uses_refresh_tokens(&client) {
         return Err(TokenError::bad("unauthorized_client", "this client registered without the refresh_token grant"));
     }
-    let row = store
-        .get_token(&sha256_hex(token))
-        .await?
-        .filter(|t| t.kind == TokenKind::Refresh)
-        .ok_or_else(|| TokenError::grant("the refresh token is unknown"))?;
-    let grant = store
-        .get_grant(&row.grant_id)
-        .await?
-        .filter(|g| g.revoked_at.is_none())
-        .ok_or_else(|| TokenError::grant("the app's access was revoked"))?;
+    let row =
+        store.get_token(&sha256_hex(token)).await?.filter(|t| t.kind == TokenKind::Refresh).ok_or_else(|| TokenError::grant("the refresh token is unknown"))?;
+    let grant = store.get_grant(&row.grant_id).await?.filter(|g| g.revoked_at.is_none()).ok_or_else(|| TokenError::grant("the app's access was revoked"))?;
     if grant.client_id != client_id {
         return Err(TokenError::grant("the refresh token was issued to another client"));
     }
@@ -304,13 +299,7 @@ fn mint(grant_id: &str, kind: TokenKind, now: DateTime<Utc>, ttl: Duration) -> (
 }
 
 fn answer(state: &AppState, access: String, refresh: Option<String>, scopes: &[String]) -> TokenAnswer {
-    TokenAnswer {
-        access_token: access,
-        token_type: "Bearer",
-        expires_in: access_ttl(state).num_seconds(),
-        refresh_token: refresh,
-        scope: scopes.join(" "),
-    }
+    TokenAnswer { access_token: access, token_type: "Bearer", expires_in: access_ttl(state).num_seconds(), refresh_token: refresh, scope: scopes.join(" ") }
 }
 
 fn access_ttl(state: &AppState) -> Duration {

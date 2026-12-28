@@ -86,10 +86,7 @@ fn close(a: f64, b: f64) -> bool {
 /// minute ago, as a dead process's has by then. For the tests that take
 /// their reservations through a guard, which leases them for [`LEASE`].
 pub(crate) async fn lapse_every_reservation(db: &crate::db::SqliteDatabase) {
-    sqlx::query("UPDATE reservations SET expires_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-60.000 seconds')")
-        .execute(db.pool())
-        .await
-        .unwrap();
+    sqlx::query("UPDATE reservations SET expires_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '-60.000 seconds')").execute(db.pool()).await.unwrap();
 }
 
 /// Held by each test that makes a lapsed record or sweeps: on a shared
@@ -410,12 +407,8 @@ async fn postgres_a_renewed_idempotency_key_outlasts_the_15_minutes() {
 async fn a_live_requests_reservation_is_renewed_and_a_dead_ones_given_back() {
     let db = crate::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap();
     let (live_key, dead_key) = (key(&db, None).await, key(&db, None).await);
-    let Reserved::Held(Some(live)) = reserve_on_key(&db, &live_key, 0.5).await.unwrap() else {
-        panic!("the live request's reservation has no record")
-    };
-    let Reserved::Held(Some(dead)) = reserve_on_key(&db, &dead_key, 0.5).await.unwrap() else {
-        panic!("the dead request's reservation has no record")
-    };
+    let Reserved::Held(Some(live)) = reserve_on_key(&db, &live_key, 0.5).await.unwrap() else { panic!("the live request's reservation has no record") };
+    let Reserved::Held(Some(dead)) = reserve_on_key(&db, &dead_key, 0.5).await.unwrap() else { panic!("the dead request's reservation has no record") };
     // Its request is gone: nothing renews it any more.
     drop(dead);
     lapse_every_reservation(&db).await;
@@ -709,9 +702,7 @@ impl ReservationStore for NotesItsStart {
 async fn a_reservations_lease_is_reckoned_from_before_its_statement() {
     let db = crate::db::SqliteDatabase::connect("sqlite::memory:").await.unwrap();
     let notes = NotesItsStart::default();
-    let Reserved::Held(Some(live)) = reserve_on_key_in(Some(&notes), &db, &Uuid::new_v4(), 0.5).await.unwrap() else {
-        panic!("not held")
-    };
+    let Reserved::Held(Some(live)) = reserve_on_key_in(Some(&notes), &db, &Uuid::new_v4(), 0.5).await.unwrap() else { panic!("not held") };
     let began = notes.0.lock().unwrap().expect("the statement ran");
     let reckoned_from = live.held_until().expect("held") - (LEASE.to_std().unwrap() - LEASE_MARGIN);
     assert!(reckoned_from <= began, "the key's lease was reckoned from {:?} after its statement began", reckoned_from - began);
@@ -742,9 +733,7 @@ async fn a_settle_that_fails_once_is_tried_again_and_charges_once() {
     assert!(close(tokens(&*db, &k).await, CHARGED + 0.3), "a settlement that failed once: {} used (1.5: never settled)", tokens(&*db, &k).await);
 
     let row = limits_row(&*db, None).await;
-    let Reserved::Held(Some(live)) = reserve_on_limits(&*db, db.management().unwrap(), EntityType::App, &row, 0.5).await.unwrap() else {
-        panic!("no record")
-    };
+    let Reserved::Held(Some(live)) = reserve_on_limits(&*db, db.management().unwrap(), EntityType::App, &row, 0.5).await.unwrap() else { panic!("no record") };
     let attempt = settle_row_on(db.clone(), live.id().to_string(), row.clone(), 0.3, FirstSettle::Fails);
     let (_, retries) = settle_recorded(live, format!("app {row}"), 0.3, &QUICK, attempt, Option::is_some).await;
     if let Some(retries) = retries {
@@ -788,9 +777,7 @@ async fn a_settle_whose_answer_was_lost_charges_once() {
     assert!(close(tokens(&*db, &k).await, CHARGED + 0.3), "a settlement whose answer was lost: {} used (1.6: charged twice)", tokens(&*db, &k).await);
 
     let row = limits_row(&*db, None).await;
-    let Reserved::Held(Some(live)) = reserve_on_limits(&*db, db.management().unwrap(), EntityType::App, &row, 0.5).await.unwrap() else {
-        panic!("no record")
-    };
+    let Reserved::Held(Some(live)) = reserve_on_limits(&*db, db.management().unwrap(), EntityType::App, &row, 0.5).await.unwrap() else { panic!("no record") };
     let attempt = settle_row_on(db.clone(), live.id().to_string(), row.clone(), 0.3, FirstSettle::LandsButItsAnswerIsLost);
     let (_, retries) = settle_recorded(live, format!("app {row}"), 0.3, &QUICK, attempt, Option::is_some).await;
     if let Some(retries) = retries {

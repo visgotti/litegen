@@ -138,9 +138,9 @@
 //! renderer, the authority where three.js's loader is wrong (its USD bugs are
 //! listed there with the source lines) — and runs `usdchecker --arkit` on each.
 
+use super::budget::Budget;
 use super::package::{Package, PackageFile, Sidecars};
 use super::scene::{AlphaMode, AnimPath, Capabilities, Interpolation, LayerSupport, Loss, LossKind, MaterialSupport, Scene, Topology, Transform};
-use super::budget::Budget;
 use super::usd_stage::{Layer, Stage};
 use super::zip;
 use super::{math, pose, LightUnits, MeshError, MeshFormat, SceneRead, UsdClips, UsdzRoot, WriteOptions};
@@ -592,19 +592,11 @@ fn linearize_animation(s: &mut Scene, fps: f32) -> Result<(), MeshError> {
     let targets: Vec<usize> = s.nodes.iter().map(|n| n.mesh.map_or(0, |m| s.meshes[m].target_count())).collect();
     let mut resampled = 0usize;
     for (anim, grid) in s.animations.iter().zip(&grids) {
-        let cubic_width: usize = anim
-            .channels
-            .iter()
-            .filter(|c| c.interpolation == Interpolation::CubicSpline)
-            .map(|c| c.stride(targets[c.node]))
-            .sum();
+        let cubic_width: usize = anim.channels.iter().filter(|c| c.interpolation == Interpolation::CubicSpline).map(|c| c.stride(targets[c.node])).sum();
         resampled = resampled.saturating_add(grid.len().saturating_mul(cubic_width));
     }
     if resampled > pose::MAX_RESAMPLED_VALUES {
-        return Err(MeshError::Unsupported(format!(
-            "the animation's cubic channels would resample to more than {} keyed values",
-            pose::MAX_RESAMPLED_VALUES
-        )));
+        return Err(MeshError::Unsupported(format!("the animation's cubic channels would resample to more than {} keyed values", pose::MAX_RESAMPLED_VALUES)));
     }
     let joints: std::collections::HashSet<usize> = s.skins.iter().flat_map(|k| k.joints.iter().copied()).collect();
     for (ai, ch) in s.animations.iter_mut().enumerate().flat_map(|(ai, a)| a.channels.iter_mut().map(move |ch| (ai, ch))) {
@@ -879,9 +871,9 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
         .filter(|m| !m.unlit)
         .filter(|m| {
             let usd = usd_coat_normal(m);
-            m.clearcoat.as_ref().is_some_and(|c| {
-                !reads_as_no_coat(c) && (c.normal_texture.is_some() || usd.0.is_some()) && (c.normal_texture.as_ref(), c.normal_scale) != usd
-            })
+            m.clearcoat
+                .as_ref()
+                .is_some_and(|c| !reads_as_no_coat(c) && (c.normal_texture.is_some() || usd.0.is_some()) && (c.normal_texture.as_ref(), c.normal_scale) != usd)
         })
         .count();
     if textures && coats > 0 {
@@ -925,10 +917,8 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
     // `prepare` leaves a line's normals out, and every morph target's with
     // them (a curve's normals orient a ribbon), where `scene::losses` says
     // nothing of normals as USD holds them. A point keeps its own.
-    let curve_normals = prims
-        .iter()
-        .filter(|p| p.topology == Topology::Lines && (p.normals.is_some() || p.targets.iter().any(|t| t.normals.is_some())))
-        .count();
+    let curve_normals =
+        prims.iter().filter(|p| p.topology == Topology::Lines && (p.normals.is_some() || p.targets.iter().any(|t| t.normals.is_some()))).count();
     if curve_normals > 0 {
         push(
             LossKind::Normals,
@@ -936,11 +926,15 @@ pub fn losses(scene: &Scene, target: &str, textures: bool, clips: UsdClips) -> V
             "writes a line as a `BasisCurves`, whose normals orient a ribbon, so they are left out",
         );
     }
-    let clashing = scene.materials.iter().filter(|m| {
-        // An unlit material samples its base colour alone.
-        let refs: Vec<_> = if m.unlit { m.base_color_texture.iter().collect() } else { m.texture_refs().map(|(_, r)| r).collect() };
-        refs.iter().any(|a| refs.iter().any(|b| a.uv_set == b.uv_set && a.transform != b.transform))
-    }).count();
+    let clashing = scene
+        .materials
+        .iter()
+        .filter(|m| {
+            // An unlit material samples its base colour alone.
+            let refs: Vec<_> = if m.unlit { m.base_color_texture.iter().collect() } else { m.texture_refs().map(|(_, r)| r).collect() };
+            refs.iter().any(|a| refs.iter().any(|b| a.uv_set == b.uv_set && a.transform != b.transform))
+        })
+        .count();
     if clashing > 0 {
         push(
             LossKind::TextureTransforms,
@@ -1101,8 +1095,7 @@ mod tests {
         tol: f32,
     }
 
-    const FULL: Check =
-        Check { materials: true, textures: true, colors: true, normals: true, uvs: true, unread_uvs: true, tol: 1e-5 };
+    const FULL: Check = Check { materials: true, textures: true, colors: true, normals: true, uvs: true, unread_uvs: true, tol: 1e-5 };
 
     /// The two scenes draw the same thing: primitive by primitive in
     /// traversal order, at rest and at every sample time.
@@ -1139,10 +1132,7 @@ mod tests {
                 }
                 if check.colors {
                     match (&x.colors, &y.colors) {
-                        (Some(p), Some(q)) => assert!(
-                            p.iter().zip(q).all(|(c, d)| (0..4).all(|k| (c[k] - d[k]).abs() < 1e-5)),
-                            "{at}: vertex colours differ"
-                        ),
+                        (Some(p), Some(q)) => assert!(p.iter().zip(q).all(|(c, d)| (0..4).all(|k| (c[k] - d[k]).abs() < 1e-5)), "{at}: vertex colours differ"),
                         (None, None) => {}
                         (p, q) => panic!("{at}: vertex colours present {} vs {}", p.is_some(), q.is_some()),
                     }
@@ -1199,12 +1189,14 @@ mod tests {
         // of the key times of that clip's joint channels.
         for (ai, anim) in want.animations.iter().enumerate() {
             for joints in super::super::usd_write::skeleton_sets(want).unwrap().into_iter().map(|set| set.joints) {
-                let mut times: Vec<f32> = anim.channels.iter().filter(|c| joints.contains(&c.node) && c.path != AnimPath::Weights).flat_map(|c| c.times.iter().copied()).collect();
+                let mut times: Vec<f32> =
+                    anim.channels.iter().filter(|c| joints.contains(&c.node) && c.path != AnimPath::Weights).flat_map(|c| c.times.iter().copied()).collect();
                 times.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 times.dedup();
                 for (i, c) in anim.channels.iter().enumerate().filter(|(_, c)| c.path == AnimPath::Scale && joints.contains(&c.node)) {
                     let values: Vec<f32> = times.iter().flat_map(|t| pose::sample_channel(c, *t, 3).into_iter().map(to_half_precision)).collect();
-                    out.animations[ai].channels[i] = Channel { node: c.node, path: AnimPath::Scale, interpolation: Interpolation::Linear, times: times.clone(), values };
+                    out.animations[ai].channels[i] =
+                        Channel { node: c.node, path: AnimPath::Scale, interpolation: Interpolation::Linear, times: times.clone(), values };
                 }
             }
         }
@@ -1214,7 +1206,9 @@ mod tests {
     #[test]
     fn every_fixture_round_trips_through_usdz_and_usda() {
         for (name, fixture) in fixtures::all() {
-            for (fmt, single) in [(MeshFormat::Usdz, true), (MeshFormat::Usda, false), (MeshFormat::Usda, true), (MeshFormat::Usdc, false), (MeshFormat::Usdc, true)] {
+            for (fmt, single) in
+                [(MeshFormat::Usdz, true), (MeshFormat::Usda, false), (MeshFormat::Usda, true), (MeshFormat::Usdc, false), (MeshFormat::Usdc, true)]
+            {
                 let ctx = format!("{name} {fmt}{}", if single { " single" } else { " package" });
                 let opts = WriteOptions { self_contained: single, ..Default::default() };
                 let want = fmt.prepare(&fixture, opts).unwrap();
@@ -1329,7 +1323,8 @@ mod tests {
         const HALF_F32_ULP_AT_ONE: f64 = 1.0 / 16_777_216.0; // 2^-24
         let f32d = |x: f64| f64::from(x as f32);
         for (i, (node, other)) in text.nodes.iter_mut().zip(&crate_read.nodes).enumerate() {
-            if let (Transform::Trs { translation, rotation, scale }, Transform::Trs { rotation: crate_rotation, .. }) = (&mut node.transform, &other.transform) {
+            if let (Transform::Trs { translation, rotation, scale }, Transform::Trs { rotation: crate_rotation, .. }) = (&mut node.transform, &other.transform)
+            {
                 *translation = translation.map(f32d);
                 *scale = scale.map(f32d);
                 for (c, axis) in ["x", "y", "z", "w"].into_iter().enumerate() {
@@ -1378,7 +1373,10 @@ mod tests {
                 for as_format in [MeshFormat::Usdc, MeshFormat::Usda] {
                     let got = read_scene(layer, as_format, &MemorySidecars { files: &binary.package.files })
                         .unwrap_or_else(|e| panic!("{ctx}: read the crate as {as_format}: {e}"));
-                    assert!(got.scene == transforms_at_f32(want.scene.clone(), &got.scene), "{ctx}: the crate read as {as_format} is another scene than the text");
+                    assert!(
+                        got.scene == transforms_at_f32(want.scene.clone(), &got.scene),
+                        "{ctx}: the crate read as {as_format} is another scene than the text"
+                    );
                     assert_eq!(got.warnings, want.warnings, "{ctx}: read as {as_format}: the same warnings");
                 }
             }
@@ -1411,7 +1409,10 @@ mod tests {
         let (slow, fast) = (at(24), at(60));
         assert!(slow != fast, "the keys follow the requested fps");
         let text_at_24 = write(&skinned, MeshFormat::Usda, WriteOptions { fps: Some(24), ..Default::default() });
-        let (a, b) = (read_scene(&text_at_24.files[0].bytes, MeshFormat::Usda, &NoSidecars).unwrap(), read_scene(&slow.files[0].bytes, MeshFormat::Usdc, &NoSidecars).unwrap());
+        let (a, b) = (
+            read_scene(&text_at_24.files[0].bytes, MeshFormat::Usda, &NoSidecars).unwrap(),
+            read_scene(&slow.files[0].bytes, MeshFormat::Usdc, &NoSidecars).unwrap(),
+        );
         assert!(a.scene == b.scene, "a crate keyed at 24 fps reads as the 24 fps text");
 
         // The read end: a light with no litegen `customData` (every one
@@ -1510,10 +1511,8 @@ mod tests {
                 Channel { node: 2, ..ch(AnimPath::Translation, Interpolation::CubicSpline, cubic, vec![0.0, 2.0]) },
             ],
         });
-        s.animations.push(Animation {
-            name: Some("Second".into()),
-            channels: vec![ch(AnimPath::Translation, Interpolation::Linear, vec![0.0; 6], vec![0.0, 1.0])],
-        });
+        s.animations
+            .push(Animation { name: Some("Second".into()), channels: vec![ch(AnimPath::Translation, Interpolation::Linear, vec![0.0; 6], vec![0.0, 1.0])] });
         s.materials[1].unlit = true;
         let n = s.meshes[0].primitives[0].positions.len();
         s.meshes[0].primitives[0].tangents = Some(vec![[1.0, 0.0, 0.0, 1.0]; n]);
@@ -1776,7 +1775,9 @@ def Xform "A" (
     fn instancing_cannot_amplify_a_small_file_past_the_vertex_ceiling() {
         // One 1000-point mesh referenced 5000 times is 5M vertices from a
         // ~300 KB file.
-        let mut t = String::from("#usda 1.0\ndef Mesh \"Proto\" {\n    int[] faceVertexCounts = [3]\n    int[] faceVertexIndices = [0, 1, 2]\n    point3f[] points = [");
+        let mut t = String::from(
+            "#usda 1.0\ndef Mesh \"Proto\" {\n    int[] faceVertexCounts = [3]\n    int[] faceVertexIndices = [0, 1, 2]\n    point3f[] points = [",
+        );
         for i in 0..1000 {
             t.push_str(&format!("({i}, 0, 0), "));
         }
@@ -1868,8 +1869,7 @@ def Xform "A" (
     /// Each distinct vertex of `p` as its position and its uv sets, in
     /// position order: the same whatever vertex order a reader chooses.
     fn corner_sets(p: &Primitive) -> Vec<([f32; 3], Vec<[f32; 2]>)> {
-        let mut out: Vec<([f32; 3], Vec<[f32; 2]>)> =
-            (0..p.positions.len()).map(|v| (p.positions[v], p.uvs.iter().map(|set| set[v]).collect())).collect();
+        let mut out: Vec<([f32; 3], Vec<[f32; 2]>)> = (0..p.positions.len()).map(|v| (p.positions[v], p.uvs.iter().map(|set| set[v]).collect())).collect();
         out.sort_by_key(|(at, _)| at.map(f32::to_bits));
         out.dedup();
         out
@@ -1981,12 +1981,8 @@ def Xform "A" (
     /// corners' `(u, v)` to `((u + i) / 8, (v + 7 − i) / 8)`, exact in every
     /// text format, V flip included.
     fn nine_set_quad() -> Scene {
-        let corners: [([f32; 3], [f32; 2]); 4] = [
-            ([-0.5, -0.5, 0.0], [0.0, 1.0]),
-            ([0.5, -0.5, 0.0], [1.0, 1.0]),
-            ([0.5, 0.5, 0.0], [1.0, 0.0]),
-            ([-0.5, 0.5, 0.0], [0.0, 0.0]),
-        ];
+        let corners: [([f32; 3], [f32; 2]); 4] =
+            [([-0.5, -0.5, 0.0], [0.0, 1.0]), ([0.5, -0.5, 0.0], [1.0, 1.0]), ([0.5, 0.5, 0.0], [1.0, 0.0]), ([-0.5, 0.5, 0.0], [0.0, 0.0])];
         let p = Primitive {
             positions: corners.iter().map(|(at, _)| *at).collect(),
             normals: Some(vec![[0.0, 0.0, 1.0]; 4]),
@@ -2369,7 +2365,13 @@ def Xform "A" (
             // each vertex shows, the colour times the material's base.
             let shown = |s: &Scene, name: &str| -> Vec<[f32; 4]> {
                 let b = material_named(s, name).base_color;
-                prim_named(s, name).colors.as_ref().unwrap_or_else(|| panic!("{ctx}: {name} has no vertex colours")).iter().map(|c| [c[0] * b[0], c[1] * b[1], c[2] * b[2], c[3] * b[3]]).collect()
+                prim_named(s, name)
+                    .colors
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{ctx}: {name} has no vertex colours"))
+                    .iter()
+                    .map(|c| [c[0] * b[0], c[1] * b[1], c[2] * b[2], c[3] * b[3]])
+                    .collect()
             };
             for name in ["coloured", "coloured_blend"] {
                 let (a, b) = (shown(&want, name), shown(&r.scene, name));
@@ -2392,7 +2394,10 @@ def Xform "A" (
         assert!(has(&map, "float4 inputs:scale = (0.8, 0.8, 0.8, 0.5)"), "{text}");
         let coloured = material_block(layer, "coloured");
         assert!(connects(&coloured, "color3f", "emissiveColor", "VertexColor.outputs:result"), "the vertex colour is the emission\n{text}");
-        assert!(has(&coloured, "color3f inputs:emissiveColor = (0.5, 0.5, 1)"), "with the base colour beside it for readers that cannot follow a primvar\n{text}");
+        assert!(
+            has(&coloured, "color3f inputs:emissiveColor = (0.5, 0.5, 1)"),
+            "with the base colour beside it for readers that cannot follow a primvar\n{text}"
+        );
         assert!(has(&coloured, "color3f inputs:diffuseColor = (0, 0, 0)"), "{text}");
         assert!(coloured.iter().all(|l| !l.starts_with("color3f inputs:diffuseColor.connect")), "{text}");
         let blend = material_block(layer, "coloured_blend");
@@ -2443,7 +2448,11 @@ def Xform "A" (
             assert!(block.iter().all(|l| !l.contains(&format!("inputs:{input}"))), "{input} is written for an unlit material\n{text}");
         }
         assert!(block.iter().any(|l| l == "float inputs:metallic = 1") && block.iter().any(|l| l == "float inputs:roughness = 1"), "{text}");
-        assert!(w.package.files.iter().all(|f| f.path != "textures/bands.png"), "the image only the lit layers sampled is not packaged: {:?}", w.package.files.iter().map(|f| &f.path).collect::<Vec<_>>());
+        assert!(
+            w.package.files.iter().all(|f| f.path != "textures/bands.png"),
+            "the image only the lit layers sampled is not packaged: {:?}",
+            w.package.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
         let r = read_scene(layer, MeshFormat::Usda, &MemorySidecars { files: &w.package.files }).unwrap();
         let m = material_named(&r.scene, "busy");
         assert!(m.unlit && m.clearcoat.is_none() && m.ior.is_none() && m.normal_texture.is_none() && m.occlusion_texture.is_none(), "{m:?}");
@@ -2508,7 +2517,13 @@ def Xform "A" (
     fn a_clearcoat_over_an_ior_other_than_1_5_is_reported() {
         use super::super::scene::Clearcoat;
         let cases = [("zero", 1.0, Some(0.0)), ("low", 1.0, Some(1.45)), ("glass", 1.0, Some(1.5)), ("unset", 1.0, None), ("uncoated", 0.0, Some(1.45))];
-        let back = [("zero", Some(1.0), Some(0.0)), ("low", Some(1.0), Some(1.45)), ("glass", Some(1.0), None), ("unset", Some(1.0), None), ("uncoated", None, Some(1.45))];
+        let back = [
+            ("zero", Some(1.0), Some(0.0)),
+            ("low", Some(1.0), Some(1.45)),
+            ("glass", Some(1.0), None),
+            ("unset", Some(1.0), None),
+            ("uncoated", None, Some(1.45)),
+        ];
         let coat = |&(name, factor, ior): &(&str, f32, Option<f32>)| Material {
             name: Some(name.into()),
             clearcoat: Some(Clearcoat { factor, ..Default::default() }),
@@ -2593,7 +2608,8 @@ def Xform "A" (
             clearcoat: Some(Clearcoat { factor: 0.0, roughness: 0.4, roughness_texture: map(1), normal_texture: map(1), ..Default::default() }),
             ..Default::default()
         };
-        let mapped = Material { name: Some("mapped".into()), clearcoat: Some(Clearcoat { factor: 0.0, texture: map(0), ..Default::default() }), ..Default::default() };
+        let mapped =
+            Material { name: Some("mapped".into()), clearcoat: Some(Clearcoat { factor: 0.0, texture: map(0), ..Default::default() }), ..Default::default() };
         let glass = Material { name: Some("glass".into()), ior: Some(1.5), ..Default::default() };
         let s = quads(vec![zero, mapped, glass], 1);
         for (fmt, single) in [(MeshFormat::Usdz, false), (MeshFormat::Usda, false), (MeshFormat::Usda, true)] {
@@ -2881,7 +2897,11 @@ def Xform "A" (
         let m = &whole.scene.materials[0];
         assert!(m.normal_texture.is_some() && m.normal_scale == 0.5, "{name}: the base normal map");
         let c = m.clearcoat.as_ref().unwrap_or_else(|| panic!("{name}: no clearcoat"));
-        assert_eq!((c.factor, c.texture.is_some(), c.roughness, &c.roughness_texture), (0.8, true, 0.01, &None), "{name}: R at its scale, the biased G left out");
+        assert_eq!(
+            (c.factor, c.texture.is_some(), c.roughness, &c.roughness_texture),
+            (0.8, true, 0.01, &None),
+            "{name}: R at its scale, the biased G left out"
+        );
         assert_eq!((&c.normal_texture, c.normal_scale), (&m.normal_texture, 0.5), "{name}: the coat takes the base normal map");
         assert!(whole.warnings.iter().any(|w| w.contains("biases its clearcoatRoughness map")), "{name}: {:?}", whole.warnings);
         layer_sweep(name, text.as_bytes(), 0..text.len(), |bytes| {
@@ -3572,7 +3592,9 @@ def Xform "A"
     fn blend_shapes_and_skins_are_charged_as_they_are_built() {
         let points: String = (0..16_002).map(|i| format!("({}, {}, 0)", i % 200, i / 200)).collect::<Vec<_>>().join(", ");
         let indices: String = (0..16_002).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
-        let shapes: String = (0..1024).map(|k| format!("def BlendShape \"s{k}\" {{\n uniform vector3f[] offsets = [(0, 0, 1)]\n uniform int[] pointIndices = [{k}]\n}}\n")).collect();
+        let shapes: String = (0..1024)
+            .map(|k| format!("def BlendShape \"s{k}\" {{\n uniform vector3f[] offsets = [(0, 0, 1)]\n uniform int[] pointIndices = [{k}]\n}}\n"))
+            .collect();
         let names: String = (0..1024).map(|k| format!("\"s{k}\"")).collect::<Vec<_>>().join(", ");
         let targets: String = (0..1024).map(|k| format!("</R/M/s{k}>")).collect::<Vec<_>>().join(", ");
         let body = format!(
@@ -3701,7 +3723,9 @@ def Xform "A"
     fn every_copy_of_a_shared_name_is_charged() {
         let name = "n".repeat(20_000);
         let light = format!("customData = {{ dictionary litegen = {{ token type = \"point\"\n string name = \"{name}\"\n double3 color = (1, 1, 1)\n double intensity = 1 }} }}");
-        let camera = format!("customData = {{ dictionary litegen = {{ token type = \"perspective\"\n string name = \"{name}\"\n double yfov = 1\n double znear = 1 }} }}");
+        let camera = format!(
+            "customData = {{ dictionary litegen = {{ token type = \"perspective\"\n string name = \"{name}\"\n double yfov = 1\n double znear = 1 }} }}"
+        );
         for (what, proto) in [
             ("a blend shape", format!("def Mesh \"M\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n uniform token[] skel:blendShapes = [\"{name}\"]\n rel skel:blendShapeTargets = [</R/none>]\n }}")),
             ("a light", format!("def SphereLight \"L\" ({light}) {{}}")),
@@ -3746,7 +3770,8 @@ def Xform "A"
         };
         let read = |layouts: usize| {
             let budget = Budget::default();
-            let r = read_layer_within(usda(&body(layouts)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
+            let r = read_layer_within(usda(&body(layouts)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget)
+                .unwrap();
             let sets: Vec<u32> = r.scene.materials.iter().map(|m| m.base_color_texture.as_ref().unwrap().uv_set).collect();
             assert_eq!(sets, (1..=layouts as u32).collect::<Vec<_>>(), "a copy for each layout: {:?}", r.warnings);
             budget.spent(Cost::Memory)
@@ -3761,16 +3786,29 @@ def Xform "A"
     fn every_mesh_is_charged_for_the_names_its_material_reads() {
         let name = "n".repeat(20_000);
         let body = |meshes: usize, input: &str, reader: &str| {
-            let meshes: String = (0..meshes).map(|m| format!("def Mesh \"M{m}\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {{\n{QUAD} rel material:binding = </R/Mat>\n}}\n")).collect();
+            let meshes: String = (0..meshes)
+                .map(|m| format!("def Mesh \"M{m}\" (prepend apiSchemas = [\"MaterialBindingAPI\"]) {{\n{QUAD} rel material:binding = </R/Mat>\n}}\n"))
+                .collect();
             format!(
                 "{meshes}def Material \"Mat\" {{\n token outputs:surface.connect = </R/Mat/PS.outputs:surface>\n def Shader \"PS\" {{ uniform token info:id = \"UsdPreviewSurface\"\n {input}.connect = </R/Mat/{reader}>\n token outputs:surface }}\n def Shader \"T\" {{ uniform token info:id = \"UsdUVTexture\"\n asset inputs:file = @t.png@\n float2 inputs:st.connect = </R/Mat/V.outputs:result>\n float3 outputs:rgb }}\n def Shader \"V\" {{ uniform token info:id = \"UsdPrimvarReader_float3\"\n string inputs:varname = \"{name}\"\n float3 outputs:result }}\n}}\n"
             )
         };
         let files = [PackageFile { path: "t.png".into(), bytes: fixtures::quadrant_png() }];
-        for (input, reader) in [("color3f inputs:diffuseColor", "V.outputs:result"), ("float inputs:opacity", "V.outputs:result"), ("color3f inputs:diffuseColor", "T.outputs:rgb")] {
+        for (input, reader) in [
+            ("color3f inputs:diffuseColor", "V.outputs:result"),
+            ("float inputs:opacity", "V.outputs:result"),
+            ("color3f inputs:diffuseColor", "T.outputs:rgb"),
+        ] {
             let visits = |meshes: usize| {
                 let budget = Budget::default();
-                read_layer_within(usda(&body(meshes, input, reader)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
+                read_layer_within(
+                    usda(&body(meshes, input, reader)).as_bytes(),
+                    &MemorySidecars { files: &files },
+                    LightUnits::default(),
+                    MeshFormat::Usda,
+                    &budget,
+                )
+                .unwrap();
                 budget.spent(Cost::Visits)
             };
             let each = (visits(20) - visits(10)) / 10;
@@ -3790,7 +3828,10 @@ def Xform "A"
                 .collect();
             let mut text = animation_rig(clips, Some(0), &more);
             for k in 0..clips {
-                text = text.replace(&format!("def SkelAnimation \"a{k}\""), &format!("def SkelAnimation \"a{k}\" (customData = {{ string originalName = \"{k}{name}\" }})"));
+                text = text.replace(
+                    &format!("def SkelAnimation \"a{k}\""),
+                    &format!("def SkelAnimation \"a{k}\" (customData = {{ string originalName = \"{k}{name}\" }})"),
+                );
             }
             let budget = Budget::default();
             let r = read_layer_within(text.as_bytes(), &NoSidecars, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
@@ -3832,7 +3873,8 @@ def Xform "A"
         let mut t = format!("def SkelRoot \"Rig\" {{\n def SkelAnimation \"A\" {{\n uniform token[] blendShapes = [{names}]\n float[] blendShapeWeights.timeSamples = {{ {samples} }}\n }}\n def Skeleton \"S\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n rel skel:animationSource = </R/Rig/A>\n }}\n");
         for m in 0..meshes {
             let targets = joined((0..shapes).map(|s| format!("</R/Rig/m{m}/s{s}>")));
-            let prims: String = (0..shapes).map(|s| format!("def BlendShape \"s{s}\" {{\n uniform vector3f[] offsets = [(0, 0, 1), (0, 0, 1), (0, 0, 1)]\n }}\n")).collect();
+            let prims: String =
+                (0..shapes).map(|s| format!("def BlendShape \"s{s}\" {{\n uniform vector3f[] offsets = [(0, 0, 1), (0, 0, 1), (0, 0, 1)]\n }}\n")).collect();
             t.push_str(&format!(
                 "def Mesh \"m{m}\" (prepend apiSchemas = [\"SkelBindingAPI\"]) {{\n int[] faceVertexCounts = [3]\n int[] faceVertexIndices = [0, 1, 2]\n point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n uniform token[] skel:blendShapes = [{names}]\n rel skel:blendShapeTargets = [{targets}]\n rel skel:skeleton = </R/Rig/S>\n{prims}}}\n"
             ));
@@ -3877,7 +3919,8 @@ def Xform "A"
         };
         let read = |materials: usize| {
             let budget = Budget::default();
-            let r = read_layer_within(usda(&body(materials)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget).unwrap();
+            let r = read_layer_within(usda(&body(materials)).as_bytes(), &MemorySidecars { files: &files }, LightUnits::default(), MeshFormat::Usda, &budget)
+                .unwrap();
             assert!(r.warnings.is_empty(), "{:?}", r.warnings);
             (r.scene, budget.spent(Cost::Pixels), budget.spent(Cost::Expanded))
         };
@@ -3894,7 +3937,9 @@ def Xform "A"
     fn a_transform_of_many_ops_is_refused() {
         let body = |ops: usize| {
             let order = joined(vec!["\"xformOp:translate\""; ops]);
-            format!("def Xform \"X\" {{\n double3 xformOp:translate = (1, 0, 0)\n uniform token[] xformOpOrder = [{order}]\n def Mesh \"M\" {{\n{QUAD}\n }}\n}}\n")
+            format!(
+                "def Xform \"X\" {{\n double3 xformOp:translate = (1, 0, 0)\n uniform token[] xformOpOrder = [{order}]\n def Mesh \"M\" {{\n{QUAD}\n }}\n}}\n"
+            )
         };
         let r = read_text(&body(128), &[]);
         let x = r.scene.nodes.iter().find(|n| n.name.as_deref() == Some("X")).unwrap();
@@ -3971,7 +4016,8 @@ def Xform "A"
     #[test]
     fn a_sublayers_own_time_codes_per_second_are_honoured() {
         let sub = format!("#usda 1.0\n(\n    timeCodesPerSecond = 48\n)\ndef Xform \"R\" {{\n{}\n}}\n", moved("Moved"));
-        let root = "#usda 1.0\n(\n    defaultPrim = \"R\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n    timeCodesPerSecond = 24\n    subLayers = [@sub.usda@]\n)\n";
+        let root =
+            "#usda 1.0\n(\n    defaultPrim = \"R\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n    timeCodesPerSecond = 24\n    subLayers = [@sub.usda@]\n)\n";
         let r = read_package(&[("root.usda", root), ("sub.usda", &sub)]);
         let p = first_point_at(&r, 0.5);
         assert!((p[0] - 6.0).abs() < 1e-3, "halfway through the second: {p:?} {:?}", r.warnings);
@@ -4014,7 +4060,8 @@ def Xform "A"
         let sub = format!(
             "#usda 1.0\n(\n    timeCodesPerSecond = 48\n)\ndef Xform \"R\" {{\n def Xform \"Moved\" (\n prepend references = </Anim>\n )\n {{\n }}\n}}\nclass Xform \"Anim\" {{\n double3 xformOp:translate.timeSamples = {{ 0: (0, 0, 0), 48: (10, 0, 0) }}\n uniform token[] xformOpOrder = [\"xformOp:translate\"]\n {TRI}\n}}\n"
         );
-        let root = "#usda 1.0\n(\n    defaultPrim = \"R\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n    timeCodesPerSecond = 24\n    subLayers = [@sub.usda@]\n)\n";
+        let root =
+            "#usda 1.0\n(\n    defaultPrim = \"R\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n    timeCodesPerSecond = 24\n    subLayers = [@sub.usda@]\n)\n";
         let r = read_package(&[("root.usda", root), ("sub.usda", &sub)]);
         let p = first_point_at(&r, 0.5);
         assert!((p[0] - 6.0).abs() < 1e-3, "halfway through the second: {p:?} {:?}", r.warnings);
@@ -4525,7 +4572,8 @@ def SphereLight "spot_node" (
         light_prims(layer)
             .into_iter()
             .map(|(name, text)| {
-                let line = text.lines().find_map(|l| l.trim().strip_prefix("float inputs:intensity = ")).unwrap_or_else(|| panic!("{name}: no inputs:intensity"));
+                let line =
+                    text.lines().find_map(|l| l.trim().strip_prefix("float inputs:intensity = ")).unwrap_or_else(|| panic!("{name}: no inputs:intensity"));
                 (name, line.parse::<f32>().unwrap_or_else(|e| panic!("{line}: {e}")))
             })
             .collect()
@@ -4609,13 +4657,8 @@ def SphereLight "spot_node" (
 
     /// The ways `fixtures::clips()` is written: a USDZ, and a USDA and a USDC
     /// each as a package and as one file.
-    const CLIP_WAYS: [(MeshFormat, bool); 5] = [
-        (MeshFormat::Usdz, true),
-        (MeshFormat::Usda, false),
-        (MeshFormat::Usda, true),
-        (MeshFormat::Usdc, false),
-        (MeshFormat::Usdc, true),
-    ];
+    const CLIP_WAYS: [(MeshFormat, bool); 5] =
+        [(MeshFormat::Usdz, true), (MeshFormat::Usda, false), (MeshFormat::Usda, true), (MeshFormat::Usdc, false), (MeshFormat::Usdc, true)];
 
     fn clip_opts(single: bool, clips: Option<UsdClips>) -> WriteOptions {
         WriteOptions { self_contained: single, usd_clips: clips, ..Default::default() }
@@ -4717,7 +4760,12 @@ def SphereLight "spot_node" (
             for (fmt, single) in CLIP_WAYS {
                 let default = write(&scene, fmt, single, None);
                 for word in [UsdClips::First, UsdClips::All] {
-                    assert!(default == write(&scene, fmt, single, Some(word)), "{name} {}: `{}` writes what the default does", clip_ctx(fmt, single), word.as_str());
+                    assert!(
+                        default == write(&scene, fmt, single, Some(word)),
+                        "{name} {}: `{}` writes what the default does",
+                        clip_ctx(fmt, single),
+                        word.as_str()
+                    );
                 }
             }
         }
@@ -4739,11 +4787,7 @@ def SphereLight "spot_node" (
             let want = fmt.prepare(&fixture, opts).unwrap();
             let r = read_files(fmt, &w.package.files);
             let got = &r.scene;
-            assert_eq!(
-                clip_names(got),
-                ["walk", "run", "wave"].map(|n| Some(n.to_string())),
-                "{ctx}: the clips, named and in the order they were"
-            );
+            assert_eq!(clip_names(got), ["walk", "run", "wave"].map(|n| Some(n.to_string())), "{ctx}: the clips, named and in the order they were");
             assert_eq!(clip_names(&want), clip_names(got), "{ctx}: prepared names");
             let ends = |s: &Scene| -> Vec<Option<(f32, f32)>> { s.animations.iter().map(|a| a.time_range()).collect() };
             assert_eq!(ends(got), [Some((0.0, 1.0)), Some((0.0, 0.6)), Some((0.0, 2.0))], "{ctx}: durations");
@@ -4804,7 +4848,11 @@ def SphereLight "spot_node" (
             }
             assert_eq!(layer.meta_str("defaultPrim"), Some("clips"), "{ctx}");
             let root = &layer.specs["/clips"];
-            assert_eq!(root.variant_set_names.as_ref().map(|op| op.apply(&[]).into_iter().cloned().collect::<Vec<_>>()), Some(vec!["Animation".to_string()]), "{ctx}");
+            assert_eq!(
+                root.variant_set_names.as_ref().map(|op| op.apply(&[]).into_iter().cloned().collect::<Vec<_>>()),
+                Some(vec!["Animation".to_string()]),
+                "{ctx}"
+            );
             assert_eq!(root.variant_selection, [("Animation".to_string(), "walk".to_string())], "{ctx}: the first clip is selected");
             let variants = vec!["walk".to_string(), "run".to_string(), "wave".to_string()];
             assert_eq!(root.variant_sets, [("Animation".to_string(), variants)], "{ctx}: one variant a clip, in order");
@@ -4906,7 +4954,9 @@ def SphereLight "spot_node" (
             ));
         }
         t.push_str("    }\n    def Mesh \"M\" (prepend apiSchemas = [\"SkelBindingAPI\"])\n    {\n");
-        t.push_str("        int[] faceVertexCounts = [3]\n        int[] faceVertexIndices = [0, 1, 2]\n        point3f[] points = [(1, 0, 0), (2, 0, 0), (1, 1, 0)]\n");
+        t.push_str(
+            "        int[] faceVertexCounts = [3]\n        int[] faceVertexIndices = [0, 1, 2]\n        point3f[] points = [(1, 0, 0), (2, 0, 0), (1, 1, 0)]\n",
+        );
         t.push_str("        int[] primvars:skel:jointIndices = [0] (elementSize = 1\n            interpolation = \"constant\")\n");
         t.push_str("        float[] primvars:skel:jointWeights = [1] (elementSize = 1\n            interpolation = \"constant\")\n");
         t.push_str("        rel skel:skeleton = </R/Skel>\n    }\n");
@@ -5163,7 +5213,10 @@ def SphereLight "spot_node" (
         }
         let shapes = list(&|i| format!("\"s{i}\""));
         let (half, one) = (list(&|_| "0.5".into()), list(&|_| "1".into()));
-        t.push_str(&format!("    def Skeleton \"Big\" (prepend apiSchemas = [\"SkelBindingAPI\"])\n    {{\n        uniform token[] joints = [{}]\n", list(&|i| format!("\"x/j{i}\""))));
+        t.push_str(&format!(
+            "    def Skeleton \"Big\" (prepend apiSchemas = [\"SkelBindingAPI\"])\n    {{\n        uniform token[] joints = [{}]\n",
+            list(&|i| format!("\"x/j{i}\""))
+        ));
         for (k, (from, to)) in [(&half, &one), (&one, &half)].into_iter().enumerate() {
             t.push_str(&format!(
                 "        def SkelAnimation \"a{k}\"\n        {{\n            uniform token[] blendShapes = [{shapes}]\n            float[] blendShapeWeights.timeSamples = {{ 0: [{from}], 24: [{to}] }}\n        }}\n"
@@ -5303,8 +5356,13 @@ def SphereLight "spot_node" (
         let j = s.skins[0].joints[0];
         let mut second = s.animations[0].clone();
         second.name = Some("second".into());
-        second.channels =
-            vec![Channel { node: j, path: AnimPath::Scale, interpolation: Interpolation::Linear, times: vec![0.0, 1.0], values: vec![1.0, 1.0, 1.0, 1.0, 70_000.0, 1.0] }];
+        second.channels = vec![Channel {
+            node: j,
+            path: AnimPath::Scale,
+            interpolation: Interpolation::Linear,
+            times: vec![0.0, 1.0],
+            values: vec![1.0, 1.0, 1.0, 1.0, 70_000.0, 1.0],
+        }];
         s.animations.push(second);
         s.validate().unwrap();
         let named = |losses: &[Loss]| losses.iter().any(|l| l.what.contains("joint scale"));
@@ -5438,12 +5496,8 @@ def SphereLight "spot_node" (
     fn prepare_rounds_every_kept_clips_joint_scales() {
         let p = MeshFormat::Usda.prepare(&fixtures::clips(), clip_opts(true, Some(UsdClips::All))).unwrap();
         assert_eq!(p.animations.len(), 3);
-        let scales: Vec<f32> = p
-            .animations
-            .iter()
-            .flat_map(|a| a.channels.iter().filter(|c| c.path == AnimPath::Scale))
-            .flat_map(|c| c.values.iter().copied())
-            .collect();
+        let scales: Vec<f32> =
+            p.animations.iter().flat_map(|a| a.channels.iter().filter(|c| c.path == AnimPath::Scale)).flat_map(|c| c.values.iter().copied()).collect();
         assert!(!scales.is_empty());
         assert!(scales.iter().all(|v| to_half_precision(*v) == *v), "{scales:?}");
         assert!(scales.contains(&to_half_precision(1.3)), "wave's 1.3 is a half now: {scales:?}");
@@ -5609,8 +5663,18 @@ def SphereLight "spot_node" (
         // Photometric reads the same file as the schema says, and FBX's
         // option does not move it.
         let photometric = read_stage_in(body, LightUnits::Photometric);
-        assert_close_rel(f64::from(light_on(&photometric.scene, "bulb").unwrap().intensity), 0.11713031 / 4.0, 1e-6, "photometric: a normalised sphere's cd is its intensity / 4");
-        assert_close_rel(f64::from(light_on(&photometric.scene, "globe").unwrap().intensity), std::f64::consts::PI, 1e-6, "photometric: the radius is folded in");
+        assert_close_rel(
+            f64::from(light_on(&photometric.scene, "bulb").unwrap().intensity),
+            0.11713031 / 4.0,
+            1e-6,
+            "photometric: a normalised sphere's cd is its intensity / 4",
+        );
+        assert_close_rel(
+            f64::from(light_on(&photometric.scene, "globe").unwrap().intensity),
+            std::f64::consts::PI,
+            1e-6,
+            "photometric: the radius is folded in",
+        );
         let text = usda(&format!("def Mesh \"tri\" {{ {QUAD} }}\n{body}"));
         let fbx_only = ReadOptions { fbx_light_units: LightUnits::Blender, ..Default::default() };
         let read = read_scene_with(text.as_bytes(), MeshFormat::Usda, &NoSidecars, fbx_only).unwrap();
@@ -5715,7 +5779,11 @@ def SphereLight "spot_node" (
                         // The file holds an f32: a value under half its
                         // smallest subnormal rounds to zero.
                         let (written, want) = (f64::from(written), blender_intensity(light));
-                        assert!((written - want).abs() <= 1e-6 * want + f64::from(f32::from_bits(1)), "{node} at {}: {written} against {want}", light.intensity);
+                        assert!(
+                            (written - want).abs() <= 1e-6 * want + f64::from(f32::from_bits(1)),
+                            "{node} at {}: {written} against {want}",
+                            light.intensity
+                        );
                     }
                 }
             }
@@ -5828,10 +5896,13 @@ def SphereLight "spot_node" (
             let bare = with_root_layer(fmt, &files, &without_litegen_data(&layer));
             let intensity = |name: &str| f64::from(light_prim_intensities(&layer).into_iter().find(|p| p.0 == name).unwrap().1);
             let lights = |opts: WriteOptions| {
-                let w = super::super::convert_scene(&bare[0].bytes, fmt, &MemorySidecars { files: &bare }, MeshFormat::Glb, opts).unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                let w = super::super::convert_scene(&bare[0].bytes, fmt, &MemorySidecars { files: &bare }, MeshFormat::Glb, opts)
+                    .unwrap_or_else(|e| panic!("{ctx}: {e}"));
                 read_scene(&w.package.files[0].bytes, MeshFormat::Glb, &NoSidecars).unwrap().scene.lights
             };
-            let named = |lights: &[Light], name: &str| f64::from(lights.iter().find(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("{ctx}: no light {name}")).intensity);
+            let named = |lights: &[Light], name: &str| {
+                f64::from(lights.iter().find(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("{ctx}: no light {name}")).intensity)
+            };
             let blender = lights(WriteOptions { usd_light_units: LightUnits::Blender, ..Default::default() });
             assert_eq!(blender.len(), 3, "{ctx}");
             // The stripped file names each light after its prim.
@@ -5904,7 +5975,9 @@ def SphereLight "spot_node" (
         );
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
         let near = |a: f32, b: f64| (f64::from(a) - b).abs() < 1e-6;
-        for (node, want_yfov, want_aspect, want_near, want_far) in [("lens", 0.47108996144172666, 1.5, 0.1, 100.0), ("fallback", 0.30346547582902544, 1.370431880219285, 1.0, 1e6)] {
+        for (node, want_yfov, want_aspect, want_near, want_far) in
+            [("lens", 0.47108996144172666, 1.5, 0.1, 100.0), ("fallback", 0.30346547582902544, 1.370431880219285, 1.0, 1e6)]
+        {
             let p = camera_on(&r.scene, node).map(|c| c.projection);
             let Some(Projection::Perspective { yfov, aspect: Some(aspect), znear, zfar: Some(zfar) }) = p else { panic!("{node}: {p:?}") };
             assert!(near(yfov, want_yfov) && near(aspect, want_aspect) && near(znear, want_near) && near(zfar, want_far), "{node}: {p:?}");
@@ -6069,7 +6142,13 @@ def SphereLight "spot_node" (
             let (facing, up) = (unit([-m[8], -m[9], -m[10]]), unit([m[4], m[5], m[6]]));
             assert!(near3(facing, f.forward, 1e-6) && near3(up, f.up, 1e-6), "{}: {facing:?} {up:?} against {f:?}", f.node);
         }
-        let written = ["def Camera \"persp_camera_node\"", "def Camera \"ortho_camera_node\"", "def DistantLight \"sun_node\"", "def SphereLight \"bulb_node\"", "def SphereLight \"spot_node\""];
+        let written = [
+            "def Camera \"persp_camera_node\"",
+            "def Camera \"ortho_camera_node\"",
+            "def DistantLight \"sun_node\"",
+            "def SphereLight \"bulb_node\"",
+            "def SphereLight \"spot_node\"",
+        ];
         let text = String::from_utf8_lossy(&w.package.files[0].bytes);
         assert!(written.iter().all(|p| text.contains(p)), "each light and camera node is its own prim: {text}");
     }
@@ -6101,9 +6180,18 @@ def SphereLight "spot_node" (
         let values: Vec<f32> = q10.iter().chain(q30.iter()).map(|v| *v as f32).collect();
         s.animations[0].channels.push(Channel { node: group, path: AnimPath::Rotation, interpolation: Interpolation::Linear, times: vec![0.0, 2.0], values });
         s.animations[0].channels.retain(|c| !(c.node == 0 && c.path == AnimPath::Scale));
-        s.lights.push(Light { name: Some("knee_lamp".into()), kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 }, color: [1.0, 0.5, 0.25], intensity: 9.0, range: Some(4.0) });
+        s.lights.push(Light {
+            name: Some("knee_lamp".into()),
+            kind: LightKind::Spot { inner_cone: 0.2, outer_cone: 0.6 },
+            color: [1.0, 0.5, 0.25],
+            intensity: 9.0,
+            range: Some(4.0),
+        });
         s.nodes[1].light = Some(0);
-        s.cameras.push(Camera { name: Some("shin_eye".into()), projection: Projection::Perspective { yfov: 0.8, aspect: Some(1.5), znear: 0.125, zfar: Some(64.0) } });
+        s.cameras.push(Camera {
+            name: Some("shin_eye".into()),
+            projection: Projection::Perspective { yfov: 0.8, aspect: Some(1.5), znear: 0.125, zfar: Some(64.0) },
+        });
         s.cameras.push(Camera { name: Some("tube_eye".into()), projection: Projection::Orthographic { xmag: 3.0, ymag: 2.0, znear: 0.0625, zfar: 20.0 } });
         s.nodes[3].camera = Some(1);
         s.validate().unwrap();
@@ -6237,7 +6325,10 @@ def SphereLight "spot_node" (
         assert_eq!(r.warnings.len(), 2, "one warning each: {:?}", r.warnings);
         let (sun, eye) = (&r.warnings[0], &r.warnings[1]);
         assert!(sun.starts_with("light /R/sun is dropped: its transform does not read") && sun.contains("xformOp:orient"), "{sun}");
-        assert!(eye.starts_with("camera /R/eye is dropped: its transform does not read") && eye.contains("xformOp:rotateY") && eye.contains("under it"), "{eye}");
+        assert!(
+            eye.starts_with("camera /R/eye is dropped: its transform does not read") && eye.contains("xformOp:rotateY") && eye.contains("under it"),
+            "{eye}"
+        );
         assert!(r.scene.lights.is_empty() && r.scene.cameras.is_empty(), "{:?} {:?}", r.scene.lights, r.scene.cameras);
         let nodes: Vec<Option<&str>> = r.scene.nodes.iter().map(|n| n.name.as_deref()).collect();
         assert_eq!(nodes, [Some("tri")], "the mesh alone: the sun, the camera and the lens under it are not read");
@@ -6450,7 +6541,9 @@ def SphereLight "spot_node" (
             ),
             &[],
         );
-        let of = |prim: &str| -> Vec<&String> { r.warnings.iter().filter(|w| w.starts_with(&format!("light /R/{prim} ")) || w.starts_with(&format!("camera /R/{prim} "))).collect() };
+        let of = |prim: &str| -> Vec<&String> {
+            r.warnings.iter().filter(|w| w.starts_with(&format!("light /R/{prim} ")) || w.starts_with(&format!("camera /R/{prim} "))).collect()
+        };
         let says = |prim: &str, words: &[&str]| {
             let w = of(prim);
             assert!(w.len() == 1 && words.iter().all(|k| w[0].contains(k)), "{prim}: {w:?}");
@@ -6533,7 +6626,10 @@ def SphereLight "spot_node" (
         let p = camera_on(&bare, "persp_camera_node").map(|c| c.projection);
         let Some(Projection::Perspective { aspect, zfar, .. }) = p else { panic!("{p:?}") };
         assert!(aspect.is_some_and(|a| (a - 16.0 / 9.0).abs() < 1e-6) && zfar == Some(1000.0), "{p:?}");
-        assert_eq!(camera_on(&bare, "ortho_camera_node").map(|c| c.projection), Some(Projection::Orthographic { xmag: 3.0, ymag: 2.0, znear: 0.0625, zfar: 20.0 }));
+        assert_eq!(
+            camera_on(&bare, "ortho_camera_node").map(|c| c.projection),
+            Some(Projection::Orthographic { xmag: 3.0, ymag: 2.0, znear: 0.0625, zfar: 20.0 })
+        );
     }
 
     /// `staged()`'s lights and cameras, lean, for the sweep: each on a root
@@ -6570,7 +6666,8 @@ def SphereLight "spot_node" (
     #[test]
     fn usd_light_and_camera_inputs_survive_truncation_and_bit_flips() {
         let name = "lean staged as USDA";
-        let file = write_scene(&lean_staged(), MeshFormat::Usda, WriteOptions { self_contained: true, ..Default::default() }).unwrap().package.files[0].bytes.clone();
+        let file =
+            write_scene(&lean_staged(), MeshFormat::Usda, WriteOptions { self_contained: true, ..Default::default() }).unwrap().package.files[0].bytes.clone();
         let whole = read_scene(&file, MeshFormat::Usda, &NoSidecars).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!((whole.scene.lights.len(), whole.scene.cameras.len()), (3, 2), "{name} carries every light and camera");
         let from = file.windows(10).position(|w| w == b"def Camera").unwrap_or_else(|| panic!("{name} has no camera prim"));
@@ -6590,7 +6687,8 @@ def SphereLight "spot_node" (
     #[test]
     fn usd_lights_and_cameras_without_the_litegen_data_survive_truncation_and_bit_flips() {
         let name = "lean staged as USDA, without its litegen data";
-        let full = write_scene(&lean_staged(), MeshFormat::Usda, WriteOptions { self_contained: true, ..Default::default() }).unwrap().package.files[0].bytes.clone();
+        let full =
+            write_scene(&lean_staged(), MeshFormat::Usda, WriteOptions { self_contained: true, ..Default::default() }).unwrap().package.files[0].bytes.clone();
         let file = without_litegen_data(&String::from_utf8(full).unwrap()).into_bytes();
         assert!(!String::from_utf8_lossy(&file).contains("dictionary litegen"), "{name}: every dictionary stripped");
         let whole = read_scene(&file, MeshFormat::Usda, &NoSidecars).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -7052,7 +7150,11 @@ def SphereLight "spot_node" (
                     let split = label == "mixed";
                     assert_eq!(back.scene.materials.len(), want.materials.len() + usize::from(split), "{label} {name}: materials");
                     let layer = root_layer(fmt, &files);
-                    assert_eq!(layer.contains("def Material \"DefaultMaterial_vertexColor\""), split, "{label} {name}: the colour variant is a prim of its own");
+                    assert_eq!(
+                        layer.contains("def Material \"DefaultMaterial_vertexColor\""),
+                        split,
+                        "{label} {name}: the colour variant is a prim of its own"
+                    );
                     for node in ["wire_loop_node", "wire_points_node"] {
                         let material = |s: &Scene| prim_of(s, node).material.map(|m| s.materials[m].clone());
                         let prepared = material(&want).unwrap_or_else(|| panic!("{label} {name} {node}: prepared with a material"));
@@ -7099,7 +7201,9 @@ def SphereLight "spot_node" (
                 scene.roots = (0..colored.len()).collect();
                 scene
             };
-            for (label, scene) in [("bare", scene_of("bare", &[false, false])), ("coloured", scene_of("coloured", &[true, true])), ("mixed", scene_of("mixed", &[true, false]))] {
+            for (label, scene) in
+                [("bare", scene_of("bare", &[false, false])), ("coloured", scene_of("coloured", &[true, true])), ("mixed", scene_of("mixed", &[true, false]))]
+            {
                 for (fmt, single) in [(MeshFormat::Usda, true), (MeshFormat::Usda, false), (MeshFormat::Usdz, true)] {
                     let (name, opts) = way(fmt, single);
                     let write = |s: &Scene| if fmt == MeshFormat::Usdz { write_usdz(s, opts) } else { write_usda(s, opts) }.unwrap();
@@ -7117,7 +7221,11 @@ def SphereLight "spot_node" (
                         assert!(material.iter().any(|l| l == "float inputs:metallic = 1"), "{label} {name} {prim}: metallic 1: {material:?}");
                         assert!(material.iter().any(|l| l == "float inputs:roughness = 1"), "{label} {name} {prim}: roughness 1: {material:?}");
                     }
-                    assert_eq!(layer.contains("def Material \"DefaultMaterial_vertexColor\""), label == "mixed", "{label} {name}: the variant is there for a mixed scene only");
+                    assert_eq!(
+                        layer.contains("def Material \"DefaultMaterial_vertexColor\""),
+                        label == "mixed",
+                        "{label} {name}: the variant is there for a mixed scene only"
+                    );
                     assert!(!layer.contains("DefaultMaterial_1"), "{label} {name}: no variant is renamed");
                     assert!(layer.contains("def Material \"DefaultMaterial\""), "{label} {name}: DefaultMaterial");
                     assert!(!layer.contains("def Material \"displayColor\""), "{label} {name}: the reader's unbound fallback is never written");
@@ -7244,7 +7352,10 @@ def SphereLight "spot_node" (
             );
             let curve = |n: usize| -> String {
                 let points: Vec<String> = (0..n).map(|i| format!("({i}, 0, 0)")).collect();
-                format!("def BasisCurves \"C\" {{\n    uniform token type = \"linear\"\n    int[] curveVertexCounts = [{n}]\n    point3f[] points = [{}]\n}}\n", points.join(", "))
+                format!(
+                    "def BasisCurves \"C\" {{\n    uniform token type = \"linear\"\n    int[] curveVertexCounts = [{n}]\n    point3f[] points = [{}]\n}}\n",
+                    points.join(", ")
+                )
             };
             let started = std::time::Instant::now();
             // The proto and 39 references: 12,000,000 indices, which is the budget.

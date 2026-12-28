@@ -162,7 +162,8 @@ impl Gateway {
     /// `who`, signed in, acting in application `app` of their organization.
     pub async fn in_app(&self, who: &Person, app: &str, method: &str, path: &str, body: Option<Value>) -> Reply {
         let cookies = format!("litegen_session={}; litegen_csrf={}", who.sign_in.session, who.sign_in.csrf);
-        let headers = [("cookie", cookies.as_str()), ("x-csrf-token", who.sign_in.csrf.as_str()), ("x-litegen-org-id", who.org.as_str()), ("x-litegen-app-id", app)];
+        let headers =
+            [("cookie", cookies.as_str()), ("x-csrf-token", who.sign_in.csrf.as_str()), ("x-litegen-org-id", who.org.as_str()), ("x-litegen-app-id", app)];
         self.send(method, path, body, &headers).await
     }
 

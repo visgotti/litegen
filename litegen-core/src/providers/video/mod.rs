@@ -2,21 +2,21 @@ pub mod alibaba;
 pub mod bedrock;
 pub mod bfl;
 pub mod bytedance;
+pub mod fal;
 pub mod hunyuan;
 pub mod ideogram;
-pub mod tokenhub;
 pub mod kling;
 pub mod leonardo;
-pub mod minimax;
-pub mod pixverse;
-pub mod runway;
 pub mod luma;
-pub mod vidu;
-pub mod xai;
+pub mod minimax;
 pub mod mock;
-pub mod fal;
+pub mod pixverse;
 pub mod replicate;
+pub mod runway;
+pub mod tokenhub;
+pub mod vidu;
 pub mod visual_mock;
+pub mod xai;
 
 /// The longest clip litegen downloads from a vendor that gives it only to the
 /// key (Bedrock, in a bucket): what it keeps of any other vendor's, too.

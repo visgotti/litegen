@@ -22,7 +22,8 @@ pub trait TestStore: DatabaseStore {
         webhook_url: Option<&str>,
     ) -> Result<ApiKey, sqlx::Error> {
         let public_id = uuid::Uuid::new_v4().simple().to_string();
-        self.create_api_key_scoped(DEFAULT_ORG_ID, DEFAULT_APP_ID, &public_id, name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url, None).await
+        self.create_api_key_scoped(DEFAULT_ORG_ID, DEFAULT_APP_ID, &public_id, name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url, None)
+            .await
     }
 
     /// A row of the request log that counts for nobody.
@@ -60,7 +61,22 @@ pub trait TestStore: DatabaseStore {
         webhook_url: Option<&str>,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<ApiKey, sqlx::Error> {
-        self.make_api_key(&NewApiKey { org_id, app_id, public_id, name, key_hash, key_prefix, token_quota, rpm_limit, scopes, webhook_url, expires_at, owner_user_id: None, limits: None }).await
+        self.make_api_key(&NewApiKey {
+            org_id,
+            app_id,
+            public_id,
+            name,
+            key_hash,
+            key_prefix,
+            token_quota,
+            rpm_limit,
+            scopes,
+            webhook_url,
+            expires_at,
+            owner_user_id: None,
+            limits: None,
+        })
+        .await
     }
 
     /// Give the key `id` to a person, as rotating it does, with the secret it has.

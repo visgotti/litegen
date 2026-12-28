@@ -38,11 +38,7 @@ macro_rules! database_store {
                      WHERE k.key_hash = $1 AND k.is_active = TRUE AND k.revoked_at IS NULL",
                     key_cols_of_k()
                 );
-                let row = sqlx::query_as::<_, ApiKeyOwnerRow>(&sql)
-                    .bind(key_hash)
-                    .bind(null_org)
-                    .fetch_optional(self.pool())
-                    .await?;
+                let row = sqlx::query_as::<_, ApiKeyOwnerRow>(&sql).bind(key_hash).bind(null_org).fetch_optional(self.pool()).await?;
                 Ok(row.map(api_key_owner_from_row))
             }
 
@@ -69,10 +65,7 @@ macro_rules! database_store {
                     .bind(generate())
                     .execute(self.pool())
                     .await?;
-                sqlx::query_scalar("SELECT value FROM server_secrets WHERE name = $1")
-                    .bind(name)
-                    .fetch_one(self.pool())
-                    .await
+                sqlx::query_scalar("SELECT value FROM server_secrets WHERE name = $1").bind(name).fetch_one(self.pool()).await
             }
 
             fn single_writer(&self) -> bool {

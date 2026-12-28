@@ -58,10 +58,15 @@ pub(crate) fn of_form(form: Multipart) -> Result<Multipart, UnreadableBody> {
         } else {
             reference("url", String::from_utf8_lossy(&part.data).into())
         };
-        if field == "mask" { masks.push(picture) } else { pictures.push(picture) }
+        if field == "mask" {
+            masks.push(picture)
+        } else {
+            pictures.push(picture)
+        }
     }
     refer(&mut request, pictures, masks);
-    let request = Part { name: "request".into(), filename: None, content_type: Some("application/json".into()), data: Bytes::from(Value::Object(request).to_string()) };
+    let request =
+        Part { name: "request".into(), filename: None, content_type: Some("application/json".into()), data: Bytes::from(Value::Object(request).to_string()) };
     Ok(Multipart { boundary: form.boundary, parts: std::iter::once(request).chain(files).collect() })
 }
 
@@ -262,7 +267,9 @@ mod tests {
         );
         assert_eq!(read(json!({ "image": "https://x/a.png" })), json!({ "reference_images": [{ "type": "url", "value": "https://x/a.png" }] }));
         // What is no picture is left for the refusal to name, and litegen's own request as it is.
-        for as_it_is in [json!({ "images": [7] }), json!({ "images": 7, "mask": {} }), json!({ "reference_images": [{ "type": "url", "value": "u" }] }), json!([1])] {
+        for as_it_is in
+            [json!({ "images": [7] }), json!({ "images": 7, "mask": {} }), json!({ "reference_images": [{ "type": "url", "value": "u" }] }), json!([1])]
+        {
             assert_eq!(read(as_it_is.clone()), as_it_is);
         }
     }

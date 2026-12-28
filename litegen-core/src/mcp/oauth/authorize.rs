@@ -31,13 +31,13 @@ use super::store::{AuthRequest, Decision, McpOAuthStore};
 use super::OAuthShared;
 use crate::api::audit::audit;
 use crate::api::errors::{error, internal};
+use crate::api::extract::{ApiJson, ApiPath};
 use crate::api::handlers::account::sign_in_ended;
 use crate::api::middleware::{person_required, AppState, KeyContext};
 use crate::api::pagination::{MOST_ROWS, ORGS_NAMED};
 use crate::auth::permissions::{permissions_for, Permission};
 use crate::mcp::Surface;
 use crate::types::Role;
-use crate::api::extract::{ApiJson, ApiPath};
 
 /// How long a person has to decide a request.
 const REQUEST_TTL: Duration = Duration::minutes(10);
@@ -333,11 +333,7 @@ pub(super) fn busy_page(wait_secs: u64) -> Response {
 /// The page for a sign-in while the per-network limit can't be checked:
 /// fail-closed is on and Redis can't be reached.
 pub(super) fn unavailable_page() -> Response {
-    page(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Sign-in is briefly unavailable on this server.",
-        "Wait a few seconds, then connect again from the app.",
-    )
+    page(StatusCode::SERVICE_UNAVAILABLE, "Sign-in is briefly unavailable on this server.", "Wait a few seconds, then connect again from the app.")
 }
 
 /// A sign-in page that ends there, never cached or framed. `problem` and

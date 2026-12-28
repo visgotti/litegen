@@ -153,11 +153,8 @@ impl ProxyRouter {
         // An empty set would silently disable the completion guard, so it is
         // floored at GLB rather than trusted. The handler always resolves a
         // non-empty list; this catches extras assembled by some other caller.
-        let requested_formats = if extras.output_formats.is_empty() {
-            vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()]
-        } else {
-            extras.output_formats.clone()
-        };
+        let requested_formats =
+            if extras.output_formats.is_empty() { vec![crate::types::DEFAULT_MODEL3D_FORMAT.to_string()] } else { extras.output_formats.clone() };
 
         let local_id = format!("litegen-3d-{}", uuid::Uuid::new_v4());
         let created = chrono::Utc::now().timestamp();
@@ -250,7 +247,12 @@ impl ProxyRouter {
             retryable: e.is_retryable(),
             made: Made::Maybe,
         })?;
-        let not_stored = |why: String| ProxyError::ProviderError { provider: handle.provider.clone(), error: format!("failed to store 3d assets: {why}"), retryable: true, made: Made::Maybe };
+        let not_stored = |why: String| ProxyError::ProviderError {
+            provider: handle.provider.clone(),
+            error: format!("failed to store 3d assets: {why}"),
+            retryable: true,
+            made: Made::Maybe,
+        };
         let late = |late: OutOfTime| not_stored(late.to_string());
 
         // Normalise, measure and fill in the promised containers BEFORE
@@ -259,7 +261,9 @@ impl ProxyRouter {
         // produces the same assets.
         let keep = !delivery.keep_nothing;
         let hold = claim.as_ref().map(DeliveryClaim::hold);
-        in_time(claim.as_ref(), crate::proxy::model3d_deliver::deliver_poll(&mut poll, delivery, id, self.config.mesh.draco.options(), hold)).await.map_err(late)?;
+        in_time(claim.as_ref(), crate::proxy::model3d_deliver::deliver_poll(&mut poll, delivery, id, self.config.mesh.draco.options(), hold))
+            .await
+            .map_err(late)?;
         // Keeping nothing: the vendor's own files are the answer, or there is none.
         let handed_out = if !keep && poll.status == GenerationStatus::Completed {
             match keep_nothing_model3d_assets(&poll.files) {
@@ -273,10 +277,7 @@ impl ProxyRouter {
         } else {
             None
         };
-        let is_terminal = matches!(
-            poll.status,
-            GenerationStatus::Completed | GenerationStatus::Failed | GenerationStatus::Cancelled
-        );
+        let is_terminal = matches!(poll.status, GenerationStatus::Completed | GenerationStatus::Failed | GenerationStatus::Cancelled);
         // The files move on to the store: no copy of what may be 128 MiB each.
         let files = std::mem::take(&mut poll.files);
 
@@ -325,10 +326,7 @@ impl ProxyRouter {
     /// i.e. cancellation did not stop the job, it just delayed it by one poll.
     /// `None` for an already-terminal or poller-owned generation, which is not
     /// an error.
-    pub async fn forget_model3d_job(
-        &self,
-        id: &str,
-    ) -> Option<(Model3dGenerationHandle, Arc<dyn crate::providers::Model3dProvider>)> {
+    pub async fn forget_model3d_job(&self, id: &str) -> Option<(Model3dGenerationHandle, Arc<dyn crate::providers::Model3dProvider>)> {
         self.model3d_jobs.write().await.remove(id).map(|j| (j.handle, j.provider))
     }
 
@@ -355,7 +353,13 @@ impl ProxyRouter {
     /// What a 3D request costs ([`Self::quote`]), by the `extras` its
     /// generation would be charged by.
     #[tracing::instrument(skip(self, schema, base, extras, creds), fields(model = %schema.id))]
-    pub async fn quote_model3d(&self, schema: &ModelSchema, base: &BaseGenerationRequest, extras: &Model3dExtras, creds: &OrgCredentials) -> Result<CostEstimate, ProxyError> {
+    pub async fn quote_model3d(
+        &self,
+        schema: &ModelSchema,
+        base: &BaseGenerationRequest,
+        extras: &Model3dExtras,
+        creds: &OrgCredentials,
+    ) -> Result<CostEstimate, ProxyError> {
         let plan = self.direct(schema, unit_price(schema, base, extras));
         self.quote::<Model3dCall<'_>>(schema, &(), &plan, creds).await
     }
@@ -384,20 +388,16 @@ pub fn keep_nothing_model3d_assets(files: &[crate::providers::Model3dFile]) -> R
     files
         .iter()
         .map(|f| {
-            let url = f
-                .source_url
-                .as_deref()
-                .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-                .ok_or_else(|| {
-                    let what = match f.kind {
-                        Model3dAssetKind::Mesh => "mesh",
-                        Model3dAssetKind::Texture => "texture",
-                        Model3dAssetKind::Preview => "preview",
-                        Model3dAssetKind::Original => "original file",
-                        Model3dAssetKind::Package => "package",
-                    };
-                    format!("this generation keeps nothing (keep_outputs: false), and the vendor's {what} came without an http(s) link to hand out")
-                })?;
+            let url = f.source_url.as_deref().filter(|u| u.starts_with("https://") || u.starts_with("http://")).ok_or_else(|| {
+                let what = match f.kind {
+                    Model3dAssetKind::Mesh => "mesh",
+                    Model3dAssetKind::Texture => "texture",
+                    Model3dAssetKind::Preview => "preview",
+                    Model3dAssetKind::Original => "original file",
+                    Model3dAssetKind::Package => "package",
+                };
+                format!("this generation keeps nothing (keep_outputs: false), and the vendor's {what} came without an http(s) link to hand out")
+            })?;
             Ok(Model3dAsset {
                 expires_at: None,
                 kind: f.kind,
@@ -446,9 +446,7 @@ pub async fn rehost_model3d_files(
         // Measured first: the bytes then move into the store, never copied.
         let size = f.bytes.len();
         let sha256 = crate::util::blocking::cpu_heavy(size, || sha256_hex(&f.bytes));
-        let url = store
-            .put(&key, &bytes::Bytes::from(f.bytes), model3d_content_type(&ext, &f.content_type))
-            .await?;
+        let url = store.put(&key, &bytes::Bytes::from(f.bytes), model3d_content_type(&ext, &f.content_type)).await?;
 
         assets.push(Model3dAsset {
             expires_at: None,

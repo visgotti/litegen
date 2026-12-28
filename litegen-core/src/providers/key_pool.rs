@@ -447,7 +447,13 @@ mod tests {
     fn signing(entries: &[(&str, Option<&str>)]) -> Vec<CredentialEntry> {
         entries
             .iter()
-            .map(|(id, region)| CredentialEntry { key_id: id.to_string(), key_secret: "secret".into(), region: region.map(str::to_string), weight: 1, label: None })
+            .map(|(id, region)| CredentialEntry {
+                key_id: id.to_string(),
+                key_secret: "secret".into(),
+                region: region.map(str::to_string),
+                weight: 1,
+                label: None,
+            })
             .collect()
     }
 
@@ -458,9 +464,7 @@ mod tests {
     /// was never run against it.
     #[test]
     fn a_keys_turns_follow_its_weight_whatever_its_size() {
-        let turns = |weights: &[u32], round: std::ops::Range<usize>| -> Vec<usize> {
-            round.map(|turn| weighted_turn(weights.iter().copied(), turn)).collect()
-        };
+        let turns = |weights: &[u32], round: std::ops::Range<usize>| -> Vec<usize> { round.map(|turn| weighted_turn(weights.iter().copied(), turn)).collect() };
         assert_eq!(turns(&[3, 1], 0..9), [0, 0, 0, 1, 0, 0, 0, 1, 0]);
         assert_eq!(turns(&[0, 2], 0..6), [0, 1, 1, 0, 1, 1], "a weight of 0 keeps one turn");
         assert_eq!(turns(&[5], 0..7), [0; 7]);
@@ -567,8 +571,11 @@ mod tests {
     /// or its last four characters.
     #[test]
     fn a_key_is_told_of_by_a_mark_and_a_name() {
-        let config = |api_key: &str, api_keys: Vec<ApiKeyEntry>, credentials: crate::providers::ProviderCredentials| {
-            crate::providers::ProviderInstanceConfig { api_key: api_key.into(), api_keys, credentials, ..Default::default() }
+        let config = |api_key: &str, api_keys: Vec<ApiKeyEntry>, credentials: crate::providers::ProviderCredentials| crate::providers::ProviderInstanceConfig {
+            api_key: api_key.into(),
+            api_keys,
+            credentials,
+            ..Default::default()
         };
         let names = |config: &crate::providers::ProviderInstanceConfig| PoolKey::all_of(config).into_iter().map(|key| key.name).collect::<Vec<_>>();
         let mut pool = keys(&[("sk-a-long-key-wxyz", 1), ("short", 1), ("sk-another-key-abcd", 1)]);

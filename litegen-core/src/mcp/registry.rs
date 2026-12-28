@@ -9,9 +9,9 @@ use serde_json::{json, Map, Value};
 
 use super::auth::Caller;
 use super::catalog::{Gate, Http, Surfaces, ToolDef, TOOLS};
-use super::{gate, replace, words};
 use super::schema::{self, ArgPlan, PREVIEW_TEXT};
 use super::Surface;
+use super::{gate, replace, words};
 use crate::api::middleware::{AppState, Scope};
 
 /// How a tool runs.
@@ -62,7 +62,13 @@ const READ_ONLY_EXTRA: [&str; 6] =
 const DESTRUCTIVE_PREFIXES: [&str; 11] = ["set_", "revoke_", "delete_", "block_", "suspend_", "remove_", "reset_", "rotate_", "transfer_", "clear_", "cancel_"];
 /// Those that reach a vendor.
 const OPEN_WORLD: [&str; 7] = [
-    "generate_image", "segment_image", "generate_video", "generate_3d_model", "wait_for_generation", "check_gateway_provider", "check_org_provider_credential",
+    "generate_image",
+    "segment_image",
+    "generate_video",
+    "generate_3d_model",
+    "wait_for_generation",
+    "check_gateway_provider",
+    "check_org_provider_credential",
 ];
 
 impl Registry {
@@ -78,17 +84,15 @@ impl Registry {
                 description = def.title.to_string();
             }
             if let Some(what) = replace::what(def.name) {
-                let rule = format!("Replaces all of {what}. A call that leaves out one that is set changes nothing and names it: send it to keep it, or null to clear it.");
+                let rule = format!(
+                    "Replaces all of {what}. A call that leaves out one that is set changes nothing and names it: send it to keep it, or null to clear it."
+                );
                 description = format!("{}\n\n{rule}", words::truncate(&description, words::MAX_DESCRIPTION - rule.chars().count() - 2));
             }
             specs.push(ToolSpec { def, kind: SpecKind::Http(plan), tool: tool(def, description, input) });
         }
         let wait = &WAIT_FOR_GENERATION;
-        specs.push(ToolSpec {
-            def: wait,
-            kind: SpecKind::Wait,
-            tool: tool(wait, wait.description.unwrap_or_default().to_string(), wait_schema()),
-        });
+        specs.push(ToolSpec { def: wait, kind: SpecKind::Wait, tool: tool(wait, wait.description.unwrap_or_default().to_string(), wait_schema()) });
         Ok(Registry { specs })
     }
 
@@ -112,11 +116,8 @@ fn tool(def: &ToolDef, description: String, input: Map<String, Value>) -> Tool {
     let replaces = matches!(def.method, Http::Delete | Http::Put);
     let destructive = !read_only && (replaces || DESTRUCTIVE_PREFIXES.iter().any(|p| def.name.starts_with(p)));
     let idempotent = matches!(def.method, Http::Get | Http::Put | Http::Delete);
-    let annotations = ToolAnnotations::with_title(def.title)
-        .read_only(read_only)
-        .destructive(destructive)
-        .idempotent(idempotent)
-        .open_world(OPEN_WORLD.contains(&def.name));
+    let annotations =
+        ToolAnnotations::with_title(def.title).read_only(read_only).destructive(destructive).idempotent(idempotent).open_world(OPEN_WORLD.contains(&def.name));
     Tool::new(def.name, description, Arc::new(input)).with_title(def.title).with_annotations(annotations)
 }
 
@@ -218,15 +219,7 @@ pub fn render_reference(registry: &Registry) -> String {
             continue;
         }
         let properties = spec.tool.input_schema.get("properties").and_then(Value::as_object);
-        let required: Vec<&str> = spec
-            .tool
-            .input_schema
-            .get("required")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+        let required: Vec<&str> = spec.tool.input_schema.get("required").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
         match properties.filter(|p| !p.is_empty()) {
             None => {
                 let _ = writeln!(out, "No arguments.\n");

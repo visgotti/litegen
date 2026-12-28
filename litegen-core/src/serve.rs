@@ -76,10 +76,7 @@ pub async fn serve(
     // A client that connects from now on is refused.
     drop(listener);
     let _ = closing_tx.send(true);
-    let drained = tokio::time::timeout(grace, async {
-        while connections.join_next().await.is_some() {}
-    })
-    .await;
+    let drained = tokio::time::timeout(grace, async { while connections.join_next().await.is_some() {} }).await;
     if drained.is_ok() {
         return Ok(Stopped::Drained);
     }
@@ -168,10 +165,13 @@ mod tests {
     fn app() -> Router {
         Router::new()
             .route("/hello", get(|| async { "hello" }))
-            .route("/slow", get(|| async {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                "slow"
-            }))
+            .route(
+                "/slow",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    "slow"
+                }),
+            )
             .route("/upload", post(|body: axum::body::Bytes| async move { body.len().to_string() }))
             .route("/peer", get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.to_string() }))
     }
@@ -188,9 +188,7 @@ mod tests {
 
     /// A server on a free loopback port, and the sender that stops it with a
     /// grace.
-    async fn start(
-        header_read_timeout: Duration,
-    ) -> (SocketAddr, tokio::sync::oneshot::Sender<Duration>, tokio::task::JoinHandle<std::io::Result<Stopped>>) {
+    async fn start(header_read_timeout: Duration) -> (SocketAddr, tokio::sync::oneshot::Sender<Duration>, tokio::task::JoinHandle<std::io::Result<Stopped>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<Duration>();
@@ -228,30 +226,21 @@ mod tests {
         let (addr, _stop, _server) = start(Duration::from_millis(300)).await;
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(b"GET /hello HTTP/1.1\r\nHost: litegen\r\n").await.unwrap();
-        assert!(
-            tokio::time::timeout(WAIT, until_closed(&mut client)).await.is_ok(),
-            "a client that stalled mid-headers was still connected {WAIT:?} later"
-        );
+        assert!(tokio::time::timeout(WAIT, until_closed(&mut client)).await.is_ok(), "a client that stalled mid-headers was still connected {WAIT:?} later");
     }
 
     #[tokio::test]
     async fn a_client_that_sends_nothing_is_disconnected_at_the_header_deadline() {
         let (addr, _stop, _server) = start(Duration::from_millis(300)).await;
         let mut client = TcpStream::connect(addr).await.unwrap();
-        assert!(
-            tokio::time::timeout(WAIT, until_closed(&mut client)).await.is_ok(),
-            "a client that sent nothing was still connected {WAIT:?} later"
-        );
+        assert!(tokio::time::timeout(WAIT, until_closed(&mut client)).await.is_ok(), "a client that sent nothing was still connected {WAIT:?} later");
     }
 
     #[tokio::test]
     async fn the_stop_gives_up_on_a_stalled_request_at_the_grace() {
         let (addr, stop, server) = start(Duration::from_secs(60)).await;
         let mut client = TcpStream::connect(addr).await.unwrap();
-        client
-            .write_all(b"POST /upload HTTP/1.1\r\nHost: litegen\r\nContent-Length: 100\r\n\r\n0123456789")
-            .await
-            .unwrap();
+        client.write_all(b"POST /upload HTTP/1.1\r\nHost: litegen\r\nContent-Length: 100\r\n\r\n0123456789").await.unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         stop.send(Duration::from_millis(300)).unwrap();
         let stopped = tokio::time::timeout(WAIT, server).await.expect("serve returned once the grace ran out").unwrap().unwrap();
@@ -334,7 +323,11 @@ mod tests {
         }
         let mut client = TcpStream::connect(addr).await.unwrap();
         client.write_all(&sent).await.unwrap();
-        let all_answered = async { while answered.load(std::sync::atomic::Ordering::SeqCst) < ANSWERS { tokio::time::sleep(Duration::from_millis(10)).await } };
+        let all_answered = async {
+            while answered.load(std::sync::atomic::Ordering::SeqCst) < ANSWERS {
+                tokio::time::sleep(Duration::from_millis(10)).await
+            }
+        };
         tokio::time::timeout(WAIT, all_answered).await.expect("each is answered");
         // It has sent what it can once the room holds as much twice in a row.
         let (mut before, mut held) = (u64::MAX, unread.in_all());

@@ -9,8 +9,7 @@ use crate::providers::image::bfl::{ended, read_poll, BflProvider, ENDINGS, KEY_Q
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras,
-    VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult, VideoProvider,
 };
 use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::types::*;
@@ -237,8 +236,7 @@ impl VideoProvider for BflVideoProvider {
     /// with no endpoint is the submit's `ModelNotSupported`, not this.
     fn preflight(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &VideoExtras, roles: &[&str]) -> Result<(), ProviderError> {
         let Some((endpoint, _)) = Endpoint::of(&model.id) else { return Ok(()) };
-        let times: Vec<Option<f64>> =
-            base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
+        let times: Vec<Option<f64>> = base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).map(|r| r.time_s).collect();
         Self::route(&model.id, endpoint, extras, roles, &times).map(drop)
     }
 
@@ -249,8 +247,7 @@ impl VideoProvider for BflVideoProvider {
         extras: &VideoExtras,
         materialized: &MaterializedRequest,
     ) -> Result<VideoGenerationHandle, ProviderError> {
-        let (endpoint, native) =
-            Endpoint::of(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "bfl".into() })?;
+        let (endpoint, native) = Endpoint::of(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "bfl".into() })?;
         let roles = materialized.roles();
         let times: Vec<Option<f64>> = materialized.refs.iter().filter(|r| r.role == "keyframe").map(|r| r.time_s).collect();
         let media = Self::route(&model.id, endpoint, extras, &roles, &times)?;
@@ -312,10 +309,7 @@ impl VideoProvider for BflVideoProvider {
     }
 
     async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
-        let job: Value = serde_json::from_str(&handle.provider_job_id)
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({ "id": handle.provider_job_id }));
+        let job: Value = serde_json::from_str(&handle.provider_job_id).ok().filter(Value::is_object).unwrap_or_else(|| json!({ "id": handle.provider_job_id }));
         // The poll carries the key, so it goes only to BFL; for a URL anywhere
         // else, or none, the job is asked for by its id.
         // @see https://docs.bfl.ml/api-reference/utility/get-result.md (2026-12-23)
@@ -409,11 +403,7 @@ mod tests {
             refs: images
                 .iter()
                 .enumerate()
-                .map(|(i, (role, at))| MaterializedRef {
-                    role: (*role).into(),
-                    form: MaterializedRefForm::Base64(format!("IMG{i}")),
-                    time_s: *at,
-                })
+                .map(|(i, (role, at))| MaterializedRef { role: (*role).into(), form: MaterializedRefForm::Base64(format!("IMG{i}")), time_s: *at })
                 .collect(),
         }
     }
@@ -425,10 +415,7 @@ mod tests {
     /// The body BFL is sent for `id`, on the path the model has.
     async fn sent(id: &str, extras: &VideoExtras, images: &[(&str, Option<f64>)]) -> Value {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "j1" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "j1" }))).mount(&server).await;
         make_provider(&server.uri())
             .generate(&ref_schema(id), &make_base(id, images), extras, &materialized(images))
             .await
@@ -463,10 +450,7 @@ mod tests {
     /// @see <https://docs.bfl.ml/api-reference/utility/generate-a-video-with-flux-3-1.md> (2026-12-23)
     #[tokio::test]
     async fn flux_3_1_video_gets_exactly_its_own_fields() {
-        assert_eq!(
-            sent(FLUX_3_1, &make_extras(5.0), &[]).await,
-            json!({ "prompt": "x", "duration": 5, "resolution": "hd", "mode": "quality" })
-        );
+        assert_eq!(sent(FLUX_3_1, &make_extras(5.0), &[]).await, json!({ "prompt": "x", "duration": 5, "resolution": "hd", "mode": "quality" }));
         let mut asked = make_extras(8.0);
         asked.aspect_ratio = Some("9:16".into());
         asked.resolution = Some("uhd".into());
@@ -488,11 +472,7 @@ mod tests {
         assert_eq!(framed["start_frame"], uri(0), "{framed}");
         assert!(framed.get("references").is_none(), "{framed}");
         let referenced = sent(FLUX_3_1, &make_extras(5.0), &[("reference", None), ("reference", None)]).await;
-        assert_eq!(
-            referenced["references"],
-            json!([{ "type": "image", "base64": uri(0) }, { "type": "image", "base64": uri(1) }]),
-            "{referenced}"
-        );
+        assert_eq!(referenced["references"], json!([{ "type": "image", "base64": uri(0) }, { "type": "image", "base64": uri(1) }]), "{referenced}");
         assert!(referenced.get("start_frame").is_none(), "{referenced}");
         // The row refuses the two together (`not_with`); so does the adapter.
         assert_eq!(
@@ -512,10 +492,7 @@ mod tests {
     #[tokio::test]
     async fn flux_3_video_picks_its_mode_and_keyframes_from_the_images() {
         let at = |s: f64| ("keyframe", Some(s));
-        assert_eq!(
-            sent(FLUX_3, &make_extras(5.0), &[]).await,
-            json!({ "mode": "t2v", "prompt": "x", "duration": 5, "resolution": "hd" })
-        );
+        assert_eq!(sent(FLUX_3, &make_extras(5.0), &[]).await, json!({ "mode": "t2v", "prompt": "x", "duration": 5, "resolution": "hd" }));
         for (images, keyframes) in [
             (vec![("first_frame", None)], json!(uri(0))),
             (vec![("last_frame", None), ("first_frame", None)], json!([uri(1), uri(0)])),
@@ -537,11 +514,7 @@ mod tests {
     #[tokio::test]
     async fn flux_3_video_refuses_two_images_on_one_frame() {
         let at = |s: f64| ("keyframe", Some(s));
-        for (images, frame) in [
-            (vec![("first_frame", None), at(0.01)], 0),
-            (vec![at(2.0), at(2.02)], 48),
-            (vec![at(5.0), ("last_frame", None)], 120),
-        ] {
+        for (images, frame) in [(vec![("first_frame", None), at(0.01)], 0), (vec![at(2.0), at(2.02)], 48), (vec![at(5.0), ("last_frame", None)], 120)] {
             assert_eq!(
                 refused(FLUX_3, &make_extras(5.0), &images).await,
                 format!("bfl/flux-3-video: two images fall on frame {frame} at 24 fps"),
@@ -579,16 +552,10 @@ mod tests {
             "mode": "v2v", "prompt": "other", "keyframes": "other", "start_video": "other", "draft_cache": "other", "duration": 20,
             "resolution": "uhd", "aspect_ratio": "1:1", "generate_audio": true, "webhook_url": "https://x"
         }));
-        assert_eq!(
-            sent(FLUX_3, &extras, &[]).await,
-            json!({ "mode": "t2v", "prompt": "x", "duration": 5, "resolution": "hd", "generate_audio": false })
-        );
+        assert_eq!(sent(FLUX_3, &extras, &[]).await, json!({ "mode": "t2v", "prompt": "x", "duration": 5, "resolution": "hd", "generate_audio": false }));
         let mut extras = make_extras(5.0);
         extras.extra = Some(json!({ "start_frame": "other", "references": [], "duration": 20, "webhook_secret": "s" }));
-        assert_eq!(
-            sent(FLUX_3_1, &extras, &[]).await,
-            json!({ "prompt": "x", "duration": 5, "resolution": "hd", "mode": "quality" })
-        );
+        assert_eq!(sent(FLUX_3_1, &extras, &[]).await, json!({ "prompt": "x", "duration": 5, "resolution": "hd", "mode": "quality" }));
     }
 
     // ─── Continuing a clip (`task: extend`) ─────────────────────────────────
@@ -596,7 +563,14 @@ mod tests {
     const EXTEND: &str = "bfl/flux-3-extend-video";
 
     fn clip(bytes: Vec<u8>, content_type: &str) -> crate::providers::VideoSource {
-        crate::providers::VideoSource { bytes: bytes.into(), content_type: content_type.into(), duration_s: 6.0, width: Some(1280), height: Some(720), fps: Some(24.0) }
+        crate::providers::VideoSource {
+            bytes: bytes.into(),
+            content_type: content_type.into(),
+            duration_s: 6.0,
+            width: Some(1280),
+            height: Some(720),
+            fps: Some(24.0),
+        }
     }
 
     /// Video continuation is the same endpoint in `mode: "v2v"`: `start_video`
@@ -619,10 +593,7 @@ mod tests {
         extras.aspect_ratio = Some("16:9".into());
         extras.audio = Some(false);
         extras.extra = Some(json!({ "safety_tolerance": 1, "start_video": "https://elsewhere.example/x.mp4", "mode": "t2v" }));
-        let handle = make_provider(&server.uri())
-            .generate(&ref_schema(EXTEND), &make_base(EXTEND, &[]), &extras, &materialized(&[]))
-            .await
-            .expect("extend");
+        let handle = make_provider(&server.uri()).generate(&ref_schema(EXTEND), &make_base(EXTEND, &[]), &extras, &materialized(&[])).await.expect("extend");
         assert_eq!((handle.provider.as_str(), handle.model.as_str()), ("bfl", EXTEND));
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert_eq!(
@@ -692,10 +663,7 @@ mod tests {
         let server = MockServer::start().await;
         let mut schema = ref_schema(FLUX_3);
         schema.id = "bfl/flux-3-image".into();
-        let err = make_provider(&server.uri())
-            .generate(&schema, &make_base("bfl/flux-3-image", &[]), &make_extras(5.0), &materialized(&[]))
-            .await
-            .unwrap_err();
+        let err = make_provider(&server.uri()).generate(&schema, &make_base("bfl/flux-3-image", &[]), &make_extras(5.0), &materialized(&[])).await.unwrap_err();
         assert!(matches!(err, ProviderError::ModelNotSupported { .. }), "{err:?}");
         assert!(server.received_requests().await.unwrap().is_empty());
     }
@@ -758,10 +726,7 @@ mod tests {
             answer["polling_url"] = json!(url);
         }
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(server).await;
-        make_provider(&server.uri())
-            .generate(&ref_schema(FLUX_3_1), &make_base(FLUX_3_1, &[]), &make_extras(5.0), &materialized(&[]))
-            .await
-            .expect("submit")
+        make_provider(&server.uri()).generate(&ref_schema(FLUX_3_1), &make_base(FLUX_3_1, &[]), &make_extras(5.0), &materialized(&[])).await.expect("submit")
     }
 
     async fn poll(status: u16, body: Value) -> Result<VideoGenerationPollResult, ProviderError> {

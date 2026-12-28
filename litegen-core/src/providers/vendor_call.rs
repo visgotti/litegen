@@ -184,7 +184,12 @@ pub(crate) async fn clip_within(answer: reqwest::Response, vendor: &str, most: u
     // Its text may reach a caller, so the folder goes to the log alone.
     let on_disk = |e: std::io::Error| {
         tracing::warn!(dir = %spool.display(), error = %e, "a clip could not be written to disk");
-        ProviderError::RequestFailed { message: format!("{vendor}'s file could not be written to disk ({})", e.kind()), status_code: None, provider_error: None, retryable: true }
+        ProviderError::RequestFailed {
+            message: format!("{vendor}'s file could not be written to disk ({})", e.kind()),
+            status_code: None,
+            provider_error: None,
+            retryable: true,
+        }
     };
     let (file, mut writer) = crate::store::TempFile::spool(spool).await.map_err(on_disk)?;
     let mut hasher = sha2::Sha256::new();
@@ -238,7 +243,11 @@ pub(crate) enum Refused {
 impl Refused {
     /// Turned away, for now if it is `passing`.
     pub fn passing(passing: bool) -> Self {
-        if passing { Self::ForNow } else { Self::ForGood }
+        if passing {
+            Self::ForNow
+        } else {
+            Self::ForGood
+        }
     }
 
     /// Turned away, by the answer's status.
@@ -293,10 +302,8 @@ impl Answer {
     /// reads its code, in the body or a header, which then decides, whatever
     /// the status.
     pub fn json_unless(mut self, refused: impl FnOnce(&Self) -> Option<Refusal>) -> Result<Value, ProviderError> {
-        let by_its_status = || Refusal {
-            why: self.words(),
-            refused: if matches!(self.status.as_u16(), 504 | 524) { Refused::Unsaid } else { Refused::by(self.status) },
-        };
+        let by_its_status =
+            || Refusal { why: self.words(), refused: if matches!(self.status.as_u16(), 504 | 524) { Refused::Unsaid } else { Refused::by(self.status) } };
         if let Some(Refusal { why, refused }) = refused(&self).or_else(|| (!self.status.is_success()).then(by_its_status)) {
             if refused == Refused::Taken && self.call == Call::Billed {
                 super::note_taken();
@@ -339,12 +346,7 @@ impl Answer {
         let (retry_after, provider_error) = (retry_after_ms(&self.headers), self.kept());
         match retry_after {
             Some(retry_after_ms) if status == 429 => ProviderError::RateLimited { provider: self.vendor, retry_after_ms, message, provider_error },
-            _ => ProviderError::RequestFailed {
-                message,
-                status_code: (!self.status.is_success()).then_some(status),
-                provider_error,
-                retryable: passing,
-            },
+            _ => ProviderError::RequestFailed { message, status_code: (!self.status.is_success()).then_some(status), provider_error, retryable: passing },
         }
     }
 
@@ -356,7 +358,11 @@ impl Answer {
     fn kept(&self) -> Option<Value> {
         let json = self.json.as_ref()?;
         let (as_it_came, cleared) = (json.to_string(), self.without_keys(&json.to_string()));
-        if as_it_came == cleared { Some(json.clone()) } else { serde_json::from_str(&cleared).ok() }
+        if as_it_came == cleared {
+            Some(json.clone())
+        } else {
+            serde_json::from_str(&cleared).ok()
+        }
     }
 
     fn without_keys(&self, text: &str) -> String {
@@ -462,7 +468,13 @@ pub(crate) async fn raw_vendor(reply: impl Fn(&str) -> Vec<u8> + Send + Sync + '
                     }
                     let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
                     let head = String::from_utf8_lossy(&got[..end]).into_owned();
-                    let length = head.to_ascii_lowercase().split("content-length:").nth(1).and_then(|v| v.lines().next()).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                    let length = head
+                        .to_ascii_lowercase()
+                        .split("content-length:")
+                        .nth(1)
+                        .and_then(|v| v.lines().next())
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
                     if got.len() >= end + 4 + length {
                         break head;
                     }
@@ -502,10 +514,7 @@ mod tests {
     #[tokio::test]
     async fn a_lost_answer_ends_a_billed_call_and_never_a_free_one() {
         let slow = MockServer::start().await;
-        Mock::given(wiremock::matchers::any())
-            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5)))
-            .mount(&slow)
-            .await;
+        Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(5))).mount(&slow).await;
         let cut = raw_vendor(|_| b"HTTP/1.1 200 OK\r\ncontent-length: 4096\r\n\r\n{\"id\": \"jo".to_vec()).await;
         let turned_away = raw_vendor(|_| b"HTTP/1.1 503 Busy\r\ncontent-length: 4096\r\n\r\n<html>".to_vec()).await;
         let hung_up = raw_vendor(|_| Vec::new()).await;
@@ -582,7 +591,10 @@ mod tests {
             ("Please wait... and send it again, *** or a **bold** word …".into(), "Please wait... and send it again, *** or a **bold** word …".into()),
         ] {
             let server = MockServer::start().await;
-            Mock::given(wiremock::matchers::any()).respond_with(ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": said } }))).mount(&server).await;
+            Mock::given(wiremock::matchers::any())
+                .respond_with(ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": said } })))
+                .mount(&server)
+                .await;
             let request = crate::providers::auth::apply(&AuthSpec::bearer(), &creds, reqwest::Client::new().post(server.uri())).unwrap();
             let refused = send(request, "Acme", Call::Billed).await.expect("answered").json().unwrap_err();
             assert_eq!(refused.words(), format!("Acme answered HTTP 401: {left}"));
@@ -633,7 +645,11 @@ mod tests {
     /// An adapter that has read its vendor's word decides, whatever the status.
     #[tokio::test]
     async fn a_billed_call_nobody_can_speak_for_is_lost() {
-        let unsaid = |a: &Answer| a.json.as_ref()?["code"].as_i64().map(|code| Refusal { why: format!("code {code}"), refused: if code == 13 { Refused::Unsaid } else { Refused::ForNow } });
+        let unsaid = |a: &Answer| {
+            a.json.as_ref()?["code"]
+                .as_i64()
+                .map(|code| Refusal { why: format!("code {code}"), refused: if code == 13 { Refused::Unsaid } else { Refused::ForNow } })
+        };
         for (status, body, lost) in [
             (504, json!({ "message": "Endpoint request timed out" }), true),
             (524, json!("<html>"), true),
@@ -644,7 +660,11 @@ mod tests {
             for call in [Call::Billed, Call::Free] {
                 let e = asked(ResponseTemplate::new(status).set_body_json(&body), call).await.unwrap().json_unless(unsaid).unwrap_err();
                 let is_lost = lost && call == Call::Billed;
-                assert_eq!((matches!(e, ProviderError::Lost { unwell: true, .. }), e.is_retryable()), (is_lost, !is_lost), "HTTP {status} {body}, {call:?}: {e:?}");
+                assert_eq!(
+                    (matches!(e, ProviderError::Lost { unwell: true, .. }), e.is_retryable()),
+                    (is_lost, !is_lost),
+                    "HTTP {status} {body}, {call:?}: {e:?}"
+                );
                 assert!(e.to_string().contains(&format!("Acme answered HTTP {status}: ")), "{e}");
             }
         }
@@ -662,7 +682,10 @@ mod tests {
             let answer = asked(ResponseTemplate::new(422).set_body_json(json!({ "message": "flagged" })), call).await.unwrap();
             let taken = std::sync::Arc::new(AtomicBool::new(false));
             let e = crate::providers::noting_taken_work(taken.clone(), async { answer.json_unless(withheld) }).await.unwrap_err();
-            assert!(matches!(&e, ProviderError::RequestFailed { status_code: Some(422), retryable: false, message, .. } if message.ends_with("flagged")), "{call:?}: {e:?}");
+            assert!(
+                matches!(&e, ProviderError::RequestFailed { status_code: Some(422), retryable: false, message, .. } if message.ends_with("flagged")),
+                "{call:?}: {e:?}"
+            );
             assert_eq!(e.made(taken.load(SeqCst)), made, "{call:?}: {e:?}");
         }
     }
@@ -671,7 +694,13 @@ mod tests {
     async fn a_429_with_retry_after_is_rate_limited_in_seconds_or_a_date() {
         let limited = |after: Option<String>| {
             let answer = ResponseTemplate::new(429).set_body_json(json!({ "detail": "slow down" }));
-            read(match after { Some(after) => answer.insert_header("retry-after", after.as_str()), None => answer }, Call::Billed)
+            read(
+                match after {
+                    Some(after) => answer.insert_header("retry-after", after.as_str()),
+                    None => answer,
+                },
+                Call::Billed,
+            )
         };
         let date = |seconds| (chrono::Utc::now() + chrono::Duration::seconds(seconds)).to_rfc2822().replace("+0000", "GMT");
         for (after, waits) in [("2".to_string(), 2000..=2000), (date(3), 1000..=3000), (date(-30), 0..=0)] {
@@ -720,9 +749,8 @@ mod tests {
     #[tokio::test]
     async fn a_file_is_read_whole_or_refused_at_its_cap() {
         let spool = tempfile::tempdir().unwrap();
-        let fetch = async |from: String, into: &std::path::Path| {
-            clip_within(ask_for_file(reqwest::Client::new().get(from), "Acme").await?, "Acme", 10, into).await
-        };
+        let fetch =
+            async |from: String, into: &std::path::Path| clip_within(ask_for_file(reqwest::Client::new().get(from), "Acme").await?, "Acme", 10, into).await;
         let file = async |answer: ResponseTemplate| {
             let server = MockServer::start().await;
             Mock::given(wiremock::matchers::any()).respond_with(answer).mount(&server).await;

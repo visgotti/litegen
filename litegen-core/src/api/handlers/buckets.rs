@@ -49,9 +49,7 @@ impl TenantBucket {
 pub(crate) fn tenant_bucket(mode: crate::config::Mode, config: Option<&crate::config::AppConfig>) -> TenantBucket {
     match mode {
         crate::config::Mode::SingleTenant => TenantBucket::Operator,
-        crate::config::Mode::Hosted if config.is_some_and(|c| c.storage_access.unchecked_app_storage_hosts) => {
-            TenantBucket::HostedUncheckedHosts
-        }
+        crate::config::Mode::Hosted if config.is_some_and(|c| c.storage_access.unchecked_app_storage_hosts) => TenantBucket::HostedUncheckedHosts,
         crate::config::Mode::Hosted => TenantBucket::Hosted,
     }
 }
@@ -62,7 +60,10 @@ pub(super) fn tenant_bucket_of(state: &AppState) -> TenantBucket {
 }
 
 /// The app's bucket as a file store: guarded when it's a tenant's.
-fn bucket_storage(config: &crate::config::ImageStorageConfig, tenant: TenantBucket) -> Result<crate::proxy::storage::S3Storage, crate::proxy::storage::ImageStoreError> {
+fn bucket_storage(
+    config: &crate::config::ImageStorageConfig,
+    tenant: TenantBucket,
+) -> Result<crate::proxy::storage::S3Storage, crate::proxy::storage::ImageStoreError> {
     crate::proxy::storage::S3Storage::from_config(config).map(|s| if tenant.guarded() { s.guarded() } else { s })
 }
 

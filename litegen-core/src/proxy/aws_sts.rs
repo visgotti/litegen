@@ -77,10 +77,7 @@ pub fn is_role_arn(arn: &str) -> bool {
 /// The session name litegen gives a role it assumes for `app_id`: at most 64
 /// of STS's allowed characters.
 pub fn session_name(app_id: &str) -> String {
-    let clean: String = format!("litegen-{app_id}")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "+=,.@-_".contains(c) { c } else { '-' })
-        .collect();
+    let clean: String = format!("litegen-{app_id}").chars().map(|c| if c.is_ascii_alphanumeric() || "+=,.@-_".contains(c) { c } else { '-' }).collect();
     clean.chars().take(64).collect()
 }
 
@@ -150,14 +147,7 @@ async fn identity(cfg: &AwsConfig) -> Result<(String, String, Option<String>), S
 fn xml_text(xml: &str, tag: &str) -> Option<String> {
     let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
     let end = start + xml[start..].find(&format!("</{tag}>"))?;
-    Some(
-        xml[start..end]
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&apos;", "'")
-            .replace("&amp;", "&"),
-    )
+    Some(xml[start..end].replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&"))
 }
 
 /// POST one STS action, signed as litegen. Answers the response body.
@@ -275,14 +265,17 @@ async fn session_of(cfg: &AwsConfig, role_arn: &str, external_id: &str, session:
 /// Ask STS for a new session of `role_arn`.
 async fn assume(cfg: &AwsConfig, role_arn: &str, external_id: &str, session: &str) -> Result<TempCredentials, StsError> {
     let duration = SESSION_SECONDS.to_string();
-    let body = call_sts(cfg, &[
-        ("Action", "AssumeRole"),
-        ("DurationSeconds", &duration),
-        ("ExternalId", external_id),
-        ("RoleArn", role_arn),
-        ("RoleSessionName", session),
-        ("Version", "2011-06-15"),
-    ])
+    let body = call_sts(
+        cfg,
+        &[
+            ("Action", "AssumeRole"),
+            ("DurationSeconds", &duration),
+            ("ExternalId", external_id),
+            ("RoleArn", role_arn),
+            ("RoleSessionName", session),
+            ("Version", "2011-06-15"),
+        ],
+    )
     .await?;
     let field = |tag: &str| xml_text(&body, tag).ok_or_else(|| StsError::Refused(format!("STS's answer has no {tag}")));
     Ok(TempCredentials {
@@ -367,10 +360,20 @@ mod tests {
 
     #[test]
     fn only_iam_role_arns_are_taken() {
-        for good in ["arn:aws:iam::123456789012:role/litegen-writer", "arn:aws-cn:iam::123456789012:role/path/to/r", "arn:aws-us-gov:iam::123456789012:role/r+=,.@_-"] {
+        for good in
+            ["arn:aws:iam::123456789012:role/litegen-writer", "arn:aws-cn:iam::123456789012:role/path/to/r", "arn:aws-us-gov:iam::123456789012:role/r+=,.@_-"]
+        {
             assert!(is_role_arn(good), "{good}");
         }
-        for bad in ["arn:aws:s3:::bucket", "arn:aws:iam::12345:role/x", "arn:aws:iam::123456789012:user/x", "arn:aws:iam:us-east-1:123456789012:role/x", "arn:aws:iam::123456789012:role/", "role/x", ""] {
+        for bad in [
+            "arn:aws:s3:::bucket",
+            "arn:aws:iam::12345:role/x",
+            "arn:aws:iam::123456789012:user/x",
+            "arn:aws:iam:us-east-1:123456789012:role/x",
+            "arn:aws:iam::123456789012:role/",
+            "role/x",
+            "",
+        ] {
             assert!(!is_role_arn(bad), "{bad}");
         }
     }
@@ -423,8 +426,12 @@ mod tests {
                 "<R><AccessKeyId>ASIA1</AccessKeyId><SecretAccessKey>s</SecretAccessKey><SessionToken>t</SessionToken><Expiration>{}</Expiration></R>",
                 (chrono::Utc::now() + chrono::Duration::hours(12)).to_rfc3339()
             );
-            Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(session).set_delay(Duration::from_millis(300))).mount(&sts).await;
-            let cfg = AwsConfig { access_key_id: Some("AKIA".into()), secret_access_key: Some("secret".into()), sts_endpoint: Some(sts.uri()), ..Default::default() };
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(session).set_delay(Duration::from_millis(300)))
+                .mount(&sts)
+                .await;
+            let cfg =
+                AwsConfig { access_key_id: Some("AKIA".into()), secret_access_key: Some("secret".into()), sts_endpoint: Some(sts.uri()), ..Default::default() };
             let role = format!("arn:aws:iam::123456789012:role/{name}");
             let answers = futures::future::join_all((0..5).map(|_| assumed_credentials(&cfg, &role, "litegen-x", "litegen-test"))).await;
             assert!(answers.iter().all(|answer| answer.is_ok() == (status == 200)), "{answers:?}");

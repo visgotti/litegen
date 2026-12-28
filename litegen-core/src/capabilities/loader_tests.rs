@@ -8,7 +8,8 @@ mod tests {
 
     #[test]
     fn loads_single_model() {
-        let r = yaml(r#"
+        let r = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -17,7 +18,9 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r.get("x/m").unwrap().id, "x/m");
     }
@@ -52,7 +55,8 @@ models:
 
     #[test]
     fn rejects_provider_id_mismatch() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: foo/m
     provider: x
@@ -61,13 +65,16 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
-"#).unwrap_err();
+"#,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("provider prefix"));
     }
 
     #[test]
     fn rejects_unknown_param_key() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -79,13 +86,16 @@ models:
     params:
       unknown_param:
         kind: int
-"#).unwrap_err();
+"#,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("unknown_param"));
     }
 
     #[test]
     fn rejects_field_map_undeclared_role() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -102,13 +112,16 @@ models:
         field_map: { init: image, ghost: mask }
       roles:
         init: { required: false, min_count: 0, max_count: 1 }
-"#).unwrap_err();
+"#,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("ghost"));
     }
 
     #[test]
     fn rejects_freeform_min_gt_max() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -125,7 +138,9 @@ models:
         max_width: 100
         min_height: 100
         max_height: 1000
-"#).unwrap_err();
+"#,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("min_width"));
     }
 
@@ -137,7 +152,8 @@ models:
     // whose promised format never arrives.
 
     fn model3d_yaml(params: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -148,14 +164,15 @@ models:
     prompt: {{ required: true }}
     params:
 {params}
-"#))
+"#
+        ))
     }
 
     #[test]
     fn accepts_a_well_formed_output_formats_spec() {
-        let r = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [glb, obj]\n        max_items: 2\n        default: [glb]\n",
-        ).unwrap();
+        let r =
+            model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [glb, obj]\n        max_items: 2\n        default: [glb]\n")
+                .unwrap();
         let spec = r.get("x/m").unwrap().output_formats_spec().unwrap();
         assert_eq!(spec.enum_values, vec!["glb", "obj"]);
         assert_eq!(spec.max_items, Some(2));
@@ -166,41 +183,31 @@ models:
         // `output_formats_spec` reads a kind mismatch as "no spec at all", which
         // would quietly disable format validation for the whole model — so the
         // catalog must not load in the first place.
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string\n        enum_values: [glb]\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string\n        enum_values: [glb]\n").unwrap_err();
         assert!(err.to_string().contains("string_array"), "{err}");
     }
 
     #[test]
     fn rejects_an_output_formats_spec_without_glb() {
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [obj, stl]\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [obj, stl]\n").unwrap_err();
         assert!(err.to_string().contains("glb"), "{err}");
     }
 
     #[test]
     fn rejects_max_items_larger_than_the_declared_formats() {
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        max_items: 3\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        max_items: 3\n").unwrap_err();
         assert!(err.to_string().contains("max_items"), "{err}");
     }
 
     #[test]
     fn rejects_zero_max_items() {
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        max_items: 0\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        max_items: 0\n").unwrap_err();
         assert!(err.to_string().contains("max_items"), "{err}");
     }
 
     #[test]
     fn rejects_a_default_outside_the_declared_formats() {
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        default: [fbx]\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        default: [fbx]\n").unwrap_err();
         assert!(err.to_string().contains("default"), "{err}");
     }
 
@@ -208,7 +215,8 @@ models:
     fn rejects_a_default_longer_than_max_items() {
         let err = model3d_yaml(
             "      output_formats:\n        kind: string_array\n        enum_values: [glb, obj]\n        max_items: 1\n        default: [glb, obj]\n",
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("default"), "{err}");
     }
 
@@ -216,7 +224,8 @@ models:
     fn accepts_containers_one_vendor_job_returns_together() {
         let r = model3d_yaml(
             "      output_formats:\n        kind: string_array\n        enum_values: [glb, fbx]\n        max_items: 1\n        returned_together: [glb, fbx]\n",
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(r.get("x/m").unwrap().output_formats_spec().unwrap().returned_together, vec!["glb", "fbx"]);
     }
 
@@ -245,9 +254,7 @@ models:
     fn the_superseded_scalar_spelling_still_loads_on_its_own() {
         // A deployment pointing at its own models dir must keep booting across
         // the release that introduces the plural.
-        let r = model3d_yaml(
-            "      output_format:\n        kind: string\n        enum_values: [glb, obj]\n        default: glb\n",
-        ).unwrap();
+        let r = model3d_yaml("      output_format:\n        kind: string\n        enum_values: [glb, obj]\n        default: glb\n").unwrap();
         let spec = r.get("x/m").unwrap().output_formats_spec().unwrap();
         assert_eq!(spec.enum_values, vec!["glb", "obj"]);
         // A scalar vendor field can only ever produce one container per job.
@@ -267,7 +274,8 @@ models:
     #[test]
     fn duration_seconds_may_be_a_float_or_an_int() {
         for kind in ["float", "int"] {
-            let r = yaml(&format!(r#"
+            let r = yaml(&format!(
+                r#"
 models:
   - id: x/v
     provider: x
@@ -278,7 +286,8 @@ models:
     prompt: {{ required: true }}
     params:
       duration_seconds: {{ kind: {kind}, min: 1, max: 10 }}
-"#));
+"#
+            ));
             assert!(r.is_ok(), "{kind}: {:?}", r.err());
         }
     }
@@ -286,7 +295,8 @@ models:
     #[test]
     fn rejects_a_docs_url_that_is_not_absolute_https() {
         for bad in ["http://fal.ai/models/x/api", "fal.ai/models/x/api", "/models/x/api", "https://"] {
-            let err = yaml(&format!(r#"
+            let err = yaml(&format!(
+                r#"
 models:
   - id: x/m
     provider: x
@@ -296,7 +306,9 @@ models:
     pricing: {{ base_cost_usd: 0.01 }}
     capabilities: {{ text_to_image: true }}
     prompt: {{ required: true }}
-"#)).unwrap_err();
+"#
+            ))
+            .unwrap_err();
             assert!(err.to_string().contains("docs_url"), "{bad}: {err}");
         }
     }
@@ -308,7 +320,8 @@ models:
     /// refuses whitespace itself.
     #[test]
     fn rejects_a_docs_url_that_swallowed_the_next_line() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -320,13 +333,16 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
-"#).unwrap_err();
+"#,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("docs_url"), "{err}");
     }
 
     #[test]
     fn an_https_docs_url_loads_and_is_kept() {
-        let r = yaml(r#"
+        let r = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -336,29 +352,24 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
-"#).unwrap();
-        assert_eq!(
-            r.get("x/m").unwrap().docs_url.as_deref(),
-            Some("https://fal.ai/models/fal-ai/trellis/api"),
-        );
+"#,
+        )
+        .unwrap();
+        assert_eq!(r.get("x/m").unwrap().docs_url.as_deref(), Some("https://fal.ai/models/fal-ai/trellis/api"),);
     }
 
     #[test]
     fn rejects_an_output_format_outside_the_3d_vocabulary() {
         // A typo here would advertise a container no observer of completion
         // could ever find, failing every generation that asked for it.
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [glb, gbl]\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [glb, gbl]\n").unwrap_err();
         assert!(err.to_string().contains("'gbl'"), "{err}");
     }
 
     #[test]
     fn the_3d_vocabulary_is_spelled_canonically() {
         // Validation folds case, but the catalog is what clients are served.
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [glb, OBJ]\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [glb, OBJ]\n").unwrap_err();
         assert!(err.to_string().contains("'OBJ'"), "{err}");
     }
 
@@ -396,7 +407,8 @@ models:
 
     #[test]
     fn rejects_a_required_prompt_that_may_not_be_sent() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -405,7 +417,9 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { image_to_3d: true }
     prompt: { required: true, max_length: 0 }
-"#).unwrap_err();
+"#,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("max_length is 0"), "{err}");
     }
 
@@ -413,9 +427,7 @@ models:
     fn derivable_values_cannot_be_set_from_yaml() {
         // It is computed by the server from what the vendor emits; a catalog
         // that could set it could promise conversions litegen cannot perform.
-        let err = model3d_yaml(
-            "      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        derivable_values: [fbx]\n",
-        ).unwrap_err();
+        let err = model3d_yaml("      output_formats:\n        kind: string_array\n        enum_values: [glb]\n        derivable_values: [fbx]\n").unwrap_err();
         assert!(err.to_string().contains("derivable_values"), "{err}");
     }
 
@@ -423,7 +435,9 @@ models:
     fn required_for_text_to_video_is_a_video_text_mode_rule() {
         // N3: it refuses a text-to-video request with no prompt, so it goes
         // on a video model that has a text-to-video mode.
-        let row = |media: &str, caps: &str, refs: &str| yaml(&format!(r#"
+        let row = |media: &str, caps: &str, refs: &str| {
+            yaml(&format!(
+                r#"
 models:
   - id: x/m
     provider: x
@@ -433,7 +447,9 @@ models:
     capabilities: {{ {caps} }}
     prompt: {{ required: false, required_for_text_to_video: true }}
 {refs}
-"#));
+"#
+            ))
+        };
         let frames = "    ref_inputs:\n      max_total: 1\n      default_role: first_frame\n      provider_format: { form: url }\n      roles:\n        first_frame: { required: false, min_count: 0, max_count: 1 }";
         let ok = row("video", "text_to_video: true, image_to_video: true", frames);
         assert!(ok.is_ok(), "{:?}", ok.err());
@@ -541,7 +557,8 @@ models:
     fn a_role_can_name_the_roles_it_is_never_sent_with() {
         // vidu-mix: Vidu takes first/last frames or reference images, never
         // both in one request, so its `reference` role names the frame roles.
-        let r = yaml(r#"
+        let r = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -558,7 +575,8 @@ models:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         last_frame: { required: false, min_count: 0, max_count: 1, needs_first_frame: true }
         reference: { required: false, min_count: 0, max_count: 1, not_with: [first_frame, last_frame] }
-"#);
+"#,
+        );
         assert!(r.is_ok(), "the rule loads: {:?}", r.as_ref().err());
         let r = r.unwrap();
         let roles = &r.get("x/m").unwrap().ref_inputs.as_ref().unwrap().roles;
@@ -600,7 +618,8 @@ models:
         // image on the gateway's Leonardo account. A custom models folder or a
         // runtime model may still allowlist it (an older copy of models/ did).
         let row = |id: &str, provider: &str, key: &str| {
-            yaml(&format!(r#"
+            yaml(&format!(
+                r#"
 models:
   - id: {id}
     provider: {provider}
@@ -610,7 +629,8 @@ models:
     capabilities: {{ text_to_video: true }}
     prompt: {{ required: true }}
     extra_allowlist: [promptEnhance, {key}]
-"#))
+"#
+            ))
         };
         assert!(row("leonardo/v", "leonardo", "motionStrength").is_ok(), "a vendor knob loads");
         assert!(row("x/v", "x", "imageId").is_ok(), "another vendor's imageId is that vendor's field");
@@ -625,9 +645,7 @@ models:
         // E11a: the server computes them from what litegen applies itself; a
         // row that could set them would serve bounds the validator does not
         // keep. The loader's own refusal, not serde's unknown field.
-        let err = model3d_yaml("      texture: { kind: bool }\n    litegen_params:\n      ground: { kind: bool }\n")
-            .unwrap_err()
-            .to_string();
+        let err = model3d_yaml("      texture: { kind: bool }\n    litegen_params:\n      ground: { kind: bool }\n").unwrap_err().to_string();
         assert!(err.contains("litegen_params") && err.contains("which the server computes"), "{err}");
     }
 
@@ -653,7 +671,8 @@ models:
     // ─── task (3D doc §2 rule 1) ────────────────────────────────────────────
 
     fn model3d(task_line: &str, caps: &str, params: &str) -> String {
-        format!(r#"
+        format!(
+            r#"
 models:
   - id: x/op
     provider: x
@@ -664,7 +683,8 @@ models:
     prompt: {{ required: false }}
 {task_line}
 {params}
-"#)
+"#
+        )
     }
 
     #[test]
@@ -681,7 +701,8 @@ models:
 
     #[test]
     fn rejects_a_task_from_another_modality() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -691,7 +712,10 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
-"#).unwrap_err().to_string();
+"#,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("task 'extend'") && err.contains("image"), "{err}");
     }
 
@@ -776,7 +800,8 @@ models:
 
     #[test]
     fn native_orientation_is_a_3d_field() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -786,7 +811,10 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
-"#).unwrap_err().to_string();
+"#,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("native_orientation") && err.contains("model3d"), "{err}");
     }
 
@@ -849,7 +877,8 @@ models:
     // ─── partial image edits (3D doc §4) ────────────────────────────────────
 
     fn editor(roles: &str, extra: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/edit
     provider: x
@@ -866,7 +895,8 @@ models:
       roles:
         init: {{ required: true, min_count: 1, max_count: 1 }}
 {roles}
-"#))
+"#
+        ))
     }
 
     #[test]
@@ -899,7 +929,8 @@ models:
 
     #[test]
     fn preserves_unmasked_is_for_models_that_edit_part_of_an_image() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/gen
     provider: x
@@ -909,7 +940,10 @@ models:
     pricing: { base_cost_usd: 0.01 }
     capabilities: { text_to_image: true }
     prompt: { required: true }
-"#).unwrap_err().to_string();
+"#,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("preserves_unmasked"), "{err}");
     }
 
@@ -918,7 +952,8 @@ models:
         // E11a: the loader, the validator and the listing share one predicate,
         // `ModelSchema::edits_part_of_an_image`, so a mask role on another
         // family does not make it an image edit.
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: x/vid
     provider: x
@@ -935,14 +970,18 @@ models:
       roles:
         first_frame: { required: false, min_count: 0, max_count: 1 }
         mask: { required: false, min_count: 0, max_count: 1, convention: white_edits }
-"#).unwrap_err().to_string();
+"#,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("preserves_unmasked") && err.contains("edits no part of an image"), "{err}");
     }
 
     // ─── Views (3D doc §3E) ──────────────────────────────────────────────────
 
     fn multiview_3d(roles: &str, view_order: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/mv
     provider: x
@@ -957,17 +996,22 @@ models:
 {view_order}
       roles:
 {roles}
-"#))
+"#
+        ))
     }
 
-    const FRONT_LEFT: &str = "        view-front: { required: true, min_count: 1, max_count: 1 }\n        view-left: { required: false, min_count: 0, max_count: 1 }";
+    const FRONT_LEFT: &str =
+        "        view-front: { required: true, min_count: 1, max_count: 1 }\n        view-left: { required: false, min_count: 0, max_count: 1 }";
 
     #[test]
     fn view_roles_come_from_the_one_view_vocabulary() {
         assert!(multiview_3d(FRONT_LEFT, "").is_ok());
-        let err = multiview_3d("        view-front: { required: true, min_count: 1, max_count: 1 }\n        view-sideways: { required: false, min_count: 0, max_count: 1 }", "")
-            .unwrap_err()
-            .to_string();
+        let err = multiview_3d(
+            "        view-front: { required: true, min_count: 1, max_count: 1 }\n        view-sideways: { required: false, min_count: 0, max_count: 1 }",
+            "",
+        )
+        .unwrap_err()
+        .to_string();
         assert!(err.contains("view-sideways"), "{err}");
     }
 
@@ -982,7 +1026,8 @@ models:
     }
 
     fn multiview_image(params: &str, roles: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/views
     provider: x
@@ -1000,7 +1045,8 @@ models:
       provider_format: {{ form: base64 }}
       roles:
 {roles}
-"#))
+"#
+        ))
     }
 
     const INIT: &str = "        init: { required: true, min_count: 1, max_count: 1 }";
@@ -1022,7 +1068,8 @@ models:
     // ─── Keyframes (3D doc §5) ───────────────────────────────────────────────
 
     fn keyframe_video(media_type: &str, roles: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/kf
     provider: x
@@ -1036,7 +1083,8 @@ models:
       provider_format: {{ form: url }}
       roles:
 {roles}
-"#))
+"#
+        ))
     }
 
     #[test]
@@ -1058,8 +1106,13 @@ models:
     // ─── Pricing rules (3D doc §3G, L14) ──────────────────────────────────────
 
     fn priced(media: &str, params: &str, rules: &str) -> Result<CapabilityRegistry, LoadError> {
-        let caps = match media { "video" => "text_to_video: true", "model3d" => "text_to_3d: true", _ => "text_to_image: true" };
-        yaml(&format!(r#"
+        let caps = match media {
+            "video" => "text_to_video: true",
+            "model3d" => "text_to_3d: true",
+            _ => "text_to_image: true",
+        };
+        yaml(&format!(
+            r#"
 models:
   - id: x/p
     provider: x
@@ -1076,7 +1129,8 @@ models:
     extra_allowlist: [addons]
     extra_params:
       addons: {{ kind: string }}
-"#))
+"#
+        ))
     }
 
     #[test]
@@ -1111,7 +1165,8 @@ models:
     // ─── Lifecycle (L14) ──────────────────────────────────────────────────────
 
     fn dated(fields: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/d
     provider: x
@@ -1121,7 +1176,8 @@ models:
     capabilities: {{ text_to_image: true }}
     prompt: {{ required: true }}
 {fields}
-"#))
+"#
+        ))
     }
 
     #[test]
@@ -1141,7 +1197,8 @@ models:
     // ─── Segmentation (PixelGenie L7) ─────────────────────────────────────────
 
     fn segment_image(task: &str, caps: &str, params: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/seg
     provider: x
@@ -1153,7 +1210,8 @@ models:
     prompt: {{ required: false, max_length: 0 }}
     params:
 {params}
-"#))
+"#
+        ))
     }
 
     const PROMPTS: &str = "      prompts: { kind: segmentation_prompts, types: [point, box, text], max_items: 16, max_masks: 32 }";
@@ -1187,7 +1245,8 @@ models:
     // ─── Background removal (PixelGenie L8) ───────────────────────────────────
 
     fn matting(caps: &str, prompt: &str, params: &str, init: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/rmbg
     provider: x
@@ -1204,7 +1263,8 @@ models:
       provider_format: {{ form: base64 }}
       roles:
         init: {init}
-"#))
+"#
+        ))
     }
 
     #[test]
@@ -1240,7 +1300,9 @@ models:
 
     #[test]
     fn an_expand_model_takes_the_init_image_it_grows() {
-        let row = |roles: &str| yaml(&format!(r#"
+        let row = |roles: &str| {
+            yaml(&format!(
+                r#"
 models:
   - id: x/expand
     provider: x
@@ -1256,7 +1318,9 @@ models:
       provider_format: {{ form: base64 }}
       roles:
 {roles}
-"#));
+"#
+            ))
+        };
         assert!(row("        init: { required: true, min_count: 1, max_count: 1 }").is_ok());
         let err = row("        style: { required: false, min_count: 0, max_count: 1 }").unwrap_err().to_string();
         assert!(err.contains("expand") && err.contains("init"), "{err}");
@@ -1267,7 +1331,9 @@ models:
         // round 3: an outpaint row grows a canvas and nothing else, so its
         // `expand` is required (the validator refuses a request without one);
         // no other param kind takes `required`.
-        let row = |params: &str| yaml(&format!(r#"
+        let row = |params: &str| {
+            yaml(&format!(
+                r#"
 models:
   - id: x/expand
     provider: x
@@ -1284,7 +1350,9 @@ models:
       provider_format: {{ form: base64 }}
       roles:
         init: {{ required: true, min_count: 1, max_count: 1 }}
-"#));
+"#
+            ))
+        };
         let served = |r: &CapabilityRegistry| serde_json::to_value(&r.get("x/expand").unwrap().params["expand"]).unwrap();
         let r = row("      expand: { kind: expand, max_px: 100, required: true }").expect("a required expand loads");
         assert_eq!(served(&r)["required"], serde_json::json!(true), "{}", served(&r));
@@ -1300,7 +1368,9 @@ models:
 
     #[test]
     fn a_layout_model_composes_text_to_image_boxes_of_kinds_it_names() {
-        let row = |caps: &str, spec: &str| yaml(&format!(r#"
+        let row = |caps: &str, spec: &str| {
+            yaml(&format!(
+                r#"
 models:
   - id: x/layout
     provider: x
@@ -1311,7 +1381,9 @@ models:
     prompt: {{ required: true }}
     params:
       layout: {spec}
-"#));
+"#
+            ))
+        };
         assert!(row("{ text_to_image: true }", "{ kind: layout, kinds: [object], max_items: 4 }").is_ok());
         for (caps, spec) in [
             ("{ image_to_image: true }", "{ kind: layout, kinds: [object], max_items: 4 }"),
@@ -1327,7 +1399,9 @@ models:
 
     #[test]
     fn a_background_swap_model_takes_an_init_image_and_a_prompt() {
-        let row = |prompt: &str, init: &str| yaml(&format!(r#"
+        let row = |prompt: &str, init: &str| {
+            yaml(&format!(
+                r#"
 models:
   - id: x/swap
     provider: x
@@ -1343,7 +1417,9 @@ models:
       provider_format: {{ form: base64 }}
       roles:
         init: {init}
-"#));
+"#
+            ))
+        };
         const INIT: &str = "{ required: true, min_count: 1, max_count: 1 }";
         assert!(row("{ required: true }", INIT).is_ok());
         for (prompt, init) in [("{ required: false, max_length: 0 }", INIT), ("{ required: true }", "{ required: false, min_count: 0, max_count: 1 }")] {
@@ -1356,7 +1432,9 @@ models:
 
     #[test]
     fn every_video_operation_names_its_source_and_only_those_do() {
-        let row = |task: &str, params: &str| yaml(&format!(r#"
+        let row = |task: &str, params: &str| {
+            yaml(&format!(
+                r#"
 models:
   - id: x/vop
     provider: x
@@ -1368,7 +1446,9 @@ models:
     prompt: {{ required: true }}
     params:
 {params}
-"#));
+"#
+            ))
+        };
         const SRC: &str = "      source_video: { kind: source_video, formats: [mp4] }";
         const EXTEND_SRC: &str = "      source_video: { kind: source_video, formats: [mp4], extend_output: added }";
         const WINDOW: &str = "      time_range: { kind: time_range, min_window_s: 2 }";
@@ -1379,7 +1459,11 @@ models:
             ("    task: extend", "      seed: { kind: seed, min: 0, max: 9 }", "source_video"),
             ("    task: extend", SRC, "extend_output"),
             ("    task: retake", SRC, "time_range"),
-            ("    task: retake", format!("{SRC}\n      time_range: {{ kind: time_range, min_window_s: 9, max_window_s: 8 }}").as_str(), "min_window_s 9 is over max_window_s 8"),
+            (
+                "    task: retake",
+                format!("{SRC}\n      time_range: {{ kind: time_range, min_window_s: 9, max_window_s: 8 }}").as_str(),
+                "min_window_s 9 is over max_window_s 8",
+            ),
             ("", SRC, "source_video"),
             ("    task: video_edit", "      source_video: { kind: source_video, formats: [] }", "formats"),
             ("    task: video_edit", "      source_video: { kind: source_video, formats: [mp4], min_duration_s: 9, max_duration_s: 8 }", "min_duration_s"),
@@ -1417,7 +1501,11 @@ models:
         assert!(yaml(BASE).is_ok(), "the base row loads");
         let seed = "seed: { kind: seed, min: 0, max: 9 }";
         for (from, to, key) in [
-            (seed, "region: { kind: region, input: mask, label: Region, description: The rectangle to edit, sent drawn as the mask. }", "sent drawn as the mask."),
+            (
+                seed,
+                "region: { kind: region, input: mask, label: Region, description: The rectangle to edit, sent drawn as the mask. }",
+                "sent drawn as the mask.",
+            ),
             (seed, "mask_prompt: { kind: string, description: What to replace, named. }", "named."),
             ("extra_allowlist: [x]", "extra_alowlist: [x]", "extra_alowlist"),
             ("max_count: 1 }", "max_count: 1, convnetion: white_edits }", "convnetion"),
@@ -1438,7 +1526,8 @@ models:
     // ─── Typed extras (E4b) ───────────────────────────────────────────────────
 
     fn typed(extra: &str) -> Result<CapabilityRegistry, LoadError> {
-        yaml(&format!(r#"
+        yaml(&format!(
+            r#"
 models:
   - id: x/m
     provider: x
@@ -1450,7 +1539,8 @@ models:
     params:
       steps: {{ kind: int, min: 1, max: 50 }}
 {extra}
-"#))
+"#
+        ))
     }
 
     /// N5: a `url` or `base64` provider format takes no other key (a
@@ -1458,7 +1548,8 @@ models:
     #[test]
     fn a_provider_format_takes_only_its_own_keys() {
         let row = |format: &str| {
-            yaml(&format!(r#"
+            yaml(&format!(
+                r#"
 models:
   - id: x/r
     provider: x
@@ -1473,7 +1564,8 @@ models:
       provider_format: {format}
       roles:
         init: {{ required: false, min_count: 0, max_count: 1 }}
-"#))
+"#
+            ))
         };
         for ok in ["{ form: url }", "{ form: base64 }", "{ form: multipart, field_map: { init: image } }"] {
             assert!(row(ok).is_ok(), "{ok}: {:?}", row(ok).err());
@@ -1492,7 +1584,8 @@ models:
         let err = typed("    extra_allowlist: [x]\n    extra_params:\n      x: { kind: string, pattern: \"([a-z\" }").expect_err("extra").to_string();
         assert!(err.contains("pattern") && err.contains("([a-z"), "{err}");
         let param = |pattern: &str| {
-            yaml(&format!(r#"
+            yaml(&format!(
+                r#"
 models:
   - id: x/s
     provider: x
@@ -1503,7 +1596,8 @@ models:
     prompt: {{ required: true }}
     params:
       style: {{ kind: string, pattern: "{pattern}" }}
-"#))
+"#
+            ))
         };
         assert!(param("^[a-z]+$").is_ok());
         let err = param("([a-z").expect_err("param").to_string();
@@ -1514,9 +1608,11 @@ models:
     /// with the model.
     #[test]
     fn a_typed_extra_loads_and_is_served() {
-        let r = typed(r#"    extra_allowlist: [safety_tolerance, enhance_prompt]
+        let r = typed(
+            r#"    extra_allowlist: [safety_tolerance, enhance_prompt]
     extra_params:
-      safety_tolerance: { kind: string, enum_values: ["1", "2"], default: "2", description: "How permissive the vendor's filter is." }"#)
+      safety_tolerance: { kind: string, enum_values: ["1", "2"], default: "2", description: "How permissive the vendor's filter is." }"#,
+        )
         .unwrap();
         let served = serde_json::to_value(r.get("x/m").unwrap()).unwrap();
         assert_eq!(served["extra_params"]["safety_tolerance"]["kind"], "string", "{served}");
@@ -1562,7 +1658,8 @@ models:
     #[test]
     fn a_price_that_reads_an_extra_needs_its_type() {
         let rule = |extra: &str, when: &str| {
-            yaml(&format!(r#"
+            yaml(&format!(
+                r#"
 models:
   - id: x/p
     provider: x
@@ -1576,7 +1673,8 @@ models:
     prompt: {{ required: true }}
     extra_allowlist: [draft, n, tier]
 {extra}
-"#))
+"#
+            ))
         };
         let typed = "    extra_params:\n      draft: { kind: bool }\n      n: { kind: int, min: 0, max: 9 }\n      tier: { kind: string, enum_values: [a, b] }";
         for when in ["extra.draft: true", "extra.draft: \"*\"", "extra.n: { gt: 1 }", "extra.n: 3", "extra.tier: b"] {
@@ -1595,7 +1693,8 @@ models:
     #[test]
     fn an_extra_allowlist_cannot_name_a_field_litegen_owns() {
         let row = |key: &str| {
-            yaml(&format!(r#"
+            yaml(&format!(
+                r#"
 models:
   - id: x/v
     provider: x
@@ -1605,7 +1704,8 @@ models:
     capabilities: {{ text_to_video: true }}
     prompt: {{ required: true }}
     extra_allowlist: [watermark, {key}]
-"#))
+"#
+            ))
         };
         assert!(row("enhance_prompt").is_ok(), "a vendor knob loads");
         for key in ["callback_url", "isPublic", "CallbackUrl", "webhook_url", "public", "status_callback"] {
@@ -1616,7 +1716,8 @@ models:
 
     #[test]
     fn a_values_entry_outside_min_max_is_refused_on_any_number_param() {
-        let err = yaml(r#"
+        let err = yaml(
+            r#"
 models:
   - id: n/vid
     provider: n
@@ -1627,7 +1728,8 @@ models:
     prompt: { required: true, max_length: 100 }
     params:
       fps: { kind: int, min: 24, max: 50, values: [24, 60] }
-"#)
+"#,
+        )
         .expect_err("a value outside min/max is refused");
         assert!(err.to_string().contains("fps value 60"), "{err}");
     }
@@ -1675,7 +1777,9 @@ models:
             let err = rule(when).expect_err(when).to_string();
             assert!(err.contains("`when` value"), "{when}: {err}");
         }
-        let sized = |values: &str| priced("image", &format!("      size: {{ kind: size, mode: enum, values: {values} }}"), "        - { when: { size: 1024x1024 }, usd: 1 }");
+        let sized = |values: &str| {
+            priced("image", &format!("      size: {{ kind: size, mode: enum, values: {values} }}"), "        - { when: { size: 1024x1024 }, usd: 1 }")
+        };
         assert!(sized("[[1024, 1024], [1536, 1024]]").is_ok());
         assert!(sized("[[1536, 1024]]").expect_err("a size the row doesn't list").to_string().contains("`when` value"));
     }
@@ -1728,7 +1832,8 @@ models:
     #[test]
     fn a_reference_role_can_be_sent_and_has_a_field() {
         let row = |max_total: u32, format: &str, roles: &str| {
-            yaml(&format!(r#"
+            yaml(&format!(
+                r#"
 models:
   - id: x/r
     provider: x
@@ -1743,7 +1848,8 @@ models:
       provider_format: {format}
       roles:
 {roles}
-"#))
+"#
+            ))
         };
         const URL: &str = "{ form: url }";
         const BOTH: &str = "{ form: multipart, field_map: { init: image, mask: mask } }";
@@ -1767,7 +1873,8 @@ models:
     #[test]
     fn a_price_counts_one_roles_images() {
         let row = |per_item: &str| {
-            yaml(&format!(r#"
+            yaml(&format!(
+                r#"
 models:
   - id: x/r
     provider: x
@@ -1786,7 +1893,8 @@ models:
       roles:
         init: {{ required: false, min_count: 0, max_count: 4 }}
         mask: {{ required: false, min_count: 0, max_count: 1, convention: white_edits }}
-"#))
+"#
+            ))
         };
         let r = row("references.init").expect("a role of the row");
         let price = |refs: serde_json::Value| {

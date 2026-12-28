@@ -143,7 +143,12 @@ async fn limits_contract(db: &dyn DatabaseStore) {
         store.mark_budget_alerted(EntityType::Key, &key, budget, at).await.unwrap();
     }
     let before = store.get_limits(EntityType::Key, &key).await.unwrap().unwrap();
-    let asked = |max, soft, duration: Option<&str>| LimitsInput { max_budget_usd: Some(max), soft_budget_usd: soft, budget_duration: duration.map(str::to_string), ..Default::default() };
+    let asked = |max, soft, duration: Option<&str>| LimitsInput {
+        max_budget_usd: Some(max),
+        soft_budget_usd: soft,
+        budget_duration: duration.map(str::to_string),
+        ..Default::default()
+    };
     let later = at + Duration::days(3);
     let kept = store.save_limits(EntityType::Key, &key, Some(&org), &asked(Some(9.0), Some(7.0), Some("1d")), Some(later), at, None).await.unwrap();
     assert_eq!((kept.spend_usd, kept.budget_reset_at), (7.5, before.budget_reset_at), "the same window goes on");
@@ -183,12 +188,19 @@ async fn default_contract(db: &dyn DatabaseStore) {
     let about = |a: Option<chrono::DateTime<Utc>>, b: Option<chrono::DateTime<Utc>>| (a.unwrap() - b.unwrap()).num_seconds().abs() < 1;
 
     let made = store.follow_default(t, &org, &org, &default(5.0, Some("30d")), ends(30), at).await.unwrap().expect("a row for whoever has none");
-    assert_eq!((made.entity_id.as_str(), made.org_id.as_deref(), made.max_budget_usd, made.spend_usd, made.follows_default), (org.as_str(), Some(org.as_str()), Some(5.0), 0.0, true));
+    assert_eq!(
+        (made.entity_id.as_str(), made.org_id.as_deref(), made.max_budget_usd, made.spend_usd, made.follows_default),
+        (org.as_str(), Some(org.as_str()), Some(5.0), 0.0, true)
+    );
     assert!(made.budget_duration.as_deref() == Some("30d") && about(made.budget_reset_at, ends(30)), "{made:?}");
     store.charge_limits_spend(t, &org, 4.0).await.unwrap();
     store.mark_budget_alerted(t, &org, BudgetKind::Hard, at).await.unwrap();
     let lowered = store.follow_default(t, &org, &org, &default(3.0, Some("30d")), ends(40), at).await.unwrap().unwrap();
-    assert_eq!((lowered.max_budget_usd, lowered.spend_usd, lowered.budget_reset_at, lowered.hard_budget_alerted_at.is_some()), (Some(3.0), 4.0, made.budget_reset_at, true), "the same window goes on");
+    assert_eq!(
+        (lowered.max_budget_usd, lowered.spend_usd, lowered.budget_reset_at, lowered.hard_budget_alerted_at.is_some()),
+        (Some(3.0), 4.0, made.budget_reset_at, true),
+        "the same window goes on"
+    );
     let raised = store.follow_default(t, &org, &org, &default(9.0, Some("30d")), ends(40), at).await.unwrap().unwrap();
     assert_eq!((raised.max_budget_usd, raised.spend_usd, raised.hard_budget_alerted_at), (Some(9.0), 4.0, None), "raised, it can be reached again");
     let shorter = store.follow_default(t, &org, &org, &default(9.0, Some("1d")), ends(1), at).await.unwrap().unwrap();
@@ -259,14 +271,28 @@ async fn refund_contract(db: &dyn DatabaseStore) {
             start: JobStart::Submitted { latency_ms: 1, metadata: None },
         };
         db.record_job(&job).await.unwrap();
-        let failed = JobEnd { status: crate::types::GenerationStatus::Failed, progress: None, result_url: None, failure: Some(&failure), metadata: None, yields_to: None };
+        let failed = JobEnd {
+            status: crate::types::GenerationStatus::Failed,
+            progress: None,
+            result_url: None,
+            failure: Some(&failure),
+            metadata: None,
+            yields_to: None,
+        };
         db.end_job(&id, &failed).await.unwrap();
-        (store.get_limits(EntityType::Org, &org).await.unwrap().unwrap().spend_usd, store.get_limits(EntityType::OrgCap, &org).await.unwrap().unwrap().spend_usd)
+        (
+            store.get_limits(EntityType::Org, &org).await.unwrap().unwrap().spend_usd,
+            store.get_limits(EntityType::OrgCap, &org).await.unwrap().unwrap().spend_usd,
+        )
     };
     let of_org = serde_json::json!([{ "entity_type": "org", "entity_id": org }]);
     assert_eq!(left_after(serde_json::json!({ "limits": of_org, "org_cap": org }), Failure::by_vendor("no")).await, (3.0, 3.0));
     assert_eq!(left_after(serde_json::json!({ "limits": of_org }), Failure::by_vendor("no")).await, (1.0, 3.0), "as the version before recorded it");
-    assert_eq!(left_after(serde_json::json!({ "limits": of_org, "org_cap": org }), "no".into()).await, (0.0, 3.0), "its vendor may bill the gateway for it; and nothing falls below 0");
+    assert_eq!(
+        left_after(serde_json::json!({ "limits": of_org, "org_cap": org }), "no".into()).await,
+        (0.0, 3.0),
+        "its vendor may bill the gateway for it; and nothing falls below 0"
+    );
 }
 
 async fn end_user_contract(db: &dyn DatabaseStore) {
@@ -278,7 +304,11 @@ async fn end_user_contract(db: &dyn DatabaseStore) {
     assert!(!u.blocked);
     assert!(u.last_seen_at.is_some());
 
-    let change = |alias: Option<&str>, metadata: Option<serde_json::Value>| UpdateEndUserRequest { alias: alias.map(|a| Some(a.to_string())), blocked: None, metadata: metadata.map(Some) };
+    let change = |alias: Option<&str>, metadata: Option<serde_json::Value>| UpdateEndUserRequest {
+        alias: alias.map(|a| Some(a.to_string())),
+        blocked: None,
+        metadata: metadata.map(Some),
+    };
     let edited = store.update_end_user(&org, "u1", &change(Some("Alias"), Some(serde_json::json!({ "tier": 2 }))), now).await.unwrap().unwrap();
     assert!(store.set_end_user_blocked(&org, "u1", true, now).await.unwrap().blocked);
     // Only what a change names changes; an empty alias takes the alias away.
@@ -330,7 +360,18 @@ async fn spend_contract(db: &dyn DatabaseStore) {
             end_user: eu.map(str::to_string),
             tags: tags.into_iter().map(str::to_string).collect(),
         };
-        let request = LoggedRequest { id: &id, model, provider: "mock", status, media_type: "image", cost_usd: cost, latency_ms: 10, org_id: Some(&org), attributed: Some(&whose), ..Default::default() };
+        let request = LoggedRequest {
+            id: &id,
+            model,
+            provider: "mock",
+            status,
+            media_type: "image",
+            cost_usd: cost,
+            latency_ms: 10,
+            org_id: Some(&org),
+            attributed: Some(&whose),
+            ..Default::default()
+        };
         db.log(&request).await.unwrap();
         ids.push(id);
     }
@@ -354,10 +395,7 @@ async fn spend_contract(db: &dyn DatabaseStore) {
     assert_eq!(eu, vec![SpendReportRow { group: Some("mock/a".into()), name: None, requests: 1, failed_requests: 0, cost_usd: 2.0, ..Default::default() }]);
     let (tagged, _) = store.spend_report(&SpendFilter { tag: Some("x".into()), ..f.clone() }, SpendGroupBy::Status).await.unwrap();
     assert_eq!(tagged.iter().map(|r| r.requests).sum::<u64>(), 1);
-    let (future, _) = store
-        .spend_report(&SpendFilter { from: Some(Utc::now() + Duration::days(1)), ..f.clone() }, SpendGroupBy::Model)
-        .await
-        .unwrap();
+    let (future, _) = store.spend_report(&SpendFilter { from: Some(Utc::now() + Duration::days(1)), ..f.clone() }, SpendGroupBy::Model).await.unwrap();
     assert!(future.is_empty());
     let (past, _) = store
         .spend_report(&SpendFilter { from: Some(Utc::now() - Duration::days(1)), to: Some(Utc::now() + Duration::days(1)), ..f.clone() }, SpendGroupBy::Model)
@@ -375,7 +413,10 @@ async fn spend_contract(db: &dyn DatabaseStore) {
     let one = async |filter: SpendFilter, errors_of: Option<&str>| store.spend_logs(&filter, errors_of, 1, 10).await.unwrap().0;
     let by_id = one(SpendFilter { id: Some(ids[0].clone()), ..f.clone() }, None).await;
     assert_eq!((by_id.len(), by_id[0].id == ids[0]), (1, true));
-    assert!(one(SpendFilter { status: Some("failed".into()), ..f.clone() }, None).await.iter().all(|r| r.status == "failed" && r.key_id.as_deref() == Some("k2")));
+    assert!(one(SpendFilter { status: Some("failed".into()), ..f.clone() }, None)
+        .await
+        .iter()
+        .all(|r| r.status == "failed" && r.key_id.as_deref() == Some("k2")));
     let (k2, n) = store.spend_logs(&SpendFilter { key_id: Some("k2".into()), ..f.clone() }, None, 1, 10).await.unwrap();
     assert_eq!((n, k2[0].status.as_str(), k2[0].tags.len()), (1, "failed", 0));
 }
@@ -430,7 +471,12 @@ async fn config_contract(db: &dyn DatabaseStore) {
     };
     store.upsert_provider_config(&plain).await.unwrap();
     let read = store.get_provider_config(&name).await.unwrap().unwrap();
-    let sealed = StoredProviderConfig { ciphertext: Some("ct-1".into()), nonce: Some("n-1".into()), settings_json: "{\"extra_headers\":{\"x-a\":\"[redacted]\"}}".into(), ..read.clone() };
+    let sealed = StoredProviderConfig {
+        ciphertext: Some("ct-1".into()),
+        nonce: Some("n-1".into()),
+        settings_json: "{\"extra_headers\":{\"x-a\":\"[redacted]\"}}".into(),
+        ..read.clone()
+    };
     assert!(store.reseal_provider_config(&read, &sealed).await.unwrap(), "the row is as it was read");
     let got = store.get_provider_config(&name).await.unwrap().unwrap();
     assert_eq!(

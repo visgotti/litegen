@@ -1,19 +1,22 @@
 use super::super::*;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use axum::{middleware, routing::{delete, get}};
-use tower::ServiceExt;
 use crate::api::middleware::{auth_middleware, AppState};
 use crate::auth::tokens::{generate_csrf_token, generate_session_token};
 use crate::capabilities::CapabilityRegistry;
 use crate::config::{AppConfig, CacheGlobalConfig};
-use crate::db::sqlite::SqliteDatabase;
 use crate::db::prelude::*;
+use crate::db::sqlite::SqliteDatabase;
 use crate::proxy::cache::GenerationCache;
 use crate::proxy::materializer::Materializer;
 use crate::proxy::registry::ProviderRegistry;
 use crate::proxy::router::ProxyRouter;
 use crate::types::{Role, Session, User};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::{
+    middleware,
+    routing::{delete, get},
+};
+use tower::ServiceExt;
 
 async fn build_db() -> Arc<SqliteDatabase> {
     Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("db"))
@@ -67,7 +70,8 @@ async fn seed_user_session(db: &Arc<SqliteDatabase>, role: Role, email: &str) ->
         user_id: user.id.clone(),
         created_at: chrono::Utc::now(),
         expires_at: chrono::Utc::now() + chrono::Duration::days(7),
-        ip: None, user_agent: None,
+        ip: None,
+        user_agent: None,
         csrf_token: csrf_token.clone(),
     };
     db.create_session(&sess).await.expect("create session");
@@ -104,10 +108,7 @@ async fn member_session_only_sees_own_keys() {
     // no owner set for second key
 
     let app = build_keys_router_authed(build_state_with_key(db).await);
-    let req = Request::builder()
-        .uri("/v1/keys")
-        .header("cookie", format!("litegen_session={}", member_sess))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().uri("/v1/keys").header("cookie", format!("litegen_session={}", member_sess)).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -127,10 +128,7 @@ async fn admin_sees_all_keys() {
     db.create_api_key("k2", "h2", "lg-2", None, None, "generate", None).await.unwrap();
 
     let app = build_keys_router_authed(build_state_with_key(db).await);
-    let req = Request::builder()
-        .uri("/v1/keys")
-        .header("cookie", format!("litegen_session={}", admin_sess))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().uri("/v1/keys").header("cookie", format!("litegen_session={}", admin_sess)).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -157,7 +155,8 @@ async fn member_cannot_revoke_other_users_key() {
         .uri(format!("/v1/keys/{}", key_id))
         .header("cookie", format!("litegen_session={}", member_sess))
         .header("x-csrf-token", member_csrf)
-        .body(Body::empty()).unwrap();
+        .body(Body::empty())
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }
@@ -183,15 +182,8 @@ async fn a_key_whose_making_key_is_gone_is_refused() {
         oauth_grant_id: None,
         owner: None,
     };
-    let request = CreateApiKeyRequest {
-        name: "child".into(),
-        token_quota: None,
-        rpm_limit: None,
-        scopes: None,
-        webhook_url: None,
-        expires_at: None,
-        limits: None,
-    };
+    let request =
+        CreateApiKeyRequest { name: "child".into(), token_quota: None, rpm_limit: None, scopes: None, webhook_url: None, expires_at: None, limits: None };
     let resp = create_api_key(State(state), OptionalKeyContext(Some(gone)), ApiJson(request)).await.into_response();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     assert!(db.list_api_keys().await.unwrap().is_empty(), "no ownerless key was left behind");

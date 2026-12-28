@@ -55,10 +55,7 @@ pub(super) fn requested_range(headers: &axum::http::HeaderMap) -> Option<crate::
 /// when the store knows it, `Accept-Ranges` from a store that reads ranges,
 /// and one asked-for range answered 206 with `Content-Range`, or 416 when
 /// it lies outside the file.
-fn stored_file_response(
-    file: crate::store::StoredFile,
-    headers: impl IntoIterator<Item = (axum::http::HeaderName, String)>,
-) -> axum::response::Response {
+fn stored_file_response(file: crate::store::StoredFile, headers: impl IntoIterator<Item = (axum::http::HeaderName, String)>) -> axum::response::Response {
     use crate::store::Served;
     use axum::http::{header, HeaderValue};
     let (status, length, content_range) = match file.served {
@@ -173,11 +170,7 @@ async fn vendor_file_response(state: &Arc<AppState>, url: &str) -> axum::respons
     match resp.status().as_u16() {
         200 => {}
         403 | 404 | 410 => {
-            return failed(
-                StatusCode::GONE,
-                "vendor_file_gone",
-                "the vendor no longer has this file, and litegen kept no copy (keep_outputs: false)".into(),
-            )
+            return failed(StatusCode::GONE, "vendor_file_gone", "the vendor no longer has this file, and litegen kept no copy (keep_outputs: false)".into())
         }
         other => return failed(StatusCode::BAD_GATEWAY, "vendor_file_unreachable", format!("the vendor answered HTTP {other} for this file")),
     }
@@ -185,12 +178,7 @@ async fn vendor_file_response(state: &Arc<AppState>, url: &str) -> axum::respons
     if len.is_some_and(|n| n > MAX_VENDOR_FILE_BYTES) {
         return failed(StatusCode::BAD_GATEWAY, "vendor_file_unreachable", "the vendor's file is larger than litegen serves".into());
     }
-    let content_type = resp
-        .headers()
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_string();
+    let content_type = resp.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
     // Counted as it streams, so a vendor that sends more than it announced
     // is cut off at the cap.
     let mut sent: u64 = 0;
@@ -202,7 +190,8 @@ async fn vendor_file_response(state: &Arc<AppState>, url: &str) -> axum::respons
         }
         Ok(chunk)
     });
-    let mut answer = (StatusCode::OK, Extension(FileAnswer), own_origin_file_headers(content_type, FOR_ITS_CALLER), axum::body::Body::from_stream(body)).into_response();
+    let mut answer =
+        (StatusCode::OK, Extension(FileAnswer), own_origin_file_headers(content_type, FOR_ITS_CALLER), axum::body::Body::from_stream(body)).into_response();
     if let Some(len) = len {
         answer.headers_mut().insert(axum::http::header::CONTENT_LENGTH, len.into());
     }
@@ -211,17 +200,11 @@ async fn vendor_file_response(state: &Arc<AppState>, url: &str) -> axum::respons
 
 /// GET /mock/video/{id} — Serve animated GIF produced by mock/visual-video-gen.
 /// No auth required (mock-only endpoint, same as /metrics).
-pub async fn get_mock_video_bytes(
-    ApiPath(id): ApiPath<String>,
-) -> impl IntoResponse {
+pub async fn get_mock_video_bytes(ApiPath(id): ApiPath<String>) -> impl IntoResponse {
     use crate::providers::video::visual_mock::global_store;
 
     match global_store().get(&id).await {
-        Some(bytes) => (
-            StatusCode::OK,
-            [(axum::http::header::CONTENT_TYPE, "image/gif")],
-            bytes,
-        ).into_response(),
+        Some(bytes) => (StatusCode::OK, [(axum::http::header::CONTENT_TYPE, "image/gif")], bytes).into_response(),
         None => (StatusCode::NOT_FOUND, "not found").into_response(),
     }
 }

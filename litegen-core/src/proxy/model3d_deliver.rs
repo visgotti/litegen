@@ -199,11 +199,7 @@ impl DeliveryPlan {
                 None => None,
             },
             skeleton: extras.skeleton.clone(),
-            clips: extras
-                .animations
-                .iter()
-                .map(|c| ClipPlan { name: c.name.clone(), in_place: c.in_place, loop_requested: c.loop_requested })
-                .collect(),
+            clips: extras.animations.iter().map(|c| ClipPlan { name: c.name.clone(), in_place: c.in_place, loop_requested: c.loop_requested }).collect(),
             fps: extras.fps,
             parts: schema.task == crate::capabilities::ModelTask::Segment,
             // 3D doc §3B: the naming the request names, `vendor` meaning none.
@@ -213,9 +209,7 @@ impl DeliveryPlan {
             // unskinned or with a new skeleton.
             joint_naming: match extras.joint_naming.as_deref() {
                 Some(n) => (n != "vendor").then(|| n.to_string()),
-                None if schema.task == crate::capabilities::ModelTask::Animate => {
-                    extras.source.as_ref().and_then(|s| s.joint_naming.clone())
-                }
+                None if schema.task == crate::capabilities::ModelTask::Animate => extras.source.as_ref().and_then(|s| s.joint_naming.clone()),
                 None => None,
             },
             fbx_color_space: extras.fbx_color_space,
@@ -228,11 +222,7 @@ impl DeliveryPlan {
             packages: extras.output_packages == Some(true),
             ktx2_textures: extras.ktx2_textures.filter(|k| *k != crate::types::Model3dKtx2Textures::Png),
             placement: {
-                let p = PlacementPlan {
-                    ground: extras.ground == Some(true),
-                    center: extras.center == Some(true),
-                    height_m: extras.height_m,
-                };
+                let p = PlacementPlan { ground: extras.ground == Some(true), center: extras.center == Some(true), height_m: extras.height_m };
                 (p.ground || p.center || p.height_m.is_some()).then_some(p)
             },
             ..Default::default()
@@ -265,9 +255,7 @@ impl DeliveryPlan {
             Some(d) => serde_json::from_value::<DeliveryPlan>(d.clone()).unwrap_or_else(|e| {
                 tracing::error!(generation_id = %gen.id, error = %e, "the recorded 3D delivery plan does not parse");
                 DeliveryPlan {
-                    unreadable: Some(format!(
-                        "the delivery options recorded at submit could not be read ({e}); this mesh was delivered without them"
-                    )),
+                    unreadable: Some(format!("the delivery options recorded at submit could not be read ({e}); this mesh was delivered without them")),
                     ..Default::default()
                 }
             }),
@@ -341,10 +329,7 @@ fn gltf_json<'a>(bytes: &'a [u8], format: &str) -> Option<&'a [u8]> {
 fn gltf_extensions(bytes: &[u8], format: &str) -> (Vec<String>, Vec<String>) {
     let json: Option<serde_json::Value> = gltf_json(bytes, format).and_then(|json| serde_json::from_slice(json).ok());
     let list = |doc: &serde_json::Value, key: &str| -> Vec<String> {
-        doc.get(key)
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect())
-            .unwrap_or_default()
+        doc.get(key).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|e| e.as_str().map(str::to_string)).collect()).unwrap_or_default()
     };
     match json {
         Some(doc) => (list(&doc, "extensionsUsed"), list(&doc, "extensionsRequired")),
@@ -414,11 +399,7 @@ fn manifest(
         triangle_count: facts.triangle_count as u64,
         uv_sets: facts.uv_sets as u32,
         vertex_colors: facts.vertex_colors,
-        materials: facts
-            .materials
-            .into_iter()
-            .map(|m| SceneMaterial { name: m.name, maps: m.maps.into_iter().map(str::to_string).collect() })
-            .collect(),
+        materials: facts.materials.into_iter().map(|m| SceneMaterial { name: m.name, maps: m.maps.into_iter().map(str::to_string).collect() }).collect(),
         skin,
         animations,
         extensions_used: gltf_extensions(bytes, format).0,
@@ -490,12 +471,10 @@ pub async fn deliver_poll(
             let _held = (hold, memory);
             deliver_with(files, &plan, draco)
         };
-        tokio::task::spawn_blocking(convert)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::error!(generation_id = %id, error = %e, "3d delivery stopped");
-                Delivered { fatal: Some("the delivery step failed".into()), ..Default::default() }
-            })
+        tokio::task::spawn_blocking(convert).await.unwrap_or_else(|e| {
+            tracing::error!(generation_id = %id, error = %e, "3d delivery stopped");
+            Delivered { fatal: Some("the delivery step failed".into()), ..Default::default() }
+        })
     };
     for (what, why) in &delivered.failures {
         tracing::warn!(generation_id = %id, what = %what, reason = %why, "3d delivery could not produce something");
@@ -529,9 +508,14 @@ fn delivery_memory(files: &[Model3dFile], draco: crate::mesh::DracoOptions) -> u
     let small = (256u64 << 20).saturating_add(bytes.saturating_mul(64));
     let compressed = |file: &Model3dFile| {
         let names = |json: &[u8], extension: &str| json.windows(extension.len()).any(|at| at == extension.as_bytes());
-        gltf_json(&file.bytes, &file.format.to_ascii_lowercase()).is_some_and(|json| crate::mesh::glb::COMPRESSION_EXTENSIONS.iter().any(|extension| names(json, extension)))
+        gltf_json(&file.bytes, &file.format.to_ascii_lowercase())
+            .is_some_and(|json| crate::mesh::glb::COMPRESSION_EXTENSIONS.iter().any(|extension| names(json, extension)))
     };
-    if small >= large || files.iter().any(compressed) { large } else { small }
+    if small >= large || files.iter().any(compressed) {
+        large
+    } else {
+        small
+    }
 }
 
 /// [`deliver_with`] under the mesh library's default Draco options: the
@@ -547,23 +531,17 @@ pub(crate) fn deliver(files: Vec<Model3dFile>, plan: &DeliveryPlan) -> Delivered
 /// `mesh.draco` settings, which the caller reads.
 pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::mesh::DracoOptions) -> Delivered {
     let requested = plan.promised();
-    let (vendor_meshes, others): (Vec<Model3dFile>, Vec<Model3dFile>) =
-        files.into_iter().partition(|f| f.kind == Model3dAssetKind::Mesh);
+    let (vendor_meshes, others): (Vec<Model3dFile>, Vec<Model3dFile>) = files.into_iter().partition(|f| f.kind == Model3dAssetKind::Mesh);
     if vendor_meshes.is_empty() {
         // `Delivered::shortfall` names this.
         return Delivered { files: others, ..Default::default() };
     }
-    let primary_ix = vendor_meshes
-        .iter()
-        .position(|f| f.format.eq_ignore_ascii_case("glb"))
-        .unwrap_or(0);
+    let primary_ix = vendor_meshes.iter().position(|f| f.format.eq_ignore_ascii_case("glb")).unwrap_or(0);
     let primary = &vendor_meshes[primary_ix];
     let primary_format = primary.format.to_ascii_lowercase();
     let read = MeshFormat::parse(&primary_format)
         .ok_or_else(|| format!("'{primary_format}' is not a container litegen reads"))
-        .and_then(|f| {
-            crate::mesh::read_scene_with(&primary.bytes, f, &crate::mesh::package::NoSidecars, read_options(plan, draco)).map_err(|e| e.to_string())
-        });
+        .and_then(|f| crate::mesh::read_scene_with(&primary.bytes, f, &crate::mesh::package::NoSidecars, read_options(plan, draco)).map_err(|e| e.to_string()));
     let (mut scene, read_warnings) = match read {
         Ok(r) => (r.scene, r.warnings),
         Err(e) => {
@@ -594,8 +572,7 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
         vendor_used.extend(used);
         vendor_required.extend(required);
     }
-    let mut changed = !vendor_required.is_empty()
-        || vendor_used.iter().any(|e| crate::mesh::glb::COMPRESSION_EXTENSIONS.contains(&e.as_str()));
+    let mut changed = !vendor_required.is_empty() || vendor_used.iter().any(|e| crate::mesh::glb::COMPRESSION_EXTENSIONS.contains(&e.as_str()));
     let mut oriented_by = "vendor";
     if let Some(o) = &plan.orientation {
         match (Axis::parse(&o.up), Axis::parse(&o.front)) {
@@ -607,7 +584,9 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
                 Ok(false) => {}
                 Err(e) => return Delivered { fatal: Some(format!("the model's declared orientation is unusable: {e}")), ..Default::default() },
             },
-            _ => return Delivered { fatal: Some(format!("the model's declared orientation {}/{} is not a pair of axes", o.up, o.front)), ..Default::default() },
+            _ => {
+                return Delivered { fatal: Some(format!("the model's declared orientation {}/{} is not a pair of axes", o.up, o.front)), ..Default::default() }
+            }
         }
     }
     // What delivery could not do, named on every mesh it delivers (and logged):
@@ -619,10 +598,7 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
             Ok(placed) => {
                 changed |= placed.moved;
                 if placed.height_skipped {
-                    notes.push(format!(
-                        "height_m {} was not applied: the mesh has no height to scale",
-                        p.height_m.unwrap_or_default()
-                    ));
+                    notes.push(format!("height_m {} was not applied: the mesh has no height to scale", p.height_m.unwrap_or_default()));
                 }
             }
             Err(e) => return Delivered { fatal: Some(format!("the mesh could not be placed: {e}")), ..Default::default() },
@@ -637,11 +613,8 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
     // a no-op; a scheme litegen has no table for was the vendor's to apply.
     let mut naming_note = None;
     if let Some(scheme) = plan.joint_naming.as_deref().filter(|s| crate::mesh::humanoid::RENAMES_TO.contains(s)) {
-        let joints: Vec<String> = scene
-            .skins
-            .first()
-            .map(|s| s.joints.iter().map(|&j| scene.nodes[j].name.clone().unwrap_or_default()).collect())
-            .unwrap_or_default();
+        let joints: Vec<String> =
+            scene.skins.first().map(|s| s.joints.iter().map(|&j| scene.nodes[j].name.clone().unwrap_or_default()).collect()).unwrap_or_default();
         match crate::mesh::humanoid::renames_to(scheme, &joints) {
             Some(renames) => {
                 changed |= normalize::rename_nodes(&mut scene, &renames);
@@ -833,11 +806,7 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
         m.notes = notes.iter().cloned().chain(losses.iter().cloned()).collect();
         let held: Vec<&str> = m.animations.iter().map(|a| a.name.as_str()).collect();
         if !requested_clips.is_empty() && held != requested_clips {
-            m.notes.push(format!(
-                "this {format} holds the clips [{}] for the [{}] requested",
-                held.join(", "),
-                requested_clips.join(", ")
-            ));
+            m.notes.push(format!("this {format} holds the clips [{}] for the [{}] requested", held.join(", "), requested_clips.join(", ")));
         }
         m
     };
@@ -845,8 +814,8 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
         let format = f.format.to_ascii_lowercase();
         // The vendor's own file as it came is none that was written here.
         let said = losses.get(&format).cloned().unwrap_or_else(|| plan.without(&format));
-        f.manifest = manifest(&f.bytes, &format, plan, oriented_by, &litegen_in_place, &crate::mesh::package::NoSidecars, draco)
-            .map(|m| annotate(m, &format, &said));
+        f.manifest =
+            manifest(&f.bytes, &format, plan, oriented_by, &litegen_in_place, &crate::mesh::package::NoSidecars, draco).map(|m| annotate(m, &format, &said));
     }
     out.extend(others);
     // `output_packages`: every requested container written as a package too,
@@ -879,7 +848,11 @@ pub fn deliver_with(files: Vec<Model3dFile>, plan: &DeliveryPlan, draco: crate::
                     // Named on the container's mesh, so a package asked for is
                     // never missing without a word.
                     let note = format!("the {} package could not be made: {e}", target.as_str());
-                    if let Some(m) = out.iter_mut().find(|f| f.kind == Model3dAssetKind::Mesh && f.format.eq_ignore_ascii_case(target.as_str())).and_then(|f| f.manifest.as_mut()) {
+                    if let Some(m) = out
+                        .iter_mut()
+                        .find(|f| f.kind == Model3dAssetKind::Mesh && f.format.eq_ignore_ascii_case(target.as_str()))
+                        .and_then(|f| f.manifest.as_mut())
+                    {
                         m.notes.push(note.clone());
                     }
                     failures.push((format!("{} package", target.as_str()), note));
@@ -912,7 +885,18 @@ fn write_keyed(
     let dae_morphs = crate::proxy::model3d_convert::dae_morphs(plan.dae_morphs);
     let usdz_root = crate::proxy::model3d_convert::usdz_root(plan.usdz_root);
     let usd_clips = crate::proxy::model3d_convert::usd_clips(plan.usd_clips);
-    let opts = |fps: Option<u32>| WriteOptions { self_contained, fps, fbx_color_space, fbx_light_units, fbx_encoding, usd_light_units, dae_morphs, usdz_root, usd_clips, memory: None };
+    let opts = |fps: Option<u32>| WriteOptions {
+        self_contained,
+        fps,
+        fbx_color_space,
+        fbx_light_units,
+        fbx_encoding,
+        usd_light_units,
+        dae_morphs,
+        usdz_root,
+        usd_clips,
+        memory: None,
+    };
     match crate::mesh::write_scene(scene, target, opts(key_fps)) {
         Err(crate::mesh::MeshError::Unsupported(why)) if key_fps.is_some() => crate::mesh::write_scene(scene, target, opts(None)).map(|mut w| {
             w.losses.push(crate::mesh::Loss::new(
@@ -1012,7 +996,8 @@ mod tests {
         const HALF_F32_ULP_AT_ONE: f64 = 1.0 / 16_777_216.0; // 2^-24
         let f32d = |x: f64| f64::from(x as f32);
         for (i, (node, other)) in text.nodes.iter_mut().zip(&crate_read.nodes).enumerate() {
-            if let (Transform::Trs { translation, rotation, scale }, Transform::Trs { rotation: crate_rotation, .. }) = (&mut node.transform, &other.transform) {
+            if let (Transform::Trs { translation, rotation, scale }, Transform::Trs { rotation: crate_rotation, .. }) = (&mut node.transform, &other.transform)
+            {
                 *translation = translation.map(f32d);
                 *scale = scale.map(f32d);
                 for (c, axis) in ["x", "y", "z", "w"].into_iter().enumerate() {
@@ -1078,7 +1063,11 @@ mod tests {
         for (files, formats, error) in [
             (vec![mesh("glb", cube.clone())], &["glb"][..], None),
             (vec![mesh("glb", cube.clone())], &["glb", "fbx"][..], Some("provider did not return the requested format(s): fbx")),
-            (vec![Model3dFile { kind: Model3dAssetKind::Texture, ..mesh("png", vec![1]) }], &["glb"][..], Some("provider reported success without a mesh asset")),
+            (
+                vec![Model3dFile { kind: Model3dAssetKind::Texture, ..mesh("png", vec![1]) }],
+                &["glb"][..],
+                Some("provider reported success without a mesh asset"),
+            ),
             (vec![], &["glb"][..], Some("provider reported success without a mesh asset")),
         ] {
             let mut poll = finished(files);
@@ -1204,9 +1193,7 @@ mod tests {
         let mut scene = crate::mesh::fixtures::textured();
         let img = image::load_from_memory_with_format(&scene.images[0].data, image::ImageFormat::Png).unwrap();
         let mut webp = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
-            .encode(img.as_bytes(), img.width(), img.height(), img.color().into())
-            .unwrap();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp).encode(img.as_bytes(), img.width(), img.height(), img.color().into()).unwrap();
         scene.images[0].format = crate::mesh::scene::ImageFormat::Webp;
         scene.images[0].data = webp;
         let vendor = crate::mesh::glb::write_scene(&scene).unwrap();
@@ -1307,10 +1294,7 @@ mod tests {
         assert_eq!(m.iter().map(|f| f.format.as_str()).collect::<Vec<_>>(), ["glb", "gltf"]);
         let delivered = m.iter().find(|f| f.format == "gltf").unwrap();
         let (used, required) = gltf_extensions(&delivered.bytes, "gltf");
-        assert!(
-            !used.iter().any(|e| crate::mesh::glb::COMPRESSION_EXTENSIONS.contains(&e.as_str())),
-            "the delivered gltf is uncompressed: used {used:?}"
-        );
+        assert!(!used.iter().any(|e| crate::mesh::glb::COMPRESSION_EXTENSIONS.contains(&e.as_str())), "the delivered gltf is uncompressed: used {used:?}");
         assert!(required.is_empty(), "{required:?}");
         let originals: Vec<&Model3dFile> = d.files.iter().filter(|f| f.kind == Model3dAssetKind::Original).collect();
         assert_eq!(originals.iter().map(|f| f.format.as_str()).collect::<Vec<_>>(), ["glb", "gltf"], "both vendor files kept as originals");
@@ -1341,12 +1325,34 @@ mod tests {
         let schema = crate::capabilities::CapabilityRegistry::shipped().get("mock/rig-3d").unwrap().clone();
         let extras = crate::providers::Model3dExtras {
             output_formats: vec!["glb".into()],
-            texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
-            skeleton: Some("quadruped".into()), joint_naming: None, height_m: None,
-            extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-            animations: Vec::new(), fps: None,
-            texture_resolution: None, keep_uvs: None,
-            ground: None, center: None,
+            texture: None,
+            pbr: None,
+            target_polycount: None,
+            symmetry: None,
+            topology: None,
+            rig: None,
+            skeleton: Some("quadruped".into()),
+            joint_naming: None,
+            height_m: None,
+            extra: None,
+            source: None,
+            preflight: None,
+            fbx_color_space: None,
+            fbx_light_units: None,
+            fbx_encoding: None,
+            usd_light_units: None,
+            dae_morphs: None,
+            usdz_root: None,
+            usd_clips: None,
+            format_source: None,
+            output_packages: None,
+            ktx2_textures: None,
+            animations: Vec::new(),
+            fps: None,
+            texture_resolution: None,
+            keep_uvs: None,
+            ground: None,
+            center: None,
         };
         let plan = DeliveryPlan::for_request(&schema, &extras);
         assert_eq!(plan.skeleton.as_deref(), Some("quadruped"));
@@ -1366,9 +1372,27 @@ mod tests {
         let naming = |model: &str, asked: Option<&str>, rig: Option<&str>| {
             let extras = crate::providers::Model3dExtras {
                 output_formats: vec!["glb".into()],
-                texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
-                skeleton: None, joint_naming: asked.map(str::to_string), height_m: None,
-                extra: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
+                texture: None,
+                pbr: None,
+                target_polycount: None,
+                symmetry: None,
+                topology: None,
+                rig: None,
+                skeleton: None,
+                joint_naming: asked.map(str::to_string),
+                height_m: None,
+                extra: None,
+                preflight: None,
+                fbx_color_space: None,
+                fbx_light_units: None,
+                fbx_encoding: None,
+                usd_light_units: None,
+                dae_morphs: None,
+                usdz_root: None,
+                usd_clips: None,
+                format_source: None,
+                output_packages: None,
+                ktx2_textures: None,
                 source: Some(crate::providers::SourceInput {
                     bytes: bytes::Bytes::new(),
                     format: "glb".into(),
@@ -1380,9 +1404,12 @@ mod tests {
                     joint_naming: rig.map(str::to_string),
                     delivered: Default::default(),
                 }),
-                animations: Vec::new(), fps: None,
-                texture_resolution: None, keep_uvs: None,
-                ground: None, center: None,
+                animations: Vec::new(),
+                fps: None,
+                texture_resolution: None,
+                keep_uvs: None,
+                ground: None,
+                center: None,
             };
             DeliveryPlan::for_request(catalog.get(model).unwrap(), &extras).joint_naming
         };
@@ -1471,7 +1498,13 @@ mod tests {
         many.animations.push(Animation {
             name: Some("walk".into()),
             channels: (first..first + 3_000)
-                .map(|node| Channel { node, path: AnimPath::Translation, interpolation: Interpolation::Linear, times: vec![0.0, 3_000.0], values: vec![0.0; 6] })
+                .map(|node| Channel {
+                    node,
+                    path: AnimPath::Translation,
+                    interpolation: Interpolation::Linear,
+                    times: vec![0.0, 3_000.0],
+                    values: vec![0.0; 6],
+                })
                 .collect(),
         });
         let n = notes(over_budget(&many), 30);
@@ -1493,7 +1526,13 @@ mod tests {
         morphs.roots = vec![0];
         morphs.animations.push(Animation {
             name: Some("walk".into()),
-            channels: vec![Channel { node: 0, path: AnimPath::Weights, interpolation: Interpolation::Linear, times: vec![0.0, 2_000.0], values: vec![0.0; 2 * 1_024] }],
+            channels: vec![Channel {
+                node: 0,
+                path: AnimPath::Weights,
+                interpolation: Interpolation::Linear,
+                times: vec![0.0, 2_000.0],
+                values: vec![0.0; 2 * 1_024],
+            }],
         });
         let n = notes(over_budget(&morphs), 30);
         assert!(n.iter().any(|n| n == "clip walk was not rekeyed at 30 fps: it would hold 61441024 values, over the 32000000-value limit"), "{n:?}");
@@ -1561,18 +1600,26 @@ mod tests {
         for format in ["fbx", "usdz"] {
             let default = made(None, None, format);
             assert!(made(Some(Photometric), Some(Photometric), format) == default, "{format}: photometric is today's bytes");
-            let (own, other) = if format == "fbx" { (made(Some(Blender), None, format), made(None, Some(Blender), format)) } else { (made(None, Some(Blender), format), made(Some(Blender), None, format)) };
+            let (own, other) = if format == "fbx" {
+                (made(Some(Blender), None, format), made(None, Some(Blender), format))
+            } else {
+                (made(None, Some(Blender), format), made(Some(Blender), None, format))
+            };
             assert!(own != default, "{format}: its own option changes its lights");
             assert!(other == default, "{format}: the other format's option leaves it alone");
         }
         // Read: a vendor FBX written in Blender's units gives the scene's own
         // strengths when the request says so, and its energy otherwise.
-        let blender_fbx = crate::mesh::write_scene(&staged, MeshFormat::Fbx, crate::mesh::WriteOptions { fbx_light_units: crate::mesh::LightUnits::Blender, ..Default::default() })
-            .unwrap()
-            .package
-            .files
-            .remove(0)
-            .bytes;
+        let blender_fbx = crate::mesh::write_scene(
+            &staged,
+            MeshFormat::Fbx,
+            crate::mesh::WriteOptions { fbx_light_units: crate::mesh::LightUnits::Blender, ..Default::default() },
+        )
+        .unwrap()
+        .package
+        .files
+        .remove(0)
+        .bytes;
         let sun_in_glb = |vendor: (&str, Vec<u8>), fbx_light_units, usd_light_units| {
             let p = DeliveryPlan { fbx_light_units, usd_light_units, ..plan(&["glb"], Some(("+y", "+z"))) };
             let d = deliver(vec![mesh(vendor.0, vendor.1)], &p);
@@ -1708,12 +1755,34 @@ mod tests {
             let planned = |dae_morphs| {
                 let extras = crate::providers::Model3dExtras {
                     output_formats: vec!["glb".into(), "dae".into()],
-                    texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
-                    skeleton: None, joint_naming: None, height_m: None,
-                    extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures: None,
-                    animations: Vec::new(), fps: None,
-                    texture_resolution: None, keep_uvs: None,
-                    ground: None, center: None,
+                    texture: None,
+                    pbr: None,
+                    target_polycount: None,
+                    symmetry: None,
+                    topology: None,
+                    rig: None,
+                    skeleton: None,
+                    joint_naming: None,
+                    height_m: None,
+                    extra: None,
+                    source: None,
+                    preflight: None,
+                    fbx_color_space: None,
+                    fbx_light_units: None,
+                    fbx_encoding: None,
+                    usd_light_units: None,
+                    dae_morphs,
+                    usdz_root: None,
+                    usd_clips: None,
+                    format_source: None,
+                    output_packages: None,
+                    ktx2_textures: None,
+                    animations: Vec::new(),
+                    fps: None,
+                    texture_resolution: None,
+                    keep_uvs: None,
+                    ground: None,
+                    center: None,
                 };
                 DeliveryPlan::for_request(catalog.get(model).unwrap(), &extras).dae_morphs
             };
@@ -1796,12 +1865,9 @@ mod tests {
         assert_eq!((old.usdz_root, old.usd_clips), (None, None));
         let today = serde_json::to_value(plan(&["glb"], None)).unwrap();
         assert!(today.get("usdz_root").is_none() && today.get("usd_clips").is_none(), "{today}");
-        let asked = serde_json::to_value(DeliveryPlan {
-            usdz_root: Some(Model3dUsdzRoot::Usdc),
-            usd_clips: Some(Model3dUsdClips::All),
-            ..plan(&["glb"], None)
-        })
-        .unwrap();
+        let asked =
+            serde_json::to_value(DeliveryPlan { usdz_root: Some(Model3dUsdzRoot::Usdc), usd_clips: Some(Model3dUsdClips::All), ..plan(&["glb"], None) })
+                .unwrap();
         assert_eq!((&asked["usdz_root"], &asked["usd_clips"]), (&serde_json::json!("usdc"), &serde_json::json!("all")));
         let back = serde_json::from_value::<DeliveryPlan>(asked).unwrap();
         assert_eq!((back.usdz_root, back.usd_clips), (Some(Model3dUsdzRoot::Usdc), Some(Model3dUsdClips::All)));
@@ -1817,12 +1883,34 @@ mod tests {
             let planned = |usdz_root, usd_clips| {
                 let extras = crate::providers::Model3dExtras {
                     output_formats: vec!["glb".into(), "usdz".into()],
-                    texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
-                    skeleton: None, joint_naming: None, height_m: None,
-                    extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root, usd_clips, format_source: None, output_packages: None, ktx2_textures: None,
-                    animations: Vec::new(), fps: None,
-                    texture_resolution: None, keep_uvs: None,
-                    ground: None, center: None,
+                    texture: None,
+                    pbr: None,
+                    target_polycount: None,
+                    symmetry: None,
+                    topology: None,
+                    rig: None,
+                    skeleton: None,
+                    joint_naming: None,
+                    height_m: None,
+                    extra: None,
+                    source: None,
+                    preflight: None,
+                    fbx_color_space: None,
+                    fbx_light_units: None,
+                    fbx_encoding: None,
+                    usd_light_units: None,
+                    dae_morphs: None,
+                    usdz_root,
+                    usd_clips,
+                    format_source: None,
+                    output_packages: None,
+                    ktx2_textures: None,
+                    animations: Vec::new(),
+                    fps: None,
+                    texture_resolution: None,
+                    keep_uvs: None,
+                    ground: None,
+                    center: None,
                 };
                 let plan = DeliveryPlan::for_request(catalog.get(model).unwrap(), &extras);
                 (plan.usdz_root, plan.usd_clips)
@@ -2126,10 +2214,8 @@ mod tests {
             ("motion on a non-joint armature", walker(false, true, &[])),
             ("an out-and-back clip", walker(false, false, &out_and_back)),
         ];
-        let in_place = DeliveryPlan {
-            clips: vec![ClipPlan { name: "walk".into(), in_place: Some(true), loop_requested: None }],
-            ..plan(&["glb"], Some(("+y", "+z")))
-        };
+        let in_place =
+            DeliveryPlan { clips: vec![ClipPlan { name: "walk".into(), in_place: Some(true), loop_requested: None }], ..plan(&["glb"], Some(("+y", "+z"))) };
         for (what, scene) in cases {
             let facts = crate::mesh::inspect::inspect(&scene).unwrap();
             assert!(!facts.animations[0].in_place(), "{what}: measured as in place");
@@ -2297,12 +2383,34 @@ mod tests {
         let planned = |ktx2_textures| {
             let extras = crate::providers::Model3dExtras {
                 output_formats: vec!["glb".into()],
-                texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None,
-                skeleton: None, joint_naming: None, height_m: None,
-                extra: None, source: None, preflight: None, fbx_color_space: None, fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,output_packages: None, ktx2_textures,
-                animations: Vec::new(), fps: None,
-                texture_resolution: None, keep_uvs: None,
-                ground: None, center: None,
+                texture: None,
+                pbr: None,
+                target_polycount: None,
+                symmetry: None,
+                topology: None,
+                rig: None,
+                skeleton: None,
+                joint_naming: None,
+                height_m: None,
+                extra: None,
+                source: None,
+                preflight: None,
+                fbx_color_space: None,
+                fbx_light_units: None,
+                fbx_encoding: None,
+                usd_light_units: None,
+                dae_morphs: None,
+                usdz_root: None,
+                usd_clips: None,
+                format_source: None,
+                output_packages: None,
+                ktx2_textures,
+                animations: Vec::new(),
+                fps: None,
+                texture_resolution: None,
+                keep_uvs: None,
+                ground: None,
+                center: None,
             };
             DeliveryPlan::for_request(&schema, &extras).ktx2_textures
         };
@@ -2329,7 +2437,9 @@ mod tests {
             assert!(d.files.iter().any(|f| f.kind == Model3dAssetKind::Original && f.bytes == BASISU), "the vendor's file stays beside");
             d
         };
-        for (ktx2_textures, kept) in [(None, false), (Some(crate::types::Model3dKtx2Textures::Png), false), (Some(crate::types::Model3dKtx2Textures::Keep), true)] {
+        for (ktx2_textures, kept) in
+            [(None, false), (Some(crate::types::Model3dKtx2Textures::Png), false), (Some(crate::types::Model3dKtx2Textures::Keep), true)]
+        {
             let d = deliver_as(ktx2_textures);
             for f in meshes(&d) {
                 let scene = scene_of(&f.bytes, &f.format);
@@ -2353,7 +2463,11 @@ mod tests {
         let cut = scene.images[0].data.len() - 200;
         scene.images[0].data.truncate(cut);
         let broken = crate::mesh::glb::write_scene(&scene).unwrap();
-        let plan = DeliveryPlan { requested_formats: vec!["glb".into(), "fbx".into()], ktx2_textures: Some(crate::types::Model3dKtx2Textures::Keep), ..Default::default() };
+        let plan = DeliveryPlan {
+            requested_formats: vec!["glb".into(), "fbx".into()],
+            ktx2_textures: Some(crate::types::Model3dKtx2Textures::Keep),
+            ..Default::default()
+        };
         let d = deliver(vec![mesh("glb", broken)], &plan);
         assert!(d.fatal.is_none(), "{:?}", d.fatal);
         let notes = |format: &str| meshes(&d).into_iter().find(|f| f.format == format).unwrap().manifest.as_ref().unwrap().notes.clone();
@@ -2362,7 +2476,10 @@ mod tests {
         assert!(fbx.iter().any(|n| n.contains("(KTX2) could not be decoded and was left out: ")), "{fbx:?}");
         let kept = scene_of(&meshes(&d).into_iter().find(|f| f.format == "glb").unwrap().bytes, "glb");
         assert_eq!(kept.images[0].format, crate::mesh::scene::ImageFormat::Ktx2);
-        assert!(scene_of(&meshes(&d).into_iter().find(|f| f.format == "fbx").unwrap().bytes, "fbx").materials.iter().all(|m| m.base_color_texture.is_none()), "the fbx lost the map");
+        assert!(
+            scene_of(&meshes(&d).into_iter().find(|f| f.format == "fbx").unwrap().bytes, "fbx").materials.iter().all(|m| m.base_color_texture.is_none()),
+            "the fbx lost the map"
+        );
         // The log counts what was lost in some container asked for: the fbx
         // lost it here, but a request for the glb alone loses nothing.
         assert!(d.failures.iter().any(|(_, why)| why.contains("could not be decoded")), "{:?}", d.failures);
@@ -2381,7 +2498,9 @@ mod tests {
         let png = crate::mesh::fixtures::textured().images[0].data.clone();
         let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
         let mut webp = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut webp).encode(decoded.as_bytes(), decoded.width(), decoded.height(), decoded.color().into()).unwrap();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .encode(decoded.as_bytes(), decoded.width(), decoded.height(), decoded.color().into())
+            .unwrap();
         scene.images.push(Image { name: Some("webp_map".into()), format: ImageFormat::Webp, data: webp });
         scene.textures.push(Texture { name: None, image: scene.images.len() - 1, sampler: Default::default() });
         scene.materials[0].emissive_texture = Some(TextureRef { texture: scene.textures.len() - 1, uv_set: 0, transform: None });
@@ -2473,12 +2592,8 @@ mod tests {
             let back = crate::mesh::read_scene(&files[0].bytes, MeshFormat::parse(&p.format).unwrap(), &asked).unwrap().scene;
             let missing: Vec<String> = asked.asked.borrow().iter().filter(|a| !files.iter().any(|f| &f.path == *a)).cloned().collect();
             assert!(missing.is_empty(), "{}: names files its zip lacks: {missing:?}", p.format);
-            let bound: Vec<ImageFormat> = back
-                .materials
-                .iter()
-                .filter_map(|m| m.base_color_texture.as_ref())
-                .map(|t| back.images[back.textures[t.texture].image].format)
-                .collect();
+            let bound: Vec<ImageFormat> =
+                back.materials.iter().filter_map(|m| m.base_color_texture.as_ref()).map(|t| back.images[back.textures[t.texture].image].format).collect();
             assert_eq!(bound, [ImageFormat::Png, ImageFormat::Png], "{}: the WebP and PNG maps, both PNG", p.format);
             let notes = &p.manifest.as_ref().unwrap().notes;
             assert!(notes.iter().any(|n| n.contains("could not be decoded")), "{}: {notes:?}", p.format);
@@ -2492,10 +2607,8 @@ mod tests {
         use crate::mesh::scene::{Image, ImageFormat, Texture, TextureRef};
         let shade = |v: u8| crate::mesh::fixtures::encode_png(2, 2, &[v; 16]);
         let mut scene = crate::mesh::fixtures::textured();
-        scene.images = [("Wood", 40u8), ("wood", 200)]
-            .into_iter()
-            .map(|(n, v)| Image { name: Some(n.into()), format: ImageFormat::Png, data: shade(v) })
-            .collect();
+        scene.images =
+            [("Wood", 40u8), ("wood", 200)].into_iter().map(|(n, v)| Image { name: Some(n.into()), format: ImageFormat::Png, data: shade(v) }).collect();
         scene.textures = (0..2).map(|image| Texture { name: None, image, sampler: Default::default() }).collect();
         for (material, texture) in [(0, 0), (2, 1)] {
             scene.materials[material].base_color_texture = Some(TextureRef { texture, uv_set: 0, transform: None });

@@ -6,15 +6,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::providers::auth::{AuthSpec, ProviderCredentials};
 use crate::providers::key_check::{KeyCheck, KeyVerdict, Question};
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, passing, send, unbilled_refusal, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, CancelOutcome, Failure, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider,
-    ProviderError, ProviderInstanceConfig, VideoSource,
+    BaseGenerationRequest, CancelOutcome, Failure, GenerationOutput, ImageExtras, ImageJobPoll, ImageProvider, ProviderError, ProviderInstanceConfig,
+    VideoSource,
 };
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 
 // ─── Model Studio: the host, the key and the answers ────────────────────────
 //
@@ -546,12 +546,7 @@ pub struct AlibabaImageProvider {
 
 impl AlibabaImageProvider {
     pub fn new() -> Self {
-        Self {
-            studio: ModelStudio::new(super::LONGEST_CALL),
-            asset_client: super::download_client(),
-            public_assets_only: true,
-            poll_every: POLL_EVERY,
-        }
+        Self { studio: ModelStudio::new(super::LONGEST_CALL), asset_client: super::download_client(), public_assets_only: true, poll_every: POLL_EVERY }
     }
 
     fn body(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, images: &[MaterializedRef]) -> Option<Value> {
@@ -574,8 +569,7 @@ impl AlibabaImageProvider {
         if family != Family::ZImage {
             parameters.insert("n".into(), json!(1));
         }
-        let content: Vec<Value> =
-            images.iter().map(|i| json!({ "image": i.form.to_url() })).chain(std::iter::once(json!({ "text": base.prompt }))).collect();
+        let content: Vec<Value> = images.iter().map(|i| json!({ "image": i.form.to_url() })).chain(std::iter::once(json!({ "text": base.prompt }))).collect();
         Some(json!({
             "model": self.studio.api.wire_model(&model.id, native),
             "input": { "messages": [{ "role": "user", "content": content }] },
@@ -713,9 +707,9 @@ impl ImageProvider for AlibabaImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::{engine::general_purpose::STANDARD as B64, Engine};
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::capabilities::{CapabilityRegistry, MediaType, ParamSpec};
+    use crate::proxy::materializer::MaterializedRefForm;
+    use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -748,9 +742,27 @@ mod tests {
     fn extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None, guidance_scale: None, strength: None,
-            response_format: "url".to_string(), extra: None, edit: None, views: Vec::new(), output_format: None, background: None,
-            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None, palette: None, directions: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -796,7 +808,11 @@ mod tests {
         let last = polls.len() - 1;
         for (i, poll) in polls.into_iter().enumerate() {
             let mock = Mock::given(method("GET")).and(path("/tasks/t-1")).respond_with(poll).with_priority(i as u8 + 1);
-            if i < last { mock.up_to_n_times(1).mount(server).await } else { mock.mount(server).await }
+            if i < last {
+                mock.up_to_n_times(1).mount(server).await
+            } else {
+                mock.mount(server).await
+            }
         }
         Mock::given(method("GET")).and(path("/result.png")).respond_with(ResponseTemplate::new(200).set_body_bytes(PNG)).mount(server).await;
     }
@@ -1057,7 +1073,11 @@ mod tests {
                     let off = (w as f64 / h as f64) / (rw as f64 / rh as f64);
                     assert!((0.98..1.02).contains(&off), "{} {tier} {ratio}: {made}", m.id);
                     let Some(bounds) = bounds else { continue };
-                    assert!((bounds.min_width as u64..=bounds.max_width as u64).contains(&w) && (bounds.min_height as u64..=bounds.max_height as u64).contains(&h), "{} {made}", m.id);
+                    assert!(
+                        (bounds.min_width as u64..=bounds.max_width as u64).contains(&w) && (bounds.min_height as u64..=bounds.max_height as u64).contains(&h),
+                        "{} {made}",
+                        m.id
+                    );
                     assert!(w * h >= bounds.min_pixels.unwrap_or(0) && w * h <= bounds.max_pixels.unwrap_or(u64::MAX), "{} {made}", m.id);
                     // "area ≤ 2,250,000 is `qima_output_1k`".
                     if family == Family::Qwen {
@@ -1068,8 +1088,11 @@ mod tests {
         }
         // Many are the very sizes Alibaba's pages recommend for the shape.
         for (family, ratio, tier, want) in [
-            (Family::Wan, "16:9", "4K", "4096*2304"), (Family::Wan, "3:4", "4K", "3072*4096"), (Family::ZImage, "16:9", "1.5K", "2048*1152"),
-            (Family::ZImage, "3:2", "1.5K", "1872*1248"), (Family::ZImage, "2:3", "1K", "832*1248"),
+            (Family::Wan, "16:9", "4K", "4096*2304"),
+            (Family::Wan, "3:4", "4K", "3072*4096"),
+            (Family::ZImage, "16:9", "1.5K", "2048*1152"),
+            (Family::ZImage, "3:2", "1.5K", "1872*1248"),
+            (Family::ZImage, "2:3", "1K", "832*1248"),
         ] {
             let asked = ImageExtras { resolution: Some(tier.into()), aspect_ratio: Some(ratio.into()), ..extras() };
             assert_eq!(size(family, &row("alibaba/z-image-turbo"), &asked, &[]).as_deref(), Some(want), "{family:?} {ratio} {tier}");
@@ -1128,7 +1151,8 @@ mod tests {
     async fn wan_images_are_queued_and_waited_for() {
         let server = MockServer::start().await;
         let done = json!({ "task_status": "SUCCEEDED", "choices": choices(&server) });
-        queue_on(&server, vec![task(json!({ "task_status": "PENDING" })), ResponseTemplate::new(503), task(json!({ "task_status": "RUNNING" })), task(done)]).await;
+        queue_on(&server, vec![task(json!({ "task_status": "PENDING" })), ResponseTemplate::new(503), task(json!({ "task_status": "RUNNING" })), task(done)])
+            .await;
         let id = "alibaba/wan2.7-image-pro";
         let asked = extras();
         let out = make_provider(&server.uri()).generate(&row(id), &base(id, "a boat"), &asked, &with(vec![photo(64, 64)])).await.unwrap();
@@ -1151,7 +1175,10 @@ mod tests {
     async fn a_wan_task_ends_with_its_image_or_its_reason() {
         let id = "alibaba/wan2.7-image";
         for (output, says) in [
-            (json!({ "task_status": "FAILED", "code": "DataInspectionFailed", "message": "Output data may contain inappropriate content." }), "DataInspectionFailed: Output data"),
+            (
+                json!({ "task_status": "FAILED", "code": "DataInspectionFailed", "message": "Output data may contain inappropriate content." }),
+                "DataInspectionFailed: Output data",
+            ),
             (json!({ "task_status": "CANCELED" }), "canceled"),
             (json!({ "task_status": "UNKNOWN" }), "24 hours"),
             (json!({ "task_status": "SUCCEEDED", "choices": [] }), "without an image"),
@@ -1209,7 +1236,11 @@ mod tests {
         let id = "alibaba/qwen-image-2.0";
         let error = |code: &str, message: &str| json!({ "code": code, "message": message, "request_id": "r" });
         for (answer, retryable, says) in [
-            (ResponseTemplate::new(400).set_body_json(error("DataInspectionFailed", "Input data may contain inappropriate content.")), false, "inappropriate content"),
+            (
+                ResponseTemplate::new(400).set_body_json(error("DataInspectionFailed", "Input data may contain inappropriate content.")),
+                false,
+                "inappropriate content",
+            ),
             (ResponseTemplate::new(401).set_body_json(error("InvalidApiKey", "Invalid API-key provided.")), false, "Invalid API-key"),
             (ResponseTemplate::new(429).set_body_json(error("Throttling.RateQuota", "Requests rate limit exceeded")), true, "rate limit"),
             (ResponseTemplate::new(502).set_body_string("<html>bad gateway</html>"), true, "bad gateway"),

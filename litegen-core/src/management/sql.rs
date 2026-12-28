@@ -110,12 +110,8 @@ struct EndUserRow {
 const END_USER_COLS: &str = "org_id, end_user_id, alias, blocked, metadata, created_at, updated_at, last_seen_at";
 
 /// The same in a list.
-const LISTED_END_USER: [Col; 4] = [
-    Col::As("org_id, end_user_id, blocked"),
-    Col::name("alias"),
-    Col::text("metadata"),
-    Col::As("created_at, updated_at, last_seen_at"),
-];
+const LISTED_END_USER: [Col; 4] =
+    [Col::As("org_id, end_user_id, blocked"), Col::name("alias"), Col::text("metadata"), Col::As("created_at, updated_at, last_seen_at")];
 
 fn end_user_from_row(r: EndUserRow) -> EndUser {
     EndUser {
@@ -274,19 +270,45 @@ macro_rules! push_spend_filters {
         let few = $way == Way::FromTheFew && f.tag.is_some();
         let and = <$db>::and(few);
         $qb.push(" WHERE 1=1");
-        if let Some(v) = &f.id { $qb.push(" AND rl.id = ").push_bind(v.clone()); }
-        if let Some(v) = &f.org_id { $qb.push(and).push("rl.org_id = ").push_bind(v.clone()); }
-        if let Some(v) = &f.app_id { $qb.push(and).push("rl.app_id = ").push_bind(v.clone()); }
-        if let Some(v) = f.from { $qb.push(and).push("rl.created_at >= ").push_bind($ts(v)); }
-        if let Some(v) = f.to { $qb.push(and).push("rl.created_at <= ").push_bind($ts(v)); }
-        if let Some(v) = &f.key_id { $qb.push(and).push("rl.key_id = ").push_bind(v.clone()); }
-        if let Some(v) = &f.user_id { $qb.push(and).push("rl.user_id = ").push_bind(v.clone()); }
-        if let Some(v) = &f.end_user { $qb.push(and).push("rl.end_user = ").push_bind(v.clone()); }
-        if let Some(v) = &f.model { $qb.push(and).push("rl.model = ").push_bind(v.clone()); }
-        if let Some(v) = &f.provider { $qb.push(and).push("rl.provider = ").push_bind(v.clone()); }
-        if let Some(v) = &f.status { $qb.push(and).push("rl.status = ").push_bind(v.clone()); }
+        if let Some(v) = &f.id {
+            $qb.push(" AND rl.id = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.org_id {
+            $qb.push(and).push("rl.org_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.app_id {
+            $qb.push(and).push("rl.app_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = f.from {
+            $qb.push(and).push("rl.created_at >= ").push_bind($ts(v));
+        }
+        if let Some(v) = f.to {
+            $qb.push(and).push("rl.created_at <= ").push_bind($ts(v));
+        }
+        if let Some(v) = &f.key_id {
+            $qb.push(and).push("rl.key_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.user_id {
+            $qb.push(and).push("rl.user_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.end_user {
+            $qb.push(and).push("rl.end_user = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.model {
+            $qb.push(and).push("rl.model = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.provider {
+            $qb.push(and).push("rl.provider = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.status {
+            $qb.push(and).push("rl.status = ").push_bind(v.clone());
+        }
         if let Some(v) = &f.tag {
-            $qb.push(if few { " AND rl.id IN (SELECT ft.request_id FROM request_log_tags ft WHERE " } else { " AND EXISTS (SELECT 1 FROM request_log_tags ft WHERE ft.request_id = rl.id AND " });
+            $qb.push(if few {
+                " AND rl.id IN (SELECT ft.request_id FROM request_log_tags ft WHERE "
+            } else {
+                " AND EXISTS (SELECT 1 FROM request_log_tags ft WHERE ft.request_id = rl.id AND "
+            });
             $qb.push("ft.tag = ").push_bind(v.clone()).push(")");
         }
     }};
@@ -298,12 +320,24 @@ macro_rules! push_sum_filters {
         let f = $f;
         let (from, to) = crate::db::sums::days(f.from, f.to);
         $qb.push(" WHERE 1=1");
-        if let Some(v) = &f.org_id { $qb.push(" AND s.org_id = ").push_bind(v.clone()); }
-        if let Some(v) = from { $qb.push(" AND s.day >= ").push_bind(v); }
-        if let Some(v) = to { $qb.push(" AND s.day <= ").push_bind(v); }
-        if let Some(v) = &f.model { $qb.push(" AND s.model = ").push_bind(v.clone()); }
-        if let Some(v) = &f.provider { $qb.push(" AND s.provider = ").push_bind(v.clone()); }
-        if let Some(v) = &f.status { $qb.push(" AND s.status = ").push_bind(v.clone()); }
+        if let Some(v) = &f.org_id {
+            $qb.push(" AND s.org_id = ").push_bind(v.clone());
+        }
+        if let Some(v) = from {
+            $qb.push(" AND s.day >= ").push_bind(v);
+        }
+        if let Some(v) = to {
+            $qb.push(" AND s.day <= ").push_bind(v);
+        }
+        if let Some(v) = &f.model {
+            $qb.push(" AND s.model = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.provider {
+            $qb.push(" AND s.provider = ").push_bind(v.clone());
+        }
+        if let Some(v) = &f.status {
+            $qb.push(" AND s.status = ").push_bind(v.clone());
+        }
     }};
 }
 

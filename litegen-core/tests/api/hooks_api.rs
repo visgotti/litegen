@@ -178,8 +178,7 @@ async fn a_returned_string_refuses_with_400() {
 async fn a_rewritten_body_is_what_the_handler_validates_and_runs() {
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({})).await;
-        let (status, _, body) =
-            send(&app, post("/v1/images/generations", image("a fox"), &[("x-test-action", "inject,rewrite-prompt")])).await;
+        let (status, _, body) = send(&app, post("/v1/images/generations", image("a fox"), &[("x-test-action", "inject,rewrite-prompt")])).await;
         assert_eq!(status, StatusCode::OK, "{}: {body}", rt.label);
         let request = stored_request(&app, body["id"].as_str().unwrap()).await;
         assert_eq!(request["prompt"], "a fox (hooked)", "{}: {request}", rt.label);
@@ -215,7 +214,12 @@ async fn the_multipart_request_part_is_hooked_and_its_files_pass_through_intact(
         let seen: Value = serde_json::from_str(error_of(&body).1).unwrap();
         assert_eq!(seen["body"]["prompt"], "a fox", "{}: {seen}", rt.label);
         let f = &seen["files"][0];
-        assert_eq!((f["name"].as_str(), f["filename"].as_str(), f["content_type"].as_str()), (Some("image_0"), Some("a.png"), Some("image/png")), "{}: {seen}", rt.label);
+        assert_eq!(
+            (f["name"].as_str(), f["filename"].as_str(), f["content_type"].as_str()),
+            (Some("image_0"), Some("a.png"), Some("image/png")),
+            "{}: {seen}",
+            rt.label
+        );
         assert_eq!(f["size"], json!(file.len()), "{}: {seen}", rt.label);
 
         let (status, _, body) = send(&app, call("inject,rewrite-prompt")).await;
@@ -232,7 +236,10 @@ async fn the_multipart_request_part_is_hooked_and_its_files_pass_through_intact(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_hook_sees_the_request_part_litegen_runs() {
     let part = |boundary: &str, prompt: &str| {
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{}\r\n--{boundary}--\r\n", image(prompt))
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n{}\r\n--{boundary}--\r\n",
+            image(prompt)
+        )
     };
     let body = part("B", "shown to the hook") + &part("\"B\"", "never shown");
     for rt in runtimes() {
@@ -282,7 +289,8 @@ async fn a_body_of_too_many_values_is_refused_before_a_hook_or_a_sign_in() {
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({})).await;
         for route in ["/v1/images/generations", "/v1/images/cost"] {
-            let as_form = Request::post(route).header("content-type", &form_type).header(asks_the_hook.0, asks_the_hook.1).body(Body::from(form.clone())).unwrap();
+            let as_form =
+                Request::post(route).header("content-type", &form_type).header(asks_the_hook.0, asks_the_hook.1).body(Body::from(form.clone())).unwrap();
             for req in [post(route, many.clone(), &[asks_the_hook]), as_form] {
                 let (status, _, answer) = send(&app, req).await;
                 assert_eq!((status, error_of(&answer).0), (StatusCode::PAYLOAD_TOO_LARGE, "too_many_values"), "{} {route}: {answer}", rt.label);
@@ -329,7 +337,11 @@ async fn a_name_that_a_hook_reads_in_a_query_is_the_hooks_to_take_out() {
     }
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("tenant.py");
-    std::fs::write(&file, "def pre_call(request):\n    request['query'] = '&'.join(p for p in request['query'].split('&') if not p.startswith('tenant='))\n    return request\n").unwrap();
+    std::fs::write(
+        &file,
+        "def pre_call(request):\n    request['query'] = '&'.join(p for p in request['query'].split('&') if not p.startswith('tenant='))\n    return request\n",
+    )
+    .unwrap();
     let (app, _a) = app(vec![hook(file.to_str().unwrap(), None, "tenant", json!({}))]).await;
     let bearer = format!("Bearer {KEY}");
     for (query, status, unknown) in [("tenant=acme", 200, Value::Null), ("tenent=acme", 400, json!("tenent"))] {
@@ -392,8 +404,7 @@ async fn with_on_error_allow_a_failed_pre_call_lets_the_request_through() {
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({ "timeout_ms": 200, "on_error": "allow" })).await;
         let bearer = format!("Bearer {KEY}");
-        let (status, _, body) =
-            send(&app, post("/v1/images/generations", image("a fox"), &[("x-test-action", "sleep"), ("authorization", &bearer)])).await;
+        let (status, _, body) = send(&app, post("/v1/images/generations", image("a fox"), &[("x-test-action", "sleep"), ("authorization", &bearer)])).await;
         assert_eq!(status, StatusCode::OK, "{}: {body}", rt.label);
     }
 }
@@ -568,8 +579,7 @@ async fn post_call_sees_the_finished_image_response_and_can_rewrite_it() {
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({})).await;
         let auth = bearer();
-        let (status, headers, body) =
-            send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "tag")])).await;
+        let (status, headers, body) = send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "tag")])).await;
         assert_eq!(status, StatusCode::OK, "{}: {body}", rt.label);
         assert_eq!(body["hooked"], rt.label, "{}: {body}", rt.label);
         assert!(body["data"].is_array() && body["id"].is_string(), "{}: the finished images are still there: {body}", rt.label);
@@ -601,10 +611,9 @@ async fn post_call_sees_each_video_and_3d_status_response_including_the_finished
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({})).await;
         let auth = bearer();
-        for (submit, model, status_route) in [
-            ("/v1/models3d/generations", "mock/mesh-3d", "/v1/models3d"),
-            ("/v1/videos/generations", "mock/video-gen", "/v1/videos"),
-        ] {
+        for (submit, model, status_route) in
+            [("/v1/models3d/generations", "mock/mesh-3d", "/v1/models3d"), ("/v1/videos/generations", "mock/video-gen", "/v1/videos")]
+        {
             let (status, _, body) =
                 send(&app, post(submit, json!({ "model": model, "prompt": "a fox" }), &[("authorization", &auth), ("x-test-post", "tag")])).await;
             assert_eq!(status, StatusCode::OK, "{} {model}: {body}", rt.label);
@@ -612,11 +621,7 @@ async fn post_call_sees_each_video_and_3d_status_response_including_the_finished
             let id = body["id"].as_str().unwrap().to_string();
             let mut last = Value::Null;
             for _ in 0..20 {
-                let req = Request::get(format!("{status_route}/{id}"))
-                    .header("authorization", &auth)
-                    .header("x-test-post", "tag")
-                    .body(Body::empty())
-                    .unwrap();
+                let req = Request::get(format!("{status_route}/{id}")).header("authorization", &auth).header("x-test-post", "tag").body(Body::empty()).unwrap();
                 let (status, _, body) = send(&app, req).await;
                 assert_eq!(status, StatusCode::OK, "{} {model}: {body}", rt.label);
                 assert_eq!(body["hooked"], rt.label, "{} {model}: every status answer: {body}", rt.label);
@@ -638,8 +643,7 @@ async fn a_failing_post_call_sends_litegens_response_unchanged_by_default() {
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({})).await;
         let auth = bearer();
-        let (status, headers, body) =
-            send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "fail")])).await;
+        let (status, headers, body) = send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "fail")])).await;
         assert_eq!(status, StatusCode::OK, "{}: {body}", rt.label);
         assert!(body["data"].is_array() && body.get("hooked").is_none(), "{}: {body}", rt.label);
         assert!(headers.get("x-hooked").is_none(), "{}", rt.label);
@@ -651,8 +655,7 @@ async fn with_on_error_refuse_a_failing_post_call_answers_503() {
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({ "on_error": "refuse" })).await;
         let auth = bearer();
-        let (status, _, body) =
-            send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "fail")])).await;
+        let (status, _, body) = send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "fail")])).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{}: {body}", rt.label);
         let (code, message, hook) = error_of(&body);
         assert_eq!((code, hook), ("hook_failed", rt.behaviour), "{}: {body}", rt.label);
@@ -666,8 +669,7 @@ async fn post_call_can_change_the_status() {
     for rt in runtimes() {
         let (app, _a) = behaviour_app(rt, json!({})).await;
         let auth = bearer();
-        let (status, _, body) =
-            send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "teapot")])).await;
+        let (status, _, body) = send(&app, post("/v1/images/generations", image("a fox"), &[("authorization", &auth), ("x-test-post", "teapot")])).await;
         assert_eq!(status, StatusCode::IM_A_TEAPOT, "{}: {body}", rt.label);
         assert!(body["data"].is_array(), "{}: the body is litegen's: {body}", rt.label);
     }
@@ -976,7 +978,8 @@ async fn a_stored_file_goes_past_post_call_unread_whatever_its_store_calls_it() 
 /// key for `end_user`: its id.
 async fn finished_for(app: &Router, kind: &str, body: Value, end_user: &str) -> String {
     let auth = bearer();
-    let (status, _, made) = send(app, post(&format!("/v1/{kind}/generations"), body, &[("authorization", auth.as_str()), ("x-litegen-end-user", end_user)])).await;
+    let (status, _, made) =
+        send(app, post(&format!("/v1/{kind}/generations"), body, &[("authorization", auth.as_str()), ("x-litegen-end-user", end_user)])).await;
     assert_eq!(status, StatusCode::OK, "{made}");
     let id = made["id"].as_str().unwrap().to_string();
     for _ in 0..20 {
@@ -1000,7 +1003,12 @@ async fn chaining_another_end_users_file_asks_file_access() {
         let mesh = finished_for(&app, "models3d", json!({ "model": "mock/mesh-3d", "prompt": "a chair" }), "alice").await;
         let clip = finished_for(&app, "videos", json!({ "model": "mock/sprite-video", "prompt": "a knight walks", "duration_seconds": 2 }), "alice").await;
         let chains = [
-            ("/v1/images/generations", &image, "image", json!({ "model": "mock/base64-refs-image", "prompt": "reuse", "reference_images": [{ "type": "generation", "value": image, "role": "init" }] })),
+            (
+                "/v1/images/generations",
+                &image,
+                "image",
+                json!({ "model": "mock/base64-refs-image", "prompt": "reuse", "reference_images": [{ "type": "generation", "value": image, "role": "init" }] }),
+            ),
             ("/v1/models3d/generations", &mesh, "mesh", json!({ "model": "mock/rig-3d", "source_model": { "type": "generation", "value": mesh } })),
             (
                 "/v1/videos/generations",
@@ -1009,11 +1017,18 @@ async fn chaining_another_end_users_file_asks_file_access() {
                 json!({ "model": "mock/extend-video", "prompt": "he keeps walking", "source_video": { "type": "generation", "value": clip }, "direction": "forward", "duration_seconds": 1 }),
             ),
             // A quote that reads the clip to price it asks as well.
-            ("/v1/videos/cost", &clip, "video", json!({ "model": "mock/priced-edit-video", "prompt": "make it night", "source_video": { "type": "generation", "value": clip } })),
+            (
+                "/v1/videos/cost",
+                &clip,
+                "video",
+                json!({ "model": "mock/priced-edit-video", "prompt": "make it night", "source_video": { "type": "generation", "value": clip } }),
+            ),
         ];
         let auth = bearer();
         for (uri, source, kind, body) in &chains {
-            let as_ = |who: &'static str, action: &'static str| post(uri, body.clone(), &[("authorization", auth.as_str()), ("x-litegen-end-user", who), ("x-test-file", action)]);
+            let as_ = |who: &'static str, action: &'static str| {
+                post(uri, body.clone(), &[("authorization", auth.as_str()), ("x-litegen-end-user", who), ("x-test-file", action)])
+            };
             let (status, _, refused) = send(&app, as_("bob", "deny-other-end-user")).await;
             assert_eq!(
                 (status, &refused["error"]["code"], &refused["error"]["message"]),
@@ -1024,8 +1039,18 @@ async fn chaining_another_end_users_file_asks_file_access() {
             let (status, _, seen) = send(&app, as_("alice", "report")).await;
             assert_eq!(status, StatusCode::IM_A_TEAPOT, "{}: {uri}: the hook runs: {seen}", rt.label);
             let seen: Value = serde_json::from_str(seen["error"]["message"].as_str().unwrap()).unwrap();
-            assert_eq!((&seen["file"]["generation_id"], &seen["file"]["kind"]), (&json!(source), &json!(kind)), "{}: {uri}: the file it reads: {seen}", rt.label);
-            assert_eq!((&seen["request"]["method"], &seen["request"]["path"]), (&json!("POST"), &json!(uri)), "{}: {uri}: the request it decides on: {seen}", rt.label);
+            assert_eq!(
+                (&seen["file"]["generation_id"], &seen["file"]["kind"]),
+                (&json!(source), &json!(kind)),
+                "{}: {uri}: the file it reads: {seen}",
+                rt.label
+            );
+            assert_eq!(
+                (&seen["request"]["method"], &seen["request"]["path"]),
+                (&json!("POST"), &json!(uri)),
+                "{}: {uri}: the request it decides on: {seen}",
+                rt.label
+            );
             let (status, _, made) = send(&app, as_("alice", "deny-other-end-user")).await;
             assert_eq!(status, StatusCode::OK, "{}: alice chains her own file into {uri}: {made}", rt.label);
         }
@@ -1044,11 +1069,22 @@ async fn a_file_access_that_fails_for_a_deployments_own_row_is_no_refusal() {
     let (app, _a) = app(vec![hook("second_time.py", None, "python", json!({}))]).await;
     let (auth, asked) = (bearer(), "mock/base64-refs-image");
     let id = kept_image(&app, &auth, "alice").await;
-    let routes = json!({ "routes": [{ "model": asked, "strategy": "fallback", "deployments": [{ "provider": "mock", "model": "mock/multipart-refs-image" }] }] });
-    let saved = Request::put("/v1/admin/routes").header("content-type", "application/json").header("authorization", &auth).body(Body::from(routes.to_string())).unwrap();
+    let routes =
+        json!({ "routes": [{ "model": asked, "strategy": "fallback", "deployments": [{ "provider": "mock", "model": "mock/multipart-refs-image" }] }] });
+    let saved = Request::put("/v1/admin/routes")
+        .header("content-type", "application/json")
+        .header("authorization", &auth)
+        .body(Body::from(routes.to_string()))
+        .unwrap();
     let (status, _, body) = send(&app, saved).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let ask = || post("/v1/images/generations", json!({ "model": asked, "prompt": "reuse", "reference_images": [{ "type": "generation", "value": id, "role": "init" }] }), &[("authorization", &auth)]);
+    let ask = || {
+        post(
+            "/v1/images/generations",
+            json!({ "model": asked, "prompt": "reuse", "reference_images": [{ "type": "generation", "value": id, "role": "init" }] }),
+            &[("authorization", &auth)],
+        )
+    };
     let (status, headers, body) = send(&app, ask()).await;
     assert_eq!((status, error_of(&body).0, body["error"]["retryable"].as_bool()), (StatusCode::SERVICE_UNAVAILABLE, "hook_failed", Some(true)), "{body}");
     assert!(headers.contains_key("retry-after"), "{headers:?}");
@@ -1140,11 +1176,8 @@ async fn a_hook_runs_only_on_the_route_groups_it_names() {
     }
     for group in GROUPS {
         let (app, _a) = app(vec![hook("refuse_all.py", None, "python", json!({ "routes": [group] }))]).await;
-        let wanted: Vec<String> = one_request_per_hooked_route()
-            .into_iter()
-            .filter(|(g, _)| *g == group)
-            .map(|(_, req)| format!("{} {}", req.method(), req.uri().path()))
-            .collect();
+        let wanted: Vec<String> =
+            one_request_per_hooked_route().into_iter().filter(|(g, _)| *g == group).map(|(_, req)| format!("{} {}", req.method(), req.uri().path())).collect();
         assert_eq!(routes_refused_by_hooks(&app).await, wanted, "the routes a hook with routes: [{group}] refused");
     }
 }
@@ -1223,7 +1256,8 @@ async fn routes_never_limits_file_access() {
         let deny = [("authorization", auth.as_str()), ("x-test-file", "deny-false")];
         let (status, _, body) = send(&app, file_get(&id, &deny)).await;
         assert_eq!((status, error_of(&body).0), (StatusCode::FORBIDDEN, "refused_by_hook"), "{}: the file route: {body}", rt.label);
-        let reuse = json!({ "model": "mock/base64-refs-image", "prompt": "reuse", "reference_images": [{ "type": "generation", "value": id, "role": "init" }] });
+        let reuse =
+            json!({ "model": "mock/base64-refs-image", "prompt": "reuse", "reference_images": [{ "type": "generation", "value": id, "role": "init" }] });
         let (status, _, body) = send(&app, post("/v1/images/generations", reuse, &deny)).await;
         assert_eq!((status, error_of(&body).0), (StatusCode::FORBIDDEN, "refused_by_hook"), "{}: a stored file a new job reads: {body}", rt.label);
     }

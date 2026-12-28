@@ -10,10 +10,7 @@ macro_rules! api_key_store {
         impl ApiKeyStore for $store {
             async fn get_api_key(&self, id: &Uuid) -> Result<Option<ApiKey>, sqlx::Error> {
                 let sql = format!("SELECT {} FROM api_keys WHERE id = $1", API_KEY_COLS);
-                let row = sqlx::query_as::<_, ApiKeyRow>(&sql)
-                    .bind(id.to_string())
-                    .fetch_optional(self.pool())
-                    .await?;
+                let row = sqlx::query_as::<_, ApiKeyRow>(&sql).bind(id.to_string()).fetch_optional(self.pool()).await?;
                 Ok(row.map(api_key_from_row))
             }
 
@@ -22,22 +19,12 @@ macro_rules! api_key_store {
             }
 
             async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error> {
-                let sql = format!(
-                    "SELECT {} FROM api_keys WHERE key_hash = $1 AND is_active = TRUE AND revoked_at IS NULL",
-                    API_KEY_COLS
-                );
-                let row = sqlx::query_as::<_, ApiKeyRow>(&sql)
-                    .bind(key_hash)
-                    .fetch_optional(self.pool())
-                    .await?;
+                let sql = format!("SELECT {} FROM api_keys WHERE key_hash = $1 AND is_active = TRUE AND revoked_at IS NULL", API_KEY_COLS);
+                let row = sqlx::query_as::<_, ApiKeyRow>(&sql).bind(key_hash).fetch_optional(self.pool()).await?;
                 Ok(row.map(api_key_from_row))
             }
 
-            async fn atomic_charge_tokens(
-                &self,
-                id: &Uuid,
-                cost_usd: f64,
-            ) -> Result<f64, sqlx::Error> {
+            async fn atomic_charge_tokens(&self, id: &Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
                 <$store>::atomic_charge_tokens(self, id, cost_usd).await
             }
 
@@ -54,13 +41,8 @@ macro_rules! api_key_store {
             }
 
             async fn list_api_keys(&self) -> Result<Vec<ApiKey>, sqlx::Error> {
-                let sql = format!(
-                    "SELECT {} FROM api_keys ORDER BY created_at DESC",
-                    API_KEY_COLS
-                );
-                let rows = sqlx::query_as::<_, ApiKeyRow>(&sql)
-                    .fetch_all(self.pool())
-                    .await?;
+                let sql = format!("SELECT {} FROM api_keys ORDER BY created_at DESC", API_KEY_COLS);
+                let rows = sqlx::query_as::<_, ApiKeyRow>(&sql).fetch_all(self.pool()).await?;
                 Ok(rows.into_iter().map(api_key_from_row).collect())
             }
 
@@ -102,12 +84,14 @@ macro_rules! api_key_store {
             async fn make_api_key(&self, key: &NewApiKey<'_>) -> Result<ApiKey, sqlx::Error> {
                 let id = Uuid::new_v4();
                 let mut tx = self.pool().begin().await?;
-                sqlx::query(
-                    concat!("INSERT INTO api_keys \
+                sqlx::query(concat!(
+                    "INSERT INTO api_keys \
                         (id, org_id, app_id, public_id, name, key_hash, key_prefix, is_active, \
                          tokens_used, token_quota, rpm_limit, scopes, webhook_url, expires_at, owner_user_id, set_by_others, created_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8, $9, $10, $11, $12, $13, $14, ", $now, ")"),
-                )
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, 0, $8, $9, $10, $11, $12, $13, $14, ",
+                    $now,
+                    ")"
+                ))
                 .bind(id.to_string())
                 .bind(key.org_id)
                 .bind(key.app_id)
@@ -131,7 +115,13 @@ macro_rules! api_key_store {
                 self.get_api_key(&id).await?.ok_or(sqlx::Error::RowNotFound)
             }
 
-            async fn list_api_keys_for_app(&self, app_id: &str, filter: &crate::db::ApiKeyFilter<'_>, page: u32, per_page: u32) -> Result<(Vec<ListedApiKey>, u64), sqlx::Error> {
+            async fn list_api_keys_for_app(
+                &self,
+                app_id: &str,
+                filter: &crate::db::ApiKeyFilter<'_>,
+                page: u32,
+                per_page: u32,
+            ) -> Result<(Vec<ListedApiKey>, u64), sqlx::Error> {
                 self.api_keys_page(app_id, filter, page, per_page).await
             }
         }

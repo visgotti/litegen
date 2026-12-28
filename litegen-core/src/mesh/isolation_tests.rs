@@ -82,8 +82,7 @@ fn the_mesh_module_imports_nothing_from_litegen() {
             continue;
         }
         let path = module_dir().join(name);
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{} is listed in MODULE_FILES but unreadable: {e}", path.display()));
+        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{} is listed in MODULE_FILES but unreadable: {e}", path.display()));
 
         for (n, line) in src.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("").trim();
@@ -170,10 +169,7 @@ fn third_party_crates_stay_in_the_one_file_that_needs_each() {
         for (n, line) in src.lines().enumerate() {
             let code = line.split("//").next().unwrap_or("").trim();
             for (krate, files) in ALLOWED {
-                assert!(
-                    !code.contains(krate) || files.contains(name),
-                    "{name}:{}: only {files:?} may use {krate}", n + 1,
-                );
+                assert!(!code.contains(krate) || files.contains(name), "{name}:{}: only {files:?} may use {krate}", n + 1,);
             }
         }
     }

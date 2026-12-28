@@ -12,7 +12,6 @@ pub struct OAuthConfig {
 
     // ── Test overrides ─────────────────────────────────────────────────────
     // None = use real GitHub/Google endpoints. Set in tests to point at wiremock.
-
     /// Override for GitHub authorize base (default: `https://github.com`).
     pub github_authorize_base: Option<String>,
     /// Override for GitHub API base (default: `https://api.github.com`).
@@ -37,14 +36,8 @@ pub struct ProviderConfig {
 impl OAuthConfig {
     pub fn from_env() -> Self {
         Self {
-            github: env_pair(
-                "LITEGEN__OAUTH__GITHUB__CLIENT_ID",
-                "LITEGEN__OAUTH__GITHUB__CLIENT_SECRET",
-            ),
-            google: env_pair(
-                "LITEGEN__OAUTH__GOOGLE__CLIENT_ID",
-                "LITEGEN__OAUTH__GOOGLE__CLIENT_SECRET",
-            ),
+            github: env_pair("LITEGEN__OAUTH__GITHUB__CLIENT_ID", "LITEGEN__OAUTH__GITHUB__CLIENT_SECRET"),
+            google: env_pair("LITEGEN__OAUTH__GOOGLE__CLIENT_ID", "LITEGEN__OAUTH__GOOGLE__CLIENT_SECRET"),
             callback_base: std::env::var("LITEGEN__OAUTH__CALLBACK_BASE").ok(),
             // Test URL overrides — always None in production
             ..Default::default()
@@ -65,9 +58,7 @@ impl OAuthConfig {
 
 fn env_pair(id: &str, secret: &str) -> Option<ProviderConfig> {
     match (std::env::var(id), std::env::var(secret)) {
-        (Ok(c), Ok(s)) if !c.is_empty() && !s.is_empty() => {
-            Some(ProviderConfig { client_id: c, client_secret: s })
-        }
+        (Ok(c), Ok(s)) if !c.is_empty() && !s.is_empty() => Some(ProviderConfig { client_id: c, client_secret: s }),
         _ => None,
     }
 }

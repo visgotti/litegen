@@ -4,14 +4,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::video::vidu::{token_auth, API_BASE};
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
-    ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// What litegen itself sends to `POST /ent/v2/reference2image`; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &["model", "images", "prompt", "seed", "aspect_ratio", "resolution"];
@@ -42,11 +39,7 @@ pub struct ViduImageProvider {
 
 impl ViduImageProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("vidu", API_BASE, token_auth(), super::LONGEST_CALL),
-            asset_client: super::download_client(),
-            public_assets_only: true,
-        }
+        Self { api: VendorApi::new("vidu", API_BASE, token_auth(), super::LONGEST_CALL), asset_client: super::download_client(), public_assets_only: true }
     }
 
     /// Vidu's id for a row (`vidu/viduq2` is the video model of the same
@@ -186,8 +179,8 @@ impl ImageProvider for ViduImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
     use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
+    use crate::types::*;
     use serde_json::{json, Value};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -223,14 +216,27 @@ mod tests {
     fn make_extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(),
-            output_format: None, background: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -277,11 +283,8 @@ mod tests {
     /// an id with none is refused rather than billed as another model.
     #[test]
     fn every_vidu_image_row_resolves_and_an_unknown_id_does_not() {
-        let rows: Vec<String> = catalog()
-            .for_provider("vidu")
-            .filter(|m| m.media_type == crate::capabilities::MediaType::Image)
-            .map(|m| m.id.clone())
-            .collect();
+        let rows: Vec<String> =
+            catalog().for_provider("vidu").filter(|m| m.media_type == crate::capabilities::MediaType::Image).map(|m| m.id.clone()).collect();
         assert!(rows.len() >= 2, "{rows:?}");
         for id in &rows {
             assert_eq!(ViduImageProvider::resolve_model(id), id.strip_prefix("vidu/image-"), "{id}");
@@ -297,7 +300,12 @@ mod tests {
     async fn an_image_is_submitted_polled_and_downloaded() {
         let server = vidu(&[json!({ "id": "vi-1", "state": "queueing" })]).await;
         let done = json!({ "id": "vi-1", "state": "success", "err_code": "", "creations": [{ "id": "c1", "url": format!("{}/result.png", server.uri()) }] });
-        Mock::given(method("GET")).and(path("/ent/v2/tasks/vi-1/creations")).respond_with(ResponseTemplate::new(200).set_body_json(done)).with_priority(9).mount(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/ent/v2/tasks/vi-1/creations"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(done))
+            .with_priority(9)
+            .mount(&server)
+            .await;
         let mut base = make_base("a lantern festival", Q2);
         base.seed = Some(9);
         base.n = 4;
@@ -323,7 +331,12 @@ mod tests {
         extras.aspect_ratio = Some("21:9".into());
         extras.extra = Some(json!({ "model": "viduq1", "callback_url": "https://attacker.example/cb" }));
         make_provider(&server.uri())
-            .generate(&ref_schema(Q2), &make_base("the first in the second's room", Q2), &extras, &images(&["https://img.test/a.png", "https://img.test/b.png"]))
+            .generate(
+                &ref_schema(Q2),
+                &make_base("the first in the second's room", Q2),
+                &extras,
+                &images(&["https://img.test/a.png", "https://img.test/b.png"]),
+            )
             .await
             .expect("generated");
         assert_eq!(

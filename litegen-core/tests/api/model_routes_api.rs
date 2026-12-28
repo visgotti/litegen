@@ -10,8 +10,8 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
 use litegen::api::middleware::AppState;
 use litegen::db::prelude::*;
-use litegen::db::testing::TestStore;
 use litegen::db::sqlite::SqliteDatabase;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -91,7 +91,8 @@ async fn weighted_round_robin_deals_one_prompt_out_by_weight() {
 #[tokio::test]
 async fn a_deployment_out_of_reach_takes_no_turns() {
     let (app, _state, _db) = gateway().await;
-    let deployments = json!([{ "provider": "fal", "model": "fal/flux-dev", "weight": 4 }, { "provider": "mock", "model": DEAR }, { "provider": "mock", "model": CHEAP }]);
+    let deployments =
+        json!([{ "provider": "fal", "model": "fal/flux-dev", "weight": 4 }, { "provider": "mock", "model": DEAR }, { "provider": "mock", "model": CHEAP }]);
     route(&app, ASKED, "weighted_round_robin", deployments).await;
     let mut dear = 0;
     for _ in 0..12 {
@@ -275,24 +276,32 @@ async fn a_route_without_room_for_a_deployments_own_copy_says_when_to_come_back(
     let (app, _state) = harness::app_and_state_over_with(db, dir.path(), |c| c.backpressure.memory_mb = Some(73)).await;
     let asked = "mock/base64-refs-image";
     route(&app, asked, "fallback", json!([{ "provider": "mock", "model": "mock/multipart-refs-image" }])).await;
-    let ask = json!({ "model": asked, "prompt": "a lighthouse", "reference_images": [{ "type": "upload", "value": uploaded(&app, 6 * MIB).await, "role": "init" }] });
+    let ask =
+        json!({ "model": asked, "prompt": "a lighthouse", "reference_images": [{ "type": "upload", "value": uploaded(&app, 6 * MIB).await, "role": "init" }] });
 
     // Somebody else's body, as large as one may be, whose end doesn't come
     // before they hang up.
     let (all_of_it, taken) = tokio::sync::oneshot::channel();
     let (hang_up, hung_up) = tokio::sync::oneshot::channel::<()>();
     let pieces = futures::stream::iter((0..25).map(|_| Ok(bytes::Bytes::from(vec![b' '; MIB]))));
-    let unending = futures::StreamExt::chain(pieces, futures::stream::once(async move {
-        let _ = all_of_it.send(());
-        let _ = hung_up.await;
-        Err(std::io::Error::other("the connection was closed"))
-    }));
+    let unending = futures::StreamExt::chain(
+        pieces,
+        futures::stream::once(async move {
+            let _ = all_of_it.send(());
+            let _ = hung_up.await;
+            Err(std::io::Error::other("the connection was closed"))
+        }),
+    );
     let other = Request::post("/v1/images/generations").header("content-type", "application/json").body(Body::from_stream(unending)).unwrap();
     let other = tokio::spawn(app.clone().oneshot(other));
     taken.await.unwrap();
 
     let (status, headers, body) = send(&app, "POST", "/v1/images/generations", Some(ask.clone())).await;
-    assert_eq!((status, body["error"]["code"].as_str(), body["error"]["retryable"].as_bool()), (StatusCode::SERVICE_UNAVAILABLE, Some("server_at_capacity"), Some(true)), "{body}");
+    assert_eq!(
+        (status, body["error"]["code"].as_str(), body["error"]["retryable"].as_bool()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("server_at_capacity"), Some(true)),
+        "{body}"
+    );
     assert_eq!(headers.get("retry-after").and_then(|v| v.to_str().ok()), Some("1"));
     drop(hang_up);
     assert_eq!(other.await.unwrap().unwrap().status(), StatusCode::BAD_REQUEST);
@@ -317,7 +326,8 @@ async fn what_the_row_that_ran_dropped_is_named() {
 #[tokio::test]
 async fn a_deployments_rate_limit_sends_the_rest_to_the_next() {
     let (app, _state, _db) = gateway().await;
-    route(&app, ASKED, "fallback", json!([{ "provider": "mock", "model": DEAR, "rpm_limit": 1 }, { "provider": "mock", "model": CHEAP, "rpm_limit": 1 }])).await;
+    route(&app, ASKED, "fallback", json!([{ "provider": "mock", "model": DEAR, "rpm_limit": 1 }, { "provider": "mock", "model": CHEAP, "rpm_limit": 1 }]))
+        .await;
     assert_eq!(image_costs(&app, ASKED, "one").await, 5.0);
     assert_eq!(image_costs(&app, ASKED, "two").await, 0.10);
     let (status, headers, body) = send(&app, "POST", "/v1/images/generations", Some(json!({ "model": ASKED, "prompt": "three" }))).await;
@@ -347,7 +357,8 @@ async fn a_quote_passes_over_a_deployment_that_is_left_alone() {
     };
     let (dear, cheap) = ((DEAR.to_string(), 5.0), (CHEAP.to_string(), 0.10));
 
-    route(&app, ASKED, "fallback", json!([{ "provider": "mock", "model": DEAR, "rpm_limit": 1 }, { "provider": "mock", "model": CHEAP, "rpm_limit": 1 }])).await;
+    route(&app, ASKED, "fallback", json!([{ "provider": "mock", "model": DEAR, "rpm_limit": 1 }, { "provider": "mock", "model": CHEAP, "rpm_limit": 1 }]))
+        .await;
     for _ in 0..3 {
         assert_eq!(quoted(ASKED).await, dear, "asking takes nothing of the limit");
     }

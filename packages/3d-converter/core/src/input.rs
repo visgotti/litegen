@@ -6,12 +6,12 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-use litegen_mesh::package::{is_finders, nearest_to_the_top, FileNames};
-use litegen_mesh::{is_package, zip, Sidecars};
+use litegen_mesh::package::{FileNames, is_finders, nearest_to_the_top};
+use litegen_mesh::{Sidecars, is_package, zip};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::detect::{by_extension, detect_format};
-use crate::{Error, ErrorCode, Format, OptionName, ReadOptions, MAX_INPUT_BYTES};
+use crate::{Error, ErrorCode, Format, MAX_INPUT_BYTES, OptionName, ReadOptions};
 
 /// What a read takes: one file's bytes, or a set of named files (a model and
 /// the files it references, such as an OBJ's `.mtl` and textures). One file
@@ -199,9 +199,8 @@ pub(crate) fn choose_primary(entries: &[Entry<'_>], options: &ReadOptions, zip_n
         }
     }
     let fits = |f: Format| options.from.is_none_or(|from| from == f);
-    let mut candidates: Vec<usize> = (0..entries.len())
-        .filter(|&i| !is_finders(entries[i].name()) && by_extension(entries[i].name()).is_some_and(fits))
-        .collect();
+    let mut candidates: Vec<usize> =
+        (0..entries.len()).filter(|&i| !is_finders(entries[i].name()) && by_extension(entries[i].name()).is_some_and(fits)).collect();
     if candidates.is_empty() {
         candidates = (0..entries.len()).filter(|&i| detect_format(&entries[i].data, None).is_some_and(fits)).collect();
     }

@@ -96,7 +96,10 @@ async fn a_list_of_rows_is_compressed_and_not_kept() {
     }
     let (_, headers, packed) = fetched(&app, "/v1/keys", MASTER_KEY, &[("accept-encoding", "gzip")]).await;
     assert_eq!(headers["content-encoding"], "gzip");
-    assert_eq!(serde_json::from_slice::<Value>(&unpacked(&packed)).unwrap(), send(&app, "GET", "/v1/keys", None, &[("authorization", &format!("Bearer {MASTER_KEY}"))]).await.body);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unpacked(&packed)).unwrap(),
+        send(&app, "GET", "/v1/keys", None, &[("authorization", &format!("Bearer {MASTER_KEY}"))]).await.body
+    );
     assert!(!headers.contains_key("etag") && !headers.contains_key("cache-control"), "{headers:?}");
 }
 
@@ -133,12 +136,7 @@ async fn app_and_owner() -> (Router, Session, tempfile::TempDir) {
 }
 
 fn ids(r: &Reply) -> Vec<String> {
-    r.body["data"]
-        .as_array()
-        .unwrap_or_else(|| panic!("a model list: {:?}", r.body))
-        .iter()
-        .map(|m| m["id"].as_str().unwrap().to_string())
-        .collect()
+    r.body["data"].as_array().unwrap_or_else(|| panic!("a model list: {:?}", r.body)).iter().map(|m| m["id"].as_str().unwrap().to_string()).collect()
 }
 
 #[tokio::test]
@@ -146,9 +144,7 @@ async fn all_lists_the_models_outside_the_org_pool_and_generations_still_refuse_
     let (app, owner, _dir) = app_and_owner().await;
     let orgs = owner.call(&app, "GET", "/v1/orgs", None).await;
     let org = orgs.body[0]["id"].as_str().expect("the owner's org").to_string();
-    let put = owner
-        .call(&app, "PUT", &format!("/v1/orgs/{org}/allowed-models"), Some(json!({ "models": ["mock/image-gen"] })))
-        .await;
+    let put = owner.call(&app, "PUT", &format!("/v1/orgs/{org}/allowed-models"), Some(json!({ "models": ["mock/image-gen"] }))).await;
     assert_eq!(put.status, StatusCode::OK, "{:?}", put.body);
 
     let pooled = owner.call(&app, "GET", "/v1/models", None).await;
@@ -159,11 +155,7 @@ async fn all_lists_the_models_outside_the_org_pool_and_generations_still_refuse_
 
     let videos = owner.call(&app, "GET", "/v1/models?all=true&media_type=video", None).await;
     assert!(ids(&videos).contains(&"mock/video-gen".to_string()), "{:?}", videos.body);
-    assert!(
-        videos.body["data"].as_array().unwrap().iter().all(|m| m["media_type"] == "video"),
-        "media_type still narrows: {:?}",
-        videos.body
-    );
+    assert!(videos.body["data"].as_array().unwrap().iter().all(|m| m["media_type"] == "video"), "media_type still narrows: {:?}", videos.body);
 
     let key = owner.call(&app, "POST", "/v1/keys", Some(json!({ "name": "gen", "scopes": "generate" }))).await;
     assert_eq!(key.status, StatusCode::CREATED, "{:?}", key.body);
@@ -346,9 +338,7 @@ async fn the_listing_serves_the_largest_request_body_the_server_reads() {
     let list = send(&app, "GET", "/v1/models", None, &[]).await;
     assert_eq!(list.status, StatusCode::OK, "{:?}", list.body);
     let models = list.body["data"].as_array().unwrap();
-    let max = models[0]["capabilities"]["max_request_bytes"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("served on every model: {}", models[0]["capabilities"]));
+    let max = models[0]["capabilities"]["max_request_bytes"].as_u64().unwrap_or_else(|| panic!("served on every model: {}", models[0]["capabilities"]));
     for m in models {
         assert_eq!(m["capabilities"]["max_request_bytes"].as_u64(), Some(max), "{}", m["id"]);
     }

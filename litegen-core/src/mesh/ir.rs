@@ -62,34 +62,23 @@ impl Mesh {
         // than an error. Reject at the boundary so the failure is attributable
         // to the vendor's bytes instead of surfacing in a viewer later.
         if let Some((i, p)) = self.positions.iter().enumerate().find(|(_, p)| !p.iter().all(|c| c.is_finite())) {
-            return Err(super::MeshError::Malformed(format!(
-                "position {i} is not finite ({p:?})"
-            )));
+            return Err(super::MeshError::Malformed(format!("position {i} is not finite ({p:?})")));
         }
         if !self.indices.len().is_multiple_of(3) {
-            return Err(super::MeshError::Malformed(format!(
-                "index count {} is not a multiple of 3",
-                self.indices.len()
-            )));
+            return Err(super::MeshError::Malformed(format!("index count {} is not a multiple of 3", self.indices.len())));
         }
         let n = self.positions.len();
         if let Some(bad) = self.indices.iter().find(|i| **i as usize >= n) {
-            return Err(super::MeshError::Malformed(format!(
-                "index {bad} out of range for {n} positions"
-            )));
+            return Err(super::MeshError::Malformed(format!("index {bad} out of range for {n} positions")));
         }
         if let Some(v) = &self.normals {
             if v.len() != n {
-                return Err(super::MeshError::Malformed(format!(
-                    "{} normals for {n} positions", v.len()
-                )));
+                return Err(super::MeshError::Malformed(format!("{} normals for {n} positions", v.len())));
             }
         }
         if let Some(v) = &self.uvs {
             if v.len() != n {
-                return Err(super::MeshError::Malformed(format!(
-                    "{} uvs for {n} positions", v.len()
-                )));
+                return Err(super::MeshError::Malformed(format!("{} uvs for {n} positions", v.len())));
             }
         }
         Ok(())
@@ -99,16 +88,7 @@ impl Mesh {
     ///
     /// What STL needs, and what any writer without index support needs.
     pub fn to_soup(&self) -> Vec<[[f32; 3]; 3]> {
-        self.indices
-            .chunks_exact(3)
-            .map(|t| {
-                [
-                    self.positions[t[0] as usize],
-                    self.positions[t[1] as usize],
-                    self.positions[t[2] as usize],
-                ]
-            })
-            .collect()
+        self.indices.chunks_exact(3).map(|t| [self.positions[t[0] as usize], self.positions[t[1] as usize], self.positions[t[2] as usize]]).collect()
     }
 
     /// Build an indexed mesh from a triangle soup, merging vertices that are
@@ -150,12 +130,12 @@ impl Mesh {
         let [a, b, c] = tri;
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-        let n = [
-            u[1] * w[2] - u[2] * w[1],
-            u[2] * w[0] - u[0] * w[2],
-            u[0] * w[1] - u[1] * w[0],
-        ];
+        let n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
         let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        if len > 0.0 { [n[0] / len, n[1] / len, n[2] / len] } else { [0.0, 0.0, 0.0] }
+        if len > 0.0 {
+            [n[0] / len, n[1] / len, n[2] / len]
+        } else {
+            [0.0, 0.0, 0.0]
+        }
     }
 }

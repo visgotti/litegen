@@ -166,10 +166,7 @@ pub async fn put(shared: &SharedRedis, sha: &str, response: &ImageGenerationResp
 /// Drop the answer under `sha`, if any.
 pub async fn remove(shared: &SharedRedis, sha: &str) -> Result<(), SharedError> {
     let key = entry_key(shared, sha);
-    shared
-        .run(|mut connection| async move { redis::cmd("UNLINK").arg(key).query_async::<i64>(&mut connection).await })
-        .await
-        .map(|_| ())
+    shared.run(|mut connection| async move { redis::cmd("UNLINK").arg(key).query_async::<i64>(&mut connection).await }).await.map(|_| ())
 }
 
 /// Delete every shared answer, then raise the epoch. Returns the new epoch,
@@ -187,14 +184,8 @@ pub async fn clear(shared: &SharedRedis) -> Result<i64, SharedError> {
         let pattern = pattern.clone();
         let next = shared
             .run(|mut connection| async move {
-                let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
-                    .arg(cursor)
-                    .arg("MATCH")
-                    .arg(pattern)
-                    .arg("COUNT")
-                    .arg(500)
-                    .query_async(&mut connection)
-                    .await?;
+                let (next, keys): (u64, Vec<String>) =
+                    redis::cmd("SCAN").arg(cursor).arg("MATCH").arg(pattern).arg("COUNT").arg(500).query_async(&mut connection).await?;
                 if !keys.is_empty() {
                     redis::cmd("UNLINK").arg(keys).query_async::<i64>(&mut connection).await?;
                 }
@@ -207,17 +198,13 @@ pub async fn clear(shared: &SharedRedis) -> Result<i64, SharedError> {
         cursor = next;
     }
     let key = epoch_key(shared);
-    shared
-        .run(|mut connection| async move { redis::cmd("INCR").arg(key).query_async::<i64>(&mut connection).await })
-        .await
+    shared.run(|mut connection| async move { redis::cmd("INCR").arg(key).query_async::<i64>(&mut connection).await }).await
 }
 
 /// The epoch: how many clears the shared tier has had. A missing key is 0.
 pub async fn epoch(shared: &SharedRedis) -> Result<i64, SharedError> {
     let key = epoch_key(shared);
-    let epoch: Option<i64> = shared
-        .run(|mut connection| async move { redis::cmd("GET").arg(key).query_async(&mut connection).await })
-        .await?;
+    let epoch: Option<i64> = shared.run(|mut connection| async move { redis::cmd("GET").arg(key).query_async(&mut connection).await }).await?;
     Ok(epoch.unwrap_or(0))
 }
 
@@ -236,11 +223,11 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::connections::RedisSettings;
     use crate::config::CacheGlobalConfig;
     use crate::providers::ImageExtras;
     use crate::proxy::cache::GenerationCache;
     use crate::proxy::materializer::MaterializedRequest;
-    use crate::config::connections::RedisSettings;
     use crate::shared::testing::{dead_redis, test_prefix, two_shared, CutProxy};
     use crate::types::BaseGenerationRequest;
 
@@ -259,11 +246,27 @@ pub(crate) mod tests {
     fn extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
-            guidance_scale: None, strength: None, response_format: "url".to_string(),
-            edit: None, views: Vec::new(), extra: None, output_format: None, background: None,
-            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            edit: None,
+            views: Vec::new(),
+            extra: None,
+            output_format: None,
+            background: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -456,9 +459,7 @@ pub(crate) mod tests {
         let (a, b) = (cache_with(sa.clone()), cache_with(sb));
         cache_put(&a, "p", small_response(), MINUTE).await;
         let key = entry_keys(&sa).await.remove(0);
-        sa.run(|mut c| async move { redis::cmd("SET").arg(key).arg("not json").arg("PX").arg(60_000).query_async::<()>(&mut c).await })
-            .await
-            .unwrap();
+        sa.run(|mut c| async move { redis::cmd("SET").arg(key).arg("not json").arg("PX").arg(60_000).query_async::<()>(&mut c).await }).await.unwrap();
         assert!(cache_get(&b, "p").await.is_none());
         assert!(cache_get(&a, "p").await.is_some(), "A's own copy is fine");
     }
@@ -539,9 +540,7 @@ pub(crate) mod tests {
     async fn an_unreadable_entry_reads_as_a_miss_not_an_error() {
         let Some((sa, sb)) = two_shared().await else { return };
         let key = sa.key(&["cache", "e", "bad"]);
-        sa.run(|mut c| async move { redis::cmd("SET").arg(key).arg("{\"response\": 5}").arg("PX").arg(60_000).query_async::<()>(&mut c).await })
-            .await
-            .unwrap();
+        sa.run(|mut c| async move { redis::cmd("SET").arg(key).arg("{\"response\": 5}").arg("PX").arg(60_000).query_async::<()>(&mut c).await }).await.unwrap();
         assert_eq!(get(&sb, "bad").await.unwrap().map(|(r, _)| r.id), None, "a miss; it is not Redis failing");
     }
 

@@ -44,9 +44,8 @@ pub async fn resolve_access_token(state: &AppState, token: &str, surface: Surfac
     if grant.surface != surface {
         return Err(AccessError::Invalid("this sign-in is for the other MCP endpoint"));
     }
-    let (user, role) = live_member(state, &grant)
-        .await?
-        .ok_or(AccessError::Invalid("the person who approved this app can no longer act in its organization"))?;
+    let (user, role) =
+        live_member(state, &grant).await?.ok_or(AccessError::Invalid("the person who approved this app can no longer act in its organization"))?;
     let app_id = grant_app(state, &grant).await?;
 
     if grant.last_used_at.is_none_or(|at| now - at >= TOUCH_EVERY) {

@@ -26,8 +26,7 @@ struct ClientRow {
     last_used_at: Option<DateTime<Utc>>,
 }
 
-const CLIENT_COLS: &str =
-    "client_id, registration, client_name, redirect_uris, logo_uri, client_uri, metadata_json, created_at, refreshed_at, last_used_at";
+const CLIENT_COLS: &str = "client_id, registration, client_name, redirect_uris, logo_uri, client_uri, metadata_json, created_at, refreshed_at, last_used_at";
 
 fn client_from_row(r: ClientRow) -> Option<OAuthClient> {
     Some(OAuthClient {

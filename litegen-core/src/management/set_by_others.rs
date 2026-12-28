@@ -53,7 +53,13 @@ impl Has {
             rpm_limit: l.rpm_limit,
             metadata: None,
         });
-        Self { token_quota: key.token_quota, rpm_limit: key.rpm_limit, expires_at: key.expires_at, scopes: key.scopes.clone(), limits: limits.unwrap_or_default() }
+        Self {
+            token_quota: key.token_quota,
+            rpm_limit: key.rpm_limit,
+            expires_at: key.expires_at,
+            scopes: key.scopes.clone(),
+            limits: limits.unwrap_or_default(),
+        }
     }
 }
 
@@ -169,21 +175,30 @@ impl SetByOthers {
                         let window = held.budget_duration.as_deref().unwrap_or("none");
                         (has_a_budget(held) && ![&held.budget_duration, &had.budget_duration].contains(&&input.budget_duration)).then(|| Loosens {
                             field: Some("budget_duration"),
-                            what: format!("your key's budget_duration to {window}, and with another its spend would count from nothing again, so you can't change it"),
+                            what: format!(
+                                "your key's budget_duration to {window}, and with another its spend would count from nothing again, so you can't change it"
+                            ),
                         })
                     })
                     .or_else(|| {
                         let models = held.allowed_models.as_ref().filter(|_| other_models(input, has))?;
                         let within = input.allowed_models.as_ref().is_some_and(|asked| asked.iter().all(|model| models.contains(model)));
-                        (!within).then(|| Loosens { field: Some("allowed_models"), what: "your key's allowed_models, so you can take models off the list, but not add any or drop it,".into() })
+                        (!within).then(|| Loosens {
+                            field: Some("allowed_models"),
+                            what: "your key's allowed_models, so you can take models off the list, but not add any or drop it,".into(),
+                        })
                     })
                     .or_else(|| past("rpm_limit", changed(Some(input.rpm_limit), had.rpm_limit), held.rpm_limit))
-                    .or_else(|| past("max_parallel_requests", changed(Some(input.max_parallel_requests), had.max_parallel_requests), held.max_parallel_requests))
+                    .or_else(|| {
+                        past("max_parallel_requests", changed(Some(input.max_parallel_requests), had.max_parallel_requests), held.max_parallel_requests)
+                    })
             }
             Asked::NoLimits => self.limits.as_ref().map(|_| Loosens { field: None, what: "your key's limits, so you can't take them off".into() }),
-            Asked::SpendFromNothing => {
-                self.limits.as_ref().filter(|held| has_a_budget(held)).map(|_| Loosens { field: None, what: "your key's budget, so you can't start it anew".into() })
-            }
+            Asked::SpendFromNothing => self
+                .limits
+                .as_ref()
+                .filter(|held| has_a_budget(held))
+                .map(|_| Loosens { field: None, what: "your key's budget, so you can't start it anew".into() }),
         }
     }
 }
@@ -269,7 +284,10 @@ mod tests {
         assert_eq!((none.stored(), SetByOthers::read(None), SetByOthers::read(Some("no JSON"))), (None, none.clone(), none.clone()));
 
         // A row that sets nothing holds nobody, and neither does what its person set who may write every key.
-        assert_eq!(none.after(Setter::Another, Asked::Limits(&limits(serde_json::json!({ "budget_duration": "1mo", "max_budget_usd": null }))), &has).unwrap(), none);
+        assert_eq!(
+            none.after(Setter::Another, Asked::Limits(&limits(serde_json::json!({ "budget_duration": "1mo", "max_budget_usd": null }))), &has).unwrap(),
+            none
+        );
         let has = Has { token_quota: Some(5.0), rpm_limit: Some(u32::MAX), expires_at: set.expires_at, scopes: "read".into(), limits: input.clone() };
         let cleared = settings(serde_json::json!({ "token_quota": null, "rpm_limit": 7, "expires_at": null, "scopes": "generate" }));
         let more = limits(serde_json::json!({ "max_budget_usd": 6 }));
@@ -288,22 +306,36 @@ mod tests {
             rpm_limit: Some(60),
             expires_at: Some("2099-01-01T00:00:00Z".parse().unwrap()),
             scopes: "generate, read".into(),
-            limits: limits(serde_json::json!({ "max_budget_usd": 3, "soft_budget_usd": 2, "budget_duration": "1mo", "allowed_models": ["a/b", "c/d"], "rpm_limit": 9, "max_parallel_requests": 2 })),
+            limits: limits(
+                serde_json::json!({ "max_budget_usd": 3, "soft_budget_usd": 2, "budget_duration": "1mo", "allowed_models": ["a/b", "c/d"], "rpm_limit": 9, "max_parallel_requests": 2 }),
+            ),
         };
-        let req = settings(serde_json::json!({ "name": "renamed", "token_quota": 10, "rpm_limit": 60, "expires_at": "2099-01-01T01:00:00+01:00", "scopes": "read,generate" }));
-        let input = LimitsInput { allowed_models: Some(vec!["c/d".into(), "a/b".into()]), metadata: Some(serde_json::json!({ "for": "the shop" })), ..has.limits.clone() };
+        let req = settings(
+            serde_json::json!({ "name": "renamed", "token_quota": 10, "rpm_limit": 60, "expires_at": "2099-01-01T01:00:00+01:00", "scopes": "read,generate" }),
+        );
+        let input = LimitsInput {
+            allowed_models: Some(vec!["c/d".into(), "a/b".into()]),
+            metadata: Some(serde_json::json!({ "for": "the shop" })),
+            ..has.limits.clone()
+        };
         let tighter = SetByOthers {
             token_quota: Some(5.0),
             rpm_limit: Some(1),
             expires_at: Some("2030-01-01T00:00:00Z".parse().unwrap()),
             scopes: Some("read".into()),
-            limits: Some(limits(serde_json::json!({ "max_budget_usd": 1, "soft_budget_usd": 1, "budget_duration": "1d", "allowed_models": ["a/b"], "rpm_limit": 1, "max_parallel_requests": 1 }))),
+            limits: Some(limits(
+                serde_json::json!({ "max_budget_usd": 1, "soft_budget_usd": 1, "budget_duration": "1d", "allowed_models": ["a/b"], "rpm_limit": 1, "max_parallel_requests": 1 }),
+            )),
         };
         for others in [SetByOthers::default(), tighter] {
             for who in [Setter::Another, Setter::Freely, Setter::Held] {
                 let then = others.after(who, Asked::Settings(&req), &has).unwrap().after(who, Asked::Limits(&input), &has).unwrap();
                 let budget = |set: &SetByOthers| set.limits.clone().map(|limits| LimitsInput { budget_duration: None, ..limits });
-                assert_eq!((SetByOthers { limits: None, ..then.clone() }, budget(&then)), (SetByOthers { limits: None, ..others.clone() }, budget(&others)), "{who:?}");
+                assert_eq!(
+                    (SetByOthers { limits: None, ..then.clone() }, budget(&then)),
+                    (SetByOthers { limits: None, ..others.clone() }, budget(&others)),
+                    "{who:?}"
+                );
             }
         }
     }
@@ -313,9 +345,18 @@ mod tests {
     fn an_amount_is_held_with_its_window() {
         let has = Has { limits: limits(serde_json::json!({ "max_budget_usd": 5, "soft_budget_usd": 4, "budget_duration": "1mo" })), ..Default::default() };
         for (asked, held) in [
-            (serde_json::json!({ "max_budget_usd": 3, "soft_budget_usd": 4, "budget_duration": "1mo" }), serde_json::json!({ "max_budget_usd": 3, "budget_duration": "1mo" })),
-            (serde_json::json!({ "max_budget_usd": 5, "soft_budget_usd": 1, "budget_duration": "1mo" }), serde_json::json!({ "soft_budget_usd": 1, "budget_duration": "1mo" })),
-            (serde_json::json!({ "max_budget_usd": 5, "soft_budget_usd": 4, "budget_duration": "1w" }), serde_json::json!({ "max_budget_usd": 5, "soft_budget_usd": 4, "budget_duration": "1w" })),
+            (
+                serde_json::json!({ "max_budget_usd": 3, "soft_budget_usd": 4, "budget_duration": "1mo" }),
+                serde_json::json!({ "max_budget_usd": 3, "budget_duration": "1mo" }),
+            ),
+            (
+                serde_json::json!({ "max_budget_usd": 5, "soft_budget_usd": 1, "budget_duration": "1mo" }),
+                serde_json::json!({ "soft_budget_usd": 1, "budget_duration": "1mo" }),
+            ),
+            (
+                serde_json::json!({ "max_budget_usd": 5, "soft_budget_usd": 4, "budget_duration": "1w" }),
+                serde_json::json!({ "max_budget_usd": 5, "soft_budget_usd": 4, "budget_duration": "1w" }),
+            ),
             // One that is taken off holds nobody, and the other is the key's person's own.
             (serde_json::json!({ "soft_budget_usd": 4, "budget_duration": "1mo" }), serde_json::json!({})),
         ] {
@@ -333,12 +374,17 @@ mod tests {
             limits: Some(limits(serde_json::json!({ "max_budget_usd": 5, "allowed_models": ["a/b"] }))),
             ..Default::default()
         };
-        let has = Has { token_quota: set.token_quota, expires_at: set.expires_at, scopes: "read".into(), limits: set.limits.clone().unwrap(), ..Default::default() };
+        let has =
+            Has { token_quota: set.token_quota, expires_at: set.expires_at, scopes: "read".into(), limits: set.limits.clone().unwrap(), ..Default::default() };
         let held = |asked: Asked<'_>| set.after(Setter::Held, asked, &has).map(|_| ()).map_err(|why| (why.field, why.to_string()));
         let ask = "yourself: ask the Owner or an Admin of its organization";
         for (req, field, says) in [
             (serde_json::json!({ "token_quota": 21 }), "token_quota", "Somebody else set your key's token_quota to 20, so you can only tighten it"),
-            (serde_json::json!({ "expires_at": null }), "expires_at", "Somebody else set your key's expires_at to 2099-01-01 00:00:00 UTC, so you can only tighten it"),
+            (
+                serde_json::json!({ "expires_at": null }),
+                "expires_at",
+                "Somebody else set your key's expires_at to 2099-01-01 00:00:00 UTC, so you can only tighten it",
+            ),
             (serde_json::json!({ "scopes": "read,admin" }), "scopes", "Somebody else set your key's scopes to generate, read, so you can only tighten it"),
         ] {
             assert_eq!(held(Asked::Settings(&settings(req))), Err((Some(field), format!("{says} {ask}"))));
@@ -358,6 +404,9 @@ mod tests {
         for (quota, rpm) in [(serde_json::json!(20), serde_json::json!(1_000_000)), (serde_json::json!(0), serde_json::Value::Null)] {
             assert_eq!(held(Asked::Settings(&settings(serde_json::json!({ "token_quota": quota, "rpm_limit": rpm, "scopes": "", "name": "x" })))), Ok(()));
         }
-        assert_eq!(held(Asked::Limits(&limits(serde_json::json!({ "max_budget_usd": 0, "soft_budget_usd": 0, "allowed_models": ["a/b"], "rpm_limit": 9 })))), Ok(()));
+        assert_eq!(
+            held(Asked::Limits(&limits(serde_json::json!({ "max_budget_usd": 0, "soft_budget_usd": 0, "allowed_models": ["a/b"], "rpm_limit": 9 })))),
+            Ok(())
+        );
     }
 }

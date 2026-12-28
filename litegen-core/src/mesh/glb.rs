@@ -130,19 +130,18 @@
 
 use super::ancestry::Ancestry;
 use super::budget::{Budget, Cost};
+use super::draco;
 use super::ir::Mesh;
 use super::math;
+use super::meshopt;
 use super::names::{clip, FreeNames};
 use super::package::{self, NoSidecars, Package, PackageFile, Sidecars};
 use super::scene::{
-    AlphaMode, AnimPath, Animation, Channel, Filter, Image, ImageFormat, Interpolation, Material,
-    MorphTarget, Node, Primitive, Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef,
-    Transform, UvTransform, Wrap,
+    AlphaMode, AnimPath, Animation, Channel, Filter, Image, ImageFormat, Interpolation, Material, MorphTarget, Node, Primitive, Sampler, Scene, SceneMesh,
+    Skin, SkinWeights, Texture, TextureRef, Transform, UvTransform, Wrap,
 };
 use super::scene::{Anisotropy, Clearcoat, Iridescence, MaterialLayer, Sheen, Specular, Transmission, Volume};
 use super::scene::{Camera, Light, LightKind, Projection};
-use super::draco;
-use super::meshopt;
 use super::{DracoOptions, MeshError, MeshFormat};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -410,10 +409,7 @@ fn weights_of(a: &[Value], what: &str) -> Result<Vec<f32>, MeshError> {
 /// An optional fixed-length array of finite numbers with a default.
 fn numbers_field<const N: usize>(v: Option<&Value>, default: [f64; N], what: &str) -> Result<[f64; N], MeshError> {
     let Some(v) = v else { return Ok(default) };
-    let a = v
-        .as_array()
-        .filter(|a| a.len() == N)
-        .ok_or_else(|| malformed(format!("{what} is not a {N}-array")))?;
+    let a = v.as_array().filter(|a| a.len() == N).ok_or_else(|| malformed(format!("{what} is not a {N}-array")))?;
     let mut out = [0.0f64; N];
     for (i, e) in a.iter().enumerate() {
         out[i] = match e.as_f64() {
@@ -499,10 +495,7 @@ fn encode_base64(bytes: &[u8]) -> String {
 /// Split a GLB into its JSON chunk and its optional BIN chunk.
 fn split_chunks(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), MeshError> {
     if bytes.len() < HEADER_LEN {
-        return Err(not_glb(format!(
-            "{} bytes is shorter than the 12-byte GLB header",
-            bytes.len()
-        )));
+        return Err(not_glb(format!("{} bytes is shorter than the 12-byte GLB header", bytes.len())));
     }
     if &bytes[0..4] != MAGIC {
         return Err(not_glb(format!("magic is {:02x?}, expected 'glTF'", &bytes[0..4])));
@@ -516,15 +509,10 @@ fn split_chunks(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), MeshError> {
     }
     let declared = u32_le(bytes, 8).ok_or_else(|| not_glb("header is truncated"))? as usize;
     if declared < HEADER_LEN {
-        return Err(malformed(format!(
-            "header declares a total length of {declared} bytes, less than the header itself"
-        )));
+        return Err(malformed(format!("header declares a total length of {declared} bytes, less than the header itself")));
     }
     if declared > bytes.len() {
-        return Err(malformed(format!(
-            "header declares {declared} bytes but only {} are present (truncated file)",
-            bytes.len()
-        )));
+        return Err(malformed(format!("header declares {declared} bytes but only {} are present (truncated file)", bytes.len())));
     }
     // Trailing bytes past the declared length are ignored rather than rejected:
     // a GLB lifted out of a larger stream or a tar member keeps its padding, and
@@ -538,14 +526,9 @@ fn split_chunks(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>), MeshError> {
         let len = u32_le(bytes, off).ok_or_else(|| malformed("chunk header is truncated"))? as usize;
         let kind = u32_le(bytes, off + 4).ok_or_else(|| malformed("chunk header is truncated"))?;
         let start = off + 8;
-        let stop = start
-            .checked_add(len)
-            .ok_or_else(|| malformed(format!("chunk at offset {off} declares an absurd length")))?;
+        let stop = start.checked_add(len).ok_or_else(|| malformed(format!("chunk at offset {off} declares an absurd length")))?;
         if stop > end {
-            return Err(malformed(format!(
-                "chunk at offset {off} declares {len} bytes but only {} remain",
-                end - start
-            )));
+            return Err(malformed(format!("chunk at offset {off} declares {len} bytes but only {} remain", end - start)));
         }
         match kind {
             // First-wins: the spec allows exactly one chunk of each type, and a
@@ -655,17 +638,13 @@ fn parse_json(chunk: &[u8], budget: &Budget) -> Result<Value, MeshError> {
     // NULs instead, and serde_json rejects a trailing NUL as trailing garbage.
     // Trimming both is the difference between loading those files and refusing
     // them for a reason that has nothing to do with their content.
-    let end = chunk
-        .iter()
-        .rposition(|b| !matches!(b, b' ' | b'\0' | b'\n' | b'\r' | b'\t'))
-        .map_or(0, |i| i + 1);
+    let end = chunk.iter().rposition(|b| !matches!(b, b' ' | b'\0' | b'\n' | b'\r' | b'\t')).map_or(0, |i| i + 1);
     // A UTF-8 byte-order mark is legal at the start of a .gltf file and fatal to
     // serde_json; skip it rather than refuse the file over it.
     let start = if chunk.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
     let text = chunk.get(start..end).unwrap_or(&[]);
     budget.charge(Cost::Memory, tree_bytes(text), "the file's JSON")?;
-    let doc: Value = serde_json::from_slice(text)
-        .map_err(|e| malformed(format!("JSON chunk does not parse: {e}")))?;
+    let doc: Value = serde_json::from_slice(text).map_err(|e| malformed(format!("JSON chunk does not parse: {e}")))?;
     if !doc.is_object() {
         return Err(malformed("JSON chunk is not a glTF object"));
     }
@@ -679,28 +658,19 @@ fn check_required_extensions(doc: &Value) -> Result<(), MeshError> {
         // Anything else used to fall straight through to Ok, so the single
         // string `"KHR_draco_mesh_compression"` disabled this guard entirely.
         // Draco had a second check to catch it; meshopt had none.
-        Some(other) => {
-            return Err(malformed(format!(
-                "extensionsRequired is {}, expected an array of extension names",
-                truncate(&other.to_string(), 80)
-            )))
-        }
+        Some(other) => return Err(malformed(format!("extensionsRequired is {}, expected an array of extension names", truncate(&other.to_string(), 80)))),
     };
     for ext in required {
         let name = ext.as_str().unwrap_or("<non-string>");
         if !IGNORABLE_REQUIRED_EXTENSIONS.contains(&name) {
-            return Err(unsupported(format!(
-                "glTF requires extension {name}, which this converter does not implement"
-            )));
+            return Err(unsupported(format!("glTF requires extension {name}, which this converter does not implement")));
         }
     }
     Ok(())
 }
 
 fn uses_extension(doc: &Value, name: &str) -> bool {
-    ["extensionsUsed", "extensionsRequired"].iter().any(|k| {
-        doc.get(*k).and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|e| e.as_str() == Some(name)))
-    })
+    ["extensionsUsed", "extensionsRequired"].iter().any(|k| doc.get(*k).and_then(|v| v.as_array()).is_some_and(|a| a.iter().any(|e| e.as_str() == Some(name))))
 }
 
 // ─── accessors ──────────────────────────────────────────────────────────────
@@ -764,19 +734,35 @@ fn decode_component(comp: u32, normalized: bool, b: &[u8]) -> f32 {
         COMP_FLOAT => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
         COMP_UNSIGNED_BYTE => {
             let v = b[0] as f32;
-            if normalized { v / 255.0 } else { v }
+            if normalized {
+                v / 255.0
+            } else {
+                v
+            }
         }
         COMP_BYTE => {
             let v = b[0] as i8 as f32;
-            if normalized { (v / 127.0).max(-1.0) } else { v }
+            if normalized {
+                (v / 127.0).max(-1.0)
+            } else {
+                v
+            }
         }
         COMP_UNSIGNED_SHORT => {
             let v = u16::from_le_bytes([b[0], b[1]]) as f32;
-            if normalized { v / 65535.0 } else { v }
+            if normalized {
+                v / 65535.0
+            } else {
+                v
+            }
         }
         COMP_SHORT => {
             let v = i16::from_le_bytes([b[0], b[1]]) as f32;
-            if normalized { (v / 32767.0).max(-1.0) } else { v }
+            if normalized {
+                (v / 32767.0).max(-1.0)
+            } else {
+                v
+            }
         }
         COMP_UNSIGNED_INT => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32,
         _ => 0.0,
@@ -785,32 +771,19 @@ fn decode_component(comp: u32, normalized: bool, b: &[u8]) -> f32 {
 
 impl Accessor<'_> {
     fn element(&self, i: usize) -> Result<&[u8], MeshError> {
-        let off = self
-            .start
-            .checked_add(i.checked_mul(self.stride).ok_or_else(|| self.overrun(i))?)
-            .ok_or_else(|| self.overrun(i))?;
+        let off = self.start.checked_add(i.checked_mul(self.stride).ok_or_else(|| self.overrun(i))?).ok_or_else(|| self.overrun(i))?;
         let stop = off.checked_add(self.elem_size).ok_or_else(|| self.overrun(i))?;
         self.data.get(off..stop).ok_or_else(|| self.overrun(i))
     }
 
     fn overrun(&self, i: usize) -> MeshError {
-        malformed(format!(
-            "accessor {} element {i} of {} reads past the end of its {}-byte bufferView",
-            self.index,
-            self.count,
-            self.data.len()
-        ))
+        malformed(format!("accessor {} element {i} of {} reads past the end of its {}-byte bufferView", self.index, self.count, self.data.len()))
     }
 
     fn check_shape(&self, want_ncomp: &[usize], what: &str) -> Result<(), MeshError> {
         if !want_ncomp.contains(&self.ncomp) {
             let wanted: Vec<&str> = want_ncomp.iter().map(|n| type_label(*n)).collect();
-            return Err(malformed(format!(
-                "{what} accessor {} is {}, expected {}",
-                self.index,
-                self.type_name,
-                wanted.join(" or ")
-            )));
+            return Err(malformed(format!("{what} accessor {} is {}, expected {}", self.index, self.type_name, wanted.join(" or "))));
         }
         Ok(())
     }
@@ -822,13 +795,7 @@ impl Accessor<'_> {
     /// when they are a real encoding read in the wrong context — a quantized
     /// POSITION without `KHR_mesh_quantization`, say — because reading them as
     /// floats would silently produce garbage coordinates.
-    fn read_f32(
-        &self,
-        want_ncomp: &[usize],
-        what: &str,
-        ok: impl Fn(u32, bool) -> bool,
-        budget: &Budget,
-    ) -> Result<Vec<f32>, MeshError> {
+    fn read_f32(&self, want_ncomp: &[usize], what: &str, ok: impl Fn(u32, bool) -> bool, budget: &Budget) -> Result<Vec<f32>, MeshError> {
         self.check_shape(want_ncomp, what)?;
         if !ok(self.comp, self.normalized) {
             return Err(unsupported(format!(
@@ -839,51 +806,37 @@ impl Accessor<'_> {
                 if self.normalized { " normalized" } else { "" }
             )));
         }
-        let total = self
-            .count
-            .checked_mul(self.ncomp)
-            .ok_or_else(|| malformed(format!("accessor {} size overflows", self.index)))?;
+        let total = self.count.checked_mul(self.ncomp).ok_or_else(|| malformed(format!("accessor {} size overflows", self.index)))?;
         budget.charge(Cost::Values, total, format_args!("{what} accessor {}", self.index))?;
         let mut out = vec![0.0f32; total];
         if self.has_view {
             for i in 0..self.count {
                 let e = self.element(i)?;
                 for c in 0..self.ncomp {
-                    out[i * self.ncomp + c] =
-                        decode_component(self.comp, self.normalized, &e[c * self.comp_size..]);
+                    out[i * self.ncomp + c] = decode_component(self.comp, self.normalized, &e[c * self.comp_size..]);
                 }
             }
         }
         if let Some(sp) = &self.sparse {
             for (k, &target) in sp.indices.iter().enumerate() {
                 let base = k * self.elem_size;
-                let e = sp.values.get(base..base + self.elem_size).ok_or_else(|| {
-                    malformed(format!("accessor {} sparse value {k} is out of bounds", self.index))
-                })?;
+                let e = sp
+                    .values
+                    .get(base..base + self.elem_size)
+                    .ok_or_else(|| malformed(format!("accessor {} sparse value {k} is out of bounds", self.index)))?;
                 for c in 0..self.ncomp {
-                    out[target * self.ncomp + c] =
-                        decode_component(self.comp, self.normalized, &e[c * self.comp_size..]);
+                    out[target * self.ncomp + c] = decode_component(self.comp, self.normalized, &e[c * self.comp_size..]);
                 }
             }
         }
         if let Some(i) = out.iter().position(|v| !v.is_finite()) {
-            return Err(malformed(format!(
-                "{what} accessor {} element {} is not finite",
-                self.index,
-                i / self.ncomp
-            )));
+            return Err(malformed(format!("{what} accessor {} element {} is not finite", self.index, i / self.ncomp)));
         }
         Ok(out)
     }
 
     /// Integer components (indices, joints) with sparse substitutions applied.
-    fn read_u32(
-        &self,
-        want_ncomp: usize,
-        what: &str,
-        allowed: &[u32],
-        budget: &Budget,
-    ) -> Result<Vec<u32>, MeshError> {
+    fn read_u32(&self, want_ncomp: usize, what: &str, allowed: &[u32], budget: &Budget) -> Result<Vec<u32>, MeshError> {
         self.check_shape(&[want_ncomp], what)?;
         if !allowed.contains(&self.comp) {
             // The spec permits exactly these; anything else is a broken file,
@@ -896,17 +849,9 @@ impl Accessor<'_> {
                     _ => "UNSIGNED_INT",
                 })
                 .collect();
-            return Err(malformed(format!(
-                "{what} accessor {} uses componentType {}; glTF allows only {}",
-                self.index,
-                self.comp,
-                names.join(", ")
-            )));
+            return Err(malformed(format!("{what} accessor {} uses componentType {}; glTF allows only {}", self.index, self.comp, names.join(", "))));
         }
-        let total = self
-            .count
-            .checked_mul(want_ncomp)
-            .ok_or_else(|| malformed(format!("accessor {} size overflows", self.index)))?;
+        let total = self.count.checked_mul(want_ncomp).ok_or_else(|| malformed(format!("accessor {} size overflows", self.index)))?;
         budget.charge(Cost::Values, total, format_args!("{what} accessor {}", self.index))?;
         let get = |e: &[u8], c: usize| -> u32 {
             let b = &e[c * self.comp_size..];
@@ -928,9 +873,10 @@ impl Accessor<'_> {
         if let Some(sp) = &self.sparse {
             for (k, &target) in sp.indices.iter().enumerate() {
                 let base = k * self.elem_size;
-                let e = sp.values.get(base..base + self.elem_size).ok_or_else(|| {
-                    malformed(format!("accessor {} sparse value {k} is out of bounds", self.index))
-                })?;
+                let e = sp
+                    .values
+                    .get(base..base + self.elem_size)
+                    .ok_or_else(|| malformed(format!("accessor {} sparse value {k} is out of bounds", self.index)))?;
                 for c in 0..want_ncomp {
                     out[target * want_ncomp + c] = get(e, c);
                 }
@@ -941,10 +887,7 @@ impl Accessor<'_> {
 
     fn read_indices(&self, budget: &Budget) -> Result<Vec<u32>, MeshError> {
         if self.ncomp != 1 {
-            return Err(malformed(format!(
-                "index accessor {} is {}, expected SCALAR",
-                self.index, self.type_name
-            )));
+            return Err(malformed(format!("index accessor {} is {}, expected SCALAR", self.index, self.type_name)));
         }
         self.read_u32(1, "index", &[COMP_UNSIGNED_BYTE, COMP_UNSIGNED_SHORT, COMP_UNSIGNED_INT], budget)
     }
@@ -1105,13 +1048,9 @@ impl<'a> Gltf<'a> {
                 // bounds checks are what actually keep reads in range.
                 None => match bin {
                     Some(b) => Ok(Cow::Borrowed(b)),
-                    None => Err(malformed(format!(
-                        "buffer {i} has no uri but the GLB has no BIN chunk"
-                    ))),
+                    None => Err(malformed(format!("buffer {i} has no uri but the GLB has no BIN chunk"))),
                 },
-                Some(uri) if package::is_data_uri(uri) => {
-                    decode_data_uri(uri, &format!("buffer {i}")).map(|(_, b)| Cow::Owned(b))
-                }
+                Some(uri) if package::is_data_uri(uri) => decode_data_uri(uri, &format!("buffer {i}")).map(|(_, b)| Cow::Owned(b)),
                 Some(uri) => match package::resolve_relative(sidecars.model(), uri).and_then(|p| sidecars.get(&p)) {
                     Some(bytes) => budget.keep(bytes.len(), format_args!("buffer {i}")).map(|()| Cow::Owned(bytes)),
                     None => Err(unsupported(format!(
@@ -1149,20 +1088,14 @@ impl<'a> Gltf<'a> {
         match self.buffers.get(i) {
             Some(Ok(b)) => Ok(b),
             Some(Err(e)) => Err(e.clone()),
-            None => Err(malformed(format!(
-                "buffer index {i} out of range ({} buffers)",
-                self.buffers.len()
-            ))),
+            None => Err(malformed(format!("buffer index {i} out of range ({} buffers)", self.buffers.len()))),
         }
     }
 
     /// The bytes of one bufferView, bounded by its own declared extent: a
     /// meshopt view's decoded stream, or a slice of its buffer.
     fn view_bytes(&self, view_index: usize) -> Result<(&[u8], &Value), MeshError> {
-        let view = self
-            .array("bufferViews")
-            .get(view_index)
-            .ok_or_else(|| malformed(format!("bufferView index {view_index} out of range")))?;
+        let view = self.array("bufferViews").get(view_index).ok_or_else(|| malformed(format!("bufferView index {view_index} out of range")))?;
         if let Some(slot) = self.decoded.get(&view_index) {
             // A meshopt view's own `buffer` range is its fallback: absent, a
             // placeholder, or the plain data. It is never read, not even when
@@ -1172,30 +1105,19 @@ impl<'a> Gltf<'a> {
             let decoded = slot.get_or_init(|| self.decode_meshopt_view(view_index, view)).as_ref().map_err(MeshError::clone)?;
             return Ok((decoded.as_slice(), view));
         }
-        let buffer_index = view
-            .get("buffer")
-            .and_then(as_usize)
-            .ok_or_else(|| malformed(format!("bufferView {view_index} has no buffer")))?;
+        let buffer_index = view.get("buffer").and_then(as_usize).ok_or_else(|| malformed(format!("bufferView {view_index} has no buffer")))?;
         let buffer = self.buffer(buffer_index)?;
-        let view_offset =
-            index_field(view.get("byteOffset"), &format!("bufferView {view_index} byteOffset"))?
-                .unwrap_or(0);
+        let view_offset = index_field(view.get("byteOffset"), &format!("bufferView {view_index} byteOffset"))?.unwrap_or(0);
         // `byteLength` is required by the spec and is the only thing that says
         // where this view stops. Defaulting it to "the rest of the buffer" is
         // what let an accessor read its neighbour's bytes, so a view without one
         // is a file we cannot bound rather than one we guess at.
-        let view_len =
-            index_field(view.get("byteLength"), &format!("bufferView {view_index} byteLength"))?
-                .ok_or_else(|| malformed(format!("bufferView {view_index} has no byteLength")))?;
-        let view_end = view_offset
-            .checked_add(view_len)
-            .ok_or_else(|| malformed(format!("bufferView {view_index} has an absurd byteOffset")))?;
-        let data = buffer.get(view_offset..view_end).ok_or_else(|| {
-            malformed(format!(
-                "bufferView {view_index} spans bytes {view_offset}..{view_end} of a {}-byte buffer",
-                buffer.len()
-            ))
-        })?;
+        let view_len = index_field(view.get("byteLength"), &format!("bufferView {view_index} byteLength"))?
+            .ok_or_else(|| malformed(format!("bufferView {view_index} has no byteLength")))?;
+        let view_end = view_offset.checked_add(view_len).ok_or_else(|| malformed(format!("bufferView {view_index} has an absurd byteOffset")))?;
+        let data = buffer
+            .get(view_offset..view_end)
+            .ok_or_else(|| malformed(format!("bufferView {view_index} spans bytes {view_offset}..{view_end} of a {}-byte buffer", buffer.len())))?;
         Ok((data, view))
     }
 
@@ -1248,11 +1170,8 @@ impl<'a> Gltf<'a> {
                 return Err(malformed(format!("{at} {ext} filter is {shown}, not NONE, OCTAHEDRAL, QUATERNION, EXPONENTIAL or COLOR")));
             }
         };
-        let decoded_len = count
-            .checked_mul(stride)
-            .ok_or_else(|| malformed(format!("{at} {ext} count {count} × byteStride {stride} overflows")))?;
-        let view_len = index_field(view.get("byteLength"), &format!("{at} byteLength"))?
-            .ok_or_else(|| malformed(format!("{at} has no byteLength")))?;
+        let decoded_len = count.checked_mul(stride).ok_or_else(|| malformed(format!("{at} {ext} count {count} × byteStride {stride} overflows")))?;
+        let view_len = index_field(view.get("byteLength"), &format!("{at} byteLength"))?.ok_or_else(|| malformed(format!("{at} has no byteLength")))?;
         if view_len != decoded_len {
             return Err(malformed(format!(
                 "{at} byteLength is {view_len}, but its {ext} stream decodes to count {count} × byteStride {stride} = {decoded_len} bytes"
@@ -1265,9 +1184,10 @@ impl<'a> Gltf<'a> {
             MeshError::Malformed(d) => malformed(format!("{at} {ext}: {d}")),
             other => other,
         })?;
-        let stream = offset.checked_add(length).and_then(|end| source.get(offset..end)).ok_or_else(|| {
-            malformed(format!("{at} {ext} spans bytes {offset}..{} of a {}-byte buffer", offset.saturating_add(length), source.len()))
-        })?;
+        let stream = offset
+            .checked_add(length)
+            .and_then(|end| source.get(offset..end))
+            .ok_or_else(|| malformed(format!("{at} {ext} spans bytes {offset}..{} of a {}-byte buffer", offset.saturating_add(length), source.len())))?;
         // Before the decoder sizes its output from `count`: a stream of a few
         // bytes can declare any count.
         self.budget.charge(Cost::Values, decoded_len.div_ceil(4), format_args!("{ext} {at} ({count} × {stride} bytes)"))?;
@@ -1301,28 +1221,15 @@ impl<'a> Gltf<'a> {
     /// their bytes are found: shared by [`Gltf::accessor`] and the Draco
     /// path, which reads an accessor's elements from the decoded stream.
     fn accessor_header(&self, index: usize) -> Result<AccessorHeader<'_>, MeshError> {
-        let a = self
-            .array("accessors")
-            .get(index)
-            .ok_or_else(|| malformed(format!("accessor index {index} out of range")))?;
-        let comp = a
-            .get("componentType")
-            .and_then(|v| v.as_u64())
-            .ok_or_else(|| malformed(format!("accessor {index} has no componentType")))?
-            as u32;
+        let a = self.array("accessors").get(index).ok_or_else(|| malformed(format!("accessor index {index} out of range")))?;
+        let comp = a.get("componentType").and_then(|v| v.as_u64()).ok_or_else(|| malformed(format!("accessor {index} has no componentType")))? as u32;
         let comp_size = match comp {
             COMP_BYTE | COMP_UNSIGNED_BYTE => 1usize,
             COMP_SHORT | COMP_UNSIGNED_SHORT => 2,
             COMP_UNSIGNED_INT | COMP_FLOAT => 4,
-            other => {
-                return Err(malformed(format!("accessor {index} has componentType {other}")))
-            }
+            other => return Err(malformed(format!("accessor {index} has componentType {other}"))),
         };
-        let type_name = a
-            .get("type")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| malformed(format!("accessor {index} has no type")))?
-            .to_string();
+        let type_name = a.get("type").and_then(|v| v.as_str()).ok_or_else(|| malformed(format!("accessor {index} has no type")))?.to_string();
         let ncomp = match type_name.as_str() {
             "SCALAR" => 1usize,
             "VEC2" => 2,
@@ -1341,30 +1248,22 @@ impl<'a> Gltf<'a> {
         };
         let normalized = match a.get("normalized") {
             None => false,
-            Some(v) => v
-                .as_bool()
-                .ok_or_else(|| malformed(format!("accessor {index} normalized is not a boolean")))?,
+            Some(v) => v.as_bool().ok_or_else(|| malformed(format!("accessor {index} normalized is not a boolean")))?,
         };
-        let count = a
-            .get("count")
-            .and_then(as_usize)
-            .ok_or_else(|| malformed(format!("accessor {index} has no count")))?;
+        let count = a.get("count").and_then(as_usize).ok_or_else(|| malformed(format!("accessor {index} has no count")))?;
         Ok(AccessorHeader { json: a, comp, comp_size, type_name, ncomp, normalized, count })
     }
 
     fn accessor(&self, index: usize) -> Result<Accessor<'_>, MeshError> {
         let AccessorHeader { json: a, comp, comp_size, type_name, ncomp, normalized, count } = self.accessor_header(index)?;
         let elem_size = ncomp * comp_size;
-        let acc_offset =
-            index_field(a.get("byteOffset"), &format!("accessor {index} byteOffset"))?.unwrap_or(0);
+        let acc_offset = index_field(a.get("byteOffset"), &format!("accessor {index} byteOffset"))?.unwrap_or(0);
         let sparse = match a.get("sparse") {
             None => None,
             Some(sp) => Some(self.sparse(index, sp, count, elem_size)?),
         };
 
-        let Some(view_index) =
-            index_field(a.get("bufferView"), &format!("accessor {index} bufferView"))?
-        else {
+        let Some(view_index) = index_field(a.get("bufferView"), &format!("accessor {index} bufferView"))? else {
             if sparse.is_some() {
                 // Zeros overlaid with a sparse patch: the standard way to ship a
                 // morph target that moves a handful of vertices. The base costs
@@ -1412,18 +1311,16 @@ impl<'a> Gltf<'a> {
         // Interleaved vertex buffers are the norm, not the exception: one view
         // holds POSITION, NORMAL and TEXCOORD_0 side by side and each accessor
         // steps by the shared stride from its own byteOffset.
-        let stride =
-            match index_field(view.get("byteStride"), &format!("bufferView {view_index} byteStride"))?
-            {
-                Some(0) | None => elem_size,
-                Some(s) if s < elem_size => {
-                    return Err(malformed(format!(
-                        "bufferView {view_index} has byteStride {s}, smaller than the \
+        let stride = match index_field(view.get("byteStride"), &format!("bufferView {view_index} byteStride"))? {
+            Some(0) | None => elem_size,
+            Some(s) if s < elem_size => {
+                return Err(malformed(format!(
+                    "bufferView {view_index} has byteStride {s}, smaller than the \
                          {elem_size}-byte element of accessor {index}"
-                    )))
-                }
-                Some(s) => s,
-            };
+                )))
+            }
+            Some(s) => s,
+        };
         // The spec's own inequality, checked here and not per element, because
         // the read loops size a Vec from `count` before the first element is
         // fetched: proving the bytes exist is what keeps `count` from being an
@@ -1433,13 +1330,9 @@ impl<'a> Gltf<'a> {
             Some(last) => last
                 .checked_mul(stride)
                 .and_then(|o| o.checked_add(elem_size))
-                .ok_or_else(|| {
-                    malformed(format!("accessor {index} declares an unrepresentable {count} elements"))
-                })?,
+                .ok_or_else(|| malformed(format!("accessor {index} declares an unrepresentable {count} elements")))?,
         };
-        let need = acc_offset
-            .checked_add(span)
-            .ok_or_else(|| malformed(format!("accessor {index} has an absurd byteOffset")))?;
+        let need = acc_offset.checked_add(span).ok_or_else(|| malformed(format!("accessor {index} has an absurd byteOffset")))?;
         if need > data.len() {
             return Err(malformed(format!(
                 "accessor {index} reads past the end of bufferView {view_index}: {count} elements \
@@ -1448,21 +1341,7 @@ impl<'a> Gltf<'a> {
                 data.len()
             )));
         }
-        Ok(Accessor {
-            index,
-            data,
-            has_view: true,
-            start: acc_offset,
-            stride,
-            elem_size,
-            comp,
-            comp_size,
-            normalized,
-            ncomp,
-            count,
-            type_name,
-            sparse,
-        })
+        Ok(Accessor { index, data, has_view: true, start: acc_offset, stride, elem_size, comp, comp_size, normalized, ncomp, count, type_name, sparse })
     }
 
     /// A Draco primitive's stream, decoded by `draco.rs` within the read's
@@ -1483,10 +1362,7 @@ impl<'a> Gltf<'a> {
         }
         let view = index_field(ext.get("bufferView"), &format!("{at} {DRACO_EXTENSION} bufferView"))?
             .ok_or_else(|| malformed(format!("{at}'s {DRACO_EXTENSION} has no bufferView")))?;
-        let mapped = ext
-            .get("attributes")
-            .and_then(Value::as_object)
-            .ok_or_else(|| malformed(format!("{at}'s {DRACO_EXTENSION} has no attributes object")))?;
+        let mapped = ext.get("attributes").and_then(Value::as_object).ok_or_else(|| malformed(format!("{at}'s {DRACO_EXTENSION} has no attributes object")))?;
         // Only what `primitive` reads is decoded and copied: a mapped
         // attribute this reader ignores, as it ignores the uncompressed one,
         // costs nothing (Ruling B37c). Every name the extension maps is still
@@ -1610,39 +1486,23 @@ impl<'a> Gltf<'a> {
 
     /// Resolve and bound a sparse substitution list (§3.6.2.3).
     fn sparse(&self, index: usize, sp: &Value, count: usize, elem_size: usize) -> Result<Sparse<'_>, MeshError> {
-        let n = sp
-            .get("count")
-            .and_then(as_usize)
-            .ok_or_else(|| malformed(format!("accessor {index} sparse has no count")))?;
+        let n = sp.get("count").and_then(as_usize).ok_or_else(|| malformed(format!("accessor {index} sparse has no count")))?;
         if n == 0 || n > count {
-            return Err(malformed(format!(
-                "accessor {index} sparse count {n} is not within 1..={count}"
-            )));
+            return Err(malformed(format!("accessor {index} sparse count {n} is not within 1..={count}")));
         }
-        let idx = sp
-            .get("indices")
-            .ok_or_else(|| malformed(format!("accessor {index} sparse has no indices")))?;
-        let vals = sp
-            .get("values")
-            .ok_or_else(|| malformed(format!("accessor {index} sparse has no values")))?;
+        let idx = sp.get("indices").ok_or_else(|| malformed(format!("accessor {index} sparse has no indices")))?;
+        let vals = sp.get("values").ok_or_else(|| malformed(format!("accessor {index} sparse has no values")))?;
         let idx_view = index_field(idx.get("bufferView"), &format!("accessor {index} sparse indices bufferView"))?
             .ok_or_else(|| malformed(format!("accessor {index} sparse indices have no bufferView")))?;
-        let idx_off = index_field(idx.get("byteOffset"), &format!("accessor {index} sparse indices byteOffset"))?
-            .unwrap_or(0);
-        let idx_comp = idx
-            .get("componentType")
-            .and_then(|v| v.as_u64())
-            .ok_or_else(|| malformed(format!("accessor {index} sparse indices have no componentType")))?
-            as u32;
+        let idx_off = index_field(idx.get("byteOffset"), &format!("accessor {index} sparse indices byteOffset"))?.unwrap_or(0);
+        let idx_comp =
+            idx.get("componentType").and_then(|v| v.as_u64()).ok_or_else(|| malformed(format!("accessor {index} sparse indices have no componentType")))?
+                as u32;
         let idx_size = match idx_comp {
             COMP_UNSIGNED_BYTE => 1,
             COMP_UNSIGNED_SHORT => 2,
             COMP_UNSIGNED_INT => 4,
-            other => {
-                return Err(malformed(format!(
-                    "accessor {index} sparse indices use componentType {other}"
-                )))
-            }
+            other => return Err(malformed(format!("accessor {index} sparse indices use componentType {other}"))),
         };
         self.budget.charge(Cost::Values, n, format_args!("accessor {index} sparse indices"))?;
         let (idx_data, _) = self.view_bytes(idx_view)?;
@@ -1664,17 +1524,14 @@ impl<'a> Gltf<'a> {
             // Strictly increasing is a spec requirement, and it is what makes
             // "each element patched at most once" true.
             if v >= count || prev.is_some_and(|p| v <= p) {
-                return Err(malformed(format!(
-                    "accessor {index} sparse index {v} is out of range or out of order"
-                )));
+                return Err(malformed(format!("accessor {index} sparse index {v} is out of range or out of order")));
             }
             prev = Some(v);
             indices.push(v);
         }
         let val_view = index_field(vals.get("bufferView"), &format!("accessor {index} sparse values bufferView"))?
             .ok_or_else(|| malformed(format!("accessor {index} sparse values have no bufferView")))?;
-        let val_off = index_field(vals.get("byteOffset"), &format!("accessor {index} sparse values byteOffset"))?
-            .unwrap_or(0);
+        let val_off = index_field(vals.get("byteOffset"), &format!("accessor {index} sparse values byteOffset"))?.unwrap_or(0);
         let (val_data, _) = self.view_bytes(val_view)?;
         let val_end = n
             .checked_mul(elem_size)
@@ -1686,9 +1543,7 @@ impl<'a> Gltf<'a> {
 }
 
 fn decode_data_uri(uri: &str, what: &str) -> Result<(String, Vec<u8>), MeshError> {
-    let comma = uri
-        .find(',')
-        .ok_or_else(|| malformed(format!("{what} has a data: uri with no comma")))?;
+    let comma = uri.find(',').ok_or_else(|| malformed(format!("{what} has a data: uri with no comma")))?;
     let meta = &uri[..comma];
     if !meta.to_ascii_lowercase().contains(";base64") {
         // Percent-encoded data URIs are legal and essentially never emitted for
@@ -1698,9 +1553,7 @@ fn decode_data_uri(uri: &str, what: &str) -> Result<(String, Vec<u8>), MeshError
     }
     let mime = meta.get(5..).unwrap_or("").split(';').next().unwrap_or("").to_string();
     let payload = &uri[comma + 1..];
-    decode_base64(payload)
-        .map(|b| (mime, b))
-        .ok_or_else(|| malformed(format!("{what} has an invalid base64 payload")))
+    decode_base64(payload).map(|b| (mime, b)).ok_or_else(|| malformed(format!("{what} has an invalid base64 payload")))
 }
 
 // ─── node transforms ────────────────────────────────────────────────────────
@@ -1709,14 +1562,9 @@ fn node_transform(node: &Value, index: usize) -> Result<Transform, MeshError> {
     // `matrix` and TRS are mutually exclusive per spec; when a writer emits
     // both, `matrix` is the one a conforming loader would have used.
     if let Some(m) = node.get("matrix") {
-        let a = m
-            .as_array()
-            .ok_or_else(|| malformed(format!("node {index} matrix is not an array")))?;
+        let a = m.as_array().ok_or_else(|| malformed(format!("node {index} matrix is not an array")))?;
         if a.len() != 16 {
-            return Err(malformed(format!(
-                "node {index} matrix has {} entries, expected 16",
-                a.len()
-            )));
+            return Err(malformed(format!("node {index} matrix has {} entries, expected 16", a.len())));
         }
         let mut out = [0.0f64; 16];
         for (i, v) in a.iter().enumerate() {
@@ -1758,10 +1606,7 @@ fn node_transform(node: &Value, index: usize) -> Result<Transform, MeshError> {
 /// the model half-invisible under back-face culling.
 fn strip_to_triangles(seq: &[u32], where_: &str) -> Result<Vec<u32>, MeshError> {
     if seq.len() < 3 {
-        return Err(malformed(format!(
-            "{where_} is a triangle strip of {} vertices; a strip needs at least 3",
-            seq.len()
-        )));
+        return Err(malformed(format!("{where_} is a triangle strip of {} vertices; a strip needs at least 3", seq.len())));
     }
     let mut out = Vec::with_capacity((seq.len() - 2) * 3);
     for (t, w) in seq.windows(3).enumerate() {
@@ -1778,10 +1623,7 @@ fn strip_to_triangles(seq: &[u32], where_: &str) -> Result<Vec<u32>, MeshError> 
 /// hangs off the first vertex, in order, so the winding needs no fixing up.
 fn fan_to_triangles(seq: &[u32], where_: &str) -> Result<Vec<u32>, MeshError> {
     if seq.len() < 3 {
-        return Err(malformed(format!(
-            "{where_} is a triangle fan of {} vertices; a fan needs at least 3",
-            seq.len()
-        )));
+        return Err(malformed(format!("{where_} is a triangle fan of {} vertices; a fan needs at least 3", seq.len())));
     }
     let hub = seq[0];
     let mut out = Vec::with_capacity((seq.len() - 2) * 3);
@@ -1804,10 +1646,7 @@ const MODE_LINE_STRIP: u64 = 3;
 /// segments, each from a vertex to the one after it.
 fn line_strip_to_lines(seq: &[u32], where_: &str) -> Result<Vec<u32>, MeshError> {
     if seq.len() < 2 {
-        return Err(malformed(format!(
-            "{where_} is a line strip of {} vertices; a strip needs at least 2",
-            seq.len()
-        )));
+        return Err(malformed(format!("{where_} is a line strip of {} vertices; a strip needs at least 2", seq.len())));
     }
     let mut out = Vec::with_capacity((seq.len() - 1) * 2);
     for w in seq.windows(2) {
@@ -1821,10 +1660,7 @@ fn line_strip_to_lines(seq: &[u32], where_: &str) -> Result<Vec<u32>, MeshError>
 /// segments.
 fn line_loop_to_lines(seq: &[u32], where_: &str) -> Result<Vec<u32>, MeshError> {
     if seq.len() < 2 {
-        return Err(malformed(format!(
-            "{where_} is a line loop of {} vertices; a loop needs at least 2",
-            seq.len()
-        )));
+        return Err(malformed(format!("{where_} is a line loop of {} vertices; a loop needs at least 2", seq.len())));
     }
     let mut out = Vec::with_capacity(seq.len() * 2);
     for w in seq.windows(2) {
@@ -1883,10 +1719,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         }
         let g = self.g;
         let m = g.array("meshes").get(gi).ok_or_else(|| malformed(format!("mesh index {gi} out of range")))?;
-        let mut out = SceneMesh {
-            name: m.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string),
-            ..Default::default()
-        };
+        let mut out = SceneMesh { name: m.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string), ..Default::default() };
         let prims = m.get("primitives").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         for (pi, prim) in prims.iter().enumerate() {
             if let Some(p) = self.primitive(gi, pi, prim)? {
@@ -1896,7 +1729,8 @@ impl<'g, 'a> Reader<'g, 'a> {
         let unread = std::mem::take(&mut self.unread_offsets);
         if !unread.is_empty() {
             let names: Vec<String> = unread.into_iter().collect();
-            self.warnings.push(format!("mesh {gi}'s morph targets also move {}; only positions and normals are morphed, so the rest was dropped", names.join(", ")));
+            self.warnings
+                .push(format!("mesh {gi}'s morph targets also move {}; only positions and normals are morphed, so the rest was dropped", names.join(", ")));
         }
         let targets = out.primitives.first().map_or(0, |p| p.targets.len());
         if let Some(w) = m.get("weights") {
@@ -1905,10 +1739,7 @@ impl<'g, 'a> Reader<'g, 'a> {
             if ws.len() == targets {
                 out.weights = ws;
             } else {
-                self.warnings.push(format!(
-                    "mesh {gi} lists {} default weights for {targets} morph targets; they were ignored",
-                    ws.len()
-                ));
+                self.warnings.push(format!("mesh {gi} lists {} default weights for {targets} morph targets; they were ignored", ws.len()));
             }
         }
         if let Some(names) = m.pointer("/extras/targetNames").and_then(|v| v.as_array()) {
@@ -1927,9 +1758,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         let where_ = format!("mesh {gi} primitive {pi}");
         let mode = match prim.get("mode") {
             None => MODE_TRIANGLES,
-            Some(m) => m
-                .as_u64()
-                .ok_or_else(|| malformed(format!("{where_} has a non-numeric mode")))?,
+            Some(m) => m.as_u64().ok_or_else(|| malformed(format!("{where_} has a non-numeric mode")))?,
         };
         match mode {
             // A strip and a fan are a triangle list written down more
@@ -1945,10 +1774,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                 return Ok(None);
             }
         }
-        let attrs = prim
-            .get("attributes")
-            .and_then(|v| v.as_object())
-            .ok_or_else(|| malformed(format!("{where_} has no attributes")))?;
+        let attrs = prim.get("attributes").and_then(|v| v.as_object()).ok_or_else(|| malformed(format!("{where_} has no attributes")))?;
         // glTF 2.0 §3.7.2.1: "When positions are not specified, client
         // implementations SHOULD skip primitive's rendering".
         let Some(pos_index) = index_field(attrs.get("POSITION"), &format!("{where_} POSITION"))? else {
@@ -1972,9 +1798,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                     MODE_LINE_STRIP => "LINE_STRIP",
                     _ => "TRIANGLE_FAN",
                 };
-                return Err(malformed(format!(
-                    "{where_} is a Draco-compressed {name}; KHR_draco_mesh_compression allows TRIANGLES and TRIANGLE_STRIP"
-                )))
+                return Err(malformed(format!("{where_} is a Draco-compressed {name}; KHR_draco_mesh_compression allows TRIANGLES and TRIANGLE_STRIP")));
             }
             Some(ext) => Some(self.g.decode_draco(ext, attrs, &where_)?),
         };
@@ -2012,10 +1836,12 @@ impl<'g, 'a> Reader<'g, 'a> {
             // the allocator may never hand back. A Draco primitive's count is
             // what its stream decoded.
             g.budget.charge(Cost::Vertices, pos_acc.count, &where_)?;
-            pos_acc.read_f32(&[3], "POSITION", |c, _| {
-                c == COMP_FLOAT
-                    || (quantized && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-            }, g.budget)
+            pos_acc.read_f32(
+                &[3],
+                "POSITION",
+                |c, _| c == COMP_FLOAT || (quantized && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT)),
+                g.budget,
+            )
         })?);
         let vcount = positions.len();
 
@@ -2052,10 +1878,12 @@ impl<'g, 'a> Reader<'g, 'a> {
             let key = format!("TEXCOORD_{set}");
             let Some(i) = index_field(attrs.get(&key), &format!("{where_} {key}"))? else { break };
             let v = chunk2(g.read_attribute(i, &key, draco.as_deref(), &where_, |acc| {
-                acc.read_f32(&[2], &key, |c, n| {
-                    float_or_unorm(c, n)
-                        || (quantized && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-                }, g.budget)
+                acc.read_f32(
+                    &[2],
+                    &key,
+                    |c, n| float_or_unorm(c, n) || (quantized && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT)),
+                    g.budget,
+                )
             })?);
             count_ok(v.len(), "uvs")?;
             uvs.push(v);
@@ -2066,11 +1894,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                 let (n, raw) = g.read_attribute(i, "COLOR_0", draco.as_deref(), &where_, |acc| {
                     Ok((acc.ncomp, acc.read_f32(&[3, 4], "COLOR_0", float_or_unorm, g.budget)?))
                 })?;
-                let v: Vec<[f32; 4]> = if n == 3 {
-                    raw.chunks_exact(3).map(|c| [c[0], c[1], c[2], 1.0]).collect()
-                } else {
-                    chunk4(raw)
-                };
+                let v: Vec<[f32; 4]> = if n == 3 { raw.chunks_exact(3).map(|c| [c[0], c[1], c[2], 1.0]).collect() } else { chunk4(raw) };
                 count_ok(v.len(), "colours")?;
                 Some(v)
             }
@@ -2085,20 +1909,15 @@ impl<'g, 'a> Reader<'g, 'a> {
             match (j, w) {
                 (None, None) => break,
                 (Some(j), Some(w)) => {
-                    let js = g.read_attribute(j, &jk, draco.as_deref(), &where_, |acc| {
-                        acc.read_u32(4, &jk, &[COMP_UNSIGNED_BYTE, COMP_UNSIGNED_SHORT], g.budget)
-                    })?;
+                    let js =
+                        g.read_attribute(j, &jk, draco.as_deref(), &where_, |acc| acc.read_u32(4, &jk, &[COMP_UNSIGNED_BYTE, COMP_UNSIGNED_SHORT], g.budget))?;
                     let ws = g.read_attribute(w, &wk, draco.as_deref(), &where_, |acc| acc.read_f32(&[4], &wk, float_or_unorm, g.budget))?;
                     count_ok(js.len() / 4, "joint influences")?;
                     count_ok(ws.len() / 4, "weights")?;
                     joint_sets.push(js);
                     weight_sets.push(ws);
                 }
-                _ => {
-                    return Err(malformed(format!(
-                        "{where_} has {jk} without {wk} or the reverse; influences come in pairs"
-                    )))
-                }
+                _ => return Err(malformed(format!("{where_} has {jk} without {wk} or the reverse; influences come in pairs"))),
             }
         }
         let skin = if joint_sets.is_empty() {
@@ -2141,9 +1960,7 @@ impl<'g, 'a> Reader<'g, 'a> {
             // triangle list that is 0,1,2 then 3,4,5.
             (None, None) => {
                 if mode == MODE_TRIANGLES && !vcount.is_multiple_of(3) {
-                    return Err(malformed(format!(
-                        "{where_} is non-indexed with {vcount} vertices, not a multiple of 3"
-                    )));
+                    return Err(malformed(format!("{where_} is non-indexed with {vcount} vertices, not a multiple of 3")));
                 }
                 g.budget.charge(Cost::Values, vcount, "synthesised indices")?;
                 (0..vcount as u32).collect()
@@ -2182,15 +1999,10 @@ impl<'g, 'a> Reader<'g, 'a> {
         };
         let per_element = topology.indices_per_element();
         if !indices.len().is_multiple_of(per_element) {
-            return Err(malformed(format!(
-                "{where_} has {} indices, not a multiple of {per_element}",
-                indices.len()
-            )));
+            return Err(malformed(format!("{where_} has {} indices, not a multiple of {per_element}", indices.len())));
         }
         if let Some(bad) = indices.iter().find(|i| **i as usize >= vcount) {
-            return Err(malformed(format!(
-                "{where_} index {bad} is out of range for {vcount} vertices"
-            )));
+            return Err(malformed(format!("{where_} index {bad} is out of range for {vcount} vertices")));
         }
 
         let mut targets = Vec::new();
@@ -2209,9 +2021,12 @@ impl<'g, 'a> Reader<'g, 'a> {
                 }
                 let tp = match index_field(t.get("POSITION"), &format!("{where_} target {ti} POSITION"))? {
                     Some(i) => {
-                        let v = chunk3(self.g.accessor(i)?.read_f32(&[3], "morph POSITION", |c, _| {
-                            c == COMP_FLOAT || (quantized && matches!(c, COMP_BYTE | COMP_SHORT))
-                        }, self.g.budget)?);
+                        let v = chunk3(self.g.accessor(i)?.read_f32(
+                            &[3],
+                            "morph POSITION",
+                            |c, _| c == COMP_FLOAT || (quantized && matches!(c, COMP_BYTE | COMP_SHORT)),
+                            self.g.budget,
+                        )?);
                         count_ok(v.len(), "morph position offsets")?;
                         v
                     }
@@ -2223,9 +2038,12 @@ impl<'g, 'a> Reader<'g, 'a> {
                 };
                 let tn = match index_field(t.get("NORMAL"), &format!("{where_} target {ti} NORMAL"))? {
                     Some(i) => {
-                        let v = chunk3(self.g.accessor(i)?.read_f32(&[3], "morph NORMAL", |c, n| {
-                            c == COMP_FLOAT || (quantized && n && matches!(c, COMP_BYTE | COMP_SHORT))
-                        }, self.g.budget)?);
+                        let v = chunk3(self.g.accessor(i)?.read_f32(
+                            &[3],
+                            "morph NORMAL",
+                            |c, n| c == COMP_FLOAT || (quantized && n && matches!(c, COMP_BYTE | COMP_SHORT)),
+                            self.g.budget,
+                        )?);
                         count_ok(v.len(), "morph normal offsets")?;
                         Some(v)
                     }
@@ -2248,30 +2066,14 @@ impl<'g, 'a> Reader<'g, 'a> {
             Some(mi) => Some(self.material(mi)?),
         };
 
-        Ok(Some(Primitive {
-            positions,
-            normals,
-            tangents,
-            uvs,
-            colors,
-            skin,
-            indices,
-            material,
-            targets,
-            topology,
-        }))
+        Ok(Some(Primitive { positions, normals, tangents, uvs, colors, skin, indices, material, targets, topology }))
     }
 
     fn material(&mut self, gi: usize) -> Result<usize, MeshError> {
         if let Some(&i) = self.material_map.get(&gi) {
             return Ok(i);
         }
-        let m = self
-            .g
-            .array("materials")
-            .get(gi)
-            .ok_or_else(|| malformed(format!("material index {gi} out of range")))?
-            .clone();
+        let m = self.g.array("materials").get(gi).ok_or_else(|| malformed(format!("material index {gi} out of range")))?.clone();
         let at = format!("material {gi}");
         let pbr = m.get("pbrMetallicRoughness");
         let bcf = pbr.and_then(|p| p.get("baseColorFactor"));
@@ -2280,14 +2082,9 @@ impl<'g, 'a> Reader<'g, 'a> {
                 return Err(malformed(format!("{at} baseColorFactor is not a 4-array")));
             }
         }
-        let base = numbers_field::<4>(bcf, [1.0; 4], &format!("{at} baseColorFactor"))
-            .map_err(|_| malformed(format!("{at} baseColorFactor is not finite")))?;
+        let base = numbers_field::<4>(bcf, [1.0; 4], &format!("{at} baseColorFactor")).map_err(|_| malformed(format!("{at} baseColorFactor is not finite")))?;
         let emissive = numbers_field::<3>(m.get("emissiveFactor"), [0.0; 3], &format!("{at} emissiveFactor"))?;
-        let strength = number_field(
-            m.pointer("/extensions/KHR_materials_emissive_strength/emissiveStrength"),
-            1.0,
-            &format!("{at} emissiveStrength"),
-        )?;
+        let strength = number_field(m.pointer("/extensions/KHR_materials_emissive_strength/emissiveStrength"), 1.0, &format!("{at} emissiveStrength"))?;
         // The spec's spellings are upper case; a writer's lower-case one
         // means the same, and an unknown one leaves the default — a material
         // property is no reason to refuse the geometry.
@@ -2301,7 +2098,10 @@ impl<'g, 'a> Reader<'g, 'a> {
                 AlphaMode::Opaque
             }
         };
-        if m.get("alphaMode").and_then(|v| v.as_str()).is_some_and(|s| !matches!(s, "OPAQUE" | "MASK" | "BLEND") && ["OPAQUE", "MASK", "BLEND"].iter().any(|k| s.eq_ignore_ascii_case(k))) {
+        if m.get("alphaMode")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !matches!(s, "OPAQUE" | "MASK" | "BLEND") && ["OPAQUE", "MASK", "BLEND"].iter().any(|k| s.eq_ignore_ascii_case(k)))
+        {
             self.warnings.push(format!("{at} alphaMode is not upper case, as glTF spells it; read as {alpha_mode:?}"));
         }
         let mut out = Material {
@@ -2507,8 +2307,7 @@ impl<'g, 'a> Reader<'g, 'a> {
     /// A textureInfo's own fields, checked, with `texture` still the
     /// document's index: what [`Reader::resolve_texture`] reads.
     fn texture_info_fields(info: &Value, at: &str) -> Result<TextureRef, MeshError> {
-        let ti = index_field(info.get("index"), &format!("{at} texture index"))?
-            .ok_or_else(|| malformed(format!("{at} textureInfo has no index")))?;
+        let ti = index_field(info.get("index"), &format!("{at} texture index"))?.ok_or_else(|| malformed(format!("{at} textureInfo has no index")))?;
         let mut uv_set = index_field(info.get("texCoord"), &format!("{at} texCoord"))?.unwrap_or(0) as u32;
         let transform = match info.pointer("/extensions/KHR_texture_transform") {
             None => None,
@@ -2519,11 +2318,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                 if let Some(tc) = index_field(t.get("texCoord"), &format!("{at} transform texCoord"))? {
                     uv_set = tc as u32;
                 }
-                let tr = UvTransform {
-                    offset: [off[0] as f32, off[1] as f32],
-                    rotation: rot as f32,
-                    scale: [sc[0] as f32, sc[1] as f32],
-                };
+                let tr = UvTransform { offset: [off[0] as f32, off[1] as f32], rotation: rot as f32, scale: [sc[0] as f32, sc[1] as f32] };
                 (!tr.is_identity()).then_some(tr)
             }
         };
@@ -2546,12 +2341,7 @@ impl<'g, 'a> Reader<'g, 'a> {
     }
 
     fn read_texture(&mut self, gi: usize) -> Result<Option<usize>, MeshError> {
-        let t = self
-            .g
-            .array("textures")
-            .get(gi)
-            .ok_or_else(|| malformed(format!("texture index {gi} out of range")))?
-            .clone();
+        let t = self.g.array("textures").get(gi).ok_or_else(|| malformed(format!("texture index {gi} out of range")))?.clone();
         // A PNG/JPEG `source` is the portable fallback; the WebP/KTX2 source in
         // an extension is used only when there is no fallback at all.
         let source = index_field(t.get("source"), &format!("texture {gi} source"))?
@@ -2566,20 +2356,12 @@ impl<'g, 'a> Reader<'g, 'a> {
             None => Sampler::default(),
             Some(si) => self.sampler(si)?,
         };
-        self.scene.textures.push(Texture {
-            name: t.get("name").and_then(|v| v.as_str()).map(str::to_string),
-            image,
-            sampler,
-        });
+        self.scene.textures.push(Texture { name: t.get("name").and_then(|v| v.as_str()).map(str::to_string), image, sampler });
         Ok(Some(self.scene.textures.len() - 1))
     }
 
     fn sampler(&mut self, si: usize) -> Result<Sampler, MeshError> {
-        let s = self
-            .g
-            .array("samplers")
-            .get(si)
-            .ok_or_else(|| malformed(format!("sampler index {si} out of range")))?;
+        let s = self.g.array("samplers").get(si).ok_or_else(|| malformed(format!("sampler index {si} out of range")))?;
         // A value outside the spec's enum is read as the default, with a
         // warning: sampling is no reason to refuse the geometry.
         let mut quirks: Vec<String> = Vec::new();
@@ -2604,29 +2386,21 @@ impl<'g, 'a> Reader<'g, 'a> {
                 None
             }
         };
-        let (min, mipmaps, mipmap_filter) =
-            match index_field(s.get("minFilter"), &format!("sampler {si} minFilter"))? {
-                None => (None, true, Filter::Linear),
-                Some(9728) => (Some(Filter::Nearest), false, Filter::Linear),
-                Some(9729) => (Some(Filter::Linear), false, Filter::Linear),
-                Some(9984) => (Some(Filter::Nearest), true, Filter::Nearest),
-                Some(9985) => (Some(Filter::Linear), true, Filter::Nearest),
-                Some(9986) => (Some(Filter::Nearest), true, Filter::Linear),
-                Some(9987) => (Some(Filter::Linear), true, Filter::Linear),
-                Some(other) => {
-                    quirks.push(format!("sampler {si} minFilter is {other}, not a glTF filter; left to the viewer"));
-                    (None, true, Filter::Linear)
-                }
-            };
+        let (min, mipmaps, mipmap_filter) = match index_field(s.get("minFilter"), &format!("sampler {si} minFilter"))? {
+            None => (None, true, Filter::Linear),
+            Some(9728) => (Some(Filter::Nearest), false, Filter::Linear),
+            Some(9729) => (Some(Filter::Linear), false, Filter::Linear),
+            Some(9984) => (Some(Filter::Nearest), true, Filter::Nearest),
+            Some(9985) => (Some(Filter::Linear), true, Filter::Nearest),
+            Some(9986) => (Some(Filter::Nearest), true, Filter::Linear),
+            Some(9987) => (Some(Filter::Linear), true, Filter::Linear),
+            Some(other) => {
+                quirks.push(format!("sampler {si} minFilter is {other}, not a glTF filter; left to the viewer"));
+                (None, true, Filter::Linear)
+            }
+        };
         self.warnings.extend(quirks);
-        Ok(Sampler {
-            wrap_s,
-            wrap_t,
-            mag_filter: mag,
-            min_filter: min,
-            mipmaps,
-            mipmap_filter,
-        })
+        Ok(Sampler { wrap_s, wrap_t, mag_filter: mag, min_filter: min, mipmaps, mipmap_filter })
     }
 
     fn image(&mut self, gi: usize) -> Result<Option<usize>, MeshError> {
@@ -2639,12 +2413,7 @@ impl<'g, 'a> Reader<'g, 'a> {
     }
 
     fn read_image(&mut self, gi: usize) -> Result<Option<usize>, MeshError> {
-        let im = self
-            .g
-            .array("images")
-            .get(gi)
-            .ok_or_else(|| malformed(format!("image index {gi} out of range")))?
-            .clone();
+        let im = self.g.array("images").get(gi).ok_or_else(|| malformed(format!("image index {gi} out of range")))?.clone();
         let bytes: Option<Vec<u8>> = if let Some(v) = index_field(im.get("bufferView"), &format!("image {gi} bufferView"))? {
             let (data, _) = self.g.view_bytes(v)?;
             self.g.budget.charge(Cost::Images, data.len(), format_args!("image {gi}"))?;
@@ -2662,10 +2431,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                         Some(b)
                     }
                     None => {
-                        self.warnings.push(format!(
-                            "image {gi} refers to {:?}, which was not supplied; its textures were dropped",
-                            truncate(uri, 120)
-                        ));
+                        self.warnings.push(format!("image {gi} refers to {:?}, which was not supplied; its textures were dropped", truncate(uri, 120)));
                         None
                     }
                 }
@@ -2677,19 +2443,13 @@ impl<'g, 'a> Reader<'g, 'a> {
             None => None,
             Some(data) => match ImageFormat::sniff(&data) {
                 Some(format) => {
-                    self.scene.images.push(Image {
-                        name: im.get("name").and_then(|v| v.as_str()).map(str::to_string),
-                        format,
-                        data,
-                    });
+                    self.scene.images.push(Image { name: im.get("name").and_then(|v| v.as_str()).map(str::to_string), format, data });
                     Some(self.scene.images.len() - 1)
                 }
                 None => {
                     // The label is not trusted (see `ImageFormat::sniff`), and
                     // bytes that are no known image cannot be passed on as one.
-                    self.warnings.push(format!(
-                        "image {gi} is not PNG, JPEG, WebP or KTX2; its textures were dropped"
-                    ));
+                    self.warnings.push(format!("image {gi} is not PNG, JPEG, WebP or KTX2; its textures were dropped"));
                     None
                 }
             },
@@ -2702,10 +2462,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         }
         let g = self.g;
         let s = g.array("skins").get(gi).ok_or_else(|| malformed(format!("skin index {gi} out of range")))?;
-        let joints_raw = s
-            .get("joints")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| malformed(format!("skin {gi} has no joints")))?;
+        let joints_raw = s.get("joints").and_then(|v| v.as_array()).ok_or_else(|| malformed(format!("skin {gi} has no joints")))?;
         if joints_raw.is_empty() || joints_raw.len() > super::scene::MAX_JOINTS {
             return Err(malformed(format!("skin {gi} has {} joints", joints_raw.len())));
         }
@@ -2713,9 +2470,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         let mut joints = Vec::with_capacity(joints_raw.len());
         for (k, j) in joints_raw.iter().enumerate() {
             let gj = as_usize(j).ok_or_else(|| malformed(format!("skin {gi} joint {k} is not an index")))?;
-            let ir = self.node_map.get(&gj).copied().ok_or_else(|| {
-                malformed(format!("skin {gi} joint {gj} is not a node of the scene being read"))
-            })?;
+            let ir = self.node_map.get(&gj).copied().ok_or_else(|| malformed(format!("skin {gi} joint {gj} is not a node of the scene being read")))?;
             joints.push(ir);
         }
         let ibms = match index_field(s.get("inverseBindMatrices"), &format!("skin {gi} inverseBindMatrices"))? {
@@ -2727,11 +2482,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                 }
                 let raw = acc.read_f32(&[16], "inverseBindMatrices", float_only, self.g.budget)?;
                 if raw.len() / 16 < joints.len() {
-                    return Err(malformed(format!(
-                        "skin {gi} has {} inverse bind matrices for {} joints",
-                        raw.len() / 16,
-                        joints.len()
-                    )));
+                    return Err(malformed(format!("skin {gi} has {} inverse bind matrices for {} joints", raw.len() / 16, joints.len())));
                 }
                 raw.chunks_exact(16)
                     .take(joints.len())
@@ -2749,12 +2500,7 @@ impl<'g, 'a> Reader<'g, 'a> {
             None => None,
             Some(n) => self.node_map.get(&n).copied(),
         };
-        self.scene.skins.push(Skin {
-            name: s.get("name").and_then(|v| v.as_str()).map(str::to_string),
-            joints,
-            inverse_bind_matrices: ibms,
-            skeleton,
-        });
+        self.scene.skins.push(Skin { name: s.get("name").and_then(|v| v.as_str()).map(str::to_string), joints, inverse_bind_matrices: ibms, skeleton });
         let i = self.scene.skins.len() - 1;
         self.skin_map.insert(gi, i);
         Ok(i)
@@ -2765,10 +2511,7 @@ impl<'g, 'a> Reader<'g, 'a> {
         for (ai, a) in g.array("animations").iter().enumerate() {
             let list = |key: &str| a.get(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             let (samplers, channels) = (list("samplers"), list("channels"));
-            let mut out = Animation {
-                name: a.get("name").and_then(|v| v.as_str()).map(str::to_string),
-                channels: Vec::new(),
-            };
+            let mut out = Animation { name: a.get("name").and_then(|v| v.as_str()).map(str::to_string), channels: Vec::new() };
             for (ci, c) in channels.iter().enumerate() {
                 let at = format!("animation {ai} channel {ci}");
                 let target = c.get("target").ok_or_else(|| malformed(format!("{at} has no target")))?;
@@ -2794,8 +2537,7 @@ impl<'g, 'a> Reader<'g, 'a> {
                     // something that is not in the output.
                     continue;
                 };
-                let si = index_field(c.get("sampler"), &format!("{at} sampler"))?
-                    .ok_or_else(|| malformed(format!("{at} has no sampler")))?;
+                let si = index_field(c.get("sampler"), &format!("{at} sampler"))?.ok_or_else(|| malformed(format!("{at} has no sampler")))?;
                 let s = samplers.get(si).ok_or_else(|| malformed(format!("{at} sampler {si} is out of range")))?;
                 let interpolation = match s.get("interpolation").and_then(|v| v.as_str()) {
                     None => Interpolation::Linear,
@@ -2807,40 +2549,42 @@ impl<'g, 'a> Reader<'g, 'a> {
                         Interpolation::Linear
                     }
                 };
-                if s.get("interpolation").and_then(|v| v.as_str()).is_some_and(|i| !matches!(i, "LINEAR" | "STEP" | "CUBICSPLINE") && ["LINEAR", "STEP", "CUBICSPLINE"].iter().any(|k| i.eq_ignore_ascii_case(k))) {
+                if s.get("interpolation").and_then(|v| v.as_str()).is_some_and(|i| {
+                    !matches!(i, "LINEAR" | "STEP" | "CUBICSPLINE") && ["LINEAR", "STEP", "CUBICSPLINE"].iter().any(|k| i.eq_ignore_ascii_case(k))
+                }) {
                     self.warnings.push(format!("{at} interpolation is not upper case, as glTF spells it"));
                 }
-                let input = index_field(s.get("input"), &format!("{at} input"))?
-                    .ok_or_else(|| malformed(format!("{at} sampler has no input")))?;
-                let output = index_field(s.get("output"), &format!("{at} output"))?
-                    .ok_or_else(|| malformed(format!("{at} sampler has no output")))?;
+                let input = index_field(s.get("input"), &format!("{at} input"))?.ok_or_else(|| malformed(format!("{at} sampler has no input")))?;
+                let output = index_field(s.get("output"), &format!("{at} output"))?.ok_or_else(|| malformed(format!("{at} sampler has no output")))?;
                 let times = self.g.accessor(input)?.read_f32(&[1], "animation input", float_only, self.g.budget)?;
                 let targets = self.scene.nodes[node].mesh.map_or(0, |m| self.scene.meshes[m].target_count());
                 let out_acc = self.g.accessor(output)?;
                 let values = match path {
                     AnimPath::Translation | AnimPath::Scale => out_acc.read_f32(&[3], "animation output", float_only, self.g.budget)?,
-                    AnimPath::Rotation => out_acc.read_f32(&[4], "animation output", |c, n| {
-                        c == COMP_FLOAT || (n && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-                    }, self.g.budget)?,
+                    AnimPath::Rotation => out_acc.read_f32(
+                        &[4],
+                        "animation output",
+                        |c, n| c == COMP_FLOAT || (n && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT)),
+                        self.g.budget,
+                    )?,
                     AnimPath::Weights => {
                         if targets == 0 {
                             self.warnings.push(format!("{at} animates weights of a node with no morph targets; skipped"));
                             continue;
                         }
-                        out_acc.read_f32(&[1], "animation output", |c, n| {
-                            c == COMP_FLOAT || (n && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT))
-                        }, self.g.budget)?
+                        out_acc.read_f32(
+                            &[1],
+                            "animation output",
+                            |c, n| c == COMP_FLOAT || (n && matches!(c, COMP_BYTE | COMP_UNSIGNED_BYTE | COMP_SHORT | COMP_UNSIGNED_SHORT)),
+                            self.g.budget,
+                        )?
                     }
                 };
                 let mut ch = Channel { node, path, interpolation, times, values };
                 let stride = ch.stride(targets);
                 let per_key = if interpolation == Interpolation::CubicSpline { stride * 3 } else { stride };
                 if ch.values.len() != ch.times.len() * per_key {
-                    return Err(malformed(format!(
-                        "{at} has {} output values for {} keys of {per_key}",
-                        ch.values.len(),
-                        ch.times.len()
-                    )));
+                    return Err(malformed(format!("{at} has {} output values for {} keys of {per_key}", ch.values.len(), ch.times.len())));
                 }
                 // The spec wants strictly increasing times; a key repeating the
                 // time before it (some exporters write a hold so) is dropped,
@@ -2899,9 +2643,7 @@ impl<'g, 'a> Reader<'g, 'a> {
             (0..gnodes.len()).filter(|&n| !is_child[n]).collect()
         } else {
             let scene_index = index_field(g.doc.get("scene"), "scene")?.unwrap_or(0);
-            let gscene = scenes
-                .get(scene_index)
-                .ok_or_else(|| malformed(format!("scene index {scene_index} out of range")))?;
+            let gscene = scenes.get(scene_index).ok_or_else(|| malformed(format!("scene index {scene_index} out of range")))?;
             self.scene.name = gscene.get("name").and_then(|v| v.as_str()).map(str::to_string);
             let listed = gscene.get("nodes").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             listed.iter().map(|r| as_node(r, "scene node reference")).collect::<Result<_, _>>()?
@@ -2922,9 +2664,7 @@ impl<'g, 'a> Reader<'g, 'a> {
             // (which would silently duplicate geometry) — both are the file
             // lying about its structure, so say so instead of coping.
             if std::mem::replace(&mut visited[gi], true) {
-                return Err(malformed(format!(
-                    "node {gi} is reachable more than once; the node graph is not a tree"
-                )));
+                return Err(malformed(format!("node {gi} is reachable more than once; the node graph is not a tree")));
             }
             if order.len() >= super::scene::MAX_NODES {
                 return Err(unsupported(format!("the scene has more than {} nodes", super::scene::MAX_NODES)));
@@ -2944,11 +2684,8 @@ impl<'g, 'a> Reader<'g, 'a> {
         self.scene.nodes = vec![Node::default(); order.len()];
         for (ir, (gi, parent)) in order.iter().enumerate() {
             let node = &gnodes[*gi];
-            let mut n = Node {
-                name: node.get("name").and_then(|v| v.as_str()).map(str::to_string),
-                transform: node_transform(node, *gi)?,
-                ..Default::default()
-            };
+            let mut n =
+                Node { name: node.get("name").and_then(|v| v.as_str()).map(str::to_string), transform: node_transform(node, *gi)?, ..Default::default() };
             // A `mesh` that does not read as an index is this node's geometry
             // going missing without a word, so it is the file's error and not a
             // node that happens to carry no mesh.
@@ -3353,10 +3090,7 @@ pub fn read_gltf_scene_with(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoO
 /// [`read_gltf_scene_with`], charged to `budget`.
 pub(super) fn read_gltf_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, draco: DracoOptions, budget: &Budget) -> Result<ReadOutcome, MeshError> {
     if bytes.starts_with(MAGIC) {
-        return Err(MeshError::NotThisFormat {
-            expected: MeshFormat::Gltf,
-            detail: "starts with the GLB magic `glTF`; this is the binary container".into(),
-        });
+        return Err(MeshError::NotThisFormat { expected: MeshFormat::Gltf, detail: "starts with the GLB magic `glTF`; this is the binary container".into() });
     }
     let start = bytes.iter().position(|b| !b.is_ascii_whitespace() && *b != 0xEF && *b != 0xBB && *b != 0xBF);
     if start.and_then(|s| bytes.get(s)) != Some(&b'{') {
@@ -3370,10 +3104,7 @@ pub(super) fn read_gltf_scene_within(bytes: &[u8], sidecars: &dyn Sidecars, drac
         other => other,
     })?;
     if doc.pointer("/asset/version").and_then(|v| v.as_str()).is_none() {
-        return Err(MeshError::NotThisFormat {
-            expected: MeshFormat::Gltf,
-            detail: "JSON without an asset.version is not a glTF document".into(),
-        });
+        return Err(MeshError::NotThisFormat { expected: MeshFormat::Gltf, detail: "JSON without an asset.version is not a glTF document".into() });
     }
     read_document_with(doc, None, sidecars, draco, budget)
 }
@@ -3781,8 +3512,7 @@ pub(super) fn hoist_skinned_meshes_but(scene: &Scene, may_stay: impl Fn(usize) -
             out.nodes[i].skin = None;
             continue;
         };
-        let at_identity_root = parents[i].is_none()
-            && world[i].iter().zip(math::IDENTITY.iter()).all(|(a, b)| (a - b).abs() < 1e-12);
+        let at_identity_root = parents[i].is_none() && world[i].iter().zip(math::IDENTITY.iter()).all(|(a, b)| (a - b).abs() < 1e-12);
         if at_identity_root && rigid.is_none() && may_stay(i) {
             continue;
         }
@@ -3944,11 +3674,7 @@ fn build_document(scene: &Scene, placement: ImagePlacement, budget: &Budget) -> 
                 // indices come first.
                 let facets: &[u32] = if p.topology == super::scene::Topology::Triangles { &p.indices } else { &[] };
                 let derived = super::pose::derived_normals(&p.positions, facets);
-                let flat: Vec<f32> = ns
-                    .iter()
-                    .zip(&derived)
-                    .flat_map(|(n, d)| unit(*n).unwrap_or(*d))
-                    .collect();
+                let flat: Vec<f32> = ns.iter().zip(&derived).flat_map(|(n, d)| unit(*n).unwrap_or(*d)).collect();
                 attrs.insert("NORMAL".into(), Value::from(b.floats(&flat, 3, Some(TARGET_ARRAY_BUFFER), false)?));
             }
             if let Some(ts) = &p.tangents {
@@ -4406,8 +4132,7 @@ pub fn write_scene(scene: &Scene) -> Result<Vec<u8>, MeshError> {
         return Err(MeshError::Empty);
     }
     let w = build_document(scene, ImagePlacement::BufferView, &Budget::default())?;
-    let mut json = serde_json::to_vec(&w.doc)
-        .map_err(|e| malformed(format!("could not serialise the glTF JSON: {e}")))?;
+    let mut json = serde_json::to_vec(&w.doc).map_err(|e| malformed(format!("could not serialise the glTF JSON: {e}")))?;
     // BIN pads with zeros, JSON with spaces — both are spec requirements and
     // viewers do reject violations.
     pad_to_4(&mut json, b' ');
@@ -4416,9 +4141,7 @@ pub fn write_scene(scene: &Scene) -> Result<Vec<u8>, MeshError> {
     let bin_chunk = if bin.is_empty() { 0 } else { 8 + bin.len() };
     let total = HEADER_LEN + 8 + json.len() + bin_chunk;
     if total > u32::MAX as usize {
-        return Err(unsupported(format!(
-            "{total} bytes exceeds the 4 GiB a GLB header can declare"
-        )));
+        return Err(unsupported(format!("{total} bytes exceeds the 4 GiB a GLB header can declare")));
     }
     let mut out = Vec::with_capacity(total);
     out.extend_from_slice(MAGIC);
@@ -4449,18 +4172,13 @@ pub fn write_gltf_scene(scene: &Scene, self_contained: bool) -> Result<Package, 
     let mut w = build_document(scene, placement, &Budget::default())?;
     let mut files = Vec::new();
     if !w.bin.is_empty() {
-        let uri = if self_contained {
-            format!("data:application/octet-stream;base64,{}", encode_base64(&w.bin))
-        } else {
-            "model.bin".to_string()
-        };
+        let uri = if self_contained { format!("data:application/octet-stream;base64,{}", encode_base64(&w.bin)) } else { "model.bin".to_string() };
         w.doc["buffers"] = serde_json::json!([{ "byteLength": w.bin.len(), "uri": uri }]);
         if !self_contained {
             files.push(PackageFile { path: "model.bin".into(), bytes: w.bin });
         }
     }
-    let json = serde_json::to_vec_pretty(&w.doc)
-        .map_err(|e| malformed(format!("could not serialise the glTF JSON: {e}")))?;
+    let json = serde_json::to_vec_pretty(&w.doc).map_err(|e| malformed(format!("could not serialise the glTF JSON: {e}")))?;
     let mut out = vec![PackageFile { path: "model.gltf".into(), bytes: json }];
     out.extend(files);
     out.extend(w.image_files);
@@ -4507,9 +4225,9 @@ pub(super) fn json_chunk(glb: &[u8]) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::fixtures::lightcam;
     use super::super::fixtures::sweeps::{layer_sweep, lean_layered, span};
+    use super::*;
 
     // ── builders ────────────────────────────────────────────────────────────
 
@@ -5191,10 +4909,7 @@ mod tests {
     #[test]
     fn synthesises_indices_for_a_non_indexed_primitive() {
         let (mut doc, bin) = triangle_doc();
-        doc["meshes"][0]["primitives"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("indices");
+        doc["meshes"][0]["primitives"][0].as_object_mut().unwrap().remove("indices");
         let mesh = read(&pack(doc, Some(&bin))).unwrap();
         assert_eq!(mesh.indices, vec![0, 1, 2]);
     }
@@ -5285,11 +5000,7 @@ mod tests {
     fn honours_buffer_view_stride_for_interleaved_attributes() {
         // POSITION and NORMAL interleaved in one 24-byte-stride view.
         let mut bin = Vec::new();
-        for (p, n) in [
-            ([0.0f32, 0.0, 0.0], [0.0f32, 0.0, 1.0]),
-            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-        ] {
+        for (p, n) in [([0.0f32, 0.0, 0.0], [0.0f32, 0.0, 1.0]), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0])] {
             bin.extend_from_slice(&f32s(&p));
             bin.extend_from_slice(&f32s(&n));
         }
@@ -5315,10 +5026,7 @@ mod tests {
         });
         let mesh = read(&pack(doc, Some(&bin))).unwrap();
         assert_eq!(mesh.positions, vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-        assert_eq!(
-            mesh.normals,
-            Some(vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
-        );
+        assert_eq!(mesh.normals, Some(vec![[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]]));
     }
 
     #[test]
@@ -5648,10 +5356,7 @@ mod tests {
             {"pbrMetallicRoughness": {"baseColorFactor": [0.5, 0.25, 0.125, 0.75]}}
         ]);
         doc["meshes"][0]["primitives"][0]["material"] = Value::from(0);
-        assert_eq!(
-            read(&pack(doc, Some(&bin))).unwrap().base_color,
-            Some([0.5, 0.25, 0.125, 0.75])
-        );
+        assert_eq!(read(&pack(doc, Some(&bin))).unwrap().base_color, Some([0.5, 0.25, 0.125, 0.75]));
     }
 
     #[test]
@@ -5665,8 +5370,7 @@ mod tests {
     #[test]
     fn rejects_a_malformed_base_color_factor() {
         let (mut doc, bin) = triangle_doc();
-        doc["materials"] =
-            serde_json::json!([{"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0]}}]);
+        doc["materials"] = serde_json::json!([{"pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0]}}]);
         doc["meshes"][0]["primitives"][0]["material"] = Value::from(0);
         let d = unwrap_malformed(read(&pack(doc, Some(&bin))).unwrap_err());
         assert!(d.contains("baseColorFactor"), "{d}");
@@ -5793,10 +5497,7 @@ mod tests {
         // A second buffer for the textures we never touch must not condemn the
         // file — only a buffer we actually read can.
         let (mut doc, bin) = triangle_doc();
-        doc["buffers"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({"uri": "textures.bin", "byteLength": 4}));
+        doc["buffers"].as_array_mut().unwrap().push(serde_json::json!({"uri": "textures.bin", "byteLength": 4}));
         assert_eq!(read(&pack(doc, Some(&bin))).unwrap().triangle_count(), 1);
     }
 
@@ -5863,8 +5564,8 @@ mod tests {
             if supplied {
                 files.push(PackageFile { path: "fallback.bin".into(), bytes: fallback.clone() });
             }
-            let r = read_document(doc.clone(), None, &package::MemorySidecars { files: &files })
-                .unwrap_or_else(|e| panic!("fallback supplied: {supplied}: {e}"));
+            let r =
+                read_document(doc.clone(), None, &package::MemorySidecars { files: &files }).unwrap_or_else(|e| panic!("fallback supplied: {supplied}: {e}"));
             let p = &r.scene.meshes[0].primitives[0];
             assert_eq!((p.vertex_count(), p.triangle_count()), (24, 12), "fallback supplied: {supplied}");
             assert!(p.positions.iter().flatten().all(|c| c.abs() == 0.5), "fallback supplied: {supplied}: the stream's corners, not the fallback's");
@@ -6073,8 +5774,7 @@ mod tests {
                 Some(v) => *v = Value::from(1.0),
                 None => {
                     let (parent, key) = path.rsplit_once('/').unwrap();
-                    doc.pointer_mut(parent).unwrap().as_object_mut().unwrap()
-                        .insert(key.to_string(), Value::from(1.0));
+                    doc.pointer_mut(parent).unwrap().as_object_mut().unwrap().insert(key.to_string(), Value::from(1.0));
                 }
             }
             let d = unwrap_malformed(read(&pack(doc, Some(&bin))).unwrap_err());
@@ -6102,11 +5802,7 @@ mod tests {
         // POSITION and NORMAL interleaved at stride 24: read as packed, every
         // other vertex is a normal.
         let mut bin = Vec::new();
-        for (p, n) in [
-            ([0.0f32, 0.0, 0.0], [0.0f32, 0.0, 1.0]),
-            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-            ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
-        ] {
+        for (p, n) in [([0.0f32, 0.0, 0.0], [0.0f32, 0.0, 1.0]), ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]), ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0])] {
             bin.extend_from_slice(&f32s(&p));
             bin.extend_from_slice(&f32s(&n));
         }
@@ -6147,11 +5843,9 @@ mod tests {
     fn rejects_a_non_array_extensions_required() {
         // A string fell through to Ok, disabling the guard completely. Draco had
         // a per-primitive backstop; meshopt had none.
-        for value in [
-            serde_json::json!("EXT_meshopt_compression"),
-            serde_json::json!("KHR_draco_mesh_compression"),
-            serde_json::json!({"0": "EXT_meshopt_compression"}),
-        ] {
+        for value in
+            [serde_json::json!("EXT_meshopt_compression"), serde_json::json!("KHR_draco_mesh_compression"), serde_json::json!({"0": "EXT_meshopt_compression"})]
+        {
             let (mut doc, bin) = triangle_doc();
             doc["extensionsRequired"] = value.clone();
             let d = unwrap_malformed(read(&pack(doc, Some(&bin))).unwrap_err());
@@ -6203,9 +5897,7 @@ mod tests {
 
     #[test]
     fn a_strip_and_a_fan_of_five_vertices_are_three_triangles_each() {
-        let five = [
-            [0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0],
-        ];
+        let five = [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]];
         for mode in [MODE_TRIANGLE_STRIP, MODE_TRIANGLE_FAN] {
             assert_eq!(read(&mode_glb(mode, &five)).unwrap().triangle_count(), 3, "mode {mode}");
         }
@@ -6347,8 +6039,7 @@ mod tests {
         let (mut doc, bin) = triangle_doc();
         doc["materials"] = serde_json::json!([{ "extensions": { "KHR_materials_transmission": { "transmissionFactor": 1.0 } } }]);
         doc["meshes"][0]["primitives"][0]["material"] = Value::from(0);
-        doc["extensionsUsed"] =
-            serde_json::json!(["KHR_materials_variants", "KHR_lights_punctual", "KHR_materials_transmission", "KHR_texture_transform"]);
+        doc["extensionsUsed"] = serde_json::json!(["KHR_materials_variants", "KHR_lights_punctual", "KHR_materials_transmission", "KHR_texture_transform"]);
         doc["extensionsRequired"] = serde_json::json!(["KHR_materials_variants"]);
         let r = read_scene(&pack(doc, Some(&bin)), &NoSidecars).unwrap();
         assert!(r.warnings.iter().any(|w| w.contains("KHR_materials_variants")), "KHR_materials_variants: {:?}", r.warnings);
@@ -6385,8 +6076,7 @@ mod tests {
     // https://github.com/KhronosGroup/glTF/tree/main/specification/2.0/schema
 
     /// GLB and glTF, each written both ways (`self_contained`).
-    const GLTF_WRITE_MODES: [(MeshFormat, bool); 4] =
-        [(MeshFormat::Glb, true), (MeshFormat::Glb, false), (MeshFormat::Gltf, true), (MeshFormat::Gltf, false)];
+    const GLTF_WRITE_MODES: [(MeshFormat, bool); 4] = [(MeshFormat::Glb, true), (MeshFormat::Glb, false), (MeshFormat::Gltf, true), (MeshFormat::Gltf, false)];
 
     /// The triangle (node 0) with `nodes` beside it at the root, and `lights`
     /// (`KHR_lights_punctual`) and `cameras` in the document.
@@ -6525,8 +6215,8 @@ mod tests {
     fn a_hard_edged_spot_is_nudged_and_warned() {
         let hard = serde_json::json!({ "name": "stage_spot", "type": "spot", "intensity": 40, "spot": { "innerConeAngle": 0.5, "outerConeAngle": 0.5 } });
         let node = |name: &str| serde_json::json!({ "name": name, "extensions": { "KHR_lights_punctual": { "light": 0 } } });
-        let r = read_scene(&lit_triangle(vec![hard], vec![], vec![node("spot_node"), node("spot_node_2")]), &NoSidecars)
-            .expect("a light never refuses the file");
+        let r =
+            read_scene(&lit_triangle(vec![hard], vec![], vec![node("spot_node"), node("spot_node_2")]), &NoSidecars).expect("a light never refuses the file");
         assert_eq!(r.scene.lights.len(), 1, "softened, not dropped: {:?}", r.warnings);
         let LightKind::Spot { inner_cone, outer_cone } = r.scene.lights[0].kind else { panic!("{:?}", r.scene.lights[0]) };
         assert_eq!(outer_cone, 0.5);
@@ -7174,7 +6864,12 @@ mod tests {
             assert_eq!(m.sheen, None, "{textures}");
             assert_eq!(m.transmission, Some(Transmission { factor: 0.5, texture: None }), "{textures}: the layer beside it");
             assert!(r.warnings.iter().any(|w| w.contains("KHR_materials_sheen") && w.contains(detail)), "{textures}: {:?}", r.warnings);
-            assert!(r.scene.textures.is_empty() && r.scene.images.is_empty(), "{textures}: left behind: {:?}, {} image(s)", r.scene.textures, r.scene.images.len());
+            assert!(
+                r.scene.textures.is_empty() && r.scene.images.is_empty(),
+                "{textures}: left behind: {:?}, {} image(s)",
+                r.scene.textures,
+                r.scene.images.len()
+            );
         }
         // A clearcoat whose first map reads and whose second does not goes
         // whole, and leaves the first map's texture behind no more.
@@ -7229,11 +6924,7 @@ mod tests {
         doc["meshes"][0]["primitives"][0]["material"] = serde_json::json!(0);
         doc["extensionsUsed"].as_array_mut().unwrap().push(serde_json::json!("KHR_materials_clearcoat"));
         let r = read_document(doc, Some(&bin), &NoSidecars).unwrap_or_else(|e| panic!("the file reads: {e}"));
-        assert!(
-            r.warnings.iter().any(|w| w.contains("KHR_materials_clearcoat") && w.contains("the layer was dropped")),
-            "{:?}",
-            r.warnings
-        );
+        assert!(r.warnings.iter().any(|w| w.contains("KHR_materials_clearcoat") && w.contains("the layer was dropped")), "{:?}", r.warnings);
         assert_eq!(r.scene.materials.len(), 1);
         assert!(r.scene.materials[0].clearcoat.is_none(), "the layer went");
         assert_eq!(r.scene.materials[0].base_color, Material::default().base_color, "the base material stands");
@@ -7263,7 +6954,10 @@ mod tests {
             }),
             ("interpolation", &|d| {
                 let n = d["accessors"].as_array().unwrap().len();
-                d["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView": 0, "componentType": 5126, "count": 1, "type": "SCALAR", "min": [0.0], "max": [0.0]}));
+                d["accessors"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({"bufferView": 0, "componentType": 5126, "count": 1, "type": "SCALAR", "min": [0.0], "max": [0.0]}));
                 d["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3"}));
                 d["animations"] = serde_json::json!([{ "samplers": [{ "input": n, "output": n + 1, "interpolation": "linear" }], "channels": [{ "sampler": 0, "target": { "node": 0, "path": "translation" } }] }]);
             }),
@@ -7271,7 +6965,10 @@ mod tests {
                 let n = d["accessors"].as_array().unwrap().len();
                 d["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({"buffer": 0, "byteOffset": 0, "byteLength": 8}));
                 let v = d["bufferViews"].as_array().unwrap().len() - 1;
-                d["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView": v, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [0.0]}));
+                d["accessors"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(serde_json::json!({"bufferView": v, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [0.0]}));
                 d["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView": 0, "componentType": 5126, "count": 2, "type": "VEC3"}));
                 d["animations"] = serde_json::json!([{ "samplers": [{ "input": n, "output": n + 1 }], "channels": [{ "sampler": 0, "target": { "node": 0, "path": "translation" } }] }]);
             }),
@@ -7490,8 +7187,7 @@ mod tests {
     /// The cube's sidecars: its stream buffer and images, and with
     /// `fallback` the glTF variant's fallback buffer.
     fn cube_files(fallback: bool) -> Vec<PackageFile> {
-        let mut files: Vec<PackageFile> =
-            CUBE_IMAGES.iter().map(|(path, bytes)| PackageFile { path: path.to_string(), bytes: bytes.to_vec() }).collect();
+        let mut files: Vec<PackageFile> = CUBE_IMAGES.iter().map(|(path, bytes)| PackageFile { path: path.to_string(), bytes: bytes.to_vec() }).collect();
         files.push(PackageFile { path: "MeshoptCubeTest.bin".into(), bytes: CUBE_BIN.to_vec() });
         if fallback {
             files.push(PackageFile { path: "MeshoptCubeTestFallback.bin".into(), bytes: CUBE_FALLBACK.to_vec() });
@@ -7563,9 +7259,8 @@ mod tests {
     fn declared_sizes_are_budgeted_before_allocating() {
         let stream = [0xa0, 0, 0];
         let most = Budget::default().left(Cost::Values);
-        let refused_by_the_budget = |e: &Option<MeshError>| {
-            matches!(e, Some(MeshError::Unsupported(d)) if d.contains("bufferView 0") && d.contains(&most.to_string()))
-        };
+        let refused_by_the_budget =
+            |e: &Option<MeshError>| matches!(e, Some(MeshError::Unsupported(d)) if d.contains("bufferView 0") && d.contains(&most.to_string()));
         // 1,000,000 elements of 256 bytes: 64M values, past the 48M ceiling.
         let huge = serde_json::json!({"buffer": 0, "byteLength": 3, "byteStride": 256, "count": 1_000_000, "mode": "ATTRIBUTES"});
         let doc = meshopt_doc(huge, &stream, 3, 256_000_000);
@@ -7643,9 +7338,7 @@ mod tests {
         let whole = read(&meshopt_doc(base.clone(), stream, 24, 288));
         assert!(whole.as_ref().is_ok_and(|r| r.scene.triangle_count() == 8), "the unedited document reads: {:?}", whole.err());
         let ext = "/bufferViews/0/extensions/EXT_meshopt_compression";
-        let set = |field: &'static str, v: Value| -> Box<dyn Fn(&mut Value)> {
-            Box::new(move |d: &mut Value| d.pointer_mut(ext).unwrap()[field] = v.clone())
-        };
+        let set = |field: &'static str, v: Value| -> Box<dyn Fn(&mut Value)> { Box::new(move |d: &mut Value| d.pointer_mut(ext).unwrap()[field] = v.clone()) };
         let without = |field: &'static str| -> Box<dyn Fn(&mut Value)> {
             Box::new(move |d: &mut Value| {
                 d.pointer_mut(ext).unwrap().as_object_mut().unwrap().remove(field);
@@ -7665,10 +7358,14 @@ mod tests {
             ("a mode the spec doesn't name", "mode", set("mode", Value::from("VERTICES"))),
             ("a filter the spec doesn't name", "filter", set("filter", Value::from("SMOOTH"))),
             ("an extension that isn't an object", "buffer", Box::new(|d: &mut Value| *d.pointer_mut(ext).unwrap() = Value::from(true))),
-            ("both meshopt extensions", "both", Box::new(|d: &mut Value| {
-                let e = d.pointer(ext).unwrap().clone();
-                d["bufferViews"][0]["extensions"]["KHR_meshopt_compression"] = e;
-            })),
+            (
+                "both meshopt extensions",
+                "both",
+                Box::new(|d: &mut Value| {
+                    let e = d.pointer(ext).unwrap().clone();
+                    d["bufferViews"][0]["extensions"]["KHR_meshopt_compression"] = e;
+                }),
+            ),
         ];
         for (what, named, edit) in cases {
             let mut doc = meshopt_doc(base.clone(), stream, 24, 288);
@@ -7728,7 +7425,8 @@ mod tests {
         doc["scenes"] = serde_json::json!([{"nodes": [0]}]);
         doc.as_object_mut().unwrap().remove("animations");
         doc.as_object_mut().unwrap().remove("skins");
-        let whole = read_document(doc.clone(), None, &package::MemorySidecars { files: &cube_files(true) }).unwrap_or_else(|e| panic!("every file supplied: {e}"));
+        let whole =
+            read_document(doc.clone(), None, &package::MemorySidecars { files: &cube_files(true) }).unwrap_or_else(|e| panic!("every file supplied: {e}"));
         assert_eq!(whole.scene.triangle_count(), 12, "one cube");
         let files: Vec<PackageFile> = cube_files(true).into_iter().filter(|f| f.path != "MeshoptCubeTest.bin").collect();
         assert!(files.iter().any(|f| f.path == "MeshoptCubeTestFallback.bin"), "the fallback is supplied");
@@ -7768,7 +7466,9 @@ mod tests {
         other["bufferViews"][index]["byteStride"] = serde_json::json!(ext_stride + 4);
         let d = unwrap_malformed(read_document(other, Some(&bin), &NoSidecars).err().expect("refused"));
         assert!(
-            d.contains(&format!("bufferView {index}")) && d.contains(&format!("byteStride is {}", ext_stride + 4)) && d.contains(&format!("byteStride {ext_stride}")),
+            d.contains(&format!("bufferView {index}"))
+                && d.contains(&format!("byteStride is {}", ext_stride + 4))
+                && d.contains(&format!("byteStride {ext_stride}")),
             "{d}"
         );
     }
@@ -8096,7 +7796,16 @@ mod tests {
         assert_eq!(got.material, want.material, "{ctx}: material");
         let shape = |p: &Primitive| {
             let targets: Vec<bool> = p.targets.iter().map(|t| t.normals.is_some()).collect();
-            (p.vertex_count(), p.indices.len(), p.normals.is_some(), p.tangents.is_some(), p.uvs.len(), p.colors.is_some(), p.skin.as_ref().map(|s| s.influences), targets)
+            (
+                p.vertex_count(),
+                p.indices.len(),
+                p.normals.is_some(),
+                p.tangents.is_some(),
+                p.uvs.len(),
+                p.colors.is_some(),
+                p.skin.as_ref().map(|s| s.influences),
+                targets,
+            )
         };
         assert_eq!(shape(got), shape(want), "{ctx}: the attributes differ");
         let exact = |p: &Primitive, v: usize| -> Vec<u32> {
@@ -8180,9 +7889,7 @@ mod tests {
     /// and colours, 16-bit rotations.
     #[test]
     fn meshopt_cube_test_reads_as_its_uncompressed_variant() {
-        let decoded = read_gltf_scene(CUBE, &package::MemorySidecars { files: &cube_files(false) })
-            .unwrap_or_else(|e| panic!("glTF-Meshopt: {e}"))
-            .scene;
+        let decoded = read_gltf_scene(CUBE, &package::MemorySidecars { files: &cube_files(false) }).unwrap_or_else(|e| panic!("glTF-Meshopt: {e}")).scene;
         let plain = without_meshopt(cube_doc(CUBE_PLAIN), "KHR_meshopt_compression");
         let plain = read_gltf_scene(&serde_json::to_vec(&plain).unwrap(), &package::MemorySidecars { files: &cube_files(true) })
             .unwrap_or_else(|e| panic!("glTF from its fallback: {e}"))
@@ -8590,15 +8297,14 @@ mod tests {
                 include_bytes!("testdata/gltf/draco/RiggedSimple/glTF/RiggedSimple0.bin"),
             ],
             plain_bin: "RiggedSimple0.bin",
-            streams: &[Quantization {
-                position: (11, [-1.0, -0.999_999_582_767_486_6, -4.575_077_056_884_766], 9.150_154_113_769_531),
-                uv: None,
-                normal: 8,
-            }],
+            streams: &[Quantization { position: (11, [-1.0, -0.999_999_582_767_486_6, -4.575_077_056_884_766], 9.150_154_113_769_531), uv: None, normal: 8 }],
         },
         DracoSample {
             name: "Avocado",
-            draco: [include_bytes!("testdata/gltf/draco/Avocado/glTF-Draco/Avocado.gltf"), include_bytes!("testdata/gltf/draco/Avocado/glTF-Draco/Avocado.bin")],
+            draco: [
+                include_bytes!("testdata/gltf/draco/Avocado/glTF-Draco/Avocado.gltf"),
+                include_bytes!("testdata/gltf/draco/Avocado/glTF-Draco/Avocado.bin"),
+            ],
             draco_bin: "Avocado.bin",
             plain: [include_bytes!("testdata/gltf/draco/Avocado/glTF/Avocado.gltf"), include_bytes!("testdata/gltf/draco/Avocado/glTF/Avocado.bin")],
             plain_bin: "Avocado.bin",
@@ -8615,7 +8321,10 @@ mod tests {
                 include_bytes!("testdata/gltf/draco/WaterBottle/glTF-Draco/WaterBottle.bin"),
             ],
             draco_bin: "WaterBottle.bin",
-            plain: [include_bytes!("testdata/gltf/draco/WaterBottle/glTF/WaterBottle.gltf"), include_bytes!("testdata/gltf/draco/WaterBottle/glTF/WaterBottle.bin")],
+            plain: [
+                include_bytes!("testdata/gltf/draco/WaterBottle/glTF/WaterBottle.gltf"),
+                include_bytes!("testdata/gltf/draco/WaterBottle/glTF/WaterBottle.bin"),
+            ],
             plain_bin: "WaterBottle.bin",
             streams: &[Quantization {
                 position: (11, [-0.054_450_009_018_182_755, -0.130_220_338_702_201_84, -0.054_450_023_919_343_95], 0.260_440_677_404_403_7),
@@ -8650,7 +8359,12 @@ mod tests {
         let s = draco_sample(name);
         let ([gltf, bin], bin_name) = if compressed { (s.draco, s.draco_bin) } else { (s.plain, s.plain_bin) };
         let files = [PackageFile { path: bin_name.into(), bytes: bin.to_vec() }];
-        super::super::read_scene_with(gltf, MeshFormat::Gltf, &package::MemorySidecars { files: &files }, super::super::ReadOptions { draco, ..Default::default() })
+        super::super::read_scene_with(
+            gltf,
+            MeshFormat::Gltf,
+            &package::MemorySidecars { files: &files },
+            super::super::ReadOptions { draco, ..Default::default() },
+        )
     }
 
     /// A read's Draco options reach the decode (`ReadOptions::draco`): Box's
@@ -8671,10 +8385,15 @@ mod tests {
             (super::super::DracoOptions { max_points: 7, ..needs }, "declares 8 points, past this reader's limit of 7"),
             (super::super::DracoOptions { max_faces: 11, ..needs }, "declares 12 faces, past this reader's limit of 11"),
             (super::super::DracoOptions { max_decoded_bytes: 575, ..needs }, "575 bytes of decoded attributes"),
-            (super::super::DracoOptions { max_faces_per_point: 1, ..needs }, "declares 12 faces over 8 points (1.5 a point), past this reader's limit of 1 face a point"),
+            (
+                super::super::DracoOptions { max_faces_per_point: 1, ..needs },
+                "declares 12 faces over 8 points (1.5 a point), past this reader's limit of 1 face a point",
+            ),
         ] {
             match read_sample_with("Box", true, opts) {
-                Err(MeshError::Unsupported(m)) => assert!(m.starts_with("mesh 0 primitive 0 (KHR_draco_mesh_compression): ") && m.contains(says), "{opts:?}: {m}"),
+                Err(MeshError::Unsupported(m)) => {
+                    assert!(m.starts_with("mesh 0 primitive 0 (KHR_draco_mesh_compression): ") && m.contains(says), "{opts:?}: {m}")
+                }
                 other => panic!("{opts:?}: {other:?}"),
             }
         }
@@ -8694,7 +8413,9 @@ mod tests {
         match read(4_000_000) {
             // How much more isn't known. So it asks for no number of its own, which
             // may be more than there is, where all there is would do.
-            Err(MeshError::Memory { what, needs, most: 4_000_000 }) => assert!(what.contains(DRACO_EXTENSION) && needs > 4_000_000 && needs < 4_001_000, "{what}: {needs}"),
+            Err(MeshError::Memory { what, needs, most: 4_000_000 }) => {
+                assert!(what.contains(DRACO_EXTENSION) && needs > 4_000_000 && needs < 4_001_000, "{what}: {needs}")
+            }
             other => panic!("{:?}", other.map(|_| "it was read")),
         }
         assert_eq!(read(64_000_000).unwrap().scene, read_sample_with("WaterBottle", true, Default::default()).unwrap().scene);
@@ -8744,7 +8465,12 @@ mod tests {
         used_only.as_object_mut().unwrap().remove("extensionsRequired");
         let files = [PackageFile { path: "Box.bin".into(), bytes: draco_sample("Box").draco[1].to_vec() }];
         let bytes = serde_json::to_vec(&used_only).unwrap();
-        match super::super::read_scene_with(&bytes, MeshFormat::Gltf, &package::MemorySidecars { files: &files }, super::super::ReadOptions { draco: off, ..Default::default() }) {
+        match super::super::read_scene_with(
+            &bytes,
+            MeshFormat::Gltf,
+            &package::MemorySidecars { files: &files },
+            super::super::ReadOptions { draco: off, ..Default::default() },
+        ) {
             Err(MeshError::Unsupported(m)) => assert!(m.starts_with(says), "{m}"),
             other => panic!("only used: {other:?}"),
         }
@@ -8901,7 +8627,10 @@ mod tests {
         for (ti, t) in got.indices.chunks(3).enumerate() {
             let (key, ours) = turned(got, t);
             let candidates = twins.get_mut(&key).filter(|c| !c.is_empty()).unwrap_or_else(|| {
-                panic!("{ctx}: triangle {ti} ({:?}) has no twin with the same lattice corners {key:?}", t.iter().map(|&i| got.positions[i as usize]).collect::<Vec<_>>())
+                panic!(
+                    "{ctx}: triangle {ti} ({:?}) has no twin with the same lattice corners {key:?}",
+                    t.iter().map(|&i| got.positions[i as usize]).collect::<Vec<_>>()
+                )
             });
             let mut first_miss = None;
             let found = candidates.iter().position(|theirs| {
@@ -9084,7 +8813,10 @@ mod tests {
         let draco = doc["meshes"][0]["primitives"][0].clone();
         doc["meshes"][0]["primitives"].as_array_mut().unwrap().push(draco);
         let triangle = f32s(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
-        doc["buffers"].as_array_mut().unwrap().push(serde_json::json!({"uri": format!("data:application/octet-stream;base64,{}", b64(&triangle)), "byteLength": 36}));
+        doc["buffers"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"uri": format!("data:application/octet-stream;base64,{}", b64(&triangle)), "byteLength": 36}));
         doc["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({"buffer": 1, "byteLength": 36}));
         doc["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"}));
         doc["meshes"][0]["primitives"].as_array_mut().unwrap().insert(0, serde_json::json!({"attributes": {"POSITION": 2}}));
@@ -9131,7 +8863,10 @@ mod tests {
         // A TEXCOORD_0 of `count` elements in its own data: URI buffer.
         fn own_uvs(doc: &mut Value, count: usize) {
             let uvs = f32s(&(0..count).flat_map(|k| [k as f32 / 24.0, 1.0 - k as f32 / 24.0]).collect::<Vec<f32>>());
-            doc["buffers"].as_array_mut().unwrap().push(serde_json::json!({"uri": format!("data:application/octet-stream;base64,{}", b64(&uvs)), "byteLength": uvs.len()}));
+            doc["buffers"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"uri": format!("data:application/octet-stream;base64,{}", b64(&uvs)), "byteLength": uvs.len()}));
             doc["bufferViews"].as_array_mut().unwrap().push(serde_json::json!({"buffer": 1, "byteLength": uvs.len()}));
             doc["accessors"].as_array_mut().unwrap().push(serde_json::json!({"bufferView": 1, "componentType": 5126, "count": count, "type": "VEC2"}));
             doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = serde_json::json!(3);
@@ -9220,11 +8955,7 @@ mod tests {
         doc.pointer_mut(EXT).unwrap()["_LITEGEN_UNREAD"] = serde_json::json!(9);
         let r = read_box(doc).unwrap_or_else(|e| panic!("an unread mapping is skipped: {e}"));
         assert_eq!(r.scene.meshes[0].primitives[0].triangle_count(), 12);
-        assert!(
-            r.warnings.iter().any(|w| w.contains("_LITEGEN_UNREAD") && w.contains("don't list") && w.contains("skipped")),
-            "{:?}",
-            r.warnings
-        );
+        assert!(r.warnings.iter().any(|w| w.contains("_LITEGEN_UNREAD") && w.contains("don't list") && w.contains("skipped")), "{:?}", r.warnings);
         let mut doc = box_draco_doc();
         doc.pointer_mut(EXT).unwrap()["TEXCOORD_0"] = serde_json::json!(9);
         let d = unwrap_malformed(read_box(doc).err().expect("refused"));
@@ -9362,9 +9093,8 @@ mod tests {
         const QUANTIZED: &[u8] = include_bytes!("testdata/gltf/draco/ours/textured.q.glb");
         const DRACO: &[u8] = include_bytes!("testdata/gltf/draco/ours/textured.q.draco.glb");
         const MESHOPT: &[u8] = include_bytes!("testdata/gltf/draco/ours/textured.q.draco.meshopt.glb");
-        let requires = |glb: &[u8]| -> Vec<String> {
-            json_of(glb)["extensionsRequired"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect()
-        };
+        let requires =
+            |glb: &[u8]| -> Vec<String> { json_of(glb)["extensionsRequired"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect() };
         assert_eq!(requires(DRACO), ["KHR_draco_mesh_compression", "KHR_mesh_quantization"]);
         assert_eq!(requires(MESHOPT), ["KHR_draco_mesh_compression", "KHR_mesh_quantization", "EXT_meshopt_compression"]);
         let wrapped: Vec<usize> = json_of(MESHOPT)["meshes"]
@@ -9428,8 +9158,8 @@ mod tests {
     /// index budget at their expanded size, and swept with truncations and bit
     /// flips. Its own module, so that its helpers' names stay its own.
     mod points_and_lines {
-        use super::*;
         use super::super::super as mesh;
+        use super::*;
         use mesh::scene::Topology;
 
         /// The four corners every primitive of [`modes_glb`] draws from.
@@ -9477,12 +9207,7 @@ mod tests {
 
         /// The elements `topology` draws in `s`: triangles, segments or points.
         fn elements(s: &Scene, topology: Topology) -> usize {
-            s.meshes
-                .iter()
-                .flat_map(|m| &m.primitives)
-                .filter(|p| p.topology == topology)
-                .map(|p| p.indices.len() / topology.indices_per_element())
-                .sum()
+            s.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology == topology).map(|p| p.indices.len() / topology.indices_per_element()).sum()
         }
 
         /// The first primitive of the mesh called `name`.
@@ -9529,7 +9254,10 @@ mod tests {
             }
             r.scene.validate().unwrap();
             // The loop of 4 is 4 segments and the loop of 3 is 3; the strips are 3 and 2.
-            assert_eq!((elements(&r.scene, Topology::Triangles), elements(&r.scene, Topology::Lines), elements(&r.scene, Topology::Points)), (0, 4 + 3 + 3 + 2 + 2 + 2, 4 + 2));
+            assert_eq!(
+                (elements(&r.scene, Topology::Triangles), elements(&r.scene, Topology::Lines), elements(&r.scene, Topology::Points)),
+                (0, 4 + 3 + 3 + 2 + 2 + 2, 4 + 2)
+            );
             assert_eq!((r.scene.triangle_count(), r.scene.drawable_count()), (0, 22));
         }
 
@@ -9859,10 +9587,16 @@ mod tests {
                 let d = match read_box(doc) {
                     Err(MeshError::Malformed(d)) => d,
                     Err(other) => panic!("mode {mode}: expected Malformed, got {other:?}"),
-                    Ok(r) => panic!("mode {mode}: read as {:?}, with warnings {:?}", r.scene.meshes[0].primitives.iter().map(|p| (p.topology, p.indices.len())).collect::<Vec<_>>(), r.warnings),
+                    Ok(r) => panic!(
+                        "mode {mode}: read as {:?}, with warnings {:?}",
+                        r.scene.meshes[0].primitives.iter().map(|p| (p.topology, p.indices.len())).collect::<Vec<_>>(),
+                        r.warnings
+                    ),
                 };
                 assert!(
-                    d.contains("mesh 0 primitive 0") && d.contains(&format!("a Draco-compressed {name};")) && d.contains("KHR_draco_mesh_compression allows TRIANGLES and TRIANGLE_STRIP"),
+                    d.contains("mesh 0 primitive 0")
+                        && d.contains(&format!("a Draco-compressed {name};"))
+                        && d.contains("KHR_draco_mesh_compression allows TRIANGLES and TRIANGLE_STRIP"),
                     "mode {mode}: {d}"
                 );
             }
@@ -9896,7 +9630,9 @@ mod tests {
         };
         let both = serde_json::json!([{ "nodes": [first, last] }]);
         assert_eq!(said(both), [""; 0]);
-        for (what, scenes) in [("a second scene", serde_json::json!([{ "nodes": [first] }, { "nodes": [last] }])), ("no scene", serde_json::json!([{ "nodes": [first] }]))] {
+        for (what, scenes) in
+            [("a second scene", serde_json::json!([{ "nodes": [first] }, { "nodes": [last] }])), ("no scene", serde_json::json!([{ "nodes": [first] }]))]
+        {
             let said = said(scenes);
             assert!(said.len() == 1 && said[0].contains("1 mesh") && said[0].contains("box of cardboard"), "{what}: {said:?}");
         }

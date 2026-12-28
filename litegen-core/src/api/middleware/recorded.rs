@@ -84,9 +84,21 @@ impl Picture {
     async fn read(&self, state: &AppState, room: &Room) -> Result<String, Response> {
         let gone = |why: &str| {
             let message = format!("this Idempotency-Key was answered with a picture that is gone: {why}. Nothing was made or billed now; to have another made, send a new Idempotency-Key");
-            error_with(StatusCode::GONE, "files_deleted", &message, serde_json::json!({ "param": "Idempotency-Key", "generation_id": self.generation, "retryable": false }))
+            error_with(
+                StatusCode::GONE,
+                "files_deleted",
+                &message,
+                serde_json::json!({ "param": "Idempotency-Key", "generation_id": self.generation, "retryable": false }),
+            )
         };
-        let not_now = || retry_later(StatusCode::SERVICE_UNAVAILABLE, "idempotency_unavailable", "the picture that this Idempotency-Key was answered with could not be read; retry shortly", 1);
+        let not_now = || {
+            retry_later(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "idempotency_unavailable",
+                "the picture that this Idempotency-Key was answered with could not be read; retry shortly",
+                1,
+            )
+        };
         let row = match state.db.get_generation(&self.generation).await {
             Ok(row) => row.ok_or_else(|| gone("so is its generation"))?,
             Err(e) => {
@@ -125,7 +137,12 @@ mod tests {
             json!({ "id": "gen", "created": 1, "model": "m", "provider": "p", "data": [shown(0), shown(1), shown(2)], "metadata": { "b64_json": "picture0" } }),
         )
         .unwrap();
-        let kept = |index: u32| GenerationAsset { index, url: format!("https://files.example/{index}.png"), kept: true, ..serde_json::from_value(json!({ "index": 0, "kind": "image", "format": "png", "url": "u" })).unwrap() };
+        let kept = |index: u32| GenerationAsset {
+            index,
+            url: format!("https://files.example/{index}.png"),
+            kept: true,
+            ..serde_json::from_value(json!({ "index": 0, "kind": "image", "format": "png", "url": "u" })).unwrap()
+        };
         let first = serde_json::to_string(&answer).unwrap();
         assert_eq!(InFiles::of(&mut answer, &[]), None, "nothing was kept, so it is recorded as it is");
         let recorded = InFiles::of(&mut answer, &[kept(0), kept(2)]).unwrap();

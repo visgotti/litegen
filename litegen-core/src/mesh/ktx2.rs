@@ -216,9 +216,7 @@ fn u16_at(b: &[u8], at: usize) -> Result<u16, MeshError> {
 }
 
 fn u32_at(b: &[u8], at: usize) -> Result<u32, MeshError> {
-    b.get(at..at + 4)
-        .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-        .ok_or_else(|| malformed(format!("the file ends before byte {}", at + 4)))
+    b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]])).ok_or_else(|| malformed(format!("the file ends before byte {}", at + 4)))
 }
 
 fn u64_at(b: &[u8], at: usize) -> Result<u64, MeshError> {
@@ -353,9 +351,8 @@ fn parse(bytes: &[u8]) -> Result<Container<'_>, MeshError> {
 
     // Level 0, by its entry's byteOffset and byteLength.
     let (level0_offset, level0_length) = (u64_at(bytes, HEADER_LEN)?, u64_at(bytes, HEADER_LEN + 8)?);
-    let level0 = region(bytes, level0_offset, level0_length).ok_or_else(|| {
-        malformed(format!("level 0 (byteOffset {level0_offset}, byteLength {level0_length}) lies outside the {}-byte file", bytes.len()))
-    })?;
+    let level0 = region(bytes, level0_offset, level0_length)
+        .ok_or_else(|| malformed(format!("level 0 (byteOffset {level0_offset}, byteLength {level0_length}) lies outside the {}-byte file", bytes.len())))?;
 
     // What the pixels are stored as.
     let format = match vk_format {
@@ -414,20 +411,14 @@ fn basislz_global_data<'a>(sgd: Option<&'a [u8]>, level0: &[u8], images: u64) ->
         return Err(malformed("BasisLZ supercompression needs supercompression global data, which this file lacks".into()));
     };
     if sgd.len() < SGD_HEADER_LEN {
-        return Err(malformed(format!(
-            "the supercompression global data is {} bytes, shorter than BasisLZ's {SGD_HEADER_LEN}-byte header",
-            sgd.len()
-        )));
+        return Err(malformed(format!("the supercompression global data is {} bytes, shorter than BasisLZ's {SGD_HEADER_LEN}-byte header", sgd.len())));
     }
     let (endpoint_count, selector_count) = (u16_at(sgd, 0)?, u16_at(sgd, 2)?);
     let lengths = [u32_at(sgd, 4)?, u32_at(sgd, 8)?, u32_at(sgd, 12)?, u32_at(sgd, 16)?].map(u64::from);
 
     let descs_end = SGD_HEADER_LEN as u64 + images * IMAGE_DESC_LEN;
     if descs_end > sgd.len() as u64 {
-        return Err(malformed(format!(
-            "{images} image descriptors need {descs_end} bytes, but the supercompression global data holds {}",
-            sgd.len()
-        )));
+        return Err(malformed(format!("{images} image descriptors need {descs_end} bytes, but the supercompression global data holds {}", sgd.len())));
     }
     let declared = descs_end + lengths.iter().sum::<u64>();
     if declared > sgd.len() as u64 {
@@ -488,10 +479,7 @@ pub fn decode_rgba8(bytes: &[u8]) -> Result<Rgba8, MeshError> {
             // exactly that long is already in the file.
             let expected = u64::from(width) * u64::from(height) * 4;
             if container.level0.len() as u64 != expected {
-                return Err(malformed(format!(
-                    "level 0 holds {} bytes, but a {width}x{height} RGBA8 image is {expected}",
-                    container.level0.len()
-                )));
+                return Err(malformed(format!("level 0 holds {} bytes, but a {width}x{height} RGBA8 image is {expected}", container.level0.len())));
             }
             Ok(Rgba8 { width, height, pixels: container.level0.to_vec() })
         }
@@ -613,14 +601,9 @@ fn inflate_reading(source: &mut impl std::io::Read, expected: usize, image: &str
     }
 
     let mut out = Vec::new();
-    out.try_reserve_exact(expected)
-        .map_err(|_| unsupported(format!("level 0 inflates to {expected} bytes (a {image}), more than can be set aside")))?;
+    out.try_reserve_exact(expected).map_err(|_| unsupported(format!("level 0 inflates to {expected} bytes (a {image}), more than can be set aside")))?;
     // Exactly `expected` bytes fit, so `read_to_end` ends on a probe that finds the cap, never growing `out`.
-    decoder
-        .by_ref()
-        .take(expected as u64)
-        .read_to_end(&mut out)
-        .map_err(|e| malformed(format!("level 0's Zstandard data does not decode: {e}")))?;
+    decoder.by_ref().take(expected as u64).read_to_end(&mut out).map_err(|e| malformed(format!("level 0's Zstandard data does not decode: {e}")))?;
     if out.len() < expected {
         return Err(malformed(format!("level 0 inflates to {} bytes, but a {image} is {expected} (from its Zstandard frame)", out.len())));
     }
@@ -694,8 +677,16 @@ mod etc1s {
 
     /// `g_etc1_inten_tables`: the four modifiers of each of the 8 intensity
     /// tables, in selector order (selector 0 is the darkest).
-    const INTEN: [[i32; 4]; 8] =
-        [[-8, -2, 2, 8], [-17, -5, 5, 17], [-29, -9, 9, 29], [-42, -13, 13, 42], [-60, -18, 18, 60], [-80, -24, 24, 80], [-106, -33, 33, 106], [-183, -47, 47, 183]];
+    const INTEN: [[i32; 4]; 8] = [
+        [-8, -2, 2, 8],
+        [-17, -5, 5, 17],
+        [-29, -9, 9, 29],
+        [-42, -13, 13, 42],
+        [-60, -18, 18, 60],
+        [-80, -24, 24, 80],
+        [-106, -33, 33, 106],
+        [-183, -47, 47, 183],
+    ];
     /// D.1's `codes_order`: the order in which the code length codes' own
     /// sizes are sent.
     const CODES_ORDER: [usize; 21] = [17, 18, 19, 20, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15, 16];
@@ -1173,7 +1164,11 @@ mod etc1s {
                     let symbol = models.selector.decode(&mut bits)? as usize;
                     if symbol == rle_symbol {
                         let run = models.selector_rle.decode(&mut bits)?;
-                        selector_run = if run == SELECTOR_RLE_LONG_RUN { bits.vlc(7)?.wrapping_add(SELECTOR_HISTORY_BUF_RLE_COUNT_THRESH) } else { run + SELECTOR_HISTORY_BUF_RLE_COUNT_THRESH };
+                        selector_run = if run == SELECTOR_RLE_LONG_RUN {
+                            bits.vlc(7)?.wrapping_add(SELECTOR_HISTORY_BUF_RLE_COUNT_THRESH)
+                        } else {
+                            run + SELECTOR_HISTORY_BUF_RLE_COUNT_THRESH
+                        };
                         if selector_run == 0 || selector_run as usize > total_blocks {
                             return Err(malformed(format!("a selector run of {selector_run} blocks is longer than the slice's {total_blocks}")));
                         }
@@ -1390,9 +1385,8 @@ mod uastc {
     /// `g_astc_bc7_common_partitions2` and `3`, `m_astc2` of
     /// `g_bc7_3_astc2_common_partitions`): the two-subset patterns of modes 2, 4, 9
     /// and 16, the three-subset patterns of mode 3 and mode 7's own.
-    const SEEDS_2: [u16; 30] = [
-        28, 20, 16, 29, 91, 9, 107, 72, 149, 204, 50, 114, 496, 17, 78, 39, 252, 828, 43, 156, 116, 210, 476, 273, 684, 359, 246, 195, 694, 524,
-    ];
+    const SEEDS_2: [u16; 30] =
+        [28, 20, 16, 29, 91, 9, 107, 72, 149, 204, 50, 114, 496, 17, 78, 39, 252, 828, 43, 156, 116, 210, 476, 273, 684, 359, 246, 195, 694, 524];
     const SEEDS_3: [u16; 11] = [260, 74, 32, 156, 183, 15, 745, 0, 335, 902, 254];
     const SEEDS_7: [u16; 19] = [36, 48, 61, 137, 161, 183, 226, 281, 302, 307, 479, 495, 593, 594, 605, 799, 812, 988, 993];
 
@@ -1850,17 +1844,7 @@ mod tests {
             let present = |bytes: &Vec<u8>, at: usize| if bytes.is_empty() { (0u64, 0u64) } else { (at as u64, bytes.len() as u64) };
 
             let mut out = ID.to_vec();
-            for field in [
-                self.vk_format,
-                self.type_size,
-                self.width,
-                self.height,
-                self.depth,
-                self.layers,
-                self.faces,
-                self.level_count,
-                self.scheme,
-            ] {
+            for field in [self.vk_format, self.type_size, self.width, self.height, self.depth, self.layers, self.faces, self.level_count, self.scheme] {
                 out.extend(field.to_le_bytes());
             }
             let (dfd_off, dfd_len) = present(&self.dfd, dfd_at);
@@ -2653,7 +2637,10 @@ mod tests {
         for len in [0usize, 1, 15] {
             let file = uastc_zstd(4, 4, zstd_frame(None, &[Zb::Raw(pattern(len, 0))]));
             let why = malformed(decode_rgba8(&file));
-            assert!(why.contains("level 0") && why.contains("Zstandard") && why.contains(&format!("to {len} bytes, but")) && why.contains("is 16"), "{len}: {why}");
+            assert!(
+                why.contains("level 0") && why.contains("Zstandard") && why.contains(&format!("to {len} bytes, but")) && why.contains("is 16"),
+                "{len}: {why}"
+            );
         }
     }
 
@@ -3073,14 +3060,7 @@ mod tests {
             if s.ktx2.len() != s.len {
                 problems.push(format!("{name}.ktx2 is {} bytes, not the {} upstream publishes", s.ktx2.len(), s.len));
             }
-            let want = Ktx2Info {
-                vk_format: 0,
-                format: s.format,
-                width: s.size.0,
-                height: s.size.1,
-                level_count: s.levels,
-                supercompression: s.scheme,
-            };
+            let want = Ktx2Info { vk_format: 0, format: s.format, width: s.size.0, height: s.size.1, level_count: s.levels, supercompression: s.scheme };
             match probe(s.ktx2) {
                 Ok(info) if info == want => {}
                 other => problems.push(format!("{name}.ktx2 probes as {other:?}, not {want:?}")),
@@ -3279,7 +3259,7 @@ mod tests {
         let base = decoded(s.ktx2);
         assert_eq!(first_difference(&base, s.rgba(), s.size), None);
         let dfd = get32(s.ktx2, 48); // dfdByteOffset
-        // The basic block's fourth word: colorModel, colorPrimaries, transferFunction, flags.
+                                     // The basic block's fourth word: colorModel, colorPrimaries, transferFunction, flags.
         assert_eq!(s.ktx2[dfd + 12], 163, "Dot_C is ETC1S");
         assert_eq!(s.ktx2[dfd + 14], 2, "Dot_C is tagged sRGB");
         for (what, at, value) in [
@@ -3563,7 +3543,8 @@ mod tests {
     /// reference transcoder demands. Anything else cannot be decoded.
     #[test]
     fn huffman_tables_must_be_complete_or_hold_one_symbol() {
-        let ok: [&[u8]; 7] = [&[1, 1], &[2, 1, 3, 3], &[1, 2, 3, 3, 0], &[1, 0, 1], &[0, 0, 5, 0], &[1], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 16]];
+        let ok: [&[u8]; 7] =
+            [&[1, 1], &[2, 1, 3, 3], &[1, 2, 3, 3, 0], &[1, 0, 1], &[0, 0, 5, 0], &[1], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 16]];
         for lengths in ok {
             assert!(Huffman::from_lengths(lengths).is_ok(), "{lengths:?} is a table");
         }
@@ -3636,8 +3617,8 @@ mod tests {
         w.code(0b10, 2).bits(0, 3); // symbol 17, extra 0: a run of 3 zeros
         w.code(0b01, 2); // 3
         w.code(0b11, 2).bits(0, 2); // symbol 19, extra 0: three more
-        // The payload: symbols 5, 0, 8, 1, 6, 7 under the canonical codes of
-        // [2,2,0,0,0,3,3,3,3]: 0=00, 1=01, 5=100, 6=101, 7=110, 8=111.
+                                    // The payload: symbols 5, 0, 8, 1, 6, 7 under the canonical codes of
+                                    // [2,2,0,0,0,3,3,3,3]: 0=00, 1=01, 5=100, 6=101, 7=110, 8=111.
         for (code, len) in [(0b100, 3), (0b00, 2), (0b111, 3), (0b01, 2), (0b101, 3), (0b110, 3)] {
             w.code(code, len);
         }
@@ -3725,13 +3706,8 @@ mod tests {
         // 3 selectors and a history of 4: symbols 3 to 6 are history slots, 7 starts a run.
         let selector = Table::new(8, &[(0, 2), (1, 3), (2, 3), (3, 2), (5, 3), (7, 3)]);
         let rle = Table::only(64, 0);
-        let models = Models {
-            endpoint_pred: pred.huffman(),
-            endpoint_delta: delta.huffman(),
-            selector: selector.huffman(),
-            selector_rle: rle.huffman(),
-            history: 4,
-        };
+        let models =
+            Models { endpoint_pred: pred.huffman(), endpoint_delta: delta.huffman(), selector: selector.huffman(), selector_rle: rle.huffman(), history: 4 };
         let mut w = BitWriter::default();
         // Row 0.
         pred.put(&mut w, group0);
@@ -3742,7 +3718,7 @@ mod tests {
         delta.put(&mut w, 4); // 2 + 4 = 6, past the 5 endpoints: 6 - 5 = 1
         selector.put(&mut w, 3); // history slot 0 (entry 0)
         selector.put(&mut w, 5); // history slot 2 (entry 2); slot 2 swaps with slot 1
-        // Row 1: no predictor symbols. A run of 3 (symbol 7, run symbol 0 + 3), then entry 1.
+                                 // Row 1: no predictor symbols. A run of 3 (symbol 7, run symbol 0 + 3), then entry 1.
         selector.put(&mut w, 7);
         rle.put(&mut w, 0);
         selector.put(&mut w, 1);
@@ -3769,13 +3745,8 @@ mod tests {
         let delta = Table::only(2, 1);
         let selector = Table::only(3, 0); // one selector, history of 1: the only symbol is entry 0
         let rle = Table::only(64, 0);
-        let models = Models {
-            endpoint_pred: pred.huffman(),
-            endpoint_delta: delta.huffman(),
-            selector: selector.huffman(),
-            selector_rle: rle.huffman(),
-            history: 1,
-        };
+        let models =
+            Models { endpoint_pred: pred.huffman(), endpoint_delta: delta.huffman(), selector: selector.huffman(), selector_rle: rle.huffman(), history: 1 };
         let stream = |repeat: u32| {
             let mut w = BitWriter::default();
             for y in 0..4 {
@@ -3952,7 +3923,8 @@ mod tests {
                 }
                 None => Desc { rgb: (0, rgb as u32), alpha: (0, 0) },
             };
-            let sgd = basislz_sgd((global.endpoint_count, global.selector_count), [global.endpoints, global.selectors, global.tables, global.extended], &[desc]);
+            let sgd =
+                basislz_sgd((global.endpoint_count, global.selector_count), [global.endpoints, global.selectors, global.tables, global.extended], &[desc]);
             Ktx2::etc1s(width, height, vec![level0], sgd).build()
         };
         let good = |file: &[u8]| matches!(decode_rgba8(file), Ok(img) if img.pixels == want);
@@ -4105,7 +4077,10 @@ mod tests {
                 shown += 1;
             }
         }
-        eprintln!("{stem}: {shown} whole-size slice flips gave {ok} Ok, {bad} Malformed; slowest {slowest:?}; the strip sweep and these took {:?}", started.elapsed());
+        eprintln!(
+            "{stem}: {shown} whole-size slice flips gave {ok} Ok, {bad} Malformed; slowest {slowest:?}; the strip sweep and these took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -4257,13 +4232,15 @@ mod tests {
         let frame = parse(s.ktx2).unwrap().level0;
         let want = uastc::level_len(s.size.0, s.size.1);
         let (inflated, refused) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
-        bounded_sweep("Normal's Zstandard frame", frame, &[("frame", 0..frame.len())], flips, seeded, |bytes| match inflate(bytes, want, "1024x1024 UASTC image") {
-            Ok(out) => {
-                assert_eq!(out.len() as u64, want);
-                inflated.set(inflated.get() + 1);
+        bounded_sweep("Normal's Zstandard frame", frame, &[("frame", 0..frame.len())], flips, seeded, |bytes| {
+            match inflate(bytes, want, "1024x1024 UASTC image") {
+                Ok(out) => {
+                    assert_eq!(out.len() as u64, want);
+                    inflated.set(inflated.get() + 1);
+                }
+                Err(MeshError::Malformed(_)) => refused.set(refused.get() + 1),
+                Err(other) => panic!("inflate gave {other:?}"),
             }
-            Err(MeshError::Malformed(_)) => refused.set(refused.get() + 1),
-            Err(other) => panic!("inflate gave {other:?}"),
         });
         eprintln!("Normal's Zstandard frame: {} inflated to the megabyte, {} Malformed", inflated.get(), refused.get());
         assert!(inflated.get() > 0 && refused.get() > 0, "the sweep reached only one outcome");
@@ -4637,9 +4614,8 @@ mod tests {
     /// `g_bc7_3_astc2_common_partitions`). The pattern is the ASTC partition
     /// function of the seed (ASTC specification, "Partition pattern
     /// generation") at block size 4x4.
-    const SEEDS_2: [u32; 30] = [
-        28, 20, 16, 29, 91, 9, 107, 72, 149, 204, 50, 114, 496, 17, 78, 39, 252, 828, 43, 156, 116, 210, 476, 273, 684, 359, 246, 195, 694, 524,
-    ];
+    const SEEDS_2: [u32; 30] =
+        [28, 20, 16, 29, 91, 9, 107, 72, 149, 204, 50, 114, 496, 17, 78, 39, 252, 828, 43, 156, 116, 210, 476, 273, 684, 359, 246, 195, 694, 524];
     const SEEDS_3: [u32; 11] = [260, 74, 32, 156, 183, 15, 745, 0, 335, 902, 254];
     const SEEDS_MODE_7: [u32; 19] = [36, 48, 61, 137, 161, 183, 226, 281, 302, 307, 479, 495, 593, 594, 605, 799, 812, 988, 993];
 
@@ -4783,9 +4759,14 @@ mod tests {
         let why = malformed(one(&w));
         assert!(why.contains("UASTC block (1, 0)") && why.contains("reserved mode code"), "{why}");
         // Pattern fields follow the code and the hint bits: modes 2, 4, 9 and 16 hold 5 bits (30 patterns), mode 3 4 bits (11), mode 7 5 bits (19).
-        for (code, code_len, hints, bits, value, defined) in
-            [(0x1D, 5, 15, 5, 30, 30), (0x13, 5, 15, 5, 31, 30), (0x03, 5, 15, 4, 11, 11), (0x07, 5, 15, 5, 19, 19), (0x0F, 5, 23, 5, 30, 30), (0x15, 6, 23, 5, 30, 30)]
-        {
+        for (code, code_len, hints, bits, value, defined) in [
+            (0x1D, 5, 15, 5, 30, 30),
+            (0x13, 5, 15, 5, 31, 30),
+            (0x03, 5, 15, 4, 11, 11),
+            (0x07, 5, 15, 5, 19, 19),
+            (0x0F, 5, 23, 5, 30, 30),
+            (0x15, 6, 23, 5, 30, 30),
+        ] {
             let mut w = BitWriter::default();
             w.bits(code, code_len).bits(0, hints).bits(value, bits);
             let why = malformed(one(&w));
@@ -4955,29 +4936,104 @@ mod tests {
             };
         }
         embed![
-            "uastc_normal.l1.check.zst", "uastc_normal.l1.nocheck.zst", "uastc_normal.l3.check.zst", "uastc_normal.l3.nocheck.zst",
-            "uastc_normal.l9.check.zst", "uastc_normal.l9.nocheck.zst", "uastc_normal.l19.check.zst", "uastc_normal.l19.nocheck.zst",
-            "uastc_normal.l22.check.zst", "uastc_normal.l22.nocheck.zst", "uastc_normal.l19.long27.zst", "uastc_normal.stream.l3.zst",
-            "uastc_normal.stream.l19.zst", "uastc_all_modes.l1.check.zst", "uastc_all_modes.l1.nocheck.zst", "uastc_all_modes.l3.check.zst",
-            "uastc_all_modes.l3.nocheck.zst", "uastc_all_modes.l9.check.zst", "uastc_all_modes.l9.nocheck.zst", "uastc_all_modes.l19.check.zst",
-            "uastc_all_modes.l19.nocheck.zst", "uastc_all_modes.l22.check.zst", "uastc_all_modes.l22.nocheck.zst", "uastc_all_modes.l19.long27.zst",
-            "uastc_all_modes.stream.l3.zst", "uastc_all_modes.stream.l19.zst", "rle.l1.check.zst", "rle.l1.nocheck.zst", "rle.l3.check.zst",
-            "rle.l3.nocheck.zst", "rle.l9.check.zst", "rle.l9.nocheck.zst", "rle.l19.check.zst", "rle.l19.nocheck.zst", "rle.l22.check.zst",
-            "rle.l22.nocheck.zst", "rle.l19.long27.zst", "rle.stream.l3.zst", "rle.stream.l19.zst", "random.l1.check.zst", "random.l1.nocheck.zst",
-            "random.l3.check.zst", "random.l3.nocheck.zst", "random.l9.check.zst", "random.l9.nocheck.zst", "random.l19.check.zst",
-            "random.l19.nocheck.zst", "random.l22.check.zst", "random.l22.nocheck.zst", "random.l19.long27.zst", "random.stream.l3.zst",
-            "random.stream.l19.zst", "structured.l1.check.zst", "structured.l1.nocheck.zst", "structured.l3.check.zst", "structured.l3.nocheck.zst",
-            "structured.l9.check.zst", "structured.l9.nocheck.zst", "structured.l19.check.zst", "structured.l19.nocheck.zst",
-            "structured.l22.check.zst", "structured.l22.nocheck.zst", "structured.l19.long27.zst", "structured.stream.l3.zst",
-            "structured.stream.l19.zst", "uastc_normal.stream.l22.long27.zst", "structured.stream.l22.long27.zst", "mixed3.frames3.zst",
-            "uastc_normal.w10.l3.check.zst", "uastc_normal.w10.l19.nocheck.zst", "uastc_all_modes.w10.l3.check.zst",
-            "uastc_all_modes.w10.l19.nocheck.zst", "rle.w10.l3.check.zst", "rle.w10.l19.nocheck.zst", "random.w10.l3.check.zst",
-            "random.w10.l19.nocheck.zst", "structured.w10.l3.check.zst", "structured.w10.l19.nocheck.zst",
-            "unit.l3.check.zst", "unit.l19.nocheck.zst", "unit.w10.l9.check.zst", "unit.expected.zst",
-            "rle.fast1000.zst", "structured_long.l3.check.zst", "structured_long.w10.l19.nocheck.zst", "structured_long.w12.l9.check.zst",
-            "structured_long.w15.l22.check.zst", "structured.skippable-first.zst", "far_repeats.l3.check.zst", "far_repeats.l19.check.zst",
-            "uastc_normal.expected.zst", "uastc_all_modes.expected.zst", "rle.expected.zst", "random.expected.zst", "structured.expected.zst",
-            "structured_long.expected.zst", "far_repeats.expected.zst", "mixed3.expected.zst",
+            "uastc_normal.l1.check.zst",
+            "uastc_normal.l1.nocheck.zst",
+            "uastc_normal.l3.check.zst",
+            "uastc_normal.l3.nocheck.zst",
+            "uastc_normal.l9.check.zst",
+            "uastc_normal.l9.nocheck.zst",
+            "uastc_normal.l19.check.zst",
+            "uastc_normal.l19.nocheck.zst",
+            "uastc_normal.l22.check.zst",
+            "uastc_normal.l22.nocheck.zst",
+            "uastc_normal.l19.long27.zst",
+            "uastc_normal.stream.l3.zst",
+            "uastc_normal.stream.l19.zst",
+            "uastc_all_modes.l1.check.zst",
+            "uastc_all_modes.l1.nocheck.zst",
+            "uastc_all_modes.l3.check.zst",
+            "uastc_all_modes.l3.nocheck.zst",
+            "uastc_all_modes.l9.check.zst",
+            "uastc_all_modes.l9.nocheck.zst",
+            "uastc_all_modes.l19.check.zst",
+            "uastc_all_modes.l19.nocheck.zst",
+            "uastc_all_modes.l22.check.zst",
+            "uastc_all_modes.l22.nocheck.zst",
+            "uastc_all_modes.l19.long27.zst",
+            "uastc_all_modes.stream.l3.zst",
+            "uastc_all_modes.stream.l19.zst",
+            "rle.l1.check.zst",
+            "rle.l1.nocheck.zst",
+            "rle.l3.check.zst",
+            "rle.l3.nocheck.zst",
+            "rle.l9.check.zst",
+            "rle.l9.nocheck.zst",
+            "rle.l19.check.zst",
+            "rle.l19.nocheck.zst",
+            "rle.l22.check.zst",
+            "rle.l22.nocheck.zst",
+            "rle.l19.long27.zst",
+            "rle.stream.l3.zst",
+            "rle.stream.l19.zst",
+            "random.l1.check.zst",
+            "random.l1.nocheck.zst",
+            "random.l3.check.zst",
+            "random.l3.nocheck.zst",
+            "random.l9.check.zst",
+            "random.l9.nocheck.zst",
+            "random.l19.check.zst",
+            "random.l19.nocheck.zst",
+            "random.l22.check.zst",
+            "random.l22.nocheck.zst",
+            "random.l19.long27.zst",
+            "random.stream.l3.zst",
+            "random.stream.l19.zst",
+            "structured.l1.check.zst",
+            "structured.l1.nocheck.zst",
+            "structured.l3.check.zst",
+            "structured.l3.nocheck.zst",
+            "structured.l9.check.zst",
+            "structured.l9.nocheck.zst",
+            "structured.l19.check.zst",
+            "structured.l19.nocheck.zst",
+            "structured.l22.check.zst",
+            "structured.l22.nocheck.zst",
+            "structured.l19.long27.zst",
+            "structured.stream.l3.zst",
+            "structured.stream.l19.zst",
+            "uastc_normal.stream.l22.long27.zst",
+            "structured.stream.l22.long27.zst",
+            "mixed3.frames3.zst",
+            "uastc_normal.w10.l3.check.zst",
+            "uastc_normal.w10.l19.nocheck.zst",
+            "uastc_all_modes.w10.l3.check.zst",
+            "uastc_all_modes.w10.l19.nocheck.zst",
+            "rle.w10.l3.check.zst",
+            "rle.w10.l19.nocheck.zst",
+            "random.w10.l3.check.zst",
+            "random.w10.l19.nocheck.zst",
+            "structured.w10.l3.check.zst",
+            "structured.w10.l19.nocheck.zst",
+            "unit.l3.check.zst",
+            "unit.l19.nocheck.zst",
+            "unit.w10.l9.check.zst",
+            "unit.expected.zst",
+            "rle.fast1000.zst",
+            "structured_long.l3.check.zst",
+            "structured_long.w10.l19.nocheck.zst",
+            "structured_long.w12.l9.check.zst",
+            "structured_long.w15.l22.check.zst",
+            "structured.skippable-first.zst",
+            "far_repeats.l3.check.zst",
+            "far_repeats.l19.check.zst",
+            "uastc_normal.expected.zst",
+            "uastc_all_modes.expected.zst",
+            "rle.expected.zst",
+            "random.expected.zst",
+            "structured.expected.zst",
+            "structured_long.expected.zst",
+            "far_repeats.expected.zst",
+            "mixed3.expected.zst",
         ];
 
         /// The nine inputs, which every `<stem>.*.zst` decodes to.
@@ -5007,14 +5063,70 @@ mod tests {
 
         fn sha256(data: &[u8]) -> String {
             const K: [u32; 64] = [
-                0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
-                0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
-                0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
-                0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7, 0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
-                0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
-                0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
-                0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
-                0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+                0x428a_2f98,
+                0x7137_4491,
+                0xb5c0_fbcf,
+                0xe9b5_dba5,
+                0x3956_c25b,
+                0x59f1_11f1,
+                0x923f_82a4,
+                0xab1c_5ed5,
+                0xd807_aa98,
+                0x1283_5b01,
+                0x2431_85be,
+                0x550c_7dc3,
+                0x72be_5d74,
+                0x80de_b1fe,
+                0x9bdc_06a7,
+                0xc19b_f174,
+                0xe49b_69c1,
+                0xefbe_4786,
+                0x0fc1_9dc6,
+                0x240c_a1cc,
+                0x2de9_2c6f,
+                0x4a74_84aa,
+                0x5cb0_a9dc,
+                0x76f9_88da,
+                0x983e_5152,
+                0xa831_c66d,
+                0xb003_27c8,
+                0xbf59_7fc7,
+                0xc6e0_0bf3,
+                0xd5a7_9147,
+                0x06ca_6351,
+                0x1429_2967,
+                0x27b7_0a85,
+                0x2e1b_2138,
+                0x4d2c_6dfc,
+                0x5338_0d13,
+                0x650a_7354,
+                0x766a_0abb,
+                0x81c2_c92e,
+                0x9272_2c85,
+                0xa2bf_e8a1,
+                0xa81a_664b,
+                0xc24b_8b70,
+                0xc76c_51a3,
+                0xd192_e819,
+                0xd699_0624,
+                0xf40e_3585,
+                0x106a_a070,
+                0x19a4_c116,
+                0x1e37_6c08,
+                0x2748_774c,
+                0x34b0_bcb5,
+                0x391c_0cb3,
+                0x4ed8_aa4a,
+                0x5b9c_ca4f,
+                0x682e_6ff3,
+                0x748f_82ee,
+                0x78a5_636f,
+                0x84c8_7814,
+                0x8cc7_0208,
+                0x90be_fffa,
+                0xa450_6ceb,
+                0xbef9_a3f7,
+                0xc671_78f2,
             ];
             let mut h: [u32; 8] = [0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19];
             let mut message = data.to_vec();
@@ -5260,7 +5372,11 @@ mod tests {
                     } else {
                         let all = forward_bits(bytes, bit, width) as i32;
                         bit += width as usize;
-                        if all >= threshold { all - max } else { all }
+                        if all >= threshold {
+                            all - max
+                        } else {
+                            all
+                        }
                     };
                     let count = value - 1;
                     remaining -= count.abs();
@@ -5319,7 +5435,13 @@ mod tests {
         const PREDEFINED: [(&[i16], u32); 3] = [
             (&[4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1], 6),
             (&[1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1], 5),
-            (&[1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1], 6),
+            (
+                &[
+                    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                    -1, -1, -1, -1, -1, -1, -1,
+                ],
+                6,
+            ),
         ];
 
         /// What reading the sequences of a frame's blocks carries from one
@@ -5408,7 +5530,11 @@ mod tests {
                     self.at += literal_length;
                     used += literal_length;
                     let (at, back_by) = (self.at, offset as usize);
-                    assert!(back_by > 0 && back_by <= at - self.start, "a match at byte {at} reaches back {back_by}, past the start of its frame at {}", self.start);
+                    assert!(
+                        back_by > 0 && back_by <= at - self.start,
+                        "a match at byte {at} reaches back {back_by}, past the start of its frame at {}",
+                        self.start
+                    );
                     assert!(at + match_length <= self.output.len(), "the sequences run past the {} bytes of output", self.output.len());
                     let copies = if back_by >= match_length {
                         self.output[at - back_by..at - back_by + match_length] == self.output[at..at + match_length]
@@ -5996,11 +6122,13 @@ mod tests {
             let mut by_input: Vec<(&str, u64)> = Vec::new();
             for (name, bytes) in encodings() {
                 // Every sequence is read and every match held to the input, except under Miri, which would take too long on the big ones.
-                let census = std::panic::catch_unwind(|| if cfg!(miri) && big(stem(name)) { Census::of(bytes) } else { Census::replayed(bytes, expected(stem(name))) })
-                    .unwrap_or_else(|payload| {
-                        let why = payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
-                        panic!("{name}: {why}")
-                    });
+                let census =
+                    std::panic::catch_unwind(|| if cfg!(miri) && big(stem(name)) { Census::of(bytes) } else { Census::replayed(bytes, expected(stem(name))) })
+                        .unwrap_or_else(|payload| {
+                            let why =
+                                payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+                            panic!("{name}: {why}")
+                        });
                 total.frames += census.frames;
                 total.skippable += census.skippable;
                 total.window = total.window.max(census.window);
@@ -6074,7 +6202,9 @@ mod tests {
                 let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Census::replayed(frame, output)));
                 match tried {
                     Ok(_) => String::new(),
-                    Err(payload) => payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(),
+                    Err(payload) => {
+                        payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
+                    }
                 }
             };
             let mut reversed = want.to_vec();
@@ -6100,7 +6230,9 @@ mod tests {
                 let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sweep(name, frame, budget, want, read, &mut Tally::default())));
                 match tried {
                     Ok(()) => String::new(),
-                    Err(payload) => payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(),
+                    Err(payload) => {
+                        payload.downcast_ref::<String>().cloned().or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()
+                    }
                 }
             };
             let real = |bytes: &[u8]| inflate(bytes, want as u64, "corpus file");

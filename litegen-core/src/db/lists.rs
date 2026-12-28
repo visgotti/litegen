@@ -21,7 +21,10 @@ use super::listed::{listed, page_rows, Col, Dialect, Way, MOST_LISTED, MOST_OF_A
 use super::rows::*;
 use super::sqlite::compute_percentiles;
 use super::traits::{EXPORT_BATCH_BYTES, EXPORT_BATCH_ROWS};
-use super::{ApiKeyFilter, AuditLogOrg, ExportBatch, ExportFrom, GenerationFilter, NameOf, Named, PostgresDatabase, RecentOf, RequestLogFilter, RowAfter, SqliteDatabase, TenantAuditFilter};
+use super::{
+    ApiKeyFilter, AuditLogOrg, ExportBatch, ExportFrom, GenerationFilter, NameOf, Named, PostgresDatabase, RecentOf, RequestLogFilter, RowAfter,
+    SqliteDatabase, TenantAuditFilter,
+};
 use crate::types::*;
 
 const AUDIT_LOG_COLS: &str = "id, actor_key_id, actor_user_id, actor_label, action, target_type, target_id, before_json, after_json, created_at, org_id";
@@ -170,7 +173,11 @@ fn stats_of(rows: Vec<UsageRow>, last_minute: i64, latency_percentiles: LatencyP
             *self = Sum(self.0 + r.requests, self.1 + r.failed, self.2 + r.cost_usd, self.3 + r.latency_ms);
         }
         fn mean_latency(&self) -> f64 {
-            if self.0 > 0 { self.3 / self.0 as f64 } else { 0.0 }
+            if self.0 > 0 {
+                self.3 / self.0 as f64
+            } else {
+                0.0
+            }
         }
     }
     let mut all = Sum::default();
@@ -200,7 +207,13 @@ fn stats_of(rows: Vec<UsageRow>, last_minute: i64, latency_percentiles: LatencyP
             .collect(),
         providers_used: most_used(providers)
             .into_iter()
-            .map(|(provider, sum)| ProviderUsageStat { provider, requests: sum.0 as u64, failures: sum.1 as u64, cost_usd: sum.2, avg_latency_ms: sum.mean_latency() })
+            .map(|(provider, sum)| ProviderUsageStat {
+                provider,
+                requests: sum.0 as u64,
+                failures: sum.1 as u64,
+                cost_usd: sum.2,
+                avg_latency_ms: sum.mean_latency(),
+            })
             .collect(),
         latency_percentiles,
     }
@@ -219,7 +232,11 @@ macro_rules! push_made_by {
 /// Only the rows of `$table` whose request carries `$tag`: what a request made has its id.
 macro_rules! push_tagged {
     ($q:expr, $few:expr, $table:literal, $tag:expr) => {
-        $q.push(if $few { " AND id IN (SELECT t.request_id FROM request_log_tags t WHERE " } else { concat!(" AND EXISTS (SELECT 1 FROM request_log_tags t WHERE t.request_id = ", $table, ".id AND ") });
+        $q.push(if $few {
+            " AND id IN (SELECT t.request_id FROM request_log_tags t WHERE "
+        } else {
+            concat!(" AND EXISTS (SELECT 1 FROM request_log_tags t WHERE t.request_id = ", $table, ".id AND ")
+        });
         $q.push("t.tag = ").push_bind($tag.to_string()).push(")");
     };
 }
@@ -245,17 +262,34 @@ macro_rules! push_entries_of {
             AuditLogOrg::Org(o) => $q.push("= ").push_bind(o.to_string()),
             AuditLogOrg::NoOrg => $q.push("IS NULL"),
         };
-        if let Some(id) = filter.id { $q.push(" AND id = ").push_bind(id.to_string()); }
-        if let Some(a) = filter.actor_key_id { $q.push(" AND actor_key_id = ").push_bind(a.to_string()); }
+        if let Some(id) = filter.id {
+            $q.push(" AND id = ").push_bind(id.to_string());
+        }
+        if let Some(a) = filter.actor_key_id {
+            $q.push(" AND actor_key_id = ").push_bind(a.to_string());
+        }
         if let Some(a) = filter.actor {
-            $q.push(" AND (LOWER(actor_label) = LOWER(").push_bind(a.to_string()).push(") OR actor_key_id = LOWER(").push_bind(a.to_string()).push(") OR actor_user_id = ").push_bind(a.to_string());
+            $q.push(" AND (LOWER(actor_label) = LOWER(")
+                .push_bind(a.to_string())
+                .push(") OR actor_key_id = LOWER(")
+                .push_bind(a.to_string())
+                .push(") OR actor_user_id = ")
+                .push_bind(a.to_string());
             // An entry of an earlier litegen names a person by their address alone.
             $q.push(" OR (actor_user_id IS NULL AND LOWER(actor_label) = (SELECT LOWER(email) FROM users WHERE id = ").push_bind(a.to_string()).push(")))");
         }
-        if let Some(a) = filter.action { $q.push(" AND action = ").push_bind(a.to_string()); }
-        if let Some(t) = filter.target_id { $q.push(" AND target_id = ").push_bind(t.to_string()); }
-        if let Some(t) = filter.from { $q.push(" AND created_at >= ").push_bind($time(t)); }
-        if let Some(t) = filter.to { $q.push(" AND created_at <= ").push_bind($time(t)); }
+        if let Some(a) = filter.action {
+            $q.push(" AND action = ").push_bind(a.to_string());
+        }
+        if let Some(t) = filter.target_id {
+            $q.push(" AND target_id = ").push_bind(t.to_string());
+        }
+        if let Some(t) = filter.from {
+            $q.push(" AND created_at >= ").push_bind($time(t));
+        }
+        if let Some(t) = filter.to {
+            $q.push(" AND created_at <= ").push_bind($time(t));
+        }
     };
 }
 
@@ -274,7 +308,11 @@ macro_rules! read_batch {
         }
         $rows(&mut q, $way);
         if let ExportFrom::After(last) = $from {
-            q.push(format!(" AND (created_at, {number}) < (CAST(")).push_bind(last.at.clone()).push(concat!(" AS ", $moment, "), CAST(")).push_bind(last.in_turn.clone()).push(concat!(" AS ", $number, "))"));
+            q.push(format!(" AND (created_at, {number}) < (CAST("))
+                .push_bind(last.at.clone())
+                .push(concat!(" AS ", $moment, "), CAST("))
+                .push_bind(last.in_turn.clone())
+                .push(concat!(" AS ", $number, "))"));
         }
         q.push(format!(" ORDER BY created_at DESC, {number} DESC LIMIT ")).push_bind(i64::from(most));
         if let ExportFrom::Offset(rows) = $from {
@@ -754,7 +792,10 @@ mod tests {
             }
             for (filter, own) in [
                 (GenerationFilter { end_user: Some("e"), ..Default::default() }, "sqlite_autoindex_request_logs_1 (id=?)"),
-                (GenerationFilter { end_user: Some("e"), status: Some("completed"), key_id: Some("k"), from: now, ..Default::default() }, "sqlite_autoindex_request_logs_1 (id=?)"),
+                (
+                    GenerationFilter { end_user: Some("e"), status: Some("completed"), key_id: Some("k"), from: now, ..Default::default() },
+                    "sqlite_autoindex_request_logs_1 (id=?)",
+                ),
                 (GenerationFilter { tag: Some("t"), ..Default::default() }, "(request_id=? AND tag=?)"),
                 (GenerationFilter { tag: Some("t"), user_id: Some("u"), model: Some("m"), from: now, ..Default::default() }, "(request_id=? AND tag=?)"),
             ] {
@@ -766,15 +807,36 @@ mod tests {
 
         let theirs = |end_user: &str, tag: &str| Attribution { end_user: Some(end_user.into()), tags: vec![tag.into(), "all".into()], ..Default::default() };
         for (id, whose) in [("a", theirs("e", "t")), ("b", theirs("e", "u")), ("c", theirs("f", "t"))] {
-            db.log(&LoggedRequest { id, model: "m", provider: "p", status: "completed", media_type: "image", org_id: Some("o"), app_id: Some("a"), attributed: Some(&whose), ..Default::default() }).await.unwrap();
-            sqlx::query("INSERT INTO generations (id, model, provider, media_type, status, org_id, app_id) VALUES (?, 'm', 'p', 'image', 'completed', 'o', 'a')").bind(id).execute(db.pool()).await.unwrap();
+            db.log(&LoggedRequest {
+                id,
+                model: "m",
+                provider: "p",
+                status: "completed",
+                media_type: "image",
+                org_id: Some("o"),
+                app_id: Some("a"),
+                attributed: Some(&whose),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO generations (id, model, provider, media_type, status, org_id, app_id) VALUES (?, 'm', 'p', 'image', 'completed', 'o', 'a')",
+            )
+            .bind(id)
+            .execute(db.pool())
+            .await
+            .unwrap();
         }
         for way in [Way::FromTheFew, Way::BackInTime] {
             let mut asked = QueryBuilder::new("SELECT id");
             SqliteDatabase::push_logs_of(&mut asked, "o", Some("a"), &RequestLogFilter { tag: Some("t"), ..Default::default() }, way);
             let tagged: Vec<(String,)> = asked.push(" ORDER BY id").build_query_as().fetch_all(db.pool()).await.unwrap();
             assert_eq!(tagged, [("a".into(),), ("c".into(),)], "{way:?}");
-            for (filter, theirs) in [(GenerationFilter { end_user: Some("e"), ..Default::default() }, ["a", "b"]), (GenerationFilter { tag: Some("t"), ..Default::default() }, ["a", "c"])] {
+            for (filter, theirs) in [
+                (GenerationFilter { end_user: Some("e"), ..Default::default() }, ["a", "b"]),
+                (GenerationFilter { tag: Some("t"), ..Default::default() }, ["a", "c"]),
+            ] {
                 let mut asked = SqliteDatabase::generations_of("SELECT id", "o", Some("a"), &filter, way);
                 let made: Vec<(String,)> = asked.push(" ORDER BY id").build_query_as().fetch_all(db.pool()).await.unwrap();
                 assert_eq!(made, theirs.map(|id| (id.to_string(),)), "{way:?}, {filter:?}");
@@ -791,11 +853,24 @@ mod tests {
         };
         let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
         for way in [Way::FromTheFew, Way::BackInTime] {
-            let filter = GenerationFilter { end_user: Some("e"), tag: Some("t"), user_id: Some("u"), status: Some("completed"), from: Some(Utc::now()), ..Default::default() };
+            let filter = GenerationFilter {
+                end_user: Some("e"),
+                tag: Some("t"),
+                user_id: Some("u"),
+                status: Some("completed"),
+                from: Some(Utc::now()),
+                ..Default::default()
+            };
             let mut asked = PostgresDatabase::generations_of("SELECT COUNT(*)", "nobody's", Some("a"), &filter, way);
             assert_eq!(asked.build_query_as::<(i64,)>().fetch_one(db.pool()).await.unwrap(), (0,));
             let mut asked = QueryBuilder::new("SELECT COUNT(*)");
-            PostgresDatabase::push_logs_of(&mut asked, "nobody's", Some("a"), &RequestLogFilter { tag: Some("t"), model: Some("m"), ..Default::default() }, way);
+            PostgresDatabase::push_logs_of(
+                &mut asked,
+                "nobody's",
+                Some("a"),
+                &RequestLogFilter { tag: Some("t"), model: Some("m"), ..Default::default() },
+                way,
+            );
             assert_eq!(asked.build_query_as::<(i64,)>().fetch_one(db.pool()).await.unwrap(), (0,));
         }
     }

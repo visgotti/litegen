@@ -254,9 +254,8 @@ async fn an_imported_key_replaces_a_stored_pool() {
     let g = Gateway::new(&["keys.env"]).await;
     let vendor = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::any()).respond_with(wiremock::ResponseTemplate::new(500)).mount(&vendor).await;
-    let (status, _) = g
-        .call("PUT", "/v1/admin/providers/openai", MASTER_KEY, Some(json!({ "api_keys": "sk-old-pool-1:1,sk-old-pool-2:1", "api_base": vendor.uri() })))
-        .await;
+    let (status, _) =
+        g.call("PUT", "/v1/admin/providers/openai", MASTER_KEY, Some(json!({ "api_keys": "sk-old-pool-1:1,sk-old-pool-2:1", "api_base": vendor.uri() }))).await;
     assert_eq!(status, StatusCode::OK);
     let file = g.write("keys.env", "OPENAI_API_KEY=sk-openai-first-1111aaaa\n");
     let (_, answer) = g.import(json!({ "file": file, "overwrite": true })).await;
@@ -415,7 +414,10 @@ async fn litegens_own_settings_cannot_be_mapped_from_any_kind_of_config_file() {
         ("litegen.toml", format!("master_key = \"{SECRET}\"\nsecrets_key = \"{SECRET}\"\ndatabase_url = \"{SECRET}\"\nMY_FAL_THING = \"{SECRET}\"\n")),
         ("litegen.ini", format!("master_key = {SECRET}\nsecrets_key = {SECRET}\ndatabase_url = {SECRET}\nMY_FAL_THING = {SECRET}\n")),
         ("litegen.json5", format!("{{ master_key: '{SECRET}', secrets_key: '{SECRET}', database_url: '{SECRET}', MY_FAL_THING: '{SECRET}' }}")),
-        ("litegen.ron", format!("{{ \"master_key\": \"{SECRET}\", \"secrets_key\": \"{SECRET}\", \"database_url\": \"{SECRET}\", \"MY_FAL_THING\": \"{SECRET}\" }}")),
+        (
+            "litegen.ron",
+            format!("{{ \"master_key\": \"{SECRET}\", \"secrets_key\": \"{SECRET}\", \"database_url\": \"{SECRET}\", \"MY_FAL_THING\": \"{SECRET}\" }}"),
+        ),
     ] {
         let file = g.write(&format!("keys/{name}"), &text);
         for own in ["master_key", "secrets_key", "database_url"] {
@@ -528,7 +530,8 @@ async fn what_a_vendor_needs_beside_the_key_comes_with_it() {
     assert_eq!((&view["credentials_extra"], &view["region"]), (&json!({ "workspace_id": "llm-first1" }), &json!("eu-central-1")), "{view}");
 
     // The same key in another workspace is a change; one with none is not.
-    let yaml = g.write("keys/litegen.yaml", "providers:\n  alibaba:\n    api_key: sk-openai-first-1111aaaa\n    credentials_extra:\n      workspace_id: llm-second2\n");
+    let yaml = g
+        .write("keys/litegen.yaml", "providers:\n  alibaba:\n    api_key: sk-openai-first-1111aaaa\n    credentials_extra:\n      workspace_id: llm-second2\n");
     let (_, answer) = g.import(json!({ "file": yaml, "overwrite": true })).await;
     assert_eq!(outcome(&answer, "alibaba")["status"], "replaced", "{answer}");
     assert_eq!(g.provider("alibaba").await["credentials_extra"], json!({ "workspace_id": "llm-second2" }));
@@ -618,14 +621,13 @@ async fn a_file_others_can_read_is_warned_about() {
 async fn an_agent_imports_a_key_over_mcp_then_generates_with_it() {
     let vendor = wiremock::MockServer::start().await;
     let mut png = Vec::new();
-    image::RgbImage::from_pixel(64, 64, image::Rgb([200, 30, 30]))
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .unwrap();
+    image::RgbImage::from_pixel(64, 64, image::Rgb([200, 30, 30])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::header("authorization", "Bearer sk-openai-first-1111aaaa"))
-        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
-            json!({ "created": 1, "data": [{ "b64_json": base64::engine::general_purpose::STANDARD.encode(&png) }] }),
-        ))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({ "created": 1, "data": [{ "b64_json": base64::engine::general_purpose::STANDARD.encode(&png) }] })),
+        )
         .mount(&vendor)
         .await;
 
@@ -680,8 +682,7 @@ async fn an_agent_reads_which_imported_key_a_vendor_refuses() {
     vendor.reset().await;
     wiremock::Mock::given(wiremock::matchers::any()).respond_with(wiremock::ResponseTemplate::new(502)).mount(&vendor).await;
     let health = admin.call("get_provider_health", json!({})).await;
-    let openai: Vec<&Value> =
-        health["structuredContent"]["providers"].as_array().unwrap().iter().filter(|p| p["provider"] == "openai").collect();
+    let openai: Vec<&Value> = health["structuredContent"]["providers"].as_array().unwrap().iter().filter(|p| p["provider"] == "openai").collect();
     assert!(!openai.is_empty() && openai.iter().all(|p| p["healthy"] == false && p["key"] == "unknown"), "{health}");
 }
 
@@ -697,11 +698,7 @@ async fn bfl() -> wiremock::MockServer {
     let vendor = wiremock::MockServer::start().await;
     let credits = || wiremock::Mock::given(method("GET")).and(path("/v1/credits"));
     credits().and(header("x-key", GOOD)).respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({ "credits": 12.5 }))).mount(&vendor).await;
-    credits()
-        .respond_with(wiremock::ResponseTemplate::new(403).set_body_json(json!({ "detail": "Not authenticated" })))
-        .with_priority(9)
-        .mount(&vendor)
-        .await;
+    credits().respond_with(wiremock::ResponseTemplate::new(403).set_body_json(json!({ "detail": "Not authenticated" }))).with_priority(9).mount(&vendor).await;
     vendor
 }
 
@@ -731,7 +728,11 @@ async fn an_import_asks_the_vendor_and_keeps_a_refused_key_out() {
     for dry_run in [true, false] {
         let (_, done) = g.import_as_sent(json!({ "overwrite": true, "dry_run": dry_run })).await;
         let bfl = outcome(&done, "bfl");
-        assert_eq!((bfl["status"].as_str(), bfl["vendor"]["verdict"].as_str(), bfl["key_hint"].as_str()), (Some("refused"), Some("refused"), Some("…abcd")), "{bfl}");
+        assert_eq!(
+            (bfl["status"].as_str(), bfl["vendor"]["verdict"].as_str(), bfl["key_hint"].as_str()),
+            (Some("refused"), Some("refused"), Some("…abcd")),
+            "{bfl}"
+        );
         assert!(bfl["vendor"]["message"].as_str().unwrap().contains("Not authenticated"), "the vendor's own words: {bfl}");
         assert!(bfl["detail"].as_str().unwrap().contains("check: false"), "how to store it anyway: {bfl}");
         assert_eq!(g.provider("bfl").await["key_hint"], "…eeee", "the key that works stays");
@@ -784,7 +785,11 @@ async fn every_key_of_a_pool_is_asked_about() {
 async fn a_key_is_read_as_it_stands_or_not_at_all() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("keys.env");
-    std::fs::write(&path, "# the team's\nOPENAI_API_KEY=sk-1  # Ann's\nFAL_KEY=fal-1\nMESHY_API_KEY=msy-1   # Bob's\nXAI_API_KEY=xai-$a1b2\nBFL_API_KEY=bfl-1\n").unwrap();
+    std::fs::write(
+        &path,
+        "# the team's\nOPENAI_API_KEY=sk-1  # Ann's\nFAL_KEY=fal-1\nMESHY_API_KEY=msy-1   # Bob's\nXAI_API_KEY=xai-$a1b2\nBFL_API_KEY=bfl-1\n",
+    )
+    .unwrap();
     let file = litegen::management::key_import::read(&path).unwrap_or_else(|_| panic!("it is a file of keys"));
     let read: Vec<(&str, &str)> = file.variables.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
     assert_eq!(read, [("OPENAI_API_KEY", "sk-1"), ("FAL_KEY", "fal-1"), ("MESHY_API_KEY", "msy-1"), ("BFL_API_KEY", "bfl-1")]);

@@ -23,31 +23,38 @@ pub(crate) fn request_record(
             _ => 0,
         })
         .sum();
-    let refs: Vec<serde_json::Value> = crate::util::blocking::cpu_heavy(ref_bytes, || base.reference_images.iter().map(|r| {
-        let digest = |bytes: &[u8]| serde_json::json!({
-            "sha256": hex::encode(sha2::Sha256::digest(bytes)),
-            "bytes": bytes.len(),
-        });
-        let mut entry = match r.kind {
-            crate::types::RefImageKind::Url => serde_json::json!({ "url": r.value }),
-            crate::types::RefImageKind::Generation => serde_json::json!({ "generation_id": r.value }),
-            crate::types::RefImageKind::Upload => serde_json::json!({ "upload_id": r.value }),
-            crate::types::RefImageKind::Base64 => {
-                let raw = r.value.split_once(";base64,").map(|(_, b)| b).unwrap_or(&r.value);
-                match base64::engine::general_purpose::STANDARD.decode(raw.trim()) {
-                    Ok(bytes) => digest(&bytes),
-                    Err(_) => serde_json::json!({ "undecodable": true }),
-                }
-            }
-            crate::types::RefImageKind::Blob => match ctx.blob_parts.get(&r.value) {
-                Some((bytes, _)) => digest(bytes),
-                None => serde_json::json!({ "part": r.value }),
-            },
-        };
-        entry["role"] = serde_json::json!(r.role);
-        entry["type"] = serde_json::to_value(r.kind).unwrap_or(serde_json::Value::Null);
-        entry
-    }).collect());
+    let refs: Vec<serde_json::Value> = crate::util::blocking::cpu_heavy(ref_bytes, || {
+        base.reference_images
+            .iter()
+            .map(|r| {
+                let digest = |bytes: &[u8]| {
+                    serde_json::json!({
+                        "sha256": hex::encode(sha2::Sha256::digest(bytes)),
+                        "bytes": bytes.len(),
+                    })
+                };
+                let mut entry = match r.kind {
+                    crate::types::RefImageKind::Url => serde_json::json!({ "url": r.value }),
+                    crate::types::RefImageKind::Generation => serde_json::json!({ "generation_id": r.value }),
+                    crate::types::RefImageKind::Upload => serde_json::json!({ "upload_id": r.value }),
+                    crate::types::RefImageKind::Base64 => {
+                        let raw = r.value.split_once(";base64,").map(|(_, b)| b).unwrap_or(&r.value);
+                        match base64::engine::general_purpose::STANDARD.decode(raw.trim()) {
+                            Ok(bytes) => digest(&bytes),
+                            Err(_) => serde_json::json!({ "undecodable": true }),
+                        }
+                    }
+                    crate::types::RefImageKind::Blob => match ctx.blob_parts.get(&r.value) {
+                        Some((bytes, _)) => digest(bytes),
+                        None => serde_json::json!({ "part": r.value }),
+                    },
+                };
+                entry["role"] = serde_json::json!(r.role);
+                entry["type"] = serde_json::to_value(r.kind).unwrap_or(serde_json::Value::Null);
+                entry
+            })
+            .collect()
+    });
     serde_json::json!({
         "model": base.model,
         "prompt": base.prompt,
@@ -151,14 +158,17 @@ pub(in crate::api::handlers) async fn record_submitted(
     let (org_id, app_id) = (key_ctx.and_then(|c| c.org_id.clone()), key_ctx.and_then(|c| c.app_id.clone()));
     // Who it is charged against is what a refund gives back to (L18), and who
     // it was made for what a `file_access` hook compares. Nulls are left out.
-    let every_job = crate::db::merge_metadata(None, &serde_json::json!({
-        "request": request_record(job.base, job.params.clone(), job.ctx),
-        "billing": limits.billing(charge),
-        "end_user": attributed.end_user,
-        "vendor_account": job.vendor_account,
-        "vendor_model": job.vendor_model,
-        (crate::providers::JobKey::RECORDED_AS): job.vendor_key,
-    }));
+    let every_job = crate::db::merge_metadata(
+        None,
+        &serde_json::json!({
+            "request": request_record(job.base, job.params.clone(), job.ctx),
+            "billing": limits.billing(charge),
+            "end_user": attributed.end_user,
+            "vendor_account": job.vendor_account,
+            "vendor_model": job.vendor_model,
+            (crate::providers::JobKey::RECORDED_AS): job.vendor_key,
+        }),
+    );
     let metadata = crate::db::merge_metadata(Some(&every_job), &job.metadata);
     let artifact = RequestArtifact {
         request_id: job.id.to_string(),
@@ -206,14 +216,19 @@ pub(in crate::api::handlers) async fn record_submitted(
                 // Nobody waits for it any more where the caller has gone.
                 _ = told.send(so_far);
             };
-            let not_yet = |e: &sqlx::Error| {
-                tracing::warn!(generation_id = %id, model, provider, vendor_job_id = vendor_job, cost_usd = cost, error = %e, "a vendor has taken a job that can't be recorded just now; it is tried again until it is")
-            };
+            let not_yet = |e: &sqlx::Error| tracing::warn!(generation_id = %id, model, provider, vendor_job_id = vendor_job, cost_usd = cost, error = %e, "a vendor has taken a job that can't be recorded just now; it is tried again until it is");
             let recorded = until_it_stands(A_SUBMIT_WAITS, tell, not_yet, || db.record_job(&row)).await;
             limits.settle(&state, if recorded.is_ok() { charge } else { charge.undelivered() }).await;
             if recorded.is_err() {
                 let took = Duration::from_millis(latency_ms.max(0) as u64);
-                crate::measures::generation(crate::measures::Ended { media: media_type, provider: &provider, model: &model, status: "failed", took, charged_usd: 0.0 });
+                crate::measures::generation(crate::measures::Ended {
+                    media: media_type,
+                    provider: &provider,
+                    model: &model,
+                    status: "failed",
+                    took,
+                    charged_usd: 0.0,
+                });
                 let request = LoggedRequest {
                     id: &id,
                     model: &model,
@@ -479,8 +494,8 @@ mod request_record_tests {
 #[cfg(test)]
 mod failed_row_tests {
     use super::*;
-    use crate::db::sqlite::SqliteDatabase;
     use crate::db::prelude::*;
+    use crate::db::sqlite::SqliteDatabase;
     use crate::proxy::router::{ProxyError, VendorError};
 
     /// The one request-log row `e` leaves when an image of `mock/image-gen`
@@ -490,17 +505,21 @@ mod failed_row_tests {
         let state = crate::api::handlers::tests::tenant_scoping_tests::build_state(db.clone(), crate::config::Mode::SingleTenant, None).await;
         let schema = state.registry.get("mock/image-gen").expect("the mock image model").clone();
         let attributed = crate::management::types::Attribution::default();
-        log_failed_generation(&state, None, FailedGeneration {
-            what: "Image generation",
-            id_prefix: "litegen-img",
-            media_type: "image",
-            schema: &schema,
-            latency_ms: 5,
-            error: e,
-            prompt: Some("a fox"),
-            metadata: None,
-            attributed: &attributed,
-        })
+        log_failed_generation(
+            &state,
+            None,
+            FailedGeneration {
+                what: "Image generation",
+                id_prefix: "litegen-img",
+                media_type: "image",
+                schema: &schema,
+                latency_ms: 5,
+                error: e,
+                prompt: Some("a fox"),
+                metadata: None,
+                attributed: &attributed,
+            },
+        )
         .await;
         let (rows, _) = db.get_request_logs(1, 10).await.unwrap();
         assert_eq!(rows.len(), 1, "one failed row");
@@ -529,7 +548,16 @@ mod failed_row_tests {
     #[tokio::test]
     async fn a_failed_row_names_the_deployment_that_failed() {
         let vendor = VendorError { status: Some(502), code: None, message: "upstream".into() };
-        let e = ProxyError::VendorFailed { model: "mock/image-gen".into(), provider: "fal".into(), vendor, vendor_job_id: None, retryable: true, made: Default::default(), account: None, retry_after_secs: None };
+        let e = ProxyError::VendorFailed {
+            model: "mock/image-gen".into(),
+            provider: "fal".into(),
+            vendor,
+            vendor_job_id: None,
+            retryable: true,
+            made: Default::default(),
+            account: None,
+            retry_after_secs: None,
+        };
         let (row, _) = row_for(&e).await;
         assert_eq!(row.provider, "fal", "the row names the model's provider, not the deployment that failed");
         let (row, _) = row_for(&ProxyError::Internal("x".into())).await;

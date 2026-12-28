@@ -4,14 +4,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::AuthSpec;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
 };
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// Luma Dream Machine video generation provider.
@@ -29,9 +29,7 @@ pub struct LumaProvider {
 
 impl LumaProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("luma", "https://api.lumalabs.ai/dream-machine/v1", AuthSpec::bearer(), Duration::from_secs(600)),
-        }
+        Self { api: VendorApi::new("luma", "https://api.lumalabs.ai/dream-machine/v1", AuthSpec::bearer(), Duration::from_secs(600)) }
     }
 
     /// Map internal model IDs to the actual Luma API model name.
@@ -151,21 +149,14 @@ impl VideoProvider for LumaProvider {
 
         let request = with_json(self.api.post("generations")?, body);
         let data = send(request, "Luma", Call::Billed).await?.json()?;
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_id(&data, "/id", "Luma")?,
-            provider: "luma".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/id", "Luma")?, provider: "luma".to_string(), model: model.id.clone() })
     }
 
     /// Poll a generation (`GET {api_base}/generations/{id}`), reading `state`
     /// (`completed`/`failed`/`dreaming`) and `assets.video`.
     ///
     /// @see <https://docs.lumalabs.ai/reference/getgeneration> — get a generation
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let request = self.api.get(&format!("generations/{}", handle.provider_job_id))?;
         let data = send(request, "Luma", Call::Free).await?.json()?;
 
@@ -202,9 +193,9 @@ impl VideoProvider for LumaProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::{MockServer, Mock, ResponseTemplate};
-    use wiremock::matchers::{method, path};
     use crate::proxy::materializer::{MaterializedRef, MaterializedRefForm};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// L13: every catalog row has its own arm, and an id with none is refused
     /// rather than billed as another model.
@@ -224,18 +215,12 @@ mod tests {
 
     #[allow(dead_code)] // kept for symmetry with other provider test helpers
     fn empty_materialized() -> crate::proxy::materializer::MaterializedRequest {
-        crate::proxy::materializer::MaterializedRequest {
-            refs: vec![],
-        }
+        crate::proxy::materializer::MaterializedRequest { refs: vec![] }
     }
 
     fn materialized_with_first_frame(url: &str) -> crate::proxy::materializer::MaterializedRequest {
         crate::proxy::materializer::MaterializedRequest {
-            refs: vec![MaterializedRef {
-                role: "first_frame".to_string(),
-                form: MaterializedRefForm::Url(url.to_string()),
-                time_s: None,
-            }],
+            refs: vec![MaterializedRef { role: "first_frame".to_string(), form: MaterializedRefForm::Url(url.to_string()), time_s: None }],
         }
     }
 
@@ -274,8 +259,13 @@ mod tests {
             resolution: None,
             fps: None,
             extra: None,
-            camera: None, audio: None, r#loop: None,
-            source: None, direction: None, time_range: None, replace: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
         }
     }
 
@@ -321,7 +311,10 @@ mod tests {
 
     fn frames(roles: &[&str]) -> MaterializedRequest {
         MaterializedRequest {
-            refs: roles.iter().map(|r| MaterializedRef { role: r.to_string(), form: MaterializedRefForm::Url(format!("https://x/{r}.png")), time_s: None }).collect(),
+            refs: roles
+                .iter()
+                .map(|r| MaterializedRef { role: r.to_string(), form: MaterializedRefForm::Url(format!("https://x/{r}.png")), time_s: None })
+                .collect(),
         }
     }
 
@@ -392,7 +385,10 @@ mod tests {
                 .respond_with(ResponseTemplate::new(status).set_body_json(json!({ "detail": "Invalid API key is provided" })))
                 .mount(&server)
                 .await;
-            let err = make_provider(&server.uri()).generate(&ref_schema("luma/ray-2"), &make_base("a lighthouse", "luma/ray-2"), &make_extras(), &frames(&[])).await.unwrap_err();
+            let err = make_provider(&server.uri())
+                .generate(&ref_schema("luma/ray-2"), &make_base("a lighthouse", "luma/ray-2"), &make_extras(), &frames(&[]))
+                .await
+                .unwrap_err();
             match err {
                 ProviderError::RequestFailed { message, retryable: r, .. } => {
                     assert!(message.contains("Invalid API key"), "{message}");

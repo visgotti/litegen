@@ -388,14 +388,17 @@ mod tests {
         let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hooks");
         let configs: Vec<HookConfig> = entries.iter().map(|e| serde_json::from_value(e.clone()).unwrap()).collect();
         let hooks = HookSet::start(&configs, &fixtures, limits(4)).await.unwrap().unwrap();
-        let probe = |req: Request| async move { if req.extensions().get::<PreCallView>().is_some() { "kept" } else { "dropped" } };
+        let probe = |req: Request| async move {
+            if req.extensions().get::<PreCallView>().is_some() {
+                "kept"
+            } else {
+                "dropped"
+            }
+        };
         let app = axum::Router::new()
             .route("/v1/images/generations", post(probe))
             .layer(axum::middleware::from_fn_with_state((hooks, RouteGroup::Generations, Arc::new(InFlightLimit::new(4))), pre_call_layer));
-        let req = Request::post("/v1/images/generations")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"prompt":"a fox"}"#))
-            .unwrap();
+        let req = Request::post("/v1/images/generations").header("content-type", "application/json").body(Body::from(r#"{"prompt":"a fox"}"#)).unwrap();
         let resp = app.oneshot(req).await.unwrap();
         String::from_utf8(axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
     }
@@ -448,7 +451,17 @@ mod tests {
             seen.push((group.name(), view["body"].clone()));
         }
         let read = json!({ "probe": 1 });
-        assert_eq!(seen, vec![("generations", read.clone()), ("cost", read.clone()), ("status", read.clone()), ("convert", Value::Null), ("files", Value::Null), ("jobs", read)]);
+        assert_eq!(
+            seen,
+            vec![
+                ("generations", read.clone()),
+                ("cost", read.clone()),
+                ("status", read.clone()),
+                ("convert", Value::Null),
+                ("files", Value::Null),
+                ("jobs", read)
+            ]
+        );
     }
 
     /// A hook layer counts the requests its hooks look at, and none that go on
@@ -481,7 +494,8 @@ mod tests {
                 _ => routes.layer(axum::middleware::from_fn_with_state(state, post_call_layer)),
             };
             let ask = || {
-                let request = Request::post("/v1/images/generations").header("content-type", "application/json").body(Body::from(r#"{"prompt":"a fox"}"#)).unwrap();
+                let request =
+                    Request::post("/v1/images/generations").header("content-type", "application/json").body(Body::from(r#"{"prompt":"a fox"}"#)).unwrap();
                 tokio::spawn(app.clone().oneshot(request))
             };
             let mut both = Vec::new();

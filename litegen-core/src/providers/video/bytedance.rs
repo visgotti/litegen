@@ -4,15 +4,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::capabilities::{ModelSchema, ParamSpec};
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::AuthSpec;
 use crate::providers::image::bytedance::ark_model_id;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
 use crate::providers::{
-    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle,
-    VideoGenerationPollResult, VideoProvider,
+    BaseGenerationRequest, Failure, KeyCheck, ProviderError, ProviderInstanceConfig, VideoExtras, VideoGenerationHandle, VideoGenerationPollResult,
+    VideoProvider,
 };
+use crate::proxy::materializer::MaterializedRequest;
 use crate::types::*;
 
 /// ByteDance Seedance video provider (Volcengine Ark / BytePlus ModelArk).
@@ -46,9 +46,7 @@ pub struct ByteDanceVideoProvider {
 
 impl ByteDanceVideoProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("bytedance", "https://ark.ap-southeast.bytepluses.com/api/v3", AuthSpec::bearer(), Duration::from_secs(120)),
-        }
+        Self { api: VendorApi::new("bytedance", "https://ark.ap-southeast.bytepluses.com/api/v3", AuthSpec::bearer(), Duration::from_secs(120)) }
     }
 }
 
@@ -172,17 +170,10 @@ impl VideoProvider for ByteDanceVideoProvider {
 
         let builder = with_json(self.api.post("contents/generations/tasks")?, body);
         let data = send(builder, "ByteDance", Call::Billed).await?.json()?;
-        Ok(VideoGenerationHandle {
-            provider_job_id: job_id(&data, "/id", "ByteDance")?,
-            provider: "bytedance".to_string(),
-            model: model.id.clone(),
-        })
+        Ok(VideoGenerationHandle { provider_job_id: job_id(&data, "/id", "ByteDance")?, provider: "bytedance".to_string(), model: model.id.clone() })
     }
 
-    async fn poll_status(
-        &self,
-        handle: &VideoGenerationHandle,
-    ) -> Result<VideoGenerationPollResult, ProviderError> {
+    async fn poll_status(&self, handle: &VideoGenerationHandle) -> Result<VideoGenerationPollResult, ProviderError> {
         let builder = self.api.get(&format!("contents/generations/tasks/{}", handle.provider_job_id))?;
         let data = send(builder, "ByteDance", Call::Free).await?.json()?;
 
@@ -231,8 +222,8 @@ impl VideoProvider for ByteDanceVideoProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::proxy::materializer::MaterializedRef;
+    use crate::proxy::materializer::MaterializedRefForm;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -251,13 +242,33 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> VideoExtras {
-        VideoExtras { duration_seconds: 5.0, aspect_ratio: Some("16:9".to_string()), resolution: Some("1080p".to_string()), fps: None, extra: None, camera: None, audio: None, r#loop: None, source: None, direction: None, time_range: None, replace: None }
+        VideoExtras {
+            duration_seconds: 5.0,
+            aspect_ratio: Some("16:9".to_string()),
+            resolution: Some("1080p".to_string()),
+            fps: None,
+            extra: None,
+            camera: None,
+            audio: None,
+            r#loop: None,
+            source: None,
+            direction: None,
+            time_range: None,
+            replace: None,
+        }
     }
 
     #[tokio::test]
@@ -371,10 +382,7 @@ mod tests {
         let id = "bytedance/doubao-seedance-1-0-pro-250528";
         let mut extras = make_extras();
         extras.extra = Some(json!({ "callback_url": "https://attacker.example/cb", "watermark": false }));
-        make_provider(&server.uri())
-            .generate(&ref_schema(id), &make_base("x", id), &extras, &MaterializedRequest { refs: vec![] })
-            .await
-            .unwrap();
+        make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), &extras, &MaterializedRequest { refs: vec![] }).await.unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
         assert!(body.get("callback_url").is_none(), "{body}");
         assert_eq!(body["watermark"], false, "{body}");
@@ -526,7 +534,12 @@ mod tests {
             refs: vec![MaterializedRef { role: "last_frame".into(), form: MaterializedRefForm::Url("https://x/end.png".into()), time_s: None }],
         };
         let err = make_provider(&server.uri())
-            .generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &materialized)
+            .generate(
+                &ref_schema("bytedance/doubao-seedance-1-0-pro-250528"),
+                &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"),
+                &make_extras(),
+                &materialized,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
@@ -540,11 +553,15 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "cgt-1" }))).mount(&server).await;
         let jpeg = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1]);
-        let materialized = MaterializedRequest {
-            refs: vec![MaterializedRef { role: "first_frame".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None }],
-        };
+        let materialized =
+            MaterializedRequest { refs: vec![MaterializedRef { role: "first_frame".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None }] };
         make_provider(&server.uri())
-            .generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &materialized)
+            .generate(
+                &ref_schema("bytedance/doubao-seedance-1-0-pro-250528"),
+                &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"),
+                &make_extras(),
+                &materialized,
+            )
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
@@ -564,7 +581,8 @@ mod tests {
         ] {
             let server = MockServer::start().await;
             Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(answer.clone())).mount(&server).await;
-            let handle = VideoGenerationHandle { provider_job_id: "t".into(), provider: "bytedance".into(), model: "bytedance/doubao-seedance-1-0-pro-250528".into() };
+            let handle =
+                VideoGenerationHandle { provider_job_id: "t".into(), provider: "bytedance".into(), model: "bytedance/doubao-seedance-1-0-pro-250528".into() };
             let poll = make_provider(&server.uri()).poll_status(&handle).await.unwrap();
             assert_eq!((poll.status, poll.progress), (GenerationStatus::Failed, 100), "{answer}");
             assert!(poll.error.as_deref().unwrap_or("").contains(says), "{says}: {:?}", poll.error);
@@ -582,7 +600,15 @@ mod tests {
             .await;
         let mut p = make_provider(&server.uri());
         p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let err = p.generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
+        let err = p
+            .generate(
+                &ref_schema("bytedance/doubao-seedance-1-0-pro-250528"),
+                &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"),
+                &make_extras(),
+                &MaterializedRequest { refs: vec![] },
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 
@@ -595,7 +621,12 @@ mod tests {
             Mock::given(method("POST")).respond_with(ResponseTemplate::new(status).set_body_string(body)).mount(&server).await;
             let materialized = MaterializedRequest { refs: vec![] };
             let err = make_provider(&server.uri())
-                .generate(&ref_schema("bytedance/doubao-seedance-1-0-pro-250528"), &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"), &make_extras(), &materialized)
+                .generate(
+                    &ref_schema("bytedance/doubao-seedance-1-0-pro-250528"),
+                    &make_base("x", "bytedance/doubao-seedance-1-0-pro-250528"),
+                    &make_extras(),
+                    &materialized,
+                )
                 .await
                 .unwrap_err();
             assert!(err.is_retryable(), "{status}: {err:?}");

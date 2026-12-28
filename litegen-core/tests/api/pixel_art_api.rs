@@ -1,10 +1,10 @@
 //! Native pixel art (PixelGenie L16): models that draw at native size, a
 //! `palette` they keep to, and `directions` returned one labelled image each.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -39,9 +39,13 @@ fn hex(p: &image::Rgba<u8>) -> String {
 async fn a_forced_palette_comes_back_at_native_size_in_only_its_colours() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let palette = sixteen();
-    let (s, resp) = post(&app, json!({
-        "model": "mock/pixel-art-image", "prompt": "a knight", "size": "32x48", "palette": palette, "response_format": "b64_json",
-    })).await;
+    let (s, resp) = post(
+        &app,
+        json!({
+            "model": "mock/pixel-art-image", "prompt": "a knight", "size": "32x48", "palette": palette, "response_format": "b64_json",
+        }),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{resp}");
     let img = pixels(&resp["data"][0]);
     assert_eq!(img.dimensions(), (32, 48), "native size, never upscaled");

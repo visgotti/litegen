@@ -33,8 +33,7 @@ pub enum RouteGroup {
 
 impl RouteGroup {
     /// Every group.
-    pub const ALL: [RouteGroup; 6] =
-        [RouteGroup::Generations, RouteGroup::Cost, RouteGroup::Status, RouteGroup::Convert, RouteGroup::Files, RouteGroup::Jobs];
+    pub const ALL: [RouteGroup; 6] = [RouteGroup::Generations, RouteGroup::Cost, RouteGroup::Status, RouteGroup::Convert, RouteGroup::Files, RouteGroup::Jobs];
 
     /// Where a hook entry without `routes:` runs: every group but the jobs.
     /// The dashboard reads a generation with its session, and an auth hook
@@ -331,18 +330,13 @@ mod tests {
         assert_eq!(program(serde_json::json!({ "path": "a.ts" })), "bun");
         assert_eq!(program(serde_json::json!({ "path": "a.py", "command": "/opt/venv/bin/python" })), "/opt/venv/bin/python");
 
-        let env = hook(serde_json::json!({ "path": "a.py", "env": { "JWKS_URL": "https://id.example/jwks" } }))
-            .resolve(dir.path())
-            .unwrap()
-            .env;
+        let env = hook(serde_json::json!({ "path": "a.py", "env": { "JWKS_URL": "https://id.example/jwks" } })).resolve(dir.path()).unwrap().env;
         assert_eq!(env.get("JWKS_URL").map(String::as_str), Some("https://id.example/jwks"));
     }
 
     /// A hook entry's `routes:`, as written, or the error that refuses it.
     fn routes_of(routes: serde_json::Value) -> Result<Option<Vec<RouteGroup>>, String> {
-        serde_json::from_value::<HookConfig>(serde_json::json!({ "path": "a.py", "routes": routes }))
-            .map(|h| h.routes)
-            .map_err(|e| e.to_string())
+        serde_json::from_value::<HookConfig>(serde_json::json!({ "path": "a.py", "routes": routes })).map(|h| h.routes).map_err(|e| e.to_string())
     }
 
     #[test]
@@ -487,9 +481,8 @@ mod tests {
         let dir = dir_with(&["litegen.yaml"]);
         std::fs::create_dir(dir.path().join("conf")).unwrap();
         std::fs::write(dir.path().join("conf/site.yaml"), "hooks:\n  - path: hooks/auth.py\n").unwrap();
-        let file = crate::config::config_file(dir.path(), Some(Path::new("conf/site.yaml")), &std::collections::HashMap::new())
-            .unwrap()
-            .expect("the named file");
+        let file =
+            crate::config::config_file(dir.path(), Some(Path::new("conf/site.yaml")), &std::collections::HashMap::new()).unwrap().expect("the named file");
         let hooks = hooks_in_config_file(&file).unwrap();
         assert_eq!(hooks.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["hooks/auth.py"]);
     }

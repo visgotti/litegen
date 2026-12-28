@@ -261,8 +261,14 @@ fn a_key_keeps_what_may_have_been_billed_and_lets_go_of_what_may_pass() {
 #[test]
 fn an_account_in_trouble_is_not_the_callers_to_fix() {
     let said = |code: &str| Some(serde_json::json!({ "error": { "message": "m", "type": code, "code": code } }));
-    let failed = |status: u16, code: &str| ProviderError::RequestFailed { message: "no".into(), status_code: Some(status), provider_error: said(code), retryable: status == 429 };
-    let limited = |ms: u64, code: &str| ProviderError::RateLimited { provider: "openai".into(), retry_after_ms: ms, message: "no".into(), provider_error: said(code) };
+    let failed = |status: u16, code: &str| ProviderError::RequestFailed {
+        message: "no".into(),
+        status_code: Some(status),
+        provider_error: said(code),
+        retryable: status == 429,
+    };
+    let limited =
+        |ms: u64, code: &str| ProviderError::RateLimited { provider: "openai".into(), retry_after_ms: ms, message: "no".into(), provider_error: said(code) };
     for (error, trouble, status, again, wait) in [
         (failed(401, "invalid_api_key"), KeyTrouble::Refused, 424, false, None),
         (failed(400, "billing_hard_limit_reached"), KeyTrouble::NoCredit, 424, false, None),

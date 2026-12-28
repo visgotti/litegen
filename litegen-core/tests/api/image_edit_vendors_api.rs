@@ -31,9 +31,17 @@ fn init_png(w: u32, h: u32) -> Vec<u8> {
 
 /// A white-edits mask: white inside `(x, y, w, h)`.
 fn mask_png(w: u32, h: u32, r: (u32, u32, u32, u32)) -> Vec<u8> {
-    png(&ImageBuffer::from_fn(w, h, |x, y| {
-        if x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3 { Rgba([255, 255, 255, 255]) } else { Rgba([0, 0, 0, 255]) }
-    }))
+    png(&ImageBuffer::from_fn(
+        w,
+        h,
+        |x, y| {
+            if x >= r.0 && x < r.0 + r.2 && y >= r.1 && y < r.1 + r.3 {
+                Rgba([255, 255, 255, 255])
+            } else {
+                Rgba([0, 0, 0, 255])
+            }
+        },
+    ))
 }
 
 /// The bytes of one part of a multipart body.
@@ -55,17 +63,10 @@ async fn app_with_vendors(server: &MockServer) -> axum::Router {
     let dir = tempfile::tempdir().unwrap().keep();
     let uri = server.uri();
     let (app, _db) = harness::app_with(&dir, move |cfg| {
-        for (name, base) in [
-            ("openai", format!("{uri}/v1/images/generations")),
-            ("bfl", uri.clone()),
-            ("google", uri.clone()),
-            ("ideogram", uri.clone()),
-            ("fal", uri.clone()),
-        ] {
-            cfg.providers.insert(
-                name.to_string(),
-                serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap(),
-            );
+        for (name, base) in
+            [("openai", format!("{uri}/v1/images/generations")), ("bfl", uri.clone()), ("google", uri.clone()), ("ideogram", uri.clone()), ("fal", uri.clone())]
+        {
+            cfg.providers.insert(name.to_string(), serde_json::from_value(json!({ "enabled": true, "api_key": "k", "api_base": base })).unwrap());
         }
     })
     .await;
@@ -258,7 +259,8 @@ async fn fal_erase_grows_its_own_mask_when_asked() {
     let server = MockServer::start().await;
     mount_fal_erase(&server).await;
     let app = app_with_vendors(&server).await;
-    let (s, resp) = post(&app, edit_body("fal/flux-pro-erase", &init_png(32, 32), Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({ "prompt": "", "mask_grow_px": 6 }))).await;
+    let (s, resp) =
+        post(&app, edit_body("fal/flux-pro-erase", &init_png(32, 32), Some(&mask_png(32, 32, (4, 4, 8, 8))), json!({ "prompt": "", "mask_grow_px": 6 }))).await;
     assert_eq!(s, StatusCode::OK, "{resp}");
     let body: Value = serde_json::from_slice(&sent_to(&server, "/fal-ai/flux-pro/v1/erase").await).unwrap();
     assert_eq!(body["dilate_pixels"], 6);
@@ -287,7 +289,11 @@ async fn a_region_reaches_ideogram_as_its_exact_context_window() {
     let server = MockServer::start().await;
     mount_ideogram(&server).await;
     let app = app_with_vendors(&server).await;
-    let (s, resp) = post(&app, edit_body("ideogram/ideogram-4-5-precise-edit", &init_png(1024, 768), None, json!({ "region": { "x": 384, "y": 256, "w": 300, "h": 260 } }))).await;
+    let (s, resp) = post(
+        &app,
+        edit_body("ideogram/ideogram-4-5-precise-edit", &init_png(1024, 768), None, json!({ "region": { "x": 384, "y": 256, "w": 300, "h": 260 } })),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{resp}");
     let body = sent_to(&server, "/v2/image/precise-edit/ideogram-4-5").await;
     assert_eq!(text_part(&body, "context_window").as_deref(), Some("256,384,516,684"), "y_min,x_min,y_max,x_max, ends exclusive");
@@ -300,7 +306,9 @@ async fn a_small_region_reaches_ideogram_as_a_256_window_and_its_exact_area_in_b
     let server = MockServer::start().await;
     mount_ideogram(&server).await;
     let app = app_with_vendors(&server).await;
-    let (s, resp) = post(&app, edit_body("ideogram/ideogram-4-5-precise-edit", &init_png(1024, 768), None, json!({ "region": { "x": 384, "y": 256, "w": 128, "h": 64 } }))).await;
+    let (s, resp) =
+        post(&app, edit_body("ideogram/ideogram-4-5-precise-edit", &init_png(1024, 768), None, json!({ "region": { "x": 384, "y": 256, "w": 128, "h": 64 } })))
+            .await;
     assert_eq!(s, StatusCode::OK, "{resp}");
     let body = sent_to(&server, "/v2/image/precise-edit/ideogram-4-5").await;
     assert_eq!(text_part(&body, "context_window").as_deref(), Some("160,320,416,576"));

@@ -67,7 +67,11 @@ async fn cancel_job(state: Arc<AppState>, ctx: KeyContext, gen: crate::types::Ge
     let (row, refunded_usd) = match finish_generation(&state.db, &notify, &gen, cancelled).await {
         Ok(JobEnded::Here { row, refunded_usd }) => (row, refunded_usd),
         Ok(JobEnded::Busy) => {
-            return error(StatusCode::CONFLICT, "generation_finishing", &format!("generation {id} is finishing: its vendor is done and litegen is storing the result; read it again in a moment"));
+            return error(
+                StatusCode::CONFLICT,
+                "generation_finishing",
+                &format!("generation {id} is finishing: its vendor is done and litegen is storing the result; read it again in a moment"),
+            );
         }
         Ok(JobEnded::Before(_)) => {
             return error(StatusCode::CONFLICT, "generation_finished", "Generation cannot be cancelled: not in pending or processing state");
@@ -109,7 +113,13 @@ async fn cancel_job(state: Arc<AppState>, ctx: KeyContext, gen: crate::types::Ge
 /// its row's metadata). Its vendor says what it made of the job, if it said
 /// anything (`outcome`): what the row says of it is as old as the poller's last
 /// look, and it may have begun, or ended, since.
-async fn counts_unless_nothing_was_made(db: &dyn crate::db::DatabaseStore, id: &str, billed_to: Option<&serde_json::Value>, usd: f64, outcome: Option<(CancelOutcome, Made)>) {
+async fn counts_unless_nothing_was_made(
+    db: &dyn crate::db::DatabaseStore,
+    id: &str,
+    billed_to: Option<&serde_json::Value>,
+    usd: f64,
+    outcome: Option<(CancelOutcome, Made)>,
+) {
     use crate::management::enforce::{let_go_by_its_vendor, say_undelivered_job};
     match outcome {
         Some((_, Made::Nothing)) => let_go_by_its_vendor(db, billed_to, usd).await,
@@ -151,10 +161,7 @@ impl crate::providers::FetchGate for NobodyTakesIt {
 /// from its row as the poller rebuilds it, on the key of the vendor account
 /// the job ran on (`resolve_job_credential`). `None` when the vendor could
 /// not be asked.
-async fn cancel_video_at_vendor(
-    state: Arc<AppState>,
-    gen: crate::types::Generation,
-) -> Option<(CancelOutcome, Made)> {
+async fn cancel_video_at_vendor(state: Arc<AppState>, gen: crate::types::Generation) -> Option<(CancelOutcome, Made)> {
     let creds = crate::proxy::poller::resolve_job_credential(&state.db, state.secrets_key, &gen).await;
     cancel_video_on(state, gen, None, creds).await
 }
@@ -348,11 +355,9 @@ pub(crate) async fn stop_jobs_left_running(state: &Arc<AppState>, jobs: JobsLeft
 mod model3d_vendor_cancel_tests {
     //! A cancelled 3D generation is stopped at the vendor, not only relabelled
     //! here: a queued fal job nobody cancels still runs, and bills.
-    use crate::db::testing::TestStore;
     use super::*;
-    use crate::providers::{
-        KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderInstanceConfig,
-    };
+    use crate::db::testing::TestStore;
+    use crate::providers::{KeyCheck, Model3dExtras, Model3dGenerationHandle, Model3dGenerationPollResult, Model3dProvider, ProviderInstanceConfig};
     use std::sync::Mutex;
 
     /// Records every handle it is asked to cancel.
@@ -363,9 +368,13 @@ mod model3d_vendor_cancel_tests {
 
     #[async_trait::async_trait]
     impl Model3dProvider for RecordingProvider {
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _m: &crate::capabilities::ModelSchema,
@@ -437,12 +446,8 @@ mod model3d_vendor_cancel_tests {
         let submitted_by = Arc::new(RecordingProvider::default());
         let registered = Arc::new(RecordingProvider::default());
         let state = state_with(registered.clone()).await;
-        let handle = Model3dGenerationHandle {
-            provider_job_id: "vendor-job-9".into(),
-            provider: "mock".into(),
-            model: "mock/mesh-3d".into(),
-            stage_context: None,
-        };
+        let handle =
+            Model3dGenerationHandle { provider_job_id: "vendor-job-9".into(), provider: "mock".into(), model: "mock/mesh-3d".into(), stage_context: None };
         cancel_model3d_at_vendor(state, row(None), Some((handle, submitted_by.clone()))).await;
         assert_eq!(submitted_by.cancelled.lock().unwrap().len(), 1, "the submitting instance cancels");
         assert!(registered.cancelled.lock().unwrap().is_empty(), "not a platform-default instance");
@@ -474,9 +479,13 @@ mod model3d_vendor_cancel_tests {
 
     #[async_trait::async_trait]
     impl crate::providers::VideoProvider for RecordingVideoProvider {
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _m: &crate::capabilities::ModelSchema,
@@ -544,9 +553,13 @@ mod model3d_vendor_cancel_tests {
 
     #[async_trait::async_trait]
     impl crate::providers::VideoProvider for OverAtItsVendor {
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _m: &crate::capabilities::ModelSchema,
@@ -597,9 +610,13 @@ mod model3d_vendor_cancel_tests {
 
     #[async_trait::async_trait]
     impl crate::providers::VideoProvider for SilentVendor {
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _m: &crate::capabilities::ModelSchema,

@@ -58,12 +58,8 @@ async fn deleting_an_org_deletes_its_apps_files_in_litegens_store() {
         };
         db.create_application(&application).await.unwrap();
         let id = format!("litegen-3d-org-going-{n}");
-        let url = state
-            .router
-            .model3d_store
-            .put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary")
-            .await
-            .unwrap();
+        let url =
+            state.router.model3d_store.put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary").await.unwrap();
         db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, Some(&org.id), Some(&application.id)).await.unwrap();
         let meta = serde_json::json!({ "assets": [{ "index": 0, "kind": "mesh", "format": "glb", "url": url }] });
         db.update_generation_if_active(&id, "completed", 100, Some(&url), None, Some(now), Some(&meta)).await.unwrap();
@@ -96,7 +92,15 @@ async fn who_deleted_an_org_is_in_the_operators_log() {
     let master = "operators-key";
     let app = harness::app_over_with(db.clone(), dir.path(), |_| {}, Some(master), litegen::config::Mode::Hosted).await;
     let now = chrono::Utc::now();
-    let org = litegen::types::Organization { id: "org-gone".into(), name: "Gone".into(), slug: "gone".into(), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = litegen::types::Organization {
+        id: "org-gone".into(),
+        name: "Gone".into(),
+        slug: "gone".into(),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
     let ask = async |method: &str, path: &str| {
         let req = Request::builder().method(method).uri(path).header("authorization", format!("Bearer {master}")).body(Body::empty()).unwrap();

@@ -13,10 +13,10 @@
 //!       cargo test --lib db::postgres_tests
 //!   dropdb litegen_stats_test
 
-use crate::db::prelude::*;
 use super::door::Door;
 use super::{DatabaseStore, PostgresDatabase};
 use crate::api::middleware::{DEFAULT_APP_ID, DEFAULT_ORG_ID};
+use crate::db::prelude::*;
 use uuid::Uuid;
 
 /// Regression for the Overview-page decode error seen right after login:
@@ -39,58 +39,30 @@ async fn stats_queries_decode_avg_latency_against_postgres() {
         return;
     };
 
-    let db = PostgresDatabase::connect(&url)
-        .await
-        .expect("connect + migrate against the test Postgres");
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
 
     // One completed request with a real, non-zero latency so AVG(latency_ms)
     // produces an actual NUMERIC value (not merely NULL→0.0). org_id/app_id left
     // as None default to the migration-seeded Default org/app, satisfying the FKs.
-    db.log_request(
-        &Uuid::new_v4().to_string(),
-        "test-model",
-        "test-provider",
-        "completed",
-        "image",
-        0.25,
-        120,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("insert request_log");
+    db.log_request(&Uuid::new_v4().to_string(), "test-model", "test-provider", "completed", "image", 0.25, 120, None, None, None, None)
+        .await
+        .expect("insert request_log");
 
     // Global Overview stats — must decode, not 500. Exercises the totals, model,
     // and provider queries (all three carry an AVG(latency_ms) column).
-    let global = db
-        .get_stats_for_tenant(DEFAULT_ORG_ID, None, None, &[], 30)
-        .await
-        .expect("get_stats_for_tenant must decode AVG(latency_ms) NUMERIC into f64");
+    let global = db.get_stats_for_tenant(DEFAULT_ORG_ID, None, None, &[], 30).await.expect("get_stats_for_tenant must decode AVG(latency_ms) NUMERIC into f64");
     assert!(global.total_requests >= 1, "inserted row should be counted");
     assert!(global.avg_latency_ms > 0.0, "avg latency should reflect the 120ms row");
-    assert!(
-        global.providers_used.iter().any(|p| p.provider == "test-provider"),
-        "provider stats query must decode and surface the inserted provider",
-    );
-    assert!(
-        global.models_used.iter().any(|m| m.model == "test-model"),
-        "model stats query must decode and surface the inserted model",
-    );
+    assert!(global.providers_used.iter().any(|p| p.provider == "test-provider"), "provider stats query must decode and surface the inserted provider",);
+    assert!(global.models_used.iter().any(|m| m.model == "test-model"), "model stats query must decode and surface the inserted model",);
 
     // Tenant-scoped Overview stats — the exact path that errored after login.
-    let by_org = db
-        .get_stats_for_tenant(DEFAULT_ORG_ID, None, None, &[], 30)
-        .await
-        .expect("get_stats_for_tenant (org) must decode AVG(latency_ms)");
+    let by_org = db.get_stats_for_tenant(DEFAULT_ORG_ID, None, None, &[], 30).await.expect("get_stats_for_tenant (org) must decode AVG(latency_ms)");
     assert!(by_org.total_requests >= 1);
     assert!(by_org.avg_latency_ms > 0.0);
 
-    let by_app = db
-        .get_stats_for_tenant(DEFAULT_ORG_ID, Some(DEFAULT_APP_ID), None, &[], 30)
-        .await
-        .expect("get_stats_for_tenant (org+app) must decode AVG(latency_ms)");
+    let by_app =
+        db.get_stats_for_tenant(DEFAULT_ORG_ID, Some(DEFAULT_APP_ID), None, &[], 30).await.expect("get_stats_for_tenant (org+app) must decode AVG(latency_ms)");
     assert!(by_app.total_requests >= 1);
     assert!(by_app.avg_latency_ms > 0.0);
 }
@@ -119,16 +91,12 @@ async fn generations_decode_cost_usd_against_postgres() {
         return;
     };
 
-    let db = PostgresDatabase::connect(&url)
-        .await
-        .expect("connect + migrate against the test Postgres");
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
 
     // org_id/app_id left None default to the seeded Default org/app; key_id None
     // is allowed (nullable FK to api_keys).
     let id = Uuid::new_v4().to_string();
-    db.insert_generation(&id, None, "test-model", "test-provider", "image", None, 0.5, None, None)
-        .await
-        .expect("insert_generation");
+    db.insert_generation(&id, None, "test-model", "test-provider", "image", None, 0.5, None, None).await.expect("insert_generation");
 
     // The exact FromRow decode path the Generations dashboard tab / API hits.
     let got = db
@@ -166,25 +134,15 @@ async fn org_provider_credentials_list_decodes_created_at_against_postgres() {
         return;
     };
 
-    let db = PostgresDatabase::connect(&url)
-        .await
-        .expect("connect + migrate against the test Postgres");
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
 
     // Store a credential under the seeded Default org (created on connect).
     let org_id = crate::api::middleware::DEFAULT_ORG_ID;
-    db.upsert_org_provider_credential(org_id, "fal", "ciphertext", "nonce", Some("…1234"))
-        .await
-        .expect("upsert_org_provider_credential");
+    db.upsert_org_provider_credential(org_id, "fal", "ciphertext", "nonce", Some("…1234")).await.expect("upsert_org_provider_credential");
 
     // The exact FromRow decode path the Providers dashboard tab / API hits.
-    let listed = db
-        .list_org_provider_credentials(org_id)
-        .await
-        .expect("list_org_provider_credentials must decode created_at (timestamptz) into DateTime<Utc>");
-    assert!(
-        listed.iter().any(|c| c.provider == "fal"),
-        "the stored fal credential should be listed"
-    );
+    let listed = db.list_org_provider_credentials(org_id).await.expect("list_org_provider_credentials must decode created_at (timestamptz) into DateTime<Utc>");
+    assert!(listed.iter().any(|c| c.provider == "fal"), "the stored fal credential should be listed");
 }
 
 /// Links signed over Postgres go by Postgres's clock, however wrong
@@ -217,35 +175,22 @@ async fn request_log_status_update_round_trips_against_postgres() {
         return;
     };
 
-    let db = PostgresDatabase::connect(&url)
-        .await
-        .expect("connect + migrate against the test Postgres");
+    let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
 
     let id = Uuid::new_v4().to_string();
     // 999_999 ms (~16 min) is a submit-time latency no test run can reach, so
     // the async re-stamp below shows up without pinning a wall-clock number.
     let started = std::time::Instant::now();
-    db.log_request(&id, "test-model", "test-provider", "pending", "model3d", 0.0, 999_999, None, None, None, None)
-        .await
-        .expect("insert request_log");
+    db.log_request(&id, "test-model", "test-provider", "pending", "model3d", 0.0, 999_999, None, None, None, None).await.expect("insert request_log");
     // A sync row (never `pending`) must come out of the same UPDATE untouched.
     let sync_id = Uuid::new_v4().to_string();
-    db.log_request(&sync_id, "test-model", "test-provider", "completed", "image", 0.0, 1234, None, None, None, None)
-        .await
-        .expect("insert sync request_log");
+    db.log_request(&sync_id, "test-model", "test-provider", "completed", "image", 0.0, 1234, None, None, None, None).await.expect("insert sync request_log");
 
-    db.update_request_log_status(&id, "failed", Some("provider error"))
-        .await
-        .expect("update_request_log_status");
-    db.update_request_log_status(&sync_id, "failed", Some("provider error"))
-        .await
-        .expect("update_request_log_status (sync row)");
+    db.update_request_log_status(&id, "failed", Some("provider error")).await.expect("update_request_log_status");
+    db.update_request_log_status(&sync_id, "failed", Some("provider error")).await.expect("update_request_log_status (sync row)");
 
     let filter = crate::db::RequestLogFilter { status: Some("failed"), ..Default::default() };
-    let (logs, _) = db
-        .get_request_logs_for_tenant_filtered(DEFAULT_ORG_ID, None, &filter, 1, 1000)
-        .await
-        .expect("get_request_logs_for_tenant_filtered");
+    let (logs, _) = db.get_request_logs_for_tenant_filtered(DEFAULT_ORG_ID, None, &filter, 1, 1000).await.expect("get_request_logs_for_tenant_filtered");
     let row = logs.iter().find(|l| l.id == id).expect("the updated row is listed as failed");
     assert_eq!(row.status, crate::types::GenerationStatus::Failed);
     assert_eq!(row.error.as_deref(), Some("provider error"));
@@ -254,16 +199,9 @@ async fn request_log_status_update_round_trips_against_postgres() {
     // keep one meaning; `created_at` is NOW() at insert, so the value can only
     // be the time this test itself took.
     let ceiling = started.elapsed().as_millis() as u64 + 2_000;
-    assert!(
-        row.latency_ms <= ceiling,
-        "a settled pending row carries its end-to-end latency, not the 999_999ms submit stamp; got {}",
-        row.latency_ms
-    );
+    assert!(row.latency_ms <= ceiling, "a settled pending row carries its end-to-end latency, not the 999_999ms submit stamp; got {}", row.latency_ms);
     let sync_row = logs.iter().find(|l| l.id == sync_id).expect("the sync row is listed as failed");
-    assert_eq!(
-        sync_row.latency_ms, 1234,
-        "a row that was never `pending` keeps the latency its handler measured"
-    );
+    assert_eq!(sync_row.latency_ms, 1234, "a row that was never `pending` keeps the latency its handler measured");
 }
 
 /// The compare-and-swap metadata writes in their Postgres spelling
@@ -278,24 +216,21 @@ async fn metadata_merge_against_postgres() {
         );
         return;
     };
-    let db = std::sync::Arc::new(
-        PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"),
-    );
+    let db = std::sync::Arc::new(PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
 
     let id = format!("litegen-3d-{}", Uuid::new_v4());
-    db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None)
-        .await
-        .expect("insert");
-    db.merge_generation_metadata_if_active(&id, &serde_json::json!({ "request": { "prompt": "a chair" }, "keep": 1 }))
-        .await
-        .expect("merge");
-    db.merge_generation_metadata_if_active(&id, &serde_json::json!({ "keep": null }))
-        .await
-        .expect("merge a removal");
+    db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None).await.expect("insert");
+    db.merge_generation_metadata_if_active(&id, &serde_json::json!({ "request": { "prompt": "a chair" }, "keep": 1 })).await.expect("merge");
+    db.merge_generation_metadata_if_active(&id, &serde_json::json!({ "keep": null })).await.expect("merge a removal");
 
     let w = db
         .update_generation_if_active(
-            &id, "completed", 100, Some("https://x/model.glb"), None, Some(chrono::Utc::now()),
+            &id,
+            "completed",
+            100,
+            Some("https://x/model.glb"),
+            None,
+            Some(chrono::Utc::now()),
             Some(&serde_json::json!({ "assets": [{ "kind": "mesh" }] })),
         )
         .await
@@ -356,14 +291,10 @@ async fn work_leases_against_postgres() {
         );
         return;
     };
-    let db = std::sync::Arc::new(
-        PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"),
-    );
+    let db = std::sync::Arc::new(PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
     let lease = chrono::Duration::minutes(5);
     let id = format!("litegen-lease-{}", Uuid::new_v4());
-    db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None)
-        .await
-        .expect("insert");
+    db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None).await.expect("insert");
 
     let mut tasks = Vec::new();
     for i in 0..8 {
@@ -378,10 +309,7 @@ async fn work_leases_against_postgres() {
         }
     }
     assert_eq!(holders, 1, "exactly one claimant holds the lease");
-    let held_by = db.get_generation(&id).await.unwrap().unwrap().metadata.unwrap()["leases"]["delivery"]["by"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let held_by = db.get_generation(&id).await.unwrap().unwrap().metadata.unwrap()["leases"]["delivery"]["by"].as_str().unwrap().to_string();
     assert!(db.lease_generation_work(&id, "delivery", &held_by, lease).await.unwrap(), "its holder may take it again");
     db.release_generation_work(&id, "delivery", "someone-else").await.unwrap();
     assert!(!db.lease_generation_work(&id, "delivery", "late", lease).await.unwrap(), "only the holder releases it");
@@ -389,9 +317,7 @@ async fn work_leases_against_postgres() {
     assert!(db.lease_generation_work(&id, "delivery", "late", lease).await.unwrap(), "a released lease is free");
     assert!(db.lease_generation_work(&id, "delivery", "later", chrono::Duration::zero()).await.unwrap(), "a lapsed one too");
 
-    db.update_generation_if_active(&id, "completed", 100, None, None, Some(chrono::Utc::now()), None)
-        .await
-        .expect("terminal write");
+    db.update_generation_if_active(&id, "completed", 100, None, None, Some(chrono::Utc::now()), None).await.expect("terminal write");
     assert!(!db.lease_generation_work(&id, "delivery", "after", lease).await.unwrap(), "a settled row's work is done");
 }
 
@@ -426,7 +352,8 @@ async fn idempotency_records_against_postgres() {
     }
     assert_eq!(started.len(), 1);
 
-    let stored = StoredResponse { status: 504, headers: vec![("content-type".into(), "application/json".into())], body: b"{\"x\":1}".to_vec(), in_files: false };
+    let stored =
+        StoredResponse { status: 504, headers: vec![("content-type".into(), "application/json".into())], body: b"{\"x\":1}".to_vec(), in_files: false };
     db.idempotency_complete_held(&scope, "k", &started[0], &stored).await.unwrap();
     assert_eq!(db.idempotency_begin_held(&scope, "k", "h", "req-x", lease).await.unwrap(), IdempotencyBegin::Replay(stored));
     assert_eq!(db.idempotency_begin_held(&scope, "k", "other", "req-y", lease).await.unwrap(), IdempotencyBegin::Conflict);
@@ -450,9 +377,7 @@ async fn metadata_filters_and_refunds_against_postgres() {
     let (castle, forest) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
     let tags = serde_json::json!({ "project": project, "asset": "knight" });
     db.log_request(&castle, "m", "p", "completed", "video", 0.5, 10, None, Some(&tags), None, None).await.unwrap();
-    db.log_request(&forest, "m", "p", "completed", "video", 0.25, 10, None, Some(&serde_json::json!({ "project": "forest" })), None, None)
-        .await
-        .unwrap();
+    db.log_request(&forest, "m", "p", "completed", "video", 0.25, 10, None, Some(&serde_json::json!({ "project": "forest" })), None, None).await.unwrap();
 
     let pairs = vec![("project".to_string(), project.clone()), ("asset".to_string(), "knight".to_string())];
     let filter = crate::db::RequestLogFilter { metadata: &pairs, ..Default::default() };
@@ -466,7 +391,14 @@ async fn metadata_filters_and_refunds_against_postgres() {
     let id = Uuid::new_v4().to_string();
     db.log_request(&id, "m", "p", "pending", "video", 0.5, 10, None, None, None, None).await.unwrap();
     db.insert_generation(&id, None, "m", "p", "video", None, 0.5, None, None).await.unwrap();
-    let cancelled = crate::db::JobEnd { status: crate::types::GenerationStatus::Cancelled, progress: None, result_url: None, failure: None, metadata: None, yields_to: None };
+    let cancelled = crate::db::JobEnd {
+        status: crate::types::GenerationStatus::Cancelled,
+        progress: None,
+        result_url: None,
+        failure: None,
+        metadata: None,
+        yields_to: None,
+    };
     let crate::db::JobEnded::Here { refunded_usd, .. } = db.end_job(&id, &cancelled).await.unwrap() else { panic!("not ended") };
     assert_eq!(refunded_usd, 0.5);
     assert!(matches!(db.end_job(&id, &cancelled).await.unwrap(), crate::db::JobEnded::Before(_)), "once");
@@ -608,9 +540,16 @@ async fn generations_due_for_retention_respect_app_cutoffs_against_postgres() {
         db.update_generation_if_active(id, "completed", 100, None, None, Some(now), None).await.unwrap();
     }
     db.put_app_file_access(&AppFileAccessUpsert {
-        app_id: a.id.clone(), mode: None, owner_scope: None, signed_url_ttl_seconds: None,
-        keep_outputs: None, retention_days: Some(1), signed_links: None,
-    }).await.unwrap();
+        app_id: a.id.clone(),
+        mode: None,
+        owner_scope: None,
+        signed_url_ttl_seconds: None,
+        keep_outputs: None,
+        retention_days: Some(1),
+        signed_links: None,
+    })
+    .await
+    .unwrap();
     assert!(db.apps_with_retention().await.unwrap().contains(&(a.id.clone(), 1)));
     let later = now + chrono::Duration::days(2);
     let ids = |rows: Vec<crate::db::FilesDue>| rows.into_iter().map(|g| g.id).collect::<Vec<_>>();
@@ -774,12 +713,7 @@ async fn org_with_an_owner_and_an_admin(db: &PostgresDatabase, name: &str) -> (S
 
 /// Starts an Owner transfer of `org_id` to `to`: the deployment's when
 /// `deployment`, else the org's.
-fn start_transfer(
-    db: &std::sync::Arc<PostgresDatabase>,
-    deployment: bool,
-    org_id: &str,
-    to: &str,
-) -> tokio::task::JoinHandle<Result<bool, sqlx::Error>> {
+fn start_transfer(db: &std::sync::Arc<PostgresDatabase>, deployment: bool, org_id: &str, to: &str) -> tokio::task::JoinHandle<Result<bool, sqlx::Error>> {
     let (db, org_id, to) = (db.clone(), org_id.to_string(), to.to_string());
     tokio::spawn(async move {
         if deployment {
@@ -795,21 +729,12 @@ fn start_transfer(
 /// connection (`true`) or finished while the row was held (`false`). Postgres
 /// itself says who waits for whom (`pg_blocking_pids`), so nothing depends on
 /// timing. The transfer has finished, successfully, when this returns.
-async fn waits_on_a_held_org_row(
-    url: &str,
-    org_id: &str,
-    lock: &str,
-    start: impl FnOnce() -> tokio::task::JoinHandle<Result<bool, sqlx::Error>>,
-) -> bool {
+async fn waits_on_a_held_org_row(url: &str, org_id: &str, lock: &str, start: impl FnOnce() -> tokio::task::JoinHandle<Result<bool, sqlx::Error>>) -> bool {
     use sqlx::Connection;
     let mut holder = sqlx::PgConnection::connect(url).await.expect("a connection to hold the row");
     let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut holder).await.unwrap();
     let mut held = holder.begin().await.unwrap();
-    sqlx::query(&format!("SELECT id FROM organizations WHERE id = $1 {lock}"))
-        .bind(org_id)
-        .execute(&mut *held)
-        .await
-        .unwrap();
+    sqlx::query(&format!("SELECT id FROM organizations WHERE id = $1 {lock}")).bind(org_id).execute(&mut *held).await.unwrap();
     let mut pending = start();
     let mut observer = sqlx::PgConnection::connect(url).await.expect("a connection to watch the locks");
     let waited = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -917,9 +842,7 @@ async fn the_oldest_active_rows(db: &PostgresDatabase, tag: Uuid, n: usize) -> V
     let mut ids = Vec::new();
     for i in 0..n {
         let id = format!("litegen-claim-test-{tag}-{i}");
-        db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None)
-            .await
-            .unwrap();
+        db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None).await.unwrap();
         sqlx::query("UPDATE generations SET created_at = TIMESTAMP '1999-01-01 00:00:00' + make_interval(secs => $2) WHERE id = $1")
             .bind(&id)
             .bind(i as f64)
@@ -950,10 +873,7 @@ async fn concurrent_claims_never_overlap() {
     let hold = chrono::Duration::seconds(30);
     let (replica_a, replica_b) = (format!("a-{tag}"), format!("b-{tag}"));
     let nothing = crate::db::PassOver::default();
-    let (a, b) = tokio::join!(
-        db.claim_active_generations(10, &replica_a, hold, &nothing),
-        db.claim_active_generations(10, &replica_b, hold, &nothing),
-    );
+    let (a, b) = tokio::join!(db.claim_active_generations(10, &replica_a, hold, &nothing), db.claim_active_generations(10, &replica_b, hold, &nothing),);
     let (a, b) = (a.unwrap(), b.unwrap());
     let (a, b): (Vec<_>, Vec<_>) = (a.into_iter().map(|g| g.id).collect(), b.into_iter().map(|g| g.id).collect());
     assert!(a.iter().all(|id| !b.contains(id)), "no row is claimed twice: a={a:?} b={b:?}");
@@ -1030,18 +950,10 @@ async fn a_claim_skips_rows_another_transaction_has_locked() {
     // A claimer that is partway through its own claim: it has the five rows locked.
     let mut holder = sqlx::PgConnection::connect(&url).await.expect("a connection to hold the rows");
     let mut held = holder.begin().await.unwrap();
-    sqlx::query("SELECT id FROM generations WHERE id = ANY($1) FOR UPDATE")
-        .bind(locked.to_vec())
-        .execute(&mut *held)
-        .await
-        .unwrap();
+    sqlx::query("SELECT id FROM generations WHERE id = ANY($1) FOR UPDATE").bind(locked.to_vec()).execute(&mut *held).await.unwrap();
 
     let hold = chrono::Duration::seconds(30);
-    let first = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        db.claim_active_generations(20, &format!("a-{tag}"), hold, &Default::default()),
-    )
-    .await;
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), db.claim_active_generations(20, &format!("a-{tag}"), hold, &Default::default())).await;
     held.rollback().await.unwrap();
     let first = first.expect("the claim waited for rows another transaction had locked").unwrap();
     assert_eq!(of_mine(first), sorted(free), "the claim took the fifteen free rows and none of the five locked ones");
@@ -1086,13 +998,7 @@ async fn releasing_poll_claims_frees_only_that_claimants_rows() {
     db.update_generation_status(&finished, "completed", 100, None, None, Some(chrono::Utc::now())).await.unwrap();
     let claimed_by = |id: String| {
         let pool = db.pool().clone();
-        async move {
-            sqlx::query_scalar::<_, Option<String>>("SELECT poll_claimed_by FROM generations WHERE id = $1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
-        }
+        async move { sqlx::query_scalar::<_, Option<String>>("SELECT poll_claimed_by FROM generations WHERE id = $1").bind(id).fetch_one(&pool).await.unwrap() }
     };
     assert_eq!(claimed_by(finished.clone()).await.as_deref(), Some(replica_a.as_str()), "the finished row still names a");
 
@@ -1110,10 +1016,8 @@ async fn releasing_poll_claims_frees_only_that_claimants_rows() {
     assert_eq!(db.release_poll_claims(&replica_a).await.unwrap(), 0, "a has nothing left to release");
     // Room for every active row (the shared database's other rows may sort
     // before c's just-claimed ones), and only the test's rows judged.
-    let c_again: Vec<String> = ids(db.claim_active_generations(100_000, &replica_c, hold, &Default::default()).await.unwrap())
-        .into_iter()
-        .filter(|id| mine.contains(id))
-        .collect();
+    let c_again: Vec<String> =
+        ids(db.claim_active_generations(100_000, &replica_c, hold, &Default::default()).await.unwrap()).into_iter().filter(|id| mine.contains(id)).collect();
     assert_eq!(c_again, c, "c still holds its own");
 
     for id in &mine {
@@ -1172,11 +1076,15 @@ async fn leases_and_idempotency_keys_are_judged_on_the_databases_clock_against_p
     let db = db.with_clock_offset(-chrono::Duration::minutes(6));
     let id = format!("litegen-clock-test-{}", Uuid::new_v4());
     db.insert_generation(&id, None, "mock/mesh-3d", "mock", "model3d", Some("job"), 0.0, None, None).await.unwrap();
-    let just_now_on_the_database: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT now() - interval '6 minutes'").fetch_one(db.pool()).await.unwrap();
-    db.merge_generation_metadata_if_active(&id, &serde_json::json!({
-        "leases": { "delivery": { "by": "elsewhere", "at": just_now_on_the_database.to_rfc3339() } },
-    })).await.unwrap();
+    let just_now_on_the_database: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT now() - interval '6 minutes'").fetch_one(db.pool()).await.unwrap();
+    db.merge_generation_metadata_if_active(
+        &id,
+        &serde_json::json!({
+            "leases": { "delivery": { "by": "elsewhere", "at": just_now_on_the_database.to_rfc3339() } },
+        }),
+    )
+    .await
+    .unwrap();
     let took = db.lease_generation_work(&id, "delivery", "here", crate::proxy::delivery_lease::DELIVERY_LEASE).await.unwrap();
 
     let db = db.with_clock_offset(-chrono::Duration::minutes(16));
@@ -1255,21 +1163,14 @@ async fn server_secret_is_created_once() {
     let tag = Uuid::new_v4();
     for round in 0..20 {
         let name = format!("litegen-test-{tag}-{round}");
-        let (a, b) = tokio::join!(
-            db.server_secret(&name, &|| "from-a".to_string()),
-            db.server_secret(&name, &|| "from-b".to_string()),
-        );
+        let (a, b) = tokio::join!(db.server_secret(&name, &|| "from-a".to_string()), db.server_secret(&name, &|| "from-b".to_string()),);
         let (a, b) = (a.unwrap(), b.unwrap());
         assert_eq!(a, b, "round {round}: both callers got the one stored value");
         assert!(a == "from-a" || a == "from-b", "round {round}: it is one of the two offered: {a}");
         let later = db.server_secret(&name, &|| "from-c".to_string()).await.unwrap();
         assert_eq!(later, a, "round {round}: a later caller reads the stored value and stores nothing new");
     }
-    sqlx::query("DELETE FROM server_secrets WHERE name LIKE $1")
-        .bind(format!("litegen-test-{tag}-%"))
-        .execute(db.pool())
-        .await
-        .unwrap();
+    sqlx::query("DELETE FROM server_secrets WHERE name LIKE $1").bind(format!("litegen-test-{tag}-%")).execute(db.pool()).await.unwrap();
 }
 
 /// Postgres twin of the SQLite test: a rotation sets the new owner in the
@@ -1277,7 +1178,9 @@ async fn server_secret_is_created_once() {
 #[tokio::test]
 async fn rotate_api_key_takes_a_new_owner_or_keeps_the_old_against_postgres() {
     let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
-        eprintln!("skipping rotate_api_key_takes_a_new_owner_or_keeps_the_old_against_postgres: set LITEGEN_PG_TEST_URL to a throwaway Postgres database to run");
+        eprintln!(
+            "skipping rotate_api_key_takes_a_new_owner_or_keeps_the_old_against_postgres: set LITEGEN_PG_TEST_URL to a throwaway Postgres database to run"
+        );
         return;
     };
     let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
@@ -1320,8 +1223,7 @@ async fn migration_0025_backfills_key_owners_against_postgres() {
     let pool = PgPoolOptions::new().max_connections(1).connect(scratch_url.as_str()).await.expect("connect to the scratch database");
 
     let mut before = sqlx::migrate!("./migrations/postgres");
-    before.migrations =
-        std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000025).cloned().collect());
+    before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000025).cloned().collect());
     before.run(&pool).await.expect("migrations before 025");
     for user in ["u-maker", "u-other"] {
         sqlx::query("INSERT INTO users (id, email, role) VALUES ($1, $2, 'admin')")
@@ -1386,12 +1288,7 @@ async fn migration_0025_backfills_key_owners_against_postgres() {
 
     let applied = sqlx::migrate!("./migrations/postgres").run(&pool).await;
     let owners: std::collections::HashMap<String, Option<String>> =
-        sqlx::query_as::<_, (String, Option<String>)>("SELECT id, owner_user_id FROM api_keys")
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .collect();
+        sqlx::query_as::<_, (String, Option<String>)>("SELECT id, owner_user_id FROM api_keys").fetch_all(&pool).await.unwrap().into_iter().collect();
     pool.close().await;
     drop_own_database(&server, &name).await;
     applied.expect("migration 025 applies");
@@ -1408,9 +1305,7 @@ async fn migration_0025_backfills_key_owners_against_postgres() {
 
 /// The audit rows a migration test reads back: id → (before_json, after_json).
 async fn audit_json_columns(pool: &sqlx::PgPool) -> Result<std::collections::HashMap<String, (Option<String>, Option<String>)>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>)>("SELECT id, before_json, after_json FROM audit_log")
-        .fetch_all(pool)
-        .await?;
+    let rows = sqlx::query_as::<_, (String, Option<String>, Option<String>)>("SELECT id, before_json, after_json FROM audit_log").fetch_all(pool).await?;
     Ok(rows.into_iter().map(|(id, before, after)| (id, (before, after))).collect())
 }
 
@@ -1432,11 +1327,15 @@ async fn migration_0027_redacts_provider_header_values_against_postgres() {
     let pool = PgPoolOptions::new().max_connections(1).connect(scratch_url.as_str()).await.expect("connect to the scratch database");
 
     let mut before = sqlx::migrate!("./migrations/postgres");
-    before.migrations =
-        std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000027).cloned().collect());
+    before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000027).cloned().collect());
     before.run(&pool).await.expect("migrations before 027");
     let rows = [
-        ("a-headers", "provider.configure", None, Some(r#"{"api_base":"https://gateway.example/v1","extra_headers":{"cf-aig-authorization":"Bearer cf-token-1","x-team":"growth"}}"#)),
+        (
+            "a-headers",
+            "provider.configure",
+            None,
+            Some(r#"{"api_base":"https://gateway.example/v1","extra_headers":{"cf-aig-authorization":"Bearer cf-token-1","x-team":"growth"}}"#),
+        ),
         ("a-before", "provider.configure", Some(r#"{"extra_headers":{"Helicone-Auth":"Bearer hk-1"}}"#), Some(r#"{"enabled":false}"#)),
         ("a-no-headers", "provider.configure", None, Some(r#"{"api_base":"https://other.example/v1"}"#)),
         ("a-empty", "provider.configure", None, Some(r#"{"extra_headers":{}}"#)),
@@ -1512,11 +1411,15 @@ async fn migration_0028_redacts_alert_webhook_urls_against_postgres() {
     let pool = PgPoolOptions::new().max_connections(1).connect(scratch_url.as_str()).await.expect("connect to the scratch database");
 
     let mut before = sqlx::migrate!("./migrations/postgres");
-    before.migrations =
-        std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000028).cloned().collect());
+    before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000028).cloned().collect());
     before.run(&pool).await.expect("migrations before 028");
     let rows = [
-        ("s-slack", "settings.update", None, Some(r#"{"alert_webhook_url":"https://hooks.slack.com/services/T0001/B0002/secret-1","cost_markup_percent":12.5}"#)),
+        (
+            "s-slack",
+            "settings.update",
+            None,
+            Some(r#"{"alert_webhook_url":"https://hooks.slack.com/services/T0001/B0002/secret-1","cost_markup_percent":12.5}"#),
+        ),
         ("s-odd-case", "settings.update", None, Some(r#"{"alert_webhook_url":"HTTPS://User:Pass@Hooks.Example.COM:443/alerts?token=abc#frag"}"#)),
         ("s-port", "settings.update", None, Some(r#"{"alert_webhook_url":"http://alerts.internal.example:8080/hook?key=k"}"#)),
         ("s-default-port", "settings.update", None, Some(r#"{"alert_webhook_url":"http://10.0.0.7:80/x"}"#)),
@@ -1585,7 +1488,9 @@ async fn migration_0028_redacts_alert_webhook_urls_against_postgres() {
 #[tokio::test]
 async fn an_audit_entry_without_an_org_is_stored_under_none_against_postgres() {
     let Ok(url) = std::env::var("LITEGEN_PG_TEST_URL") else {
-        eprintln!("skipping an_audit_entry_without_an_org_is_stored_under_none_against_postgres: set LITEGEN_PG_TEST_URL to a throwaway Postgres database to run");
+        eprintln!(
+            "skipping an_audit_entry_without_an_org_is_stored_under_none_against_postgres: set LITEGEN_PG_TEST_URL to a throwaway Postgres database to run"
+        );
         return;
     };
     let db = PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres");
@@ -2027,7 +1932,8 @@ async fn a_list_is_planned_for_whom_it_is_asked_against_postgres() {
     db.spend_totals(&spent).await.unwrap();
     db.spend_logs(&spent, None, 1, 2).await.unwrap();
     let kept: Vec<String> = sqlx::query_scalar("SELECT statement FROM pg_prepared_statements").fetch_all(db.pool()).await.unwrap();
-    let of_a_table: Vec<&String> = kept.iter().filter(|sql| sql.contains(" FROM ") && !sql.contains("pg_prepared_statements") && !sql.contains("pg_settings")).collect();
+    let of_a_table: Vec<&String> =
+        kept.iter().filter(|sql| sql.contains(" FROM ") && !sql.contains("pg_prepared_statements") && !sql.contains("pg_settings")).collect();
     assert!(!kept.is_empty() && of_a_table.is_empty(), "{} stay prepared: {of_a_table:#?}", of_a_table.len());
 }
 
@@ -2097,7 +2003,13 @@ async fn a_deleted_tenant_leaves_no_budget_and_no_webhook_attempt_against_postgr
         let ending = HeldRow::hold(&url, "UPDATE generations SET status = 'completed', completed_at = now() WHERE id = $1", &id).await;
         let deleting = {
             let (db, org, app) = (db.clone(), org.clone(), app.clone());
-            tokio::spawn(async move { if by_app { db.delete_application(&app).await.map(|gone| gone.is_some()) } else { db.delete_organization(&org, None).await } })
+            tokio::spawn(async move {
+                if by_app {
+                    db.delete_application(&app).await.map(|gone| gone.is_some())
+                } else {
+                    db.delete_organization(&org, None).await
+                }
+            })
         };
         ending.until_waited_on(&url).await;
         ending.release().await;
@@ -2121,15 +2033,25 @@ async fn a_database_with_other_tables_is_refused_untouched_against_postgres() {
     let mut theirs = reqwest::Url::parse(&url).expect("LITEGEN_PG_TEST_URL is a URL");
     theirs.set_path(&format!("/{name}"));
     let pool = PgPoolOptions::new().max_connections(1).connect(theirs.as_str()).await.expect("connect to the scratch database");
-    sqlx::raw_sql("CREATE TABLE orders (id int PRIMARY KEY, placed_at timestamp NOT NULL); INSERT INTO orders VALUES (1, '2026-10-01 10:00')").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE TABLE orders (id int PRIMARY KEY, placed_at timestamp NOT NULL); INSERT INTO orders VALUES (1, '2026-10-01 10:00')")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let refused = PostgresDatabase::connect(theirs.as_str()).await;
-    let tables: Vec<String> = sqlx::query_scalar("SELECT table_name::text FROM information_schema.tables WHERE table_schema = 'public'").fetch_all(&pool).await.unwrap();
-    let kind: String = sqlx::query_scalar("SELECT data_type::text FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'placed_at'").fetch_one(&pool).await.unwrap();
+    let tables: Vec<String> =
+        sqlx::query_scalar("SELECT table_name::text FROM information_schema.tables WHERE table_schema = 'public'").fetch_all(&pool).await.unwrap();
+    let kind: String = sqlx::query_scalar("SELECT data_type::text FROM information_schema.columns WHERE table_name = 'orders' AND column_name = 'placed_at'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let why = refused.err().map(|e| e.to_string());
     pool.close().await;
     sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)")).execute(&server).await.unwrap();
-    assert!(why.as_deref().is_some_and(|w| w.contains("orders") && w.contains("LITEGEN_DATABASE_ALLOW_OTHER_TABLES")), "it says what it found and what to do: {why:?}");
+    assert!(
+        why.as_deref().is_some_and(|w| w.contains("orders") && w.contains("LITEGEN_DATABASE_ALLOW_OTHER_TABLES")),
+        "it says what it found and what to do: {why:?}"
+    );
     assert_eq!((tables, kind.as_str()), (vec!["orders".to_string()], "timestamp without time zone"), "nothing was changed");
 }
 
@@ -2273,7 +2195,15 @@ async fn sign_in_epochs_and_deactivating_again_against_postgres() {
     let tag = Uuid::new_v4().simple().to_string();
     let session = |id: &str| {
         let now = chrono::Utc::now();
-        Session { id: format!("{id}-{tag}"), user_id: user.id.clone(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() }
+        Session {
+            id: format!("{id}-{tag}"),
+            user_id: user.id.clone(),
+            created_at: now,
+            expires_at: now + chrono::Duration::days(7),
+            ip: None,
+            user_agent: None,
+            csrf_token: "csrf".into(),
+        }
     };
     let link = |token: &str| PasswordReset {
         token: format!("{token}-{tag}"),
@@ -2364,7 +2294,10 @@ async fn link_issuers_against_postgres() {
     db.create_password_reset(&link(&inactive.id, "hosted", Some(&admin.id))).await.unwrap();
     assert_eq!(confirm("hosted", Mode::Hosted).await, ResetConfirm::IssuerRevoked, "hosted: a person can't reactivate");
     db.create_password_reset(&link(&inactive.id, "reactivate", Some(&admin.id))).await.unwrap();
-    assert_eq!(confirm("reactivate", Mode::SingleTenant).await, ResetConfirm::Done { user_id: inactive.id.clone(), reactivated: true, revoked_invitations: vec![] });
+    assert_eq!(
+        confirm("reactivate", Mode::SingleTenant).await,
+        ResetConfirm::Done { user_id: inactive.id.clone(), reactivated: true, revoked_invitations: vec![] }
+    );
     db.create_password_reset(&link(&promoted.id, "master", None)).await.unwrap();
     assert!(matches!(confirm("master", Mode::SingleTenant).await, ResetConfirm::Done { .. }), "the master key");
 
@@ -2405,7 +2338,15 @@ async fn round_5_store_rules_against_postgres() {
     db.add_org_member(DEFAULT_ORG_ID, &member.id, Role::Member).await.unwrap();
     let session = |id: &str| {
         let now = chrono::Utc::now();
-        Session { id: format!("{id}-{tag}"), user_id: user.id.clone(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() }
+        Session {
+            id: format!("{id}-{tag}"),
+            user_id: user.id.clone(),
+            created_at: now,
+            expires_at: now + chrono::Duration::days(7),
+            ip: None,
+            user_agent: None,
+            csrf_token: "csrf".into(),
+        }
     };
     let link = |target: &str, token: &str, issuer: Option<&str>| PasswordReset {
         token: format!("{token}-{tag}"),
@@ -2431,7 +2372,8 @@ async fn round_5_store_rules_against_postgres() {
     };
     db.create_invitation(&invitation).await.unwrap();
     db.create_password_reset(&link(&user.id, "rescue", None)).await.unwrap();
-    let ResetConfirm::Done { revoked_invitations, .. } = db.confirm_password_reset(&format!("rescue-{tag}"), "reset-hash", Mode::SingleTenant).await.unwrap() else {
+    let ResetConfirm::Done { revoked_invitations, .. } = db.confirm_password_reset(&format!("rescue-{tag}"), "reset-hash", Mode::SingleTenant).await.unwrap()
+    else {
         panic!("the reset went through");
     };
     assert_eq!(revoked_invitations.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [invitation.id.as_str()], "its invitations revoked");
@@ -2539,7 +2481,15 @@ async fn round_6_store_rules_against_postgres() {
     db.add_org_member(DEFAULT_ORG_ID, &member.id, Role::Member).await.unwrap();
     let session = |id: &str| {
         let now = chrono::Utc::now();
-        Session { id: format!("{id}-{tag}"), user_id: admin.id.clone(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() }
+        Session {
+            id: format!("{id}-{tag}"),
+            user_id: admin.id.clone(),
+            created_at: now,
+            expires_at: now + chrono::Duration::days(7),
+            ip: None,
+            user_agent: None,
+            csrf_token: "csrf".into(),
+        }
     };
     let link = |token: &str, issuer: Option<&str>| PasswordReset {
         token: format!("{token}-{tag}"),
@@ -2575,10 +2525,9 @@ async fn round_6_store_rules_against_postgres() {
 
     // Sent while the sender's reset (an epoch move) or deactivation commits:
     // each waits for the commit, then stores nothing.
-    for (ending, hold) in [
-        ("reset", "UPDATE users SET sign_in_epoch = sign_in_epoch + 1 WHERE id = $1"),
-        ("deactivation", "UPDATE users SET is_active = FALSE WHERE id = $1"),
-    ] {
+    for (ending, hold) in
+        [("reset", "UPDATE users SET sign_in_epoch = sign_in_epoch + 1 WHERE id = $1"), ("deactivation", "UPDATE users SET is_active = FALSE WHERE id = $1")]
+    {
         let sid = stored_id(ending);
         db.create_session(&session(ending)).await.unwrap();
         let (inv, sid_for_inv) = (invitation(&format!("racing-{ending}")), sid.clone());
@@ -2716,9 +2665,17 @@ async fn round_8_store_rules_against_postgres() {
     db.add_org_member(DEFAULT_ORG_ID, &member.id, Role::Member).await.unwrap();
     let cookie = format!("r8-{tag}");
     let now = chrono::Utc::now();
-    db.create_session(&Session { id: cookie.clone(), user_id: admin.id.clone(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() })
-        .await
-        .unwrap();
+    db.create_session(&Session {
+        id: cookie.clone(),
+        user_id: admin.id.clone(),
+        created_at: now,
+        expires_at: now + chrono::Duration::days(7),
+        ip: None,
+        user_agent: None,
+        csrf_token: "csrf".into(),
+    })
+    .await
+    .unwrap();
     // The session's stored id, its token's hash (migration 044): what its
     // sign-in and the re-stamp below name.
     let sid = crate::auth::tokens::token_hash(&cookie);
@@ -2828,9 +2785,16 @@ async fn account_rows_are_locked_before_links_and_memberships_against_postgres()
     db.create_user(&member).await.unwrap();
     db.add_org_member(DEFAULT_ORG_ID, &member.id, Role::Member).await.unwrap();
     let now = chrono::Utc::now();
-    db.create_password_reset(&PasswordReset { token: "lo-link".into(), user_id: member.id.clone(), expires_at: now + chrono::Duration::hours(1), used_at: None, created_at: now, issued_by: None })
-        .await
-        .unwrap();
+    db.create_password_reset(&PasswordReset {
+        token: "lo-link".into(),
+        user_id: member.id.clone(),
+        expires_at: now + chrono::Duration::hours(1),
+        used_at: None,
+        created_at: now,
+        issued_by: None,
+    })
+    .await
+    .unwrap();
 
     // Holds the member's row while `start` runs; once `start` waits for it,
     // `free` must lock without waiting. Then lets go.
@@ -2898,7 +2862,15 @@ async fn an_orgs_delete_locks_its_accounts_before_their_invitations_against_post
     let db = std::sync::Arc::new(PostgresDatabase::connect(&url).await.expect("connect + migrate against the test Postgres"));
     let tag = Uuid::new_v4().simple().to_string();
     let now = chrono::Utc::now();
-    let org = crate::types::Organization { id: format!("org-{tag}"), name: "Going".into(), slug: format!("going-{tag}"), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = crate::types::Organization {
+        id: format!("org-{tag}"),
+        name: "Going".into(),
+        slug: format!("going-{tag}"),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
     let sender = crate::types::User { email: format!("sender-{tag}@example.com"), role: Role::Admin, ..first_user(0) };
     db.create_user(&sender).await.unwrap();
@@ -3065,9 +3037,16 @@ async fn reset_tokens_are_hashed_single_use_and_reactivate_against_postgres() {
 
     db.create_password_reset(&reset(&before)).await.unwrap();
     db.update_user(&user.id, None, Some(false), None).await.unwrap();
-    assert_eq!(db.confirm_password_reset(&before, "new-hash", crate::config::Mode::SingleTenant).await.unwrap(), ResetConfirm::Unusable, "deactivating deleted it");
+    assert_eq!(
+        db.confirm_password_reset(&before, "new-hash", crate::config::Mode::SingleTenant).await.unwrap(),
+        ResetConfirm::Unusable,
+        "deactivating deleted it"
+    );
     db.create_password_reset(&reset(&after)).await.unwrap();
-    assert_eq!(db.confirm_password_reset(&after, "new-hash", crate::config::Mode::SingleTenant).await.unwrap(), ResetConfirm::Done { user_id: user.id.clone(), reactivated: true, revoked_invitations: vec![] });
+    assert_eq!(
+        db.confirm_password_reset(&after, "new-hash", crate::config::Mode::SingleTenant).await.unwrap(),
+        ResetConfirm::Done { user_id: user.id.clone(), reactivated: true, revoked_invitations: vec![] }
+    );
     let now = db.get_user_by_id(&user.id).await.unwrap().unwrap();
     assert_eq!((now.is_active, now.password_hash.as_deref()), (true, Some("new-hash")), "reactivated, with the new password");
 }
@@ -3081,18 +3060,46 @@ async fn pg_sign_ins_for(db: &PostgresDatabase, user_id: &str) -> (String, Strin
     let now = chrono::Utc::now();
     let tag = Uuid::new_v4().simple().to_string();
     let session = format!("sess-{tag}");
-    db.create_session(&crate::types::Session { id: session.clone(), user_id: user_id.into(), created_at: now, expires_at: now + chrono::Duration::days(7), ip: None, user_agent: None, csrf_token: "csrf".into() })
-        .await
-        .unwrap();
+    db.create_session(&crate::types::Session {
+        id: session.clone(),
+        user_id: user_id.into(),
+        created_at: now,
+        expires_at: now + chrono::Duration::days(7),
+        ip: None,
+        user_agent: None,
+        csrf_token: "csrf".into(),
+    })
+    .await
+    .unwrap();
     let oauth = db.mcp_oauth().expect("an OAuth store");
     let (grant, token, request, code) = (format!("grant-{tag}"), format!("tok-{tag}"), format!("req-{tag}"), format!("code-{tag}"));
     let scopes = vec!["admin:read".to_string()];
     oauth
-        .insert_grant(&Grant { id: grant.clone(), client_id: format!("lgc-{tag}"), user_id: user_id.into(), org_id: DEFAULT_ORG_ID.into(), app_id: None, surface: Surface::Admin, scopes: scopes.clone(), created_at: now, last_used_at: None, revoked_at: None, sign_in_epoch: 0 })
+        .insert_grant(&Grant {
+            id: grant.clone(),
+            client_id: format!("lgc-{tag}"),
+            user_id: user_id.into(),
+            org_id: DEFAULT_ORG_ID.into(),
+            app_id: None,
+            surface: Surface::Admin,
+            scopes: scopes.clone(),
+            created_at: now,
+            last_used_at: None,
+            revoked_at: None,
+            sign_in_epoch: 0,
+        })
         .await
         .unwrap();
     oauth
-        .insert_token(&TokenRow { token_hash: token.clone(), grant_id: grant.clone(), kind: TokenKind::Access, created_at: now, expires_at: now + chrono::Duration::hours(1), rotated_at: None, revoked_at: None })
+        .insert_token(&TokenRow {
+            token_hash: token.clone(),
+            grant_id: grant.clone(),
+            kind: TokenKind::Access,
+            created_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+            rotated_at: None,
+            revoked_at: None,
+        })
         .await
         .unwrap();
     oauth
@@ -3117,7 +3124,16 @@ async fn pg_sign_ins_for(db: &PostgresDatabase, user_id: &str) -> (String, Strin
         })
         .await
         .unwrap();
-    let approve = Decision::Approve { user_id: user_id.into(), org_id: DEFAULT_ORG_ID.into(), app_id: None, scopes, code_hash: code.clone(), code_expires_at: now + chrono::Duration::seconds(60), at: now, sign_in_epoch: 0 };
+    let approve = Decision::Approve {
+        user_id: user_id.into(),
+        org_id: DEFAULT_ORG_ID.into(),
+        app_id: None,
+        scopes,
+        code_hash: code.clone(),
+        code_expires_at: now + chrono::Duration::seconds(60),
+        at: now,
+        sign_in_epoch: 0,
+    };
     assert!(oauth.decide_request(&request, approve).await.unwrap(), "approved");
     (crate::auth::tokens::token_hash(&session), grant, token, code)
 }
@@ -3125,11 +3141,8 @@ async fn pg_sign_ins_for(db: &PostgresDatabase, user_id: &str) -> (String, Strin
 /// Whether each of [`pg_sign_ins_for`]'s sign-ins still works.
 async fn pg_sign_ins_alive(db: &PostgresDatabase, (session, grant, token, code): &(String, String, String, String)) -> [bool; 4] {
     let oauth = db.mcp_oauth().expect("an OAuth store");
-    let code_alive: Option<i32> = sqlx::query_scalar("SELECT 1 FROM mcp_oauth_requests WHERE code_hash = $1 AND consumed_at IS NULL")
-        .bind(code)
-        .fetch_optional(db.pool())
-        .await
-        .unwrap();
+    let code_alive: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM mcp_oauth_requests WHERE code_hash = $1 AND consumed_at IS NULL").bind(code).fetch_optional(db.pool()).await.unwrap();
     [
         db.get_session(session).await.unwrap().is_some(),
         oauth.get_grant(grant).await.unwrap().is_some_and(|g| g.revoked_at.is_none()),
@@ -3183,7 +3196,10 @@ async fn deactivating_and_resetting_end_every_sign_in_at_once_against_postgres()
     db.update_user(&leaving.id, None, Some(false), None).await.unwrap().expect("deactivated");
     assert_eq!(pg_sign_ins_alive(&db, &leaving_sign_ins).await, [false; 4], "deactivating: session, grant, token, code");
     assert!(db.get_password_reset("pending").await.unwrap().is_none(), "its unused link is gone");
-    assert_eq!(db.confirm_password_reset("rescue", "new-hash", crate::config::Mode::SingleTenant).await.unwrap(), ResetConfirm::Done { user_id: stolen.id.clone(), reactivated: false, revoked_invitations: vec![] });
+    assert_eq!(
+        db.confirm_password_reset("rescue", "new-hash", crate::config::Mode::SingleTenant).await.unwrap(),
+        ResetConfirm::Done { user_id: stolen.id.clone(), reactivated: false, revoked_invitations: vec![] }
+    );
     assert_eq!(pg_sign_ins_alive(&db, &stolen_sign_ins).await, [false; 4], "a reset: session, grant, token, code");
     db.pool().close().await;
     drop_own_database(&server, &name).await;
@@ -3237,7 +3253,19 @@ async fn unused_reset_links_follow_roles_against_postgres() {
     };
     db.create_password_reset(&link("used-link")).await.unwrap();
     assert!(db.mark_password_reset_used("used-link").await.unwrap());
-    for (n, what) in ["a role change in an org", "an account role change", "accepting an invitation to another org", "becoming that org's Owner", "becoming the deployment's Owner", "leaving an org", "joining an org", "being deactivated"].into_iter().enumerate() {
+    for (n, what) in [
+        "a role change in an org",
+        "an account role change",
+        "accepting an invitation to another org",
+        "becoming that org's Owner",
+        "becoming the deployment's Owner",
+        "leaving an org",
+        "joining an org",
+        "being deactivated",
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let token = format!("link-{n}");
         db.create_password_reset(&link(&token)).await.unwrap();
         db.touch_last_login(&user.id).await.unwrap();
@@ -3426,11 +3454,7 @@ async fn a_statement_waiting_on_a_held_row_gives_up_at_the_lock_timeout_against_
     let mut holder = sqlx::PgConnection::connect(&url).await.expect("a connection to hold the row");
     let mut held = holder.begin().await.unwrap();
     sqlx::query("SELECT id FROM generations WHERE id = $1 FOR UPDATE").bind(&id).execute(&mut *held).await.unwrap();
-    let update = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        db.update_generation_if_active(&id, "processing", 10, None, None, None, None),
-    )
-    .await;
+    let update = tokio::time::timeout(std::time::Duration::from_secs(10), db.update_generation_if_active(&id, "processing", 10, None, None, None, None)).await;
     held.rollback().await.unwrap();
 
     let update = update.expect("the update still waited on the held row after 10 s");
@@ -3477,10 +3501,7 @@ async fn an_operators_own_timeout_wins_over_litegens_against_postgres() {
         async move {
             let db = PostgresDatabase::connect_with_limits(&url, limits).await.expect("connect + migrate against the test Postgres");
             let (statement, lock): (String, String) =
-                sqlx::query_as("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")
-                    .fetch_one(db.pool())
-                    .await
-                    .unwrap();
+                sqlx::query_as("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')").fetch_one(db.pool()).await.unwrap();
             (statement, lock)
         }
     };
@@ -3578,10 +3599,7 @@ async fn outbox_tenant(db: &PostgresDatabase, tag: &str) -> (String, String) {
 /// A key of `org`/`app` with `webhook` as its webhook_url: its id.
 async fn outbox_key(db: &PostgresDatabase, org: &str, app: &str, webhook: Option<&str>) -> Uuid {
     let tag = Uuid::new_v4().simple().to_string();
-    db.create_api_key_scoped(org, app, &format!("pk_{tag}"), "k", &format!("hash-{tag}"), "lg-k", None, None, "generate,read", webhook, None)
-        .await
-        .unwrap()
-        .id
+    db.create_api_key_scoped(org, app, &format!("pk_{tag}"), "k", &format!("hash-{tag}"), "lg-k", None, None, "generate,read", webhook, None).await.unwrap().id
 }
 
 /// The outbox's trigger on Postgres (029, replaced by 032) records a
@@ -3678,7 +3696,11 @@ async fn webhook_delivery_claims_against_postgres() {
         mine.push(db.webhook_outbox_of(&id).await.unwrap().unwrap().id);
     }
     // Their first-attempt grace is over.
-    sqlx::query("UPDATE webhook_outbox SET next_attempt_at = now() - interval '1 second' WHERE id = ANY($1)").bind(mine.clone()).execute(db.pool()).await.unwrap();
+    sqlx::query("UPDATE webhook_outbox SET next_attempt_at = now() - interval '1 second' WHERE id = ANY($1)")
+        .bind(mine.clone())
+        .execute(db.pool())
+        .await
+        .unwrap();
     let hold = chrono::Duration::seconds(60);
     let (a, b, c) = (format!("a-{t}"), format!("b-{t}"), format!("c-{t}"));
     // Other tests' due deliveries may be claimed too: only these four are judged.
@@ -3735,10 +3757,14 @@ async fn webhook_delivery_claims_against_postgres() {
     assert!(db.finish_webhook_attempt(&third[0], &c, &retry).await.unwrap());
     let rec = sqlx::query_scalar::<_, String>("SELECT generation_id FROM webhook_outbox WHERE id = $1").bind(&third[0]).fetch_one(db.pool()).await.unwrap();
     let waiting = db.webhook_outbox_of(&rec).await.unwrap().unwrap();
-    assert_eq!((waiting.status.as_str(), waiting.attempts, waiting.claimed_by.as_deref(), waiting.payload_json.as_deref()), ("pending", 1, None, Some("{\"id\":\"p\"}")));
+    assert_eq!(
+        (waiting.status.as_str(), waiting.attempts, waiting.claimed_by.as_deref(), waiting.payload_json.as_deref()),
+        ("pending", 1, None, Some("{\"id\":\"p\"}"))
+    );
     let wait = waiting.next_attempt_at - chrono::Utc::now();
     assert!(wait > chrono::Duration::seconds(25) && wait <= chrono::Duration::seconds(31), "due in 30 s: {wait:?}");
-    let delivered = crate::db::OutboxAttempt { attempts: 2, outcome: crate::db::OutboxOutcome::Delivered, status_code: Some(200), error: None, payload_json: None };
+    let delivered =
+        crate::db::OutboxAttempt { attempts: 2, outcome: crate::db::OutboxOutcome::Delivered, status_code: Some(200), error: None, payload_json: None };
     assert!(db.finish_webhook_attempt(&first[0], &a, &delivered).await.unwrap());
     let done = sqlx::query_as::<_, (String, Option<String>, bool)>("SELECT status, claimed_by, finished_at IS NOT NULL FROM webhook_outbox WHERE id = $1")
         .bind(&first[0])
@@ -3755,7 +3781,11 @@ async fn webhook_delivery_claims_against_postgres() {
         .await
         .unwrap();
     assert_eq!(still_held, 0, "none of them is held any more");
-    sqlx::query("UPDATE webhook_outbox SET next_attempt_at = now() - interval '1 second' WHERE id = ANY($1)").bind(mine.clone()).execute(db.pool()).await.unwrap();
+    sqlx::query("UPDATE webhook_outbox SET next_attempt_at = now() - interval '1 second' WHERE id = ANY($1)")
+        .bind(mine.clone())
+        .execute(db.pool())
+        .await
+        .unwrap();
     let again = of_mine(db.claim_due_webhook_deliveries(&b, 100, 100, hold).await.unwrap());
     assert!(!again.contains(&first[0]) && again.len() == 3, "the delivered one stays done: {again:?}");
     for claimant in [&a, &b, &c] {
@@ -3812,8 +3842,7 @@ async fn migration_0032_stores_a_cleared_webhook_as_none_against_postgres() {
     let pool = PgPoolOptions::new().max_connections(1).connect(scratch_url.as_str()).await.expect("connect to the scratch database");
 
     let mut before = sqlx::migrate!("./migrations/postgres");
-    before.migrations =
-        std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000032).cloned().collect());
+    before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000032).cloned().collect());
     before.run(&pool).await.expect("migrations before 032");
     for (id, webhook) in [("k-cleared", Some("")), ("k-hooked", Some("https://hooks.example/h")), ("k-none", None)] {
         sqlx::query("INSERT INTO api_keys (id, name, key_hash, key_prefix, webhook_url) VALUES ($1, $1, $2, 'lg-k', $3)")
@@ -3890,7 +3919,8 @@ async fn the_webhook_log_purge_takes_what_ended_before_its_window_against_postgr
     let (org, app) = outbox_tenant(&db, "purge").await;
     let key = outbox_key(&db, &org, &app, Some("https://hooks.example/h")).await;
     let t = Uuid::new_v4().simple().to_string();
-    let deliveries = [("old-delivered", "delivered", Some(31)), ("old-failed", "failed", Some(31)), ("old-pending", "pending", None), ("recent", "delivered", Some(29))];
+    let deliveries =
+        [("old-delivered", "delivered", Some(31)), ("old-failed", "failed", Some(31)), ("old-pending", "pending", None), ("recent", "delivered", Some(29))];
     for (name, status, ended) in deliveries {
         let id = format!("{name}-{t}");
         db.insert_generation(&id, Some(&key), "mock/x", "mock", "video", Some("j"), 0.0, Some(&org), Some(&app)).await.unwrap();
@@ -3924,7 +3954,12 @@ async fn the_webhook_log_purge_takes_what_ended_before_its_window_against_postgr
             left_out: Vec::new(),
         };
         db.insert_webhook_delivery(&attempt).await.unwrap();
-        sqlx::query("UPDATE webhook_deliveries SET created_at = now() - make_interval(days => $1) WHERE id = $2").bind(days).bind(&attempt.id).execute(db.pool()).await.unwrap();
+        sqlx::query("UPDATE webhook_deliveries SET created_at = now() - make_interval(days => $1) WHERE id = $2")
+            .bind(days)
+            .bind(&attempt.id)
+            .execute(db.pool())
+            .await
+            .unwrap();
         attempts.push(attempt.id);
     }
 
@@ -3935,10 +3970,15 @@ async fn the_webhook_log_purge_takes_what_ended_before_its_window_against_postgr
         let kept = db.webhook_outbox_of(&format!("{name}-{t}")).await.unwrap().is_some();
         assert_eq!(kept, status == "pending" || name == "recent", "{name}");
     }
-    let left: Vec<String> = sqlx::query_scalar("SELECT id FROM webhook_deliveries WHERE id = ANY($1)").bind(attempts.clone()).fetch_all(db.pool()).await.unwrap();
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM webhook_deliveries WHERE id = ANY($1)").bind(attempts.clone()).fetch_all(db.pool()).await.unwrap();
     assert_eq!(left, [attempts[2].clone()], "the attempt within the window stays");
     // Nothing of this test's stays due.
-    sqlx::query("UPDATE webhook_outbox SET status = 'failed', finished_at = now() WHERE generation_id = $1").bind(format!("old-pending-{t}")).execute(db.pool()).await.unwrap();
+    sqlx::query("UPDATE webhook_outbox SET status = 'failed', finished_at = now() WHERE generation_id = $1")
+        .bind(format!("old-pending-{t}"))
+        .execute(db.pool())
+        .await
+        .unwrap();
 }
 
 /// Postgres twin of `a_finished_delivery_is_made_due_again_once_per_cooldown`.
@@ -3960,17 +4000,23 @@ async fn a_finished_delivery_is_made_due_again_once_per_cooldown_against_postgre
     let delivery = db.webhook_outbox_of(&id).await.unwrap().unwrap().id;
     let (key, other, cooldown) = (key.to_string(), other.to_string(), chrono::Duration::seconds(60));
     assert!(matches!(db.redeliver_webhook_delivery(&key, &delivery, cooldown).await.unwrap(), Redelivery::Pending(_)), "still being sent");
-    sqlx::query("UPDATE webhook_outbox SET status = 'failed', attempts = 13, last_status_code = 500, last_error = 'HTTP 500', finished_at = now() WHERE id = $1")
-        .bind(&delivery)
-        .execute(db.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE webhook_outbox SET status = 'failed', attempts = 13, last_status_code = 500, last_error = 'HTTP 500', finished_at = now() WHERE id = $1",
+    )
+    .bind(&delivery)
+    .execute(db.pool())
+    .await
+    .unwrap();
 
     let again = match db.redeliver_webhook_delivery(&key, &delivery, cooldown).await.unwrap() {
         Redelivery::Redelivered(again) => again,
         other => panic!("not redelivered: {other:?}"),
     };
-    assert_eq!((again.status.as_str(), again.attempts, again.last_status_code, again.last_error.as_deref(), again.finished_at), ("pending", 0, None, None, None), "{again:?}");
+    assert_eq!(
+        (again.status.as_str(), again.attempts, again.last_status_code, again.last_error.as_deref(), again.finished_at),
+        ("pending", 0, None, None, None),
+        "{again:?}"
+    );
     assert!((again.next_attempt_at - chrono::Utc::now()).num_seconds().abs() < 5, "due now: {again:?}");
     sqlx::query("UPDATE webhook_outbox SET status = 'delivered', finished_at = now() WHERE id = $1").bind(&delivery).execute(db.pool()).await.unwrap();
     match db.redeliver_webhook_delivery(&key, &delivery, cooldown).await.unwrap() {
@@ -4333,7 +4379,17 @@ async fn deleting_an_app_or_an_org_takes_its_requests_tags_against_postgres() {
         let (org, apps) = files_tenant(&db, if by_app { "tags-app" } else { "tags-org" }, 1).await;
         let id = format!("req-tagged-{}", Uuid::new_v4().simple());
         let tags = crate::management::types::Attribution { tags: vec!["campaign".into(), "client".into()], ..Default::default() };
-        let request = crate::db::LoggedRequest { id: &id, model: "mock/x", provider: "mock", status: "completed", media_type: "image", org_id: Some(&org), app_id: Some(&apps[0]), attributed: Some(&tags), ..Default::default() };
+        let request = crate::db::LoggedRequest {
+            id: &id,
+            model: "mock/x",
+            provider: "mock",
+            status: "completed",
+            media_type: "image",
+            org_id: Some(&org),
+            app_id: Some(&apps[0]),
+            attributed: Some(&tags),
+            ..Default::default()
+        };
         db.log(&request).await.unwrap();
         let count = || sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM request_log_tags WHERE request_id = $1").bind(id.clone()).fetch_one(db.pool());
         assert_eq!(count().await.unwrap(), 2, "tagged");
@@ -4461,10 +4517,7 @@ async fn a_tag_written_after_its_log_row_was_deleted_is_refused_against_postgres
     assert!(deleting.await.expect("the delete's task").expect("the delete").is_some(), "the app was deleted");
     let written = writing.await.expect("the tag's task");
     assert_eq!(tags_of(&db, &request).await, 0, "no tag is left of a deleted log row: {written:?}");
-    assert!(
-        written.as_ref().err().and_then(|e| e.as_database_error()).is_some_and(|e| e.is_foreign_key_violation()),
-        "the tag was refused: {written:?}"
-    );
+    assert!(written.as_ref().err().and_then(|e| e.as_database_error()).is_some_and(|e| e.is_foreign_key_violation()), "the tag was refused: {written:?}");
 }
 
 /// Migrations 037 and 038 on a database of its own: every migration before
@@ -4531,7 +4584,11 @@ async fn migrations_0037_and_0038_tie_tags_to_their_log_rows_against_postgres() 
         "037: a new tag of no log row is refused: {new_orphan:?}"
     );
     deleted_row.expect("a log row with a tag is deleted");
-    assert_eq!(tags_after_037.unwrap(), vec![tag("req-gone", "orphan"), tag("req-kept", "kept")], "037: the old orphan is still there; the deleted row's tag went with it");
+    assert_eq!(
+        tags_after_037.unwrap(),
+        vec![tag("req-gone", "orphan"), tag("req-kept", "kept")],
+        "037: the old orphan is still there; the deleted row's tag went with it"
+    );
     applied_038.expect("migration 038 applies");
     assert_eq!(key_after_038.unwrap(), Some((true, "c".to_string())), "038: the key is validated");
     assert_eq!(tags_after_038.unwrap(), vec![tag("req-kept", "kept")], "038: only the orphan goes");
@@ -4584,12 +4641,9 @@ async fn a_sweep_clears_the_request_logs_copies_of_the_outputs_it_deletes_agains
     let mut config = crate::config::AppConfig::default();
     config.storage_access.retention_days = Some(1);
     let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&config.cache));
-    let router = crate::proxy::router::ProxyRouter::new(
-        Arc::new(crate::proxy::registry::ProviderRegistry::new()),
-        cache,
-        Arc::new(config),
-    );
-    let presenting = crate::access::present::Presenting { router: Arc::new(router), db: db.clone(), secrets_key: None, mode: crate::config::Mode::SingleTenant };
+    let router = crate::proxy::router::ProxyRouter::new(Arc::new(crate::proxy::registry::ProviderRegistry::new()), cache, Arc::new(config));
+    let presenting =
+        crate::access::present::Presenting { router: Arc::new(router), db: db.clone(), secrets_key: None, mode: crate::config::Mode::SingleTenant };
 
     let report = crate::proxy::retention::sweep_retention_once(&presenting, now + chrono::Duration::days(2), 500).await;
     let mut stored = Vec::new();
@@ -4632,8 +4686,7 @@ async fn migration_0040_clears_the_request_logs_copies_of_deleted_files_against_
     let pool = PgPoolOptions::new().max_connections(1).connect(scratch_url.as_str()).await.expect("connect to the scratch database");
 
     let mut before = sqlx::migrate!("./migrations/postgres");
-    before.migrations =
-        std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000040).cloned().collect());
+    before.migrations = std::borrow::Cow::Owned(before.migrations.iter().filter(|m| m.version < 20240101000040).cloned().collect());
     before.run(&pool).await.expect("migrations before 040");
     for stmt in [
         "INSERT INTO generations (id, model, provider, media_type, status, files_deleted_at, files_deleted_reason) VALUES \
@@ -4656,11 +4709,10 @@ async fn migration_0040_clears_the_request_logs_copies_of_deleted_files_against_
     let applied = sqlx::migrate!("./migrations/postgres").run(&pool).await;
     // request_id, output_kind, output_value, output_truncated, prompt, params_json
     type Row = (String, String, Option<String>, bool, Option<String>, Option<String>);
-    let stored: Result<Vec<Row>, _> = sqlx::query_as(
-        "SELECT request_id, output_kind, output_value, output_truncated, prompt, params_json FROM request_artifacts ORDER BY request_id",
-    )
-    .fetch_all(&pool)
-    .await;
+    let stored: Result<Vec<Row>, _> =
+        sqlx::query_as("SELECT request_id, output_kind, output_value, output_truncated, prompt, params_json FROM request_artifacts ORDER BY request_id")
+            .fetch_all(&pool)
+            .await;
     pool.close().await;
     drop_own_database(&server, &name).await;
     applied.expect("migration 040 applies");
@@ -4762,7 +4814,15 @@ async fn the_request_log_is_purged_a_batch_at_a_time_before_its_cutoff_against_p
     let (old_1, old_2, new) = (format!("req-old-1-{t}"), format!("req-old-2-{t}"), format!("req-new-{t}"));
     for (id, days) in [(&old_1, 31), (&old_2, 31), (&new, 29)] {
         let tags = crate::management::types::Attribution { tags: vec!["campaign".into(), "client".into()], ..Default::default() };
-        let request = crate::db::LoggedRequest { id, model: "mock/x", provider: "mock", status: "completed", media_type: "image", attributed: Some(&tags), ..Default::default() };
+        let request = crate::db::LoggedRequest {
+            id,
+            model: "mock/x",
+            provider: "mock",
+            status: "completed",
+            media_type: "image",
+            attributed: Some(&tags),
+            ..Default::default()
+        };
         db.log(&request).await.unwrap();
         let artifact = crate::types::RequestArtifact {
             request_id: id.clone(),
@@ -4799,7 +4859,11 @@ async fn the_request_log_is_purged_a_batch_at_a_time_before_its_cutoff_against_p
 
     assert_eq!(db.purge_request_logs(cutoff, 1).await.unwrap(), 1, "one log row per batch");
     while db.purge_request_logs(cutoff, 100).await.unwrap() > 0 {}
-    assert_eq!(request_log_left(&db, &ids).await, (vec![new.clone()], twice(std::slice::from_ref(&new)), vec![new.clone()]), "the row after the cutoff stays whole");
+    assert_eq!(
+        request_log_left(&db, &ids).await,
+        (vec![new.clone()], twice(std::slice::from_ref(&new)), vec![new.clone()]),
+        "the row after the cutoff stays whole"
+    );
     assert!(db.get_generation(&old_1).await.unwrap().is_some(), "a generation row is never the purge's");
 }
 
@@ -4831,7 +4895,8 @@ async fn migration_0039_indexes_the_artifacts_a_generation_served_against_postgr
     let plan: Result<Vec<String>, sqlx::Error> = async {
         let mut tx = pool.begin().await?;
         sqlx::query("SET LOCAL enable_seqscan = off").execute(&mut *tx).await?;
-        let plan = sqlx::query_scalar("EXPLAIN DELETE FROM request_artifacts WHERE output_kind = 'generation' AND output_value = 'g-1'").fetch_all(&mut *tx).await?;
+        let plan =
+            sqlx::query_scalar("EXPLAIN DELETE FROM request_artifacts WHERE output_kind = 'generation' AND output_value = 'g-1'").fetch_all(&mut *tx).await?;
         tx.rollback().await?;
         Ok(plan)
     }
@@ -4867,13 +4932,16 @@ async fn what_passes_is_told_from_what_is_wrong_with_a_statement_against_postgre
     };
     let db = PostgresDatabase::connect(&url).await.expect("connect + migrate");
     let passes = [
-        "08006", "08P01", "25006", "25P03", "40001", "40P01", "53000", "53100", "53200", "53300", "55006", "55P03", "57000", "57014", "57P01", "57P05", "58000",
-        "58030",
+        "08006", "08P01", "25006", "25P03", "40001", "40P01", "53000", "53100", "53200", "53300", "55006", "55P03", "57000", "57014", "57P01", "57P05",
+        "58000", "58030",
     ];
     let stays = ["22P02", "23503", "23505", "25P02", "40002", "42P01", "53400", "55000", "58P01", "XX000"];
     let mut wrong = Vec::new();
     for (code, away) in passes.map(|code| (code, true)).into_iter().chain(stays.map(|code| (code, false))) {
-        let e = sqlx::query(&format!("DO $$ BEGIN RAISE EXCEPTION 'says {code}' USING ERRCODE = '{code}'; END $$")).execute(db.pool()).await.expect_err("it says no");
+        let e = sqlx::query(&format!("DO $$ BEGIN RAISE EXCEPTION 'says {code}' USING ERRCODE = '{code}'; END $$"))
+            .execute(db.pool())
+            .await
+            .expect_err("it says no");
         assert_eq!(e.as_database_error().and_then(|e| e.code()).as_deref(), Some(code));
         if crate::db::is_away(&e) != away {
             wrong.push(code);
@@ -4913,7 +4981,8 @@ async fn connections_that_are_lost_without_a_word_are_replaced_against_postgres(
     let left = tokio::time::timeout(std::time::Duration::from_millis(50), sqlx::query("SELECT pg_sleep(60)").execute(db.pool()));
     door.lose();
     let waiting = async {
-        let (left, written, kept, all) = tokio::join!(left, ask().execute(&mut *writing), keeping.commit(), futures::future::join_all((0..7).map(|_| ask().execute(db.pool()))));
+        let (left, written, kept, all) =
+            tokio::join!(left, ask().execute(&mut *writing), keeping.commit(), futures::future::join_all((0..7).map(|_| ask().execute(db.pool()))));
         assert!(left.is_err(), "its caller left");
         assert!(written.is_err() && kept.is_err(), "{written:?} {kept:?}");
         for answer in all {

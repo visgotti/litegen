@@ -28,9 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use redis::aio::{ConnectionManager, ConnectionManagerConfig, PubSub};
-use redis::{
-    Client, ConnectionAddr, ErrorKind, IntoConnectionInfo, RedisError, RedisResult, ServerErrorKind, TlsCertificates,
-};
+use redis::{Client, ConnectionAddr, ErrorKind, IntoConnectionInfo, RedisError, RedisResult, ServerErrorKind, TlsCertificates};
 
 use crate::config::connections::RedisSettings;
 use crate::config::AppConfig;
@@ -110,10 +108,7 @@ struct Slot {
 /// Never the client: its connection info holds the password.
 impl std::fmt::Debug for SharedRedis {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SharedRedis")
-            .field("key_prefix", &self.key_prefix)
-            .field("fail_closed", &self.fail_closed)
-            .finish_non_exhaustive()
+        f.debug_struct("SharedRedis").field("key_prefix", &self.key_prefix).field("fail_closed", &self.fail_closed).finish_non_exhaustive()
     }
 }
 
@@ -235,19 +230,13 @@ impl SharedRedis {
 
     /// Check that Redis answers, through the breaker like any other call.
     pub async fn ping(&self) -> Result<(), SharedError> {
-        self.run(|mut c| async move { redis::cmd("PING").query_async::<String>(&mut c).await })
-            .await
-            .map(|_| ())
+        self.run(|mut c| async move { redis::cmd("PING").query_async::<String>(&mut c).await }).await.map(|_| ())
     }
 
     /// Publish `message` on `channel`. The channel is used as written: the
     /// caller builds it with [`Self::key`].
     pub async fn publish(&self, channel: &str, message: &str) -> Result<(), SharedError> {
-        self.run(|mut c| async move {
-            redis::cmd("PUBLISH").arg(channel).arg(message).query_async::<i64>(&mut c).await
-        })
-        .await
-        .map(|_| ())
+        self.run(|mut c| async move { redis::cmd("PUBLISH").arg(channel).arg(message).query_async::<i64>(&mut c).await }).await.map(|_| ())
     }
 
     /// A connection of its own, subscribed to `channel`: messages arrive on
@@ -420,10 +409,7 @@ impl SharedRedis {
 /// What a call that spent its time queued behind another call's connection
 /// is told.
 fn queued_out(after: Duration) -> SharedError {
-    SharedError::Redis(format!(
-        "timed out after {} ms waiting for a connection that another call was making",
-        after.as_millis()
-    ))
+    SharedError::Redis(format!("timed out after {} ms waiting for a connection that another call was making", after.as_millis()))
 }
 
 /// Whether `e` says this connection can't be used: either the connection is no
@@ -498,8 +484,7 @@ async fn build_client(settings: &RedisSettings) -> Result<Client, SharedError> {
             let bundle = tokio::task::spawn_blocking(move || ca_bundle(&path))
                 .await
                 .map_err(|e| SharedError::Redis(format!("loading the CA certificates failed: {e}")))??;
-            Client::build_with_tls(info, TlsCertificates { client_tls: None, root_cert: Some(bundle) })
-                .map_err(|e| describe(&e))
+            Client::build_with_tls(info, TlsCertificates { client_tls: None, root_cert: Some(bundle) }).map_err(|e| describe(&e))
         }
         // The CA file means something for TLS only.
         _ => Client::open(info).map_err(|e| describe(&e)),
@@ -525,13 +510,9 @@ const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 /// the documented `LITEGEN_REDIS_SSL_CA_CERTS`, "the system's roots plus" the
 /// file (LiteLLM's behavior).
 fn ca_bundle(path: &Path) -> Result<Vec<u8>, SharedError> {
-    let file = std::fs::read_to_string(path)
-        .map_err(|e| SharedError::Redis(format!("cannot read the CA file {}: {e}", path.display())))?;
+    let file = std::fs::read_to_string(path).map_err(|e| SharedError::Redis(format!("cannot read the CA file {}: {e}", path.display())))?;
     if !file.contains(PEM_BEGIN) {
-        return Err(SharedError::Redis(format!(
-            "the CA file {} holds no PEM certificate (-----BEGIN CERTIFICATE-----)",
-            path.display()
-        )));
+        return Err(SharedError::Redis(format!("the CA file {} holds no PEM certificate (-----BEGIN CERTIFICATE-----)", path.display())));
     }
     let system = rustls_native_certs::load_native_certs();
     if !system.errors.is_empty() {
@@ -539,11 +520,7 @@ fn ca_bundle(path: &Path) -> Result<Vec<u8>, SharedError> {
         // load should not stop it. This tolerance covers the bundle only: redis
         // loads the native roots itself on every TLS connect and fails on the
         // first one that does not load (`create_rustls_config`).
-        tracing::warn!(
-            skipped = system.errors.len(),
-            loaded = system.certs.len(),
-            "some of the system's root certificates could not be loaded for Redis TLS"
-        );
+        tracing::warn!(skipped = system.errors.len(), loaded = system.certs.len(), "some of the system's root certificates could not be loaded for Redis TLS");
     }
     Ok(pem_bundle(system.certs.iter().map(|c| c.as_ref()), &file).into_bytes())
 }
@@ -767,10 +744,7 @@ iqpV3oUwNG5PuZeKHyYAzCICPaAVvzqLlCTVOAIgOpf/HuTPb1shoX8I5vrfsnij
             let _ = s.run(|mut c| async move { redis::cmd("PING").query_async::<String>(&mut c).await }).await;
         }
         let t = Instant::now();
-        assert!(matches!(
-            s.run(|mut c| async move { redis::cmd("PING").query_async::<String>(&mut c).await }).await,
-            Err(SharedError::Unavailable)
-        ));
+        assert!(matches!(s.run(|mut c| async move { redis::cmd("PING").query_async::<String>(&mut c).await }).await, Err(SharedError::Unavailable)));
         assert!(t.elapsed() < Duration::from_millis(50), "open: no network");
     }
 
@@ -835,16 +809,7 @@ iqpV3oUwNG5PuZeKHyYAzCICPaAVvzqLlCTVOAIgOpf/HuTPb1shoX8I5vrfsnij
     #[tokio::test]
     async fn concurrent_calls_on_an_empty_slot_share_one_connection() {
         let Some((s, _)) = two_shared().await else { return };
-        let ids = tokio::join!(
-            client_id(&s),
-            client_id(&s),
-            client_id(&s),
-            client_id(&s),
-            client_id(&s),
-            client_id(&s),
-            client_id(&s),
-            client_id(&s),
-        );
+        let ids = tokio::join!(client_id(&s), client_id(&s), client_id(&s), client_id(&s), client_id(&s), client_id(&s), client_id(&s), client_id(&s),);
         let ids = [ids.0, ids.1, ids.2, ids.3, ids.4, ids.5, ids.6, ids.7].map(|id| id.expect("a CLIENT ID"));
         assert!(ids.iter().all(|id| *id == ids[0]), "one connection served all eight: {ids:?}");
     }
@@ -886,10 +851,7 @@ iqpV3oUwNG5PuZeKHyYAzCICPaAVvzqLlCTVOAIgOpf/HuTPb1shoX8I5vrfsnij
     /// needs no failover. The reply is byte for byte the one a replica sends.
     async fn answer_with(s: &SharedRedis, error: &str) -> Result<(), SharedError> {
         let error = error.to_string();
-        s.run(|mut c| async move {
-            redis::cmd("EVAL").arg("return redis.error_reply(ARGV[1])").arg(0).arg(error).query_async::<()>(&mut c).await
-        })
-        .await
+        s.run(|mut c| async move { redis::cmd("EVAL").arg("return redis.error_reply(ARGV[1])").arg(0).arg(error).query_async::<()>(&mut c).await }).await
     }
 
     /// What a node answers when it can't serve, as real servers send it: a
@@ -1052,11 +1014,7 @@ iqpV3oUwNG5PuZeKHyYAzCICPaAVvzqLlCTVOAIgOpf/HuTPb1shoX8I5vrfsnij
         assert!(results.iter().all(|r| matches!(r, Err(SharedError::Redis(_)))), "{results:?}");
         proxy.restore();
         let next = ping(&s).await;
-        assert_eq!(
-            next,
-            Ok("PONG".to_string()),
-            "the calls in flight on one lost connection opened the breaker as if each were a failure of its own"
-        );
+        assert_eq!(next, Ok("PONG".to_string()), "the calls in flight on one lost connection opened the breaker as if each were a failure of its own");
     }
 
     #[tokio::test]

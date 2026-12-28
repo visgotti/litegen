@@ -15,16 +15,12 @@ const KEY: [u8; 32] = [9u8; 32];
 async fn db() -> (Arc<dyn DatabaseStore>, tempfile::NamedTempFile) {
     let tmp = tempfile::NamedTempFile::new().expect("tempfile");
     let url = format!("sqlite://{}?mode=rwc", tmp.path().display());
-    let db: Arc<dyn DatabaseStore> =
-        Arc::new(SqliteDatabase::connect(&url).await.expect("connect + migrate"));
+    let db: Arc<dyn DatabaseStore> = Arc::new(SqliteDatabase::connect(&url).await.expect("connect + migrate"));
     (db, tmp)
 }
 
 fn encrypt_keys(access: &str, secret: &str) -> (String, String) {
-    let plaintext = serde_json::to_vec(
-        &serde_json::json!({ "access_key_id": access, "secret_access_key": secret }),
-    )
-    .unwrap();
+    let plaintext = serde_json::to_vec(&serde_json::json!({ "access_key_id": access, "secret_access_key": secret })).unwrap();
     secrets::encrypt(&KEY, &plaintext).unwrap()
 }
 
@@ -67,12 +63,7 @@ async fn app_storage_upsert_get_delete_roundtrip() {
     assert_eq!(v["secret_access_key"], "s3cr3t-value");
 
     let (ct2, nonce2) = encrypt_keys("AKIAEXAMPLE123", "rotated");
-    let updated = AppStorageUpsert {
-        bucket_name: "bucket-2".to_string(),
-        secret_ciphertext: ct2,
-        secret_nonce: nonce2,
-        ..input.clone()
-    };
+    let updated = AppStorageUpsert { bucket_name: "bucket-2".to_string(), secret_ciphertext: ct2, secret_nonce: nonce2, ..input.clone() };
     db.upsert_app_storage(&updated).await.unwrap();
     let row2 = db.get_app_storage(DEFAULT_APP_ID).await.unwrap().unwrap();
     assert_eq!(row2.bucket_name, "bucket-2");

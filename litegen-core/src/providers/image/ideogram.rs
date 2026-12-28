@@ -5,15 +5,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
-use crate::providers::auth::AuthSpec;
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::{MaterializedRefForm, MaterializedRequest};
 
 /// Ideogram's free question about a key: the custom models it owns, which any
 /// key may ask. The account endpoints (`/v2/account/…`) answer only a key
@@ -158,10 +155,7 @@ impl IdeogramProvider {
         Self {
             api: VendorApi::new("ideogram", "https://api.ideogram.ai", AuthSpec::raw_header("Api-Key"), super::LONGEST_CALL),
             asset_client: super::download_client(),
-            own_asset_client: crate::util::ssrf::no_redirect_download_client(
-                std::time::Duration::from_secs(120),
-                std::time::Duration::from_secs(30),
-            ),
+            own_asset_client: crate::util::ssrf::no_redirect_download_client(std::time::Duration::from_secs(120), std::time::Duration::from_secs(30)),
             public_assets_only: true,
         }
     }
@@ -218,8 +212,17 @@ impl IdeogramProvider {
     /// What litegen itself sends to `POST /v1/ideogram-v3/generate`; `extra`
     /// cannot replace it.
     const V3_OWNED_FIELDS: &'static [&'static str] = &[
-        "prompt", "aspect_ratio", "resolution", "rendering_speed", "negative_prompt", "num_images", "seed", "style_type",
-        "style_reference_images", "character_reference_images", "character_reference_images_mask",
+        "prompt",
+        "aspect_ratio",
+        "resolution",
+        "rendering_speed",
+        "negative_prompt",
+        "num_images",
+        "seed",
+        "style_type",
+        "style_reference_images",
+        "character_reference_images",
+        "character_reference_images_mask",
     ];
 
     /// A 3.0 request's extras: only the row's `extra_allowlist`, and never a
@@ -242,11 +245,7 @@ impl IdeogramProvider {
     /// multipart carries scalars as text (`enable_copyright_detection` is a
     /// boolean).
     /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v1.json> (POST /v1/ideogram-v4/generate)
-    fn v4_fields(
-        model: &ModelSchema,
-        base: &BaseGenerationRequest,
-        extras: &ImageExtras,
-    ) -> Vec<(String, String)> {
+    fn v4_fields(model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras) -> Vec<(String, String)> {
         let mut fields = vec![("text_prompt".to_string(), base.prompt.clone())];
         if let Some(size) = extras.size.as_deref() {
             fields.push(("resolution".to_string(), size.to_string()));
@@ -376,9 +375,27 @@ impl IdeogramProvider {
     /// `num_images` is never more than one (one image is billed), and
     /// `webhook_url` never sent (litegen fires its own).
     const V2_OWNED: &'static [&'static str] = &[
-        "prompt", "negative_prompt", "image", "images", "reference_images", "mask", "context_window", "image_weight", "size", "aspect_ratio",
-        "resolution", "resolution_tier", "output_resolution", "background", "quality", "rendering_speed", "seed", "num_images", "private",
-        "async", "webhook_url",
+        "prompt",
+        "negative_prompt",
+        "image",
+        "images",
+        "reference_images",
+        "mask",
+        "context_window",
+        "image_weight",
+        "size",
+        "aspect_ratio",
+        "resolution",
+        "resolution_tier",
+        "output_resolution",
+        "background",
+        "quality",
+        "rendering_speed",
+        "seed",
+        "num_images",
+        "private",
+        "async",
+        "webhook_url",
     ];
 
     /// A v2 request's extras: only the row's `extra_allowlist`, and never a
@@ -392,7 +409,12 @@ impl IdeogramProvider {
     /// then each image as a file part under its role's field. "The first image is the one being edited;
     /// any others are extra references": the `init` goes first, then each
     /// reference, then the mask (already black-edits: litegen converted it).
-    fn v2_form(model: &ModelSchema, extras: &ImageExtras, materialized: &MaterializedRequest, fields: Vec<(&'static str, String)>) -> Result<Form, ProviderError> {
+    fn v2_form(
+        model: &ModelSchema,
+        extras: &ImageExtras,
+        materialized: &MaterializedRequest,
+        fields: Vec<(&'static str, String)>,
+    ) -> Result<Form, ProviderError> {
         let mut form = Form::new();
         for (k, v) in fields {
             form = form.text(k, v);
@@ -416,7 +438,12 @@ impl IdeogramProvider {
 
     /// The text fields of a v2 multipart request, in the order they go out
     /// ([`Self::v2_form`] adds the extras and the images).
-    fn v2_fields(generation: Generation, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Vec<(&'static str, String)> {
+    fn v2_fields(
+        generation: Generation,
+        base: &BaseGenerationRequest,
+        extras: &ImageExtras,
+        materialized: &MaterializedRequest,
+    ) -> Vec<(&'static str, String)> {
         let has = |role: &str| materialized.refs.iter().any(|r| r.role == role);
         let mut fields: Vec<(&'static str, String)> = Vec::new();
         // The vectorizer and the background remover take no prompt.
@@ -486,10 +513,7 @@ impl IdeogramProvider {
         // endpoints default to the plan's setting, "or public if your plan has
         // none"; the vector ones are "private by default", said all the same.
         // @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (`private`, 2026-12-23)
-        if matches!(
-            generation,
-            Generation::RemoveBackground | Generation::ReplaceBackground | Generation::SvgGenerate | Generation::SvgVectorize
-        ) {
+        if matches!(generation, Generation::RemoveBackground | Generation::ReplaceBackground | Generation::SvgGenerate | Generation::SvgVectorize) {
             fields.push(("private", "true".to_string()));
         }
         if matches!(generation, Generation::PreciseEdit(_) | Generation::Generate(_) | Generation::Remix(_)) {
@@ -512,7 +536,13 @@ impl IdeogramProvider {
     /// `quality` is Ideogram's `rendering_speed`; it and 4.0's
     /// `output_resolution` always go, so the bill is the asked one.
     /// @see <https://developer.ideogram.ai/openapi/ideogram-api-v2.json> (2026-12-23)
-    async fn generate_transparent(&self, slug: &str, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras) -> Result<GenerationOutput, ProviderError> {
+    async fn generate_transparent(
+        &self,
+        slug: &str,
+        model: &ModelSchema,
+        base: &BaseGenerationRequest,
+        extras: &ImageExtras,
+    ) -> Result<GenerationOutput, ProviderError> {
         let mut body: serde_json::Map<String, Value> = Self::v2_extras(model, extras).into_iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         body.insert("prompt".into(), json!(base.prompt));
         body.insert("num_images".into(), json!(1));
@@ -541,7 +571,10 @@ impl IdeogramProvider {
     async fn generate_p_image(&self, base: &BaseGenerationRequest, extras: &ImageExtras) -> Result<GenerationOutput, ProviderError> {
         let mut body = serde_json::Map::new();
         let owned = |k: &str| {
-            matches!(k, "prompt" | "num_images" | "quality" | "resolution" | "aspect_ratio" | "seed" | "async" | "webhook_url" | "custom_width" | "custom_height")
+            matches!(
+                k,
+                "prompt" | "num_images" | "quality" | "resolution" | "aspect_ratio" | "seed" | "async" | "webhook_url" | "custom_width" | "custom_height"
+            )
         };
         for (k, v) in crate::providers::extra_fields(extras.extra.as_ref(), owned) {
             body.insert(k.clone(), v.clone());
@@ -696,8 +729,8 @@ impl ImageProvider for IdeogramProvider {
         extras: &ImageExtras,
         materialized: &MaterializedRequest,
     ) -> Result<GenerationOutput, ProviderError> {
-        let generation = Self::generation(&model.id)
-            .ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "ideogram".into() })?;
+        let generation =
+            Self::generation(&model.id).ok_or_else(|| ProviderError::ModelNotSupported { model: model.id.clone(), provider: "ideogram".into() })?;
         // The quote asked the same before anything was reserved; here a mask
         // litegen drew from a region is among the images too.
         let roles = materialized.roles();
@@ -760,10 +793,7 @@ impl ImageProvider for IdeogramProvider {
             fields.push(("style_type", style.to_string()));
         }
 
-        let has_refs = materialized
-            .refs
-            .iter()
-            .any(|r| matches!(r.form, MaterializedRefForm::MultipartField { .. }));
+        let has_refs = materialized.refs.iter().any(|r| matches!(r.form, MaterializedRefForm::MultipartField { .. }));
 
         let request = self.api.post("v1/ideogram-v3/generate")?;
         let request = if has_refs {
@@ -832,11 +862,7 @@ mod tests {
 
     fn make_provider(api_base: &str) -> IdeogramProvider {
         let mut p = IdeogramProvider::new();
-        let mut cfg = ProviderInstanceConfig {
-            api_key: " id-key".to_string(),
-            api_base: Some(api_base.to_string()),
-            ..Default::default()
-        };
+        let mut cfg = ProviderInstanceConfig { api_key: " id-key".to_string(), api_base: Some(api_base.to_string()), ..Default::default() };
         cfg.credentials.api_key = Some("id-key".to_string());
         p.configure(cfg);
         p.public_assets_only = false;
@@ -861,20 +887,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: None,
-            resolution: None, aspect_ratio: Some("16:9".to_string()),
+            resolution: None,
+            aspect_ratio: Some("16:9".to_string()),
             quality: None,
             style: None,
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -982,11 +1014,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_bytes(b"V4PNG".to_vec()).insert_header("content-type", "image/png"))
             .mount(&image_server)
             .await;
-        Mock::given(method("POST"))
-            .and(path("/v1/ideogram-v4/generate"))
-            .respond_with(respond(format!("{}/v4.png", image_server.uri())))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).and(path("/v1/ideogram-v4/generate")).respond_with(respond(format!("{}/v4.png", image_server.uri()))).mount(&server).await;
         (server, image_server)
     }
 
@@ -1022,10 +1050,7 @@ mod tests {
         let provider = make_provider(&server.uri());
         let schema = ref_schema("ideogram/ideogram-v4");
         let base = make_base("a neon sign that says OPEN", "ideogram/ideogram-v4");
-        let out = provider
-            .generate(&schema, &base, &v4_extras(Some("1280x720")), &empty_materialized())
-            .await
-            .expect("generate");
+        let out = provider.generate(&schema, &base, &v4_extras(Some("1280x720")), &empty_materialized()).await.expect("generate");
         assert_eq!(out.data, b"V4PNG");
         assert_eq!(out.metadata.get("seed"), Some(&json!(7)));
 
@@ -1054,10 +1079,7 @@ mod tests {
             let schema = ref_schema(id);
             let mut extras = v4_extras(None);
             extras.extra = Some(json!({ "enable_copyright_detection": true, "magic_prompt": "OFF" }));
-            provider
-                .generate(&schema, &make_base("a cat", id), &extras, &empty_materialized())
-                .await
-                .expect("generate");
+            provider.generate(&schema, &make_base("a cat", id), &extras, &empty_materialized()).await.expect("generate");
 
             let body = &server.received_requests().await.unwrap()[0].body;
             assert_eq!(multipart_field(body, "rendering_speed").as_deref(), Some(speed), "{id}");
@@ -1071,10 +1093,9 @@ mod tests {
     /// (e.g. FLASH on v4) and the 422 safety error `{"error": …}`.
     #[tokio::test]
     async fn v4_vendor_errors_carry_the_vendor_message() {
-        for (status, body) in [
-            (400, json!({ "detail": "rendering_speed=FLASH is not supported for Ideogram V4" })),
-            (422, json!({ "error": "Prompt failed the safety check" })),
-        ] {
+        for (status, body) in
+            [(400, json!({ "detail": "rendering_speed=FLASH is not supported for Ideogram V4" })), (422, json!({ "error": "Prompt failed the safety check" }))]
+        {
             let (server, _img) = mock_v4(|_| ResponseTemplate::new(status).set_body_json(body.clone())).await;
             let provider = make_provider(&server.uri());
             let err = provider
@@ -1227,7 +1248,12 @@ mod tests {
             refs: fields
                 .iter()
                 .map(|f| crate::proxy::materializer::MaterializedRef {
-                    role: match *f { "image" => "init", "mask" => "mask", _ => "reference" }.into(),
+                    role: match *f {
+                        "image" => "init",
+                        "mask" => "mask",
+                        _ => "reference",
+                    }
+                    .into(),
                     form: MaterializedRefForm::MultipartField {
                         field_name: (*f).into(),
                         bytes: bytes::Bytes::from_static(b"\x89PNG\r\n\x1a\n"),
@@ -1256,10 +1282,7 @@ mod tests {
         let provider = make_provider(&server.uri());
         let id = "ideogram/ideogram-4-5-precise-edit";
         let r = "reference_images";
-        let err = provider
-            .generate(&ref_schema(id), &make_base("x", id), &make_extras(), &parts(&["image", "mask", r, r, r, r]))
-            .await
-            .unwrap_err();
+        let err = provider.generate(&ref_schema(id), &make_base("x", id), &make_extras(), &parts(&["image", "mask", r, r, r, r])).await.unwrap_err();
         assert!(matches!(err, ProviderError::InvalidRequest(_)), "{err:?}");
         assert!(server.received_requests().await.unwrap().is_empty(), "nothing sent");
         for fields in [&["image", r, r, r, r][..], &["image", "mask", r, r, r][..]] {
@@ -1283,7 +1306,11 @@ mod tests {
                 .iter()
                 .map(|(role, field, tag)| crate::proxy::materializer::MaterializedRef {
                     role: (*role).into(),
-                    form: MaterializedRefForm::MultipartField { field_name: (*field).into(), bytes: bytes::Bytes::from_static(tag), content_type: "image/png".into() },
+                    form: MaterializedRefForm::MultipartField {
+                        field_name: (*field).into(),
+                        bytes: bytes::Bytes::from_static(tag),
+                        content_type: "image/png".into(),
+                    },
                     time_s: None,
                 })
                 .collect(),
@@ -1322,7 +1349,9 @@ mod tests {
         let _ = make_provider(&server.uri()).generate(&ref_schema(id), &base, &extras, &empty_materialized()).await;
         let req = &server.received_requests().await.unwrap()[0];
         assert_eq!(req.url.path(), "/v2/image/generate/ideogram-4-5");
-        for (field, want) in [("prompt", "a lighthouse"), ("size", "2048x2048"), ("quality", "high"), ("background", "transparent"), ("seed", "7"), ("magic_prompt", "off")] {
+        for (field, want) in
+            [("prompt", "a lighthouse"), ("size", "2048x2048"), ("quality", "high"), ("background", "transparent"), ("seed", "7"), ("magic_prompt", "off")]
+        {
             assert_eq!(multipart_field(&req.body, field).as_deref(), Some(want), "{field}");
         }
         let body = String::from_utf8_lossy(&req.body).to_string();
@@ -1503,7 +1532,8 @@ mod tests {
         let server = refusing().await;
         let p = make_provider(&server.uri());
         let id = "ideogram/ideogram-4-6";
-        let at = |resolution: Option<&str>, size: Option<&str>| ImageExtras { resolution: resolution.map(Into::into), size: size.map(Into::into), ..extras_45() };
+        let at =
+            |resolution: Option<&str>, size: Option<&str>| ImageExtras { resolution: resolution.map(Into::into), size: size.map(Into::into), ..extras_45() };
         let masked = parts_45(&[("mask", "mask", b"MASK"), ("reference", "images", b"REF"), ("init", "images", b"INIT")]);
         for (extras, refs) in [(at(None, None), &empty_materialized()), (at(Some("4K"), None), &empty_materialized()), (at(None, None), &masked)] {
             let _ = p.generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, refs).await;
@@ -1522,7 +1552,18 @@ mod tests {
         assert_eq!(form_parts(&sent[2]), pairs(&[("prompt", "a lighthouse"), ("async", "true"), ("images", "INIT"), ("images", "REF"), ("mask", "MASK")]));
         let mut got = form_parts(&sent[3]);
         got.sort();
-        assert_eq!(got, pairs(&[("async", "true"), ("background", "transparent"), ("magic_prompt", "off"), ("prompt", "a lighthouse"), ("quality", "high"), ("seed", "7"), ("size", "4096x2048")]));
+        assert_eq!(
+            got,
+            pairs(&[
+                ("async", "true"),
+                ("background", "transparent"),
+                ("magic_prompt", "off"),
+                ("prompt", "a lighthouse"),
+                ("quality", "high"),
+                ("seed", "7"),
+                ("size", "4096x2048")
+            ])
+        );
     }
 
     /// What 4.6 cannot make is refused before any call: a mask with a size or
@@ -1592,7 +1633,9 @@ mod tests {
         let p = make_provider(&server.uri());
         let refs = parts(&["reference_images", "image"]);
         let id = "ideogram/ideogram-4-6-remix";
-        for (strength, resolution, size) in [(None, None, None), (Some(0.0), Some("4K"), None), (Some(0.25), Some("2K"), None), (Some(1.0), None, Some("1024x1536"))] {
+        for (strength, resolution, size) in
+            [(None, None, None), (Some(0.0), Some("4K"), None), (Some(0.25), Some("2K"), None), (Some(1.0), None, Some("1024x1536"))]
+        {
             let extras = ImageExtras {
                 strength,
                 resolution: resolution.map(str::to_string),
@@ -1638,7 +1681,12 @@ mod tests {
         let edit = parts_45(&[("reference", "images", b"REF"), ("init", "images", b"INIT")]);
         let mut wide = at(Some("16:9"), Some("1.5K"), None);
         wide.background = Some("transparent".into());
-        for (extras, refs) in [(at(None, None, None), &empty_materialized()), (wide, &empty_materialized()), (at(None, None, Some("2560x1440")), &empty_materialized()), (at(None, Some("1K"), None), &edit)] {
+        for (extras, refs) in [
+            (at(None, None, None), &empty_materialized()),
+            (wide, &empty_materialized()),
+            (at(None, None, Some("2560x1440")), &empty_materialized()),
+            (at(None, Some("1K"), None), &edit),
+        ] {
             let _ = p.generate(&ref_schema(id), &make_base("a koi pond", id), &extras, refs).await;
         }
         for extras in [at(Some("1:1"), None, Some("2048x2048")), at(None, Some("2K"), Some("2048x2048"))] {
@@ -1653,7 +1701,10 @@ mod tests {
             parts
         };
         assert_eq!(sorted(0), pairs(&[("num_images", "1"), ("prompt", "a koi pond"), ("resolution_tier", "2K")]));
-        assert_eq!(sorted(1), pairs(&[("aspect_ratio", "16:9"), ("background", "transparent"), ("num_images", "1"), ("prompt", "a koi pond"), ("resolution_tier", "1.5K")]));
+        assert_eq!(
+            sorted(1),
+            pairs(&[("aspect_ratio", "16:9"), ("background", "transparent"), ("num_images", "1"), ("prompt", "a koi pond"), ("resolution_tier", "1.5K")])
+        );
         assert_eq!(sorted(2), pairs(&[("num_images", "1"), ("prompt", "a koi pond"), ("resolution", "2560x1440")]));
         assert_eq!(
             form_parts(&sent[3]),
@@ -1690,12 +1741,18 @@ mod tests {
         let body = |i: usize| serde_json::from_slice::<Value>(&sent[i].body).expect("a JSON body");
         assert_eq!((sent[0].url.path(), sent[2].url.path()), ("/v2/image/generate/ideogram-4-transparent", "/v2/image/generate/ideogram-3-transparent"));
         assert_eq!(body(0), json!({ "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "default", "output_resolution": "1k" }));
-        assert_eq!(body(1), json!({
-            "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "turbo", "output_resolution": "4k", "aspect_ratio": "4x1", "seed": 7, "magic_prompt": "off"
-        }));
-        assert_eq!(body(2), json!({
-            "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "quality", "negative_prompt": "text", "seed": 7, "upscale_factor": "x2"
-        }));
+        assert_eq!(
+            body(1),
+            json!({
+                "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "turbo", "output_resolution": "4k", "aspect_ratio": "4x1", "seed": 7, "magic_prompt": "off"
+            })
+        );
+        assert_eq!(
+            body(2),
+            json!({
+                "prompt": "a sticker of a cat", "num_images": 1, "rendering_speed": "quality", "negative_prompt": "text", "seed": 7, "upscale_factor": "x2"
+            })
+        );
     }
 
     /// Ideogram Vector 1 (`POST /v2/svg/generate/ideogram-vector-1`) answers a
@@ -1717,7 +1774,8 @@ mod tests {
         let id = "ideogram/ideogram-vector-1";
         let mut base = make_base("a paper crane logo", id);
         base.seed = Some(7);
-        let extras = ImageExtras { aspect_ratio: Some("4:1".into()), extra: Some(json!({ "use_gradient": false, "num_images": 4, "private": false })), ..extras_45() };
+        let extras =
+            ImageExtras { aspect_ratio: Some("4:1".into()), extra: Some(json!({ "use_gradient": false, "num_images": 4, "private": false })), ..extras_45() };
         let refs = parts_45(&[("reference", "images", b"REF"), ("init", "images", b"INIT")]);
         let out = p.generate(&ref_schema(id), &base, &extras, &refs).await.expect("an SVG");
         assert_eq!((out.data.as_slice(), out.content_type.as_str()), (&svg[..], "image/svg+xml"));
@@ -1732,7 +1790,16 @@ mod tests {
         assert_eq!((posts[0].url.path(), posts[1].url.path()), ("/v2/svg/generate/ideogram-vector-1", "/v2/svg/vectorize/ideogram-vector-1"));
         assert_eq!(
             form_parts(&posts[0]),
-            pairs(&[("prompt", "a paper crane logo"), ("quality", "medium"), ("aspect_ratio", "4x1"), ("private", "true"), ("seed", "7"), ("use_gradient", "false"), ("images", "INIT"), ("images", "REF")]),
+            pairs(&[
+                ("prompt", "a paper crane logo"),
+                ("quality", "medium"),
+                ("aspect_ratio", "4x1"),
+                ("private", "true"),
+                ("seed", "7"),
+                ("use_gradient", "false"),
+                ("images", "INIT"),
+                ("images", "REF")
+            ]),
             "never in Ideogram's public gallery"
         );
         let traced = form_parts(&posts[1]);
@@ -1756,7 +1823,8 @@ mod tests {
         let server = running_jobs(done, b"SWAPPED").await;
         let id = "ideogram/ideogram-3-replace-background";
         let extras = extras_45();
-        let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a beach at dawn", id), &extras, &parts(&["image"])).await.expect("an image");
+        let out =
+            make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a beach at dawn", id), &extras, &parts(&["image"])).await.expect("an image");
         assert_eq!((out.data.as_slice(), out.metadata.get("seed")), (&b"SWAPPED"[..], Some(&json!(9))));
         assert_eq!(extras.vendor_job.get().as_deref(), Some("gen_1"));
         let sent = &server.received_requests().await.unwrap()[0];
@@ -1781,8 +1849,13 @@ mod tests {
             (Some(json!({ "generation_id": "gen_1", "data": [{ "url": null, "is_image_safe": false }] })), Err(("is_image_safe is false", Made::Maybe))),
         ] {
             let server = MockServer::start().await;
-            let answer = answer.unwrap_or_else(|| json!({ "generation_id": "gen_1", "data": [{ "url": format!("{}/result", server.uri()), "is_image_safe": true }] }));
-            Mock::given(method("POST")).and(path("/v2/image/remove-background/ideogram-1")).respond_with(ResponseTemplate::new(200).set_body_json(answer)).mount(&server).await;
+            let answer =
+                answer.unwrap_or_else(|| json!({ "generation_id": "gen_1", "data": [{ "url": format!("{}/result", server.uri()), "is_image_safe": true }] }));
+            Mock::given(method("POST"))
+                .and(path("/v2/image/remove-background/ideogram-1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(answer))
+                .mount(&server)
+                .await;
             Mock::given(method("GET")).and(path("/result")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"CUTOUT".to_vec())).mount(&server).await;
             let extras = extras_45();
             let got = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("", id), &extras, &parts(&["image"])).await;
@@ -1883,8 +1956,16 @@ mod tests {
         }
         for (reply, want) in [
             (ok(json!({ "generation_id": "gen_1", "status": "pending", "created": "x" })), Said::Running),
-            (ok(json!({ "generation_id": "gen_1", "status": "failed", "created": "x", "failure_reason": "content_policy_violation" })), Said::Failed("content_policy_violation")),
-            (ok(json!({ "generation_id": "gen_1", "status": "completed", "data": [{ "object_type": "image.generation", "url": null, "is_image_safe": false }] })), Said::Failed("is_image_safe is false")),
+            (
+                ok(json!({ "generation_id": "gen_1", "status": "failed", "created": "x", "failure_reason": "content_policy_violation" })),
+                Said::Failed("content_policy_violation"),
+            ),
+            (
+                ok(
+                    json!({ "generation_id": "gen_1", "status": "completed", "data": [{ "object_type": "image.generation", "url": null, "is_image_safe": false }] }),
+                ),
+                Said::Failed("is_image_safe is false"),
+            ),
             (ok(json!({ "generation_id": "gen_1", "status": "cancelled" })), Said::Failed("cancelled")),
             (ResponseTemplate::new(503).set_body_string("busy"), Said::NothingYet),
             (ResponseTemplate::new(429).insert_header("retry-after", "1").set_body_string("slow down"), Said::NothingYet),
@@ -1909,16 +1990,24 @@ mod tests {
     async fn a_4_6_image_is_a_job_unless_it_is_answered_at_once() {
         let id = "ideogram/ideogram-4-6";
         let image = |uri: &str| json!([{ "object_type": "image.generation", "url": format!("{uri}/result"), "is_image_safe": true, "seed": 9 }]);
-        let server = running_jobs(|uri| ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "completed", "data": image(uri) })), b"JOB").await;
+        let server = running_jobs(
+            |uri| ResponseTemplate::new(200).set_body_json(json!({ "generation_id": "gen_1", "status": "completed", "data": image(uri) })),
+            b"JOB",
+        )
+        .await;
         let extras = extras_45();
         let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, &empty_materialized()).await.expect("a job");
         assert_eq!((out.data.as_slice(), extras.vendor_job.get().as_deref()), (&b"JOB"[..], Some("gen_1")));
 
         let server = MockServer::start().await;
-        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": "x", "data": image(&server.uri()) }))).mount(&server).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": "x", "data": image(&server.uri()) })))
+            .mount(&server)
+            .await;
         Mock::given(method("GET")).and(path("/result")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"NOW".to_vec())).mount(&server).await;
         let extras = extras_45();
-        let out = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, &empty_materialized()).await.expect("at once");
+        let out =
+            make_provider(&server.uri()).generate(&ref_schema(id), &make_base("a lighthouse", id), &extras, &empty_materialized()).await.expect("at once");
         assert_eq!((out.data.as_slice(), extras.vendor_job.get()), (&b"NOW"[..], None));
     }
 

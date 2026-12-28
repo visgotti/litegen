@@ -2,21 +2,19 @@
 //! entry points. Per-format parsing lives in each codec's own test module, and
 //! the cross-format guarantees live in `matrix_tests`.
 
-use super::{*, scene::TextureRef};
+use super::{scene::TextureRef, *};
 
 fn tri() -> Mesh {
-    Mesh {
-        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        indices: vec![0, 1, 2],
-        ..Default::default()
-    }
+    Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() }
 }
 
 /// What a caller counts one conversion for: what the largest input was measured
 /// to take, and more only where the Draco limits let more through.
 #[test]
 fn a_conversion_is_counted_for_what_was_measured() {
-    let with = |mb: usize, faces: usize| super::conversion_memory(super::DracoOptions { max_decoded_bytes: mb * 1_000_000, max_faces_per_point: faces, ..Default::default() });
+    let with = |mb: usize, faces: usize| {
+        super::conversion_memory(super::DracoOptions { max_decoded_bytes: mb * 1_000_000, max_faces_per_point: faces, ..Default::default() })
+    };
     let largest_input = 13 * super::MAX_INPUT_BYTES;
     assert_eq!(super::conversion_memory(Default::default()), largest_input, "1.7 GB");
     assert_eq!(with(6, 5), largest_input);
@@ -62,13 +60,7 @@ fn soup_round_trips_an_indexed_mesh_exactly() {
     // The property STL depends on: de-index, then weld back to what we started
     // with. If this drifts, every conversion through STL silently duplicates
     // vertices.
-    let m = Mesh {
-        positions: vec![
-            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
-        ],
-        indices: vec![0, 1, 2, 0, 2, 3],
-        ..Default::default()
-    };
+    let m = Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2, 0, 2, 3], ..Default::default() };
     let welded = Mesh::from_soup(&m.to_soup());
     assert_eq!(welded.positions.len(), 4, "the shared corners must weld back");
     assert_eq!(welded.triangle_count(), 2);
@@ -80,10 +72,7 @@ fn welding_treats_negative_zero_as_zero() {
     // -0.0 == 0.0 but their bit patterns differ, so a bitwise weld key without
     // the sign fix leaves duplicate vertices behind — and OBJ and ASCII STL
     // both produce -0.0 readily.
-    let soup = vec![
-        [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        [[-0.0f32, -0.0, -0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
-    ];
+    let soup = vec![[[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [[-0.0f32, -0.0, -0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]];
     let welded = Mesh::from_soup(&soup);
     assert_eq!(welded.positions.len(), 4, "got {:?}", welded.positions);
 }
@@ -146,11 +135,7 @@ fn non_finite_positions_are_rejected_at_the_boundary() {
     // bounds() meaningless, and turns glTF's REQUIRED position min/max into
     // NaN — which three.js renders as an empty scene rather than reporting.
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let m = Mesh {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [bad, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        };
+        let m = Mesh { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [bad, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() };
         assert!(matches!(m.validate(), Err(MeshError::Malformed(_))), "{bad} was accepted");
         // And it must be refused on the way IN as well as on the way out, so
         // the error names the vendor's bytes rather than our writer.
@@ -167,11 +152,7 @@ fn long_clip(nodes: usize, seconds: f32) -> Scene {
     use super::scene::{AnimPath, Animation, Channel, Interpolation, Node, Primitive, SceneMesh};
     let mut s = Scene::default();
     s.meshes.push(SceneMesh {
-        primitives: vec![Primitive {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        }],
+        primitives: vec![Primitive { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() }],
         ..Default::default()
     });
     let mut channels = Vec::new();
@@ -257,7 +238,17 @@ fn instanced_morph(nodes: usize) -> Scene {
 fn writers_that_copy_instances_refuse_geometry_past_the_ceiling_before_copying() {
     let big = instanced_morph(45);
     big.validate().unwrap();
-    for to in [MeshFormat::Usdz, MeshFormat::Usda, MeshFormat::Usdc, MeshFormat::Fbx, MeshFormat::Dae, MeshFormat::ThreeMf, MeshFormat::Obj, MeshFormat::Stl, MeshFormat::Ply] {
+    for to in [
+        MeshFormat::Usdz,
+        MeshFormat::Usda,
+        MeshFormat::Usdc,
+        MeshFormat::Fbx,
+        MeshFormat::Dae,
+        MeshFormat::ThreeMf,
+        MeshFormat::Obj,
+        MeshFormat::Stl,
+        MeshFormat::Ply,
+    ] {
         let started = std::time::Instant::now();
         let e = write_scene(&big, to, WriteOptions::default()).map(|_| ()).unwrap_err();
         assert!(matches!(&e, MeshError::Unsupported(m) if m.contains(&super::scene::MAX_SCENE_VERTICES.to_string())), "{to}: {e:?}");
@@ -348,11 +339,7 @@ fn same_named_nodes_are_named_apart_in_linear_time() {
     use super::scene::{Node, Primitive, SceneMesh};
     let mut s = Scene::default();
     s.meshes.push(SceneMesh {
-        primitives: vec![Primitive {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        }],
+        primitives: vec![Primitive { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() }],
         ..Default::default()
     });
     for _ in 0..2000 {
@@ -380,16 +367,17 @@ fn a_deep_chain_validates_and_round_trips_in_linear_time() {
     use super::scene::{Node, Primitive, SceneMesh};
     let mut s = Scene::default();
     s.meshes.push(SceneMesh {
-        primitives: vec![Primitive {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        }],
+        primitives: vec![Primitive { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() }],
         ..Default::default()
     });
     let depth = 50_000;
     for i in 0..depth {
-        s.nodes.push(Node { name: Some(format!("n{i}")), children: if i + 1 < depth { vec![i + 1] } else { vec![] }, mesh: (i + 1 == depth).then_some(0), ..Default::default() });
+        s.nodes.push(Node {
+            name: Some(format!("n{i}")),
+            children: if i + 1 < depth { vec![i + 1] } else { vec![] },
+            mesh: (i + 1 == depth).then_some(0),
+            ..Default::default()
+        });
     }
     s.roots = vec![0];
     let started = std::time::Instant::now();
@@ -414,11 +402,7 @@ fn many_distinct_key_time_arrays_write_in_linear_time() {
     use super::scene::{AnimPath, Animation, Channel, Interpolation, Node, Primitive, SceneMesh};
     let mut s = Scene::default();
     s.meshes.push(SceneMesh {
-        primitives: vec![Primitive {
-            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-            indices: vec![0, 1, 2],
-            ..Default::default()
-        }],
+        primitives: vec![Primitive { positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], indices: vec![0, 1, 2], ..Default::default() }],
         ..Default::default()
     });
     let mut channels = Vec::new();
@@ -605,7 +589,8 @@ fn the_gltf_writer_emits_only_valid_documents_and_keeps_rigid_parts_in_place() {
         p.targets.clear();
     }
     s.animations.clear();
-    let back = read_scene(&write_scene(&s, MeshFormat::Glb, WriteOptions::default()).unwrap().package.files[0].bytes, MeshFormat::Glb, &NoSidecars).unwrap().scene;
+    let back =
+        read_scene(&write_scene(&s, MeshFormat::Glb, WriteOptions::default()).unwrap().package.files[0].bytes, MeshFormat::Glb, &NoSidecars).unwrap().scene;
     let rigid_back = super::pose::world_primitives(&back, &super::pose::default_pose(&back))
         .unwrap()
         .into_iter()
@@ -700,11 +685,7 @@ fn a_mirrored_sheared_morph_mesh_keeps_its_shape_shading_and_front_faces() {
     s.animations.clear();
     let want = super::pose::flatten(&s).unwrap();
     let w = write_scene(&s, MeshFormat::Glb, WriteOptions::default()).unwrap();
-    assert!(
-        w.losses.iter().any(|l| l.kind == LossKind::Hierarchy && l.what.contains("sheared placement")),
-        "{:?}",
-        w.losses
-    );
+    assert!(w.losses.iter().any(|l| l.kind == LossKind::Hierarchy && l.what.contains("sheared placement")), "{:?}", w.losses);
     let back = read_scene(&w.package.files[0].bytes, MeshFormat::Glb, &NoSidecars).unwrap().scene;
     let got = super::pose::flatten(&back).unwrap();
     assert_eq!(got.positions.len(), want.positions.len());
@@ -800,7 +781,8 @@ fn both_halves_of_a_split_mesh_keep_its_weight_animation() {
         times: vec![0.0, 1.0],
         values: vec![0.0, 1.0],
     });
-    let back = read_scene(&write_scene(&s, MeshFormat::Glb, WriteOptions::default()).unwrap().package.files[0].bytes, MeshFormat::Glb, &NoSidecars).unwrap().scene;
+    let back =
+        read_scene(&write_scene(&s, MeshFormat::Glb, WriteOptions::default()).unwrap().package.files[0].bytes, MeshFormat::Glb, &NoSidecars).unwrap().scene;
     let want = part_bounds(&s, &super::pose::sample_pose(&s, 0, 1.0));
     let got = part_bounds(&back, &super::pose::sample_pose(&back, 0, 1.0));
     assert_same_parts(&want, &got, "at 1s");
@@ -895,11 +877,28 @@ fn named_rig(names: &[&str]) -> Scene {
 #[test]
 fn mixamo_joint_names_keep_their_humanoid_map_through_usd_and_collada() {
     let names = [
-        "mixamorig:Hips", "mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2", "mixamorig:Neck", "mixamorig:Head",
-        "mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand",
-        "mixamorig:RightShoulder", "mixamorig:RightArm", "mixamorig:RightForeArm", "mixamorig:RightHand",
-        "mixamorig:LeftUpLeg", "mixamorig:LeftLeg", "mixamorig:LeftFoot", "mixamorig:LeftToeBase",
-        "mixamorig:RightUpLeg", "mixamorig:RightLeg", "mixamorig:RightFoot", "mixamorig:RightToeBase",
+        "mixamorig:Hips",
+        "mixamorig:Spine",
+        "mixamorig:Spine1",
+        "mixamorig:Spine2",
+        "mixamorig:Neck",
+        "mixamorig:Head",
+        "mixamorig:LeftShoulder",
+        "mixamorig:LeftArm",
+        "mixamorig:LeftForeArm",
+        "mixamorig:LeftHand",
+        "mixamorig:RightShoulder",
+        "mixamorig:RightArm",
+        "mixamorig:RightForeArm",
+        "mixamorig:RightHand",
+        "mixamorig:LeftUpLeg",
+        "mixamorig:LeftLeg",
+        "mixamorig:LeftFoot",
+        "mixamorig:LeftToeBase",
+        "mixamorig:RightUpLeg",
+        "mixamorig:RightLeg",
+        "mixamorig:RightFoot",
+        "mixamorig:RightToeBase",
     ];
     let s = named_rig(&names);
     for to in [MeshFormat::Usdz, MeshFormat::Usda, MeshFormat::Usdc, MeshFormat::Dae] {
@@ -965,7 +964,14 @@ fn losses_say_what_is_lost_and_only_that() {
         write_scene(s, to, WriteOptions { self_contained, ..Default::default() }).unwrap().losses.iter().filter(|l| l.kind == kind).count()
     };
     let mut s = super::fixtures::textured();
-    let trilinear = Sampler { wrap_s: Wrap::Repeat, wrap_t: Wrap::Repeat, mag_filter: Some(Filter::Linear), min_filter: Some(Filter::Linear), mipmaps: true, mipmap_filter: Filter::Linear };
+    let trilinear = Sampler {
+        wrap_s: Wrap::Repeat,
+        wrap_t: Wrap::Repeat,
+        mag_filter: Some(Filter::Linear),
+        min_filter: Some(Filter::Linear),
+        mipmaps: true,
+        mipmap_filter: Filter::Linear,
+    };
     s.textures.iter_mut().for_each(|t| t.sampler = trilinear.clone());
     for to in [MeshFormat::Usdz, MeshFormat::Fbx, MeshFormat::Obj] {
         assert_eq!(count(&s, to, true, LossKind::TextureSampling), 0, "{to}: default filtering");
@@ -1016,9 +1022,7 @@ fn hdr_emission_survives_mtl() {
 fn litegen_s_own_roots_are_not_a_lost_hierarchy() {
     use super::normalize::{self, Axis};
     use super::scene::{Node, Transform};
-    let hierarchy = |s: &Scene, to: MeshFormat| {
-        write_scene(s, to, WriteOptions::default()).unwrap().losses.iter().any(|l| l.kind == LossKind::Hierarchy)
-    };
+    let hierarchy = |s: &Scene, to: MeshFormat| write_scene(s, to, WriteOptions::default()).unwrap().losses.iter().any(|l| l.kind == LossKind::Hierarchy);
     let mut framed = super::fixtures::cube();
     normalize::express_frame(&mut framed, 0.001, true);
     let mut oriented = super::fixtures::cube();
@@ -1092,7 +1096,10 @@ fn usd_joint_names_are_unique() {
 /// counted as singular and its normals were transformed by the plain matrix.
 #[test]
 fn a_small_but_regular_scale_gets_the_true_normal_matrix() {
-    let n = super::math::transform_normal(&super::math::normal_matrix(&super::math::scaling([1e-5, 1e-5, 1e-3])), [std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2]);
+    let n = super::math::transform_normal(
+        &super::math::normal_matrix(&super::math::scaling([1e-5, 1e-5, 1e-3])),
+        [std::f32::consts::FRAC_1_SQRT_2, 0.0, std::f32::consts::FRAC_1_SQRT_2],
+    );
     assert!((n[0] - 0.99995).abs() < 1e-4 && (n[2] - 0.0099995).abs() < 1e-4, "{n:?}");
 }
 
@@ -1142,19 +1149,19 @@ fn every_container_reads_back_what_it_writes_at_the_scene_caps() {
     assert!(v <= scene::MAX_SCENE_VERTICES && c <= scene::MAX_SCENE_INDICES, "{v} vertices, {c} indices");
     let mut refused = Vec::new();
     for (kind, scene) in [("grid", textured_grid(n, true)), ("dense", dense)] {
-    for format in [MeshFormat::Fbx, MeshFormat::ThreeMf] {
-        let started = std::time::Instant::now();
-        match write_then_read(&scene, format) {
-            Ok(back) => {
-                let tris: usize = back.meshes.iter().flat_map(|m| &m.primitives).map(|p| p.indices.len() / 3).sum();
-                eprintln!("{kind} {format:?}: {tris} triangles back in {:.1?}", started.elapsed());
-            }
-            Err(e) => {
-                eprintln!("{kind} {format:?}: REFUSED in {:.1?}: {e}", started.elapsed());
-                refused.push(format!("{kind} {format:?}: {e}"));
+        for format in [MeshFormat::Fbx, MeshFormat::ThreeMf] {
+            let started = std::time::Instant::now();
+            match write_then_read(&scene, format) {
+                Ok(back) => {
+                    let tris: usize = back.meshes.iter().flat_map(|m| &m.primitives).map(|p| p.indices.len() / 3).sum();
+                    eprintln!("{kind} {format:?}: {tris} triangles back in {:.1?}", started.elapsed());
+                }
+                Err(e) => {
+                    eprintln!("{kind} {format:?}: REFUSED in {:.1?}: {e}", started.elapsed());
+                    refused.push(format!("{kind} {format:?}: {e}"));
+                }
             }
         }
-    }
     }
     assert!(refused.is_empty(), "{refused:#?}");
 }
@@ -1176,10 +1183,14 @@ fn dense_meshes(n: usize) -> Vec<(&'static str, Scene)> {
         let count = p.positions.len();
         let wobble = |i: usize, k: u32| ((i as u32).wrapping_mul(2654435761).wrapping_add(k * 40503) % 1000) as f32 / 1000.0;
         p.normals = Some((0..count).map(|i| normalize([wobble(i, 1) - 0.5, wobble(i, 2) - 0.5, 1.0])).collect());
-        p.tangents = Some((0..count).map(|i| {
-            let t = normalize([1.0, wobble(i, 3) - 0.5, 0.0]);
-            [t[0], t[1], t[2], if i % 2 == 0 { 1.0 } else { -1.0 }]
-        }).collect());
+        p.tangents = Some(
+            (0..count)
+                .map(|i| {
+                    let t = normalize([1.0, wobble(i, 3) - 0.5, 0.0]);
+                    [t[0], t[1], t[2], if i % 2 == 0 { 1.0 } else { -1.0 }]
+                })
+                .collect(),
+        );
         p.uvs = vec![(0..count).map(|i| [wobble(i, 4), wobble(i, 5)]).collect()];
         p.colors = Some((0..count).map(|i| [wobble(i, 6), wobble(i, 7), wobble(i, 8), 1.0]).collect());
     }
@@ -1307,11 +1318,7 @@ fn a_texture_on_a_dropped_uv_set_is_reported_as_a_lost_texture() {
     let w = write_scene(&s, MeshFormat::Obj, WriteOptions { self_contained: false, ..Default::default() }).unwrap();
     let kinds: Vec<LossKind> = w.losses.iter().map(|l| l.kind).collect();
     assert!(kinds.contains(&LossKind::Uvs), "{:?}", w.losses);
-    assert!(
-        w.losses.iter().any(|l| l.kind == LossKind::Textures && l.what.contains("uv set")),
-        "{:?}",
-        w.losses
-    );
+    assert!(w.losses.iter().any(|l| l.kind == LossKind::Textures && l.what.contains("uv set")), "{:?}", w.losses);
 }
 
 // ─── KTX2 textures (mesh-gaps item 3, Task 4) ───────────────────────────────
@@ -1396,8 +1403,7 @@ fn write_the_light_units_probe_files() {
 #[ignore = "set LIGHT_UNITS_READ to a folder of .fbx, .usda and .usdz files; prints one JSON line per light, read in Blender and in photometric units (run with --nocapture)"]
 fn read_the_light_units_probe_files() {
     let dir = std::env::var("LIGHT_UNITS_READ").expect("LIGHT_UNITS_READ names a folder");
-    let mut names: Vec<String> =
-        std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
     let mut errors = 0;
     for name in names {
@@ -1591,9 +1597,10 @@ fn material_maps_tagged_srgb_keep_their_bytes() {
     ] {
         let mut s = ktx2_textured(&ktx2);
         // The one image is every data map of the wedge.
-        for (_, slot) in s.materials[1].texture_slots_mut().filter(|(slot, _)| {
-            matches!(slot, scene::TextureSlot::MetallicRoughness | scene::TextureSlot::Normal | scene::TextureSlot::Occlusion)
-        }) {
+        for (_, slot) in s.materials[1]
+            .texture_slots_mut()
+            .filter(|(slot, _)| matches!(slot, scene::TextureSlot::MetallicRoughness | scene::TextureSlot::Normal | scene::TextureSlot::Occlusion))
+        {
             *slot = Some(TextureRef { texture: 0, uv_set: 0, transform: None });
         }
         let report = normalize::transcode_textures(&mut s);
@@ -1761,7 +1768,11 @@ fn a_small_file_that_takes_much_memory_is_refused_by_what_it_takes() {
             r#"{{"asset":{{"version":"2.0"}},"buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,{points}"}}],"bufferViews":[{{"buffer":0,"byteLength":36}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"scene":0,{more}}}"#
         )
     };
-    let nodes = format!(r#""nodes":[{{"mesh":0}}{}],"scenes":[{{"nodes":[{}]}}]"#, ",{}".repeat(8_000), (0..=8_000).map(|n| n.to_string()).collect::<Vec<_>>().join(","));
+    let nodes = format!(
+        r#""nodes":[{{"mesh":0}}{}],"scenes":[{{"nodes":[{}]}}]"#,
+        ",{}".repeat(8_000),
+        (0..=8_000).map(|n| n.to_string()).collect::<Vec<_>>().join(",")
+    );
     let objects = format!(r#""nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}],"extras":[{{"":0}}{}]"#, r#",{"":0}"#.repeat(8_000));
     let records = format!("; FBX 7.4.0 project file\nFBXHeaderExtension:  {{\n\tFBXVersion: 7400\n}}\n{}", "a: 0\n".repeat(40_000));
     let collada = {
@@ -1769,7 +1780,12 @@ fn a_small_file_that_takes_much_memory_is_refused_by_what_it_takes() {
         let text = String::from_utf8(cube.package.files[0].bytes.clone()).unwrap();
         text.replacen("<library_visual_scenes>", &format!("{}<library_visual_scenes>", "<a/>".repeat(20_000)), 1)
     };
-    let cases = [("nodes", MeshFormat::Gltf, triangle(&nodes)), ("objects", MeshFormat::Gltf, triangle(&objects)), ("records", MeshFormat::Fbx, records), ("elements", MeshFormat::Dae, collada)];
+    let cases = [
+        ("nodes", MeshFormat::Gltf, triangle(&nodes)),
+        ("objects", MeshFormat::Gltf, triangle(&objects)),
+        ("records", MeshFormat::Fbx, records),
+        ("elements", MeshFormat::Dae, collada),
+    ];
     for (what, from, text) in cases {
         let refused = read_in(text.as_bytes(), from, 4_000_000);
         assert!(matches!(&refused, Err(MeshError::Memory { most: 4_000_000, .. })), "{what} in {} KB: {:?}", text.len() / 1000, refused.map(|_| "it was read"));
@@ -1810,7 +1826,15 @@ fn every_clip_counts_where_clips_are_written() {
         Err(MeshError::Memory { needs, .. }) => needs as f64,
         other => panic!("{to}: {:?}", other.map(|_| "it was written")),
     };
-    for (to, holds) in [(MeshFormat::Fbx, true), (MeshFormat::Dae, true), (MeshFormat::Glb, true), (MeshFormat::Usda, true), (MeshFormat::Usdz, false), (MeshFormat::Obj, false), (MeshFormat::Stl, false)] {
+    for (to, holds) in [
+        (MeshFormat::Fbx, true),
+        (MeshFormat::Dae, true),
+        (MeshFormat::Glb, true),
+        (MeshFormat::Usda, true),
+        (MeshFormat::Usdz, false),
+        (MeshFormat::Obj, false),
+        (MeshFormat::Stl, false),
+    ] {
         let more = needs(&many, to) / needs(&one, to);
         assert!(if holds { more > 1.3 } else { more < 1.1 }, "{to}: {more:.2} times as much for 40 times the clips");
     }
@@ -1843,7 +1867,8 @@ fn a_clip_that_lacks_the_memory_for_its_keys_says_so() {
         format!("def Mesh \"P{n}\" {{\nint[] faceVertexCounts = [3]\nint[] faceVertexIndices = [0, 1, 2]\n{points}\n{turns}\nuniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n}}\n")
     };
     let parts: String = (0..40).map(part).collect();
-    let usda = format!("#usda 1.0\n(\ndefaultPrim = \"Root\"\ntimeCodesPerSecond = 24\nstartTimeCode = 0\nendTimeCode = 1440\n)\ndef Xform \"Root\" {{\n{parts}}}\n");
+    let usda =
+        format!("#usda 1.0\n(\ndefaultPrim = \"Root\"\ntimeCodesPerSecond = 24\nstartTimeCode = 0\nendTimeCode = 1440\n)\ndef Xform \"Root\" {{\n{parts}}}\n");
     let mut most = 100_000;
     let scene = loop {
         match read_in(usda.as_bytes(), MeshFormat::Usda, most) {
@@ -1929,11 +1954,8 @@ fn a_short_blow_is_as_exact_as_a_long_walk() {
         let mut s = turned(long_clip(parts, 0.2), 0.2, blow);
         let (sampled, last) = (super::pose::resample_times(&s, 0, 30.0).len(), moving(s.clone()));
         let walk = moving(long_clip(parts, 4.0));
-        for (what, clips, at) in [
-            ("alone", vec![last.clone()], 0),
-            ("before a walk", vec![last.clone(), walk.clone()], 0),
-            ("after one", vec![walk, last], 1),
-        ] {
+        for (what, clips, at) in [("alone", vec![last.clone()], 0), ("before a walk", vec![last.clone(), walk.clone()], 0), ("after one", vec![walk, last], 1)]
+        {
             s.animations = clips;
             let fbx = write_scene(&s, MeshFormat::Fbx, Default::default()).unwrap().package.files.remove(0).bytes;
             let back = read_scene(&fbx, MeshFormat::Fbx, &NoSidecars).unwrap().scene;

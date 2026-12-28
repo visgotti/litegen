@@ -222,11 +222,11 @@ pub async fn rehost_video(
     public_only: bool,
 ) -> Result<StoredVideo, RehostError> {
     if !keep {
-        let url = url
-            .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            .ok_or_else(|| RehostError::Permanent(
+        let url = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")).ok_or_else(|| {
+            RehostError::Permanent(
                 "this generation keeps nothing (keep_outputs: false), and the vendor returned no http(s) link to the video to hand out".into(),
-            ))?;
+            )
+        })?;
         return Ok(StoredVideo {
             asset: GenerationAsset {
                 expires_at: None,
@@ -256,9 +256,7 @@ pub async fn rehost_video(
     // From its file on disk: probed there, and handed to the store.
     let from_disk = async |at: &std::path::Path, len: u64, sha256: String, ct: &str| {
         let (format, path) = (format_of(ct), at.to_path_buf());
-        let media = tokio::task::spawn_blocking(move || crate::proxy::video_probe::probe_file(&path))
-            .await
-            .map_err(unread_video)?;
+        let media = tokio::task::spawn_blocking(move || crate::proxy::video_probe::probe_file(&path)).await.map_err(unread_video)?;
         let url = store
             .put_file(&key_of(format), at, crate::proxy::storage::model3d_content_type(format, ct))
             .await
@@ -279,9 +277,7 @@ pub async fn rehost_video(
         let (spool, mut file) = crate::proxy::storage::SpoolFile::create(store.spool_dir())
             .await
             .map_err(|e| RehostError::Transient(format!("could not make a spool file for the video ({e})")))?;
-        let got = crate::util::ssrf::download_to_file(&vendor_download_client(), url, MAX_VIDEO_BYTES as u64, &mut file)
-            .await
-            .map_err(download_failure)?;
+        let got = crate::util::ssrf::download_to_file(&vendor_download_client(), url, MAX_VIDEO_BYTES as u64, &mut file).await.map_err(download_failure)?;
         drop(file);
         let ct = got.content_type.or_else(|| content_type.map(str::to_string)).unwrap_or_else(|| "video/mp4".into());
         return from_disk(spool.path(), got.len, got.sha256, &ct).await;
@@ -329,4 +325,3 @@ fn kept_video_asset(format: &str, url: &str, size: u64, sha256: String, media: c
         kept: true,
     }
 }
-

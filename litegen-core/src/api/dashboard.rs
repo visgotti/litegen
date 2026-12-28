@@ -141,9 +141,10 @@ fn files_in(dir: &Path, under: &str, found: &mut Vec<(String, Vec<u8>)>, left: &
             files_in(&entry.path(), &format!("{name}/"), found, left)?;
             continue;
         }
-        *left = left.checked_sub(about.len()).filter(|_| found.len() < MOST_FILES).ok_or_else(|| {
-            std::io::Error::other(format!("it holds more than {MOST_FILES} files or {} MiB, so it is no built dashboard", MOST_BYTES >> 20))
-        })?;
+        *left = left
+            .checked_sub(about.len())
+            .filter(|_| found.len() < MOST_FILES)
+            .ok_or_else(|| std::io::Error::other(format!("it holds more than {MOST_FILES} files or {} MiB, so it is no built dashboard", MOST_BYTES >> 20)))?;
         found.push((name, std::fs::read(entry.path())?));
     }
     Ok(())

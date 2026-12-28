@@ -162,7 +162,10 @@ async fn health_says_what_is_left_alone_and_how_much_failed_lately() {
 async fn health_goes_by_what_the_last_requests_met_on_a_key() {
     let broke = || json!({ "message": "You exceeded your current quota, please check your plan and billing details.", "type": "insufficient_quota", "param": null, "code": "insufficient_quota" });
     let refused = || json!({ "message": "Incorrect API key provided.", "type": "invalid_request_error", "param": null, "code": "invalid_api_key" });
-    let (one, two) = (|uri: String| json!({ "api_key": "sk-the-only-one-7x9z", "api_base": uri }), |uri: String| json!({ "api_keys": "sk-the-first-aaaa,sk-the-second-bbbb", "api_base": uri }));
+    let (one, two) = (
+        |uri: String| json!({ "api_key": "sk-the-only-one-7x9z", "api_base": uri }),
+        |uri: String| json!({ "api_keys": "sk-the-first-aaaa,sk-the-second-bbbb", "api_base": uri }),
+    );
     for (status, error, key, no_credit) in [(429, broke(), "accepted", true), (401, refused(), "refused", false)] {
         for config in [&one as &dyn Fn(String) -> Value, &two] {
             let server = openai(status, error.clone()).await;
@@ -174,7 +177,11 @@ async fn health_goes_by_what_the_last_requests_met_on_a_key() {
             let (code, health) = send(&app, "GET", "/health", MASTER, None).await;
             let openai = of(&health, "openai");
             assert_eq!((code, health["status"].as_str(), health["circuits"].as_array().map(Vec::len)), (503, Some("degraded"), Some(0)), "{health}");
-            assert_eq!((openai["healthy"].as_bool(), openai["key"].as_str(), openai["no_credit"].as_bool()), (Some(false), Some(key), Some(no_credit)), "{openai}");
+            assert_eq!(
+                (openai["healthy"].as_bool(), openai["key"].as_str(), openai["no_credit"].as_bool()),
+                (Some(false), Some(key), Some(no_credit)),
+                "{openai}"
+            );
             for one in openai["keys"].as_array().unwrap() {
                 assert_eq!((one["key"].as_str(), one["no_credit"].as_bool()), (Some(key), Some(no_credit)), "{openai}");
                 assert!(one["message"].as_str().is_some_and(|said| said.contains("a request")), "it says where it knows that from: {openai}");
@@ -183,7 +190,11 @@ async fn health_goes_by_what_the_last_requests_met_on_a_key() {
             // Topped up, or mended: the first request that is served says so.
             server.reset().await;
             let made = ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": "aW1n" }] }));
-            Mock::given(method("GET")).and(path("/v1/models")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "object": "list", "data": [] }))).mount(&server).await;
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "object": "list", "data": [] })))
+                .mount(&server)
+                .await;
             Mock::given(method("POST")).respond_with(made).mount(&server).await;
             let (answered, body) = picture(&app, FLARE).await;
             assert_eq!(answered, 200, "{body}");
@@ -315,7 +326,11 @@ async fn the_operator_is_told_of_a_model_that_keeps_failing() {
             axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
         }
         let alert = only(told(&chat).await);
-        assert_eq!((alert["type"].as_str(), alert["provider"].as_str(), alert["model"].as_str()), (Some("vendor.failing"), Some("openai"), Some(FLARE)), "{alert}");
+        assert_eq!(
+            (alert["type"].as_str(), alert["provider"].as_str(), alert["model"].as_str()),
+            (Some("vendor.failing"), Some("openai"), Some(FLARE)),
+            "{alert}"
+        );
         assert_eq!(alert["failures"].as_u64(), Some(2), "{alert}");
         let last = (alert["status"].as_u64(), alert["code"].as_str(), alert["request_id"].as_str());
         assert_eq!(last, (Some(500), Some("vendor_error"), Some(asked[1].as_str())), "{route}: {alert}");
@@ -379,9 +394,12 @@ async fn the_operator_is_told_which_bucket_refuses_and_why() {
     let uri = bucket.uri();
     let app = gateway(&database().await, "openai", json!({ "api_key": "unused" }), |c| {
         c.image_storage.backend = "s3".into();
-        c.image_storage.s3 = Some(serde_json::from_value(json!({
-            "bucket_name": "the-studios-pictures", "region": "us-east-1", "access_key_id": "AKIATEST", "secret_access_key": "hush", "endpoint_url": uri,
-        })).unwrap());
+        c.image_storage.s3 = Some(
+            serde_json::from_value(json!({
+                "bucket_name": "the-studios-pictures", "region": "us-east-1", "access_key_id": "AKIATEST", "secret_access_key": "hush", "endpoint_url": uri,
+            }))
+            .unwrap(),
+        );
     })
     .await;
     alerts_go_to(&app, &chat).await;
@@ -462,7 +480,9 @@ fn by_whose(health: &Value, provider: &str) -> std::collections::BTreeMap<String
 async fn the_operator_hears_of_a_key_saved_under_providers_as_of_the_gateways() {
     let broke = ("You exceeded your current quota, please check your plan and billing details", "insufficient_quota");
     let refused = ("Incorrect API key provided", "invalid_api_key");
-    for (status, (words, code), event, verdict, no_credit) in [(429, broke, "vendor.no_credit", "accepted", true), (401, refused, "vendor.key_refused", "refused", false)] {
+    for (status, (words, code), event, verdict, no_credit) in
+        [(429, broke, "vendor.no_credit", "accepted", true), (401, refused, "vendor.key_refused", "refused", false)]
+    {
         let server = openai(status, json!({ "message": words, "type": code, "param": null, "code": code })).await;
         for behind in [None, Some("sk-the-gateways-own-7x9z")] {
             let tweak = |c: &mut AppConfig| provider_at(c, "openai", format!("{}/v1", server.uri()), behind);
@@ -476,14 +496,22 @@ async fn the_operator_hears_of_a_key_saved_under_providers_as_of_the_gateways() 
                     assert_eq!(answer.said(), (424, "vendor_rejected"), "{}", answer.body);
                 }
                 let alert = only(told(&chat).await);
-                assert_eq!((alert["type"].as_str(), alert["provider"].as_str(), alert["key"].as_str()), (Some(event), Some("openai"), Some("…dkey")), "{alert}");
+                assert_eq!(
+                    (alert["type"].as_str(), alert["provider"].as_str(), alert["key"].as_str()),
+                    (Some(event), Some("openai"), Some("…dkey")),
+                    "{alert}"
+                );
                 reads(&alert, &["openai", "…dkey", "saved under Providers", words]);
 
                 let health = g.operator("GET", "/health", None).await;
                 assert_eq!((health.status, health.body["status"].as_str()), (503, Some("degraded")), "{}", health.body);
                 let entries = by_whose(&health.body, "openai");
                 let saved = entries.get("organization").unwrap_or_else(|| panic!("no word of it: {}", health.body));
-                assert_eq!((saved["healthy"].as_bool(), saved["key"].as_str(), saved["no_credit"].as_bool()), (Some(false), Some(verdict), Some(no_credit)), "{saved}");
+                assert_eq!(
+                    (saved["healthy"].as_bool(), saved["key"].as_str(), saved["no_credit"].as_bool()),
+                    (Some(false), Some(verdict), Some(no_credit)),
+                    "{saved}"
+                );
                 assert_eq!((saved["keys"].as_array().map(Vec::len), saved["keys"][0]["name"].as_str()), (Some(1), Some("…dkey")), "{saved}");
                 assert!(saved["message"].as_str().is_some_and(|said| said.starts_with("Saved under Providers: ")), "{saved}");
                 assert_eq!(entries.get("gateway").map(|own| own["healthy"].as_bool()), behind.map(|_| Some(true)), "{}", health.body);
@@ -520,7 +548,11 @@ async fn what_another_organizations_own_key_meets_is_told_to_nobody_else() {
             let named = json!({ "provider": "openai", "credentials": { "api_keys": [{ "key": "sk-a-studios-own-dkey", "label": "Jane's card" }] } });
             g.person(&studio, "POST", &format!("/v1/orgs/{}/provider-credentials", studio.org), Some(named)).await.ok();
             let theirs = g.person(&studio, "POST", "/v1/images/generations", a_picture()).await;
-            assert!(theirs.message().contains("the key saved under Providers (…dkey)") && !theirs.body.to_string().contains("Jane"), "{mode:?}: {}", theirs.body);
+            assert!(
+                theirs.message().contains("the key saved under Providers (…dkey)") && !theirs.body.to_string().contains("Jane"),
+                "{mode:?}: {}",
+                theirs.body
+            );
 
             let on_the_gateways = g.person(&without, "POST", "/v1/images/generations", a_picture()).await;
             assert_eq!(on_the_gateways.said(), (424, "vendor_rejected"), "{}", on_the_gateways.body);
@@ -577,7 +609,8 @@ async fn a_refusal_of_a_saved_key_says_that_it_was_that_one() {
         }
         let by = Instant::now() + Duration::from_secs(10);
         while told(&chat).await.len() < 2 * asks.len() && Instant::now() < by {}
-        let mut keys: Vec<String> = told(&chat).await.iter().map(|alert| format!("{} {}", alert["provider"].as_str().unwrap(), alert["key"].as_str().unwrap())).collect();
+        let mut keys: Vec<String> =
+            told(&chat).await.iter().map(|alert| format!("{} {}", alert["provider"].as_str().unwrap(), alert["key"].as_str().unwrap())).collect();
         keys.sort_unstable();
         assert_eq!(keys, ["fal …7x9z", "fal …dkey", "luma …7x9z", "luma …dkey", "meshy …7x9z", "meshy …dkey", "openai …7x9z", "openai …dkey"]);
     })

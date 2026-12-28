@@ -140,19 +140,9 @@ pub fn deliverable_formats(native: &[String]) -> Vec<String> {
 /// counts vendor jobs, and `derivable_values` names the members that share
 /// one, so a client can apply [`vendor_jobs_needed`]'s budget rule without
 /// knowing anything about mesh conversion.
-pub fn served_output_formats_spec(
-    native: &crate::capabilities::ParamSpecStringArray,
-) -> crate::capabilities::ParamSpecStringArray {
-    let derivable_values = if native.enum_values.iter().any(|v| is_derivable(v)) {
-        derivable_formats()
-    } else {
-        Vec::new()
-    };
-    crate::capabilities::ParamSpecStringArray {
-        enum_values: deliverable_formats(&native.enum_values),
-        derivable_values,
-        ..native.clone()
-    }
+pub fn served_output_formats_spec(native: &crate::capabilities::ParamSpecStringArray) -> crate::capabilities::ParamSpecStringArray {
+    let derivable_values = if native.enum_values.iter().any(|v| is_derivable(v)) { derivable_formats() } else { Vec::new() };
+    crate::capabilities::ParamSpecStringArray { enum_values: deliverable_formats(&native.enum_values), derivable_values, ..native.clone() }
 }
 
 /// How many containers the VENDOR must produce to satisfy this request.
@@ -213,11 +203,7 @@ mod tests {
         // This is what `max_items` actually constrains, and why a
         // one-format-per-job vendor like Rodin can serve four containers.
         assert_eq!(vendor_jobs_needed(&["glb".into()]), 1);
-        assert_eq!(
-            vendor_jobs_needed(&["glb".into(), "obj".into(), "stl".into(), "ply".into()]),
-            1,
-            "derivable formats all come out of one readable source",
-        );
+        assert_eq!(vendor_jobs_needed(&["glb".into(), "obj".into(), "stl".into(), "ply".into()]), 1, "derivable formats all come out of one readable source",);
         // fbx and usdz derive too: Rodin's [glb, fbx] is its own fbx plus a
         // glb derived from it, one job.
         assert_eq!(vendor_jobs_needed(&["glb".into(), "fbx".into(), "usdz".into()]), 1);
@@ -269,11 +255,7 @@ mod tests {
     fn nothing_is_derivable_without_a_readable_source() {
         // A vendor emitting only containers the converter cannot read (Sloyd's
         // .blend, say) gives it nothing to convert from.
-        let native = crate::capabilities::ParamSpecStringArray {
-            enum_values: vec!["blend".into()],
-            max_items: Some(1),
-            ..Default::default()
-        };
+        let native = crate::capabilities::ParamSpecStringArray { enum_values: vec!["blend".into()], max_items: Some(1), ..Default::default() };
         let served = served_output_formats_spec(&native);
         assert_eq!(served.enum_values, ["blend"]);
         assert!(served.derivable_values.is_empty());
@@ -291,10 +273,7 @@ mod tests {
         });
         let all = served.enum_values.clone();
         for mask in 1u32..(1 << all.len()) {
-            let sel: Vec<String> = all.iter().enumerate()
-                .filter(|(i, _)| mask & (1 << i) != 0)
-                .map(|(_, f)| f.clone())
-                .collect();
+            let sel: Vec<String> = all.iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0).map(|(_, f)| f.clone()).collect();
             let shared = sel.iter().filter(|f| served.derivable_values.contains(f)).count();
             let client_rule = (sel.len() - shared) + usize::from(shared > 0);
             assert_eq!(client_rule, vendor_jobs_needed(&sel), "{sel:?}");

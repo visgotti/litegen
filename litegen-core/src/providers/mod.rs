@@ -37,8 +37,8 @@ pub fn inject_trace_headers(req: reqwest::RequestBuilder) -> reqwest::RequestBui
     // request is handled in one), then fall back to the raw OTel thread-local
     // (for tests and standalone callers).
     let ctx = {
-        use tracing_opentelemetry::OpenTelemetrySpanExt;
         use opentelemetry::trace::TraceContextExt;
+        use tracing_opentelemetry::OpenTelemetrySpanExt;
         let via_tracing = tracing::Span::current().context();
         if via_tracing.span().span_context().is_valid() {
             via_tracing
@@ -126,33 +126,22 @@ mod trace_tests {
 
     /// Helper: parse headers from a built request without sending.
     fn get_header(req: reqwest::Request, name: &str) -> Option<String> {
-        req.headers()
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
+        req.headers().get(name).and_then(|v| v.to_str().ok()).map(|s| s.to_string())
     }
 
     /// When a W3C propagator is installed and an OTel span context is active,
     /// `inject_trace_headers` adds a `traceparent` header.
     #[test]
     fn injects_traceparent_when_span_active() {
-        use opentelemetry::trace::{TraceFlags, TraceId, SpanId, SpanContext, TraceContextExt};
+        use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId};
 
         // Install a W3C propagator.
-        opentelemetry::global::set_text_map_propagator(
-            opentelemetry_sdk::propagation::TraceContextPropagator::new(),
-        );
+        opentelemetry::global::set_text_map_propagator(opentelemetry_sdk::propagation::TraceContextPropagator::new());
 
         // Build a fake, sampled span context with known trace/span IDs.
         let trace_id = TraceId::from_bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-        let span_id  = SpanId::from_bytes([1, 2, 3, 4, 5, 6, 7, 8]);
-        let span_ctx = SpanContext::new(
-            trace_id,
-            span_id,
-            TraceFlags::SAMPLED,
-            false,
-            Default::default(),
-        );
+        let span_id = SpanId::from_bytes([1, 2, 3, 4, 5, 6, 7, 8]);
+        let span_ctx = SpanContext::new(trace_id, span_id, TraceFlags::SAMPLED, false, Default::default());
 
         // Wrap in an OTel Context and attach it as the current context.
         let cx = opentelemetry::Context::current().with_remote_span_context(span_ctx);
@@ -165,24 +154,16 @@ mod trace_tests {
 
         // The traceparent header must be present when there is an active span.
         let tp = get_header(built, "traceparent");
-        assert!(
-            tp.is_some(),
-            "expected traceparent header to be present, headers were empty"
-        );
+        assert!(tp.is_some(), "expected traceparent header to be present, headers were empty");
         let tp_val = tp.unwrap();
         // W3C traceparent format: 00-<trace-id>-<span-id>-<flags>
-        assert!(
-            tp_val.starts_with("00-"),
-            "traceparent should start with '00-', got: {tp_val}"
-        );
+        assert!(tp_val.starts_with("00-"), "traceparent should start with '00-', got: {tp_val}");
     }
 
     /// When no span is active the builder is returned unchanged (no header injected).
     #[test]
     fn no_header_when_no_active_span() {
-        opentelemetry::global::set_text_map_propagator(
-            opentelemetry_sdk::propagation::TraceContextPropagator::new(),
-        );
+        opentelemetry::global::set_text_map_propagator(opentelemetry_sdk::propagation::TraceContextPropagator::new());
 
         let client = reqwest::Client::new();
         let builder = client.get("http://example.com");
@@ -191,11 +172,7 @@ mod trace_tests {
 
         // Without an active span the carrier should be empty — no traceparent.
         let tp = get_header(built, "traceparent");
-        assert!(
-            tp.is_none(),
-            "expected no traceparent without active span, got: {:?}",
-            tp
-        );
+        assert!(tp.is_none(), "expected no traceparent without active span, got: {:?}", tp);
     }
 }
 
@@ -337,15 +314,8 @@ pub(crate) fn wire_model<'a>(config: Option<&'a ProviderInstanceConfig>, model_i
 /// row, a runtime model nor an adapter's own list can hand a vendor callback
 /// to a caller. The validator has already dropped every key the row does not
 /// allowlist.
-pub fn extra_fields<F: Fn(&str) -> bool>(
-    extra: Option<&serde_json::Value>,
-    owned: F,
-) -> impl Iterator<Item = (&String, &serde_json::Value)> {
-    extra
-        .and_then(serde_json::Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter(move |(k, _)| !owned(k) && crate::capabilities::gateway_owned_extra(k).is_none())
+pub fn extra_fields<F: Fn(&str) -> bool>(extra: Option<&serde_json::Value>, owned: F) -> impl Iterator<Item = (&String, &serde_json::Value)> {
+    extra.and_then(serde_json::Value::as_object).into_iter().flatten().filter(move |(k, _)| !owned(k) && crate::capabilities::gateway_owned_extra(k).is_none())
 }
 
 #[cfg(test)]
@@ -388,18 +358,8 @@ pub const NO_MODEL_ID: &[(&str, &str)] = &[
 
 /// Headers a default on every request would break: the framing and
 /// hop-by-hop headers reqwest and the vendor's server work out per request.
-const RESERVED_EXTRA_HEADERS: &[&str] = &[
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "keep-alive",
-    "upgrade",
-    "te",
-    "trailer",
-    "proxy-authorization",
-    "proxy-connection",
-];
+const RESERVED_EXTRA_HEADERS: &[&str] =
+    &["host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "proxy-authorization", "proxy-connection"];
 
 /// Why one of the operator's `extra_headers` can't be sent, if it can't.
 fn extra_header_problem(name: &str, value: &str) -> Option<String> {
@@ -423,9 +383,18 @@ pub fn check_extra_headers(headers: &HashMap<String, String>) -> Result<(), Stri
     let mut problems: Vec<String> = headers.iter().filter_map(|(k, v)| extra_header_problem(k, v)).collect();
     let mut names: Vec<&String> = headers.keys().collect();
     names.sort_by_key(|name| (name.to_ascii_lowercase(), name.as_str()));
-    problems.extend(names.windows(2).filter(|two| two[0].eq_ignore_ascii_case(two[1])).map(|two| format!("extra header '{}' is '{}' again: send one of them", two[1], two[0])));
+    problems.extend(
+        names
+            .windows(2)
+            .filter(|two| two[0].eq_ignore_ascii_case(two[1]))
+            .map(|two| format!("extra header '{}' is '{}' again: send one of them", two[1], two[0])),
+    );
     problems.sort();
-    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 /// Follow a redirect only within the origin it came from. Sent on to another
@@ -466,19 +435,11 @@ pub fn api_client(timeout: std::time::Duration, extra_headers: &HashMap<String, 
                 tracing::warn!(header = %name, "{problem}; not sent");
                 continue;
             }
-            if let (Ok(n), Ok(v)) = (
-                reqwest::header::HeaderName::from_bytes(name.as_bytes()),
-                crate::util::header_value(value),
-            ) {
+            if let (Ok(n), Ok(v)) = (reqwest::header::HeaderName::from_bytes(name.as_bytes()), crate::util::header_value(value)) {
                 defaults.insert(n, v);
             }
         }
-        reqwest::Client::builder()
-            .timeout(timeout)
-            .default_headers(defaults)
-            .redirect(within_one_origin())
-            .build()
-            .expect("failed to build HTTP client")
+        reqwest::Client::builder().timeout(timeout).default_headers(defaults).redirect(within_one_origin()).build().expect("failed to build HTTP client")
     })
 }
 
@@ -506,12 +467,7 @@ pub enum ProviderError {
     NotConfigured(String),
 
     #[error("Request failed: {message}")]
-    RequestFailed {
-        message: String,
-        status_code: Option<u16>,
-        provider_error: Option<serde_json::Value>,
-        retryable: bool,
-    },
+    RequestFailed { message: String, status_code: Option<u16>, provider_error: Option<serde_json::Value>, retryable: bool },
 
     /// The vendor's own word on work it took: it came to nothing. So it made
     /// nothing, and bills nothing.
@@ -559,11 +515,7 @@ pub enum ProviderError {
     ModelNotSupported { model: String, provider: String },
 
     #[error("Pricing unavailable for {provider}/{model}: {reason}")]
-    PricingUnavailable {
-        provider: String,
-        model: String,
-        reason: String,
-    },
+    PricingUnavailable { provider: String, model: String, reason: String },
 
     #[error("Invalid request: {0}")]
     InvalidRequest(String),
@@ -589,10 +541,7 @@ impl ProviderError {
     /// doesn't serve, a price it can't work out, or no credential it can use.
     /// The caller's (or the operator's) to fix; nothing was billed.
     pub fn before_any_call(&self) -> bool {
-        matches!(
-            self,
-            Self::InvalidRequest(_) | Self::ModelNotSupported { .. } | Self::PricingUnavailable { .. } | Self::NotConfigured(_)
-        )
+        matches!(self, Self::InvalidRequest(_) | Self::ModelNotSupported { .. } | Self::PricingUnavailable { .. } | Self::NotConfigured(_))
     }
 
     /// Whether this failure says the deployment itself is unwell, so it
@@ -617,7 +566,9 @@ impl ProviderError {
     /// by the adapter before any call. That is its caller's matter: nothing is wrong with the vendor.
     pub fn is_about_the_request(&self) -> bool {
         match self {
-            Self::RequestFailed { status_code: Some(s), .. } | Self::Verdict { status_code: Some(s), .. } => (400..500).contains(s) && !matches!(s, 401 | 402 | 403 | 408 | 429),
+            Self::RequestFailed { status_code: Some(s), .. } | Self::Verdict { status_code: Some(s), .. } => {
+                (400..500).contains(s) && !matches!(s, 401 | 402 | 403 | 408 | 429)
+            }
             _ => self.before_any_call(),
         }
     }
@@ -638,7 +589,11 @@ impl ProviderError {
             | Self::ModelNotSupported { .. }
             | Self::PricingUnavailable { .. }
             | Self::InvalidRequest(_) => {
-                if taken { Made::Maybe } else { Made::Nothing }
+                if taken {
+                    Made::Maybe
+                } else {
+                    Made::Nothing
+                }
             }
         }
     }
@@ -646,7 +601,9 @@ impl ProviderError {
     /// What was said, by the vendor where it said anything.
     pub fn words(&self) -> String {
         match self {
-            Self::RequestFailed { message, .. } | Self::RateLimited { message, .. } | Self::Verdict { message, .. } | Self::Lost { message, .. } => message.clone(),
+            Self::RequestFailed { message, .. } | Self::RateLimited { message, .. } | Self::Verdict { message, .. } | Self::Lost { message, .. } => {
+                message.clone()
+            }
             other => other.to_string(),
         }
     }
@@ -664,7 +621,9 @@ impl ProviderError {
     pub(crate) fn of_a_job(self) -> Failure {
         let made = self.made(true);
         match self {
-            Self::RequestFailed { message, .. } | Self::RateLimited { message, .. } | Self::Verdict { message, .. } | Self::Lost { message, .. } => Failure::new(message, made),
+            Self::RequestFailed { message, .. } | Self::RateLimited { message, .. } | Self::Verdict { message, .. } | Self::Lost { message, .. } => {
+                Failure::new(message, made)
+            }
             other => Failure::new(other.to_string(), made),
         }
     }
@@ -781,10 +740,7 @@ pub(crate) fn note_taken() {
 /// has answered by then, and the download has its client's own limits. The
 /// poller's budget for a vendor's answer stops counting there, as it does
 /// when a 3D or video adapter asks its [`FetchGate`].
-pub async fn noting_result_download<F: std::future::Future>(
-    started: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    call: F,
-) -> F::Output {
+pub async fn noting_result_download<F: std::future::Future>(started: std::sync::Arc<std::sync::atomic::AtomicBool>, call: F) -> F::Output {
     RESULT_DOWNLOAD.scope(started, call).await
 }
 
@@ -1637,10 +1593,7 @@ pub trait Model3dProvider: Send + Sync {
 
     /// Poll an in-flight generation. On `Completed`, every returned file must
     /// already be downloaded — the caller re-hosts within the same tick.
-    async fn poll_status(
-        &self,
-        handle: &Model3dGenerationHandle,
-    ) -> Result<Model3dGenerationPollResult, ProviderError>;
+    async fn poll_status(&self, handle: &Model3dGenerationHandle) -> Result<Model3dGenerationPollResult, ProviderError>;
 
     /// [`poll_status`](Self::poll_status), asking `gate` once the vendor says
     /// the job finished and before downloading any of its files. On
@@ -1650,11 +1603,7 @@ pub trait Model3dProvider: Send + Sync {
     /// each file with its link and size and no bytes. An adapter that
     /// downloads overrides this, and its `poll_status` asks [`AlwaysFetch`].
     /// The default never asks: the caller then claims after the poll.
-    async fn poll_status_gated(
-        &self,
-        handle: &Model3dGenerationHandle,
-        gate: &dyn FetchGate,
-    ) -> Result<Model3dGenerationPollResult, ProviderError> {
+    async fn poll_status_gated(&self, handle: &Model3dGenerationHandle, gate: &dyn FetchGate) -> Result<Model3dGenerationPollResult, ProviderError> {
         let _ = gate;
         self.poll_status(handle).await
     }
@@ -1797,12 +1746,7 @@ pub fn usd_to_tokens(usd: f64, rate: f64) -> u64 {
 }
 
 /// Build a CostEstimate from a base USD cost.
-pub fn build_cost_estimate(
-    base_cost_usd: f64,
-    markup_percent: f64,
-    cost_source: CostSource,
-    breakdown: Option<serde_json::Value>,
-) -> CostEstimate {
+pub fn build_cost_estimate(base_cost_usd: f64, markup_percent: f64, cost_source: CostSource, breakdown: Option<serde_json::Value>) -> CostEstimate {
     let (markup_usd, total_cost_usd) = apply_markup(base_cost_usd, markup_percent);
     CostEstimate {
         base_cost_usd,
@@ -1821,10 +1765,7 @@ mod instance_config_tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn mapping(pairs: &[(&str, &str)]) -> ProviderInstanceConfig {
-        ProviderInstanceConfig {
-            model_mapping: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
-            ..Default::default()
-        }
+        ProviderInstanceConfig { model_mapping: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() }
     }
 
     #[test]
@@ -1842,11 +1783,10 @@ mod instance_config_tests {
     async fn api_client_sends_extra_headers_and_a_request_header_wins() {
         let server = MockServer::start().await;
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
-        let headers: HashMap<String, String> =
-            [("cf-aig-authorization", "Bearer gw"), ("Authorization", "Bearer from-config"), ("x-title", "Café")]
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect();
+        let headers: HashMap<String, String> = [("cf-aig-authorization", "Bearer gw"), ("Authorization", "Bearer from-config"), ("x-title", "Café")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         let client = api_client(std::time::Duration::from_secs(30), &headers);
         client.get(server.uri()).header("Authorization", "Bearer from-request").send().await.unwrap();
         let got = &server.received_requests().await.unwrap()[0];
@@ -1917,7 +1857,8 @@ mod instance_config_tests {
         assert!(check_extra_headers(&one("Helicone-Auth", "Bearer x")).is_ok());
         assert_eq!(check_extra_headers(&one("X-Title", "Café")), Ok(()));
         assert!(check_extra_headers(&HashMap::new()).is_ok());
-        let twice = HashMap::from([("Helicone-Auth", "Bearer a"), ("helicone-auth", "Bearer b"), ("x-team", "growth")].map(|(k, v)| (k.to_string(), v.to_string())));
+        let twice =
+            HashMap::from([("Helicone-Auth", "Bearer a"), ("helicone-auth", "Bearer b"), ("x-team", "growth")].map(|(k, v)| (k.to_string(), v.to_string())));
         assert_eq!(check_extra_headers(&twice).unwrap_err(), "extra header 'helicone-auth' is 'Helicone-Auth' again: send one of them");
         for (k, v) in [
             ("bad header", "x"),

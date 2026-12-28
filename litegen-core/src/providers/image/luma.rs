@@ -4,15 +4,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
+use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Call};
-use crate::providers::auth::AuthSpec;
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// Luma's free question about a key: the account's credits.
 /// @see <https://docs.lumalabs.ai/reference/getcredits.md> (2026-12-23) — `GET /credits`, `credit_balance`: "Available
@@ -24,8 +21,7 @@ pub(crate) const KEY_QUESTION: Question = Question::get("Luma", "/credits", |a| 
 });
 
 /// What litegen itself sends to `POST /generations/image`; `extra` cannot replace it.
-const OWNED_FIELDS: &[&str] =
-    &["model", "prompt", "aspect_ratio", "image_ref", "style_ref", "modify_image_ref", "character_ref", "format"];
+const OWNED_FIELDS: &[&str] = &["model", "prompt", "aspect_ratio", "image_ref", "style_ref", "modify_image_ref", "character_ref", "format"];
 
 /// Luma's spelling of each container litegen offers: "ImageFormat … `jpg`,
 /// `png`" ("default": "jpg").
@@ -220,9 +216,9 @@ impl ImageProvider for LumaImageProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
-    use crate::proxy::materializer::MaterializedRefForm;
     use crate::proxy::materializer::MaterializedRef;
+    use crate::proxy::materializer::MaterializedRefForm;
+    use crate::types::*;
     use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -244,11 +240,7 @@ mod tests {
 
     fn make_provider(api_base: &str) -> LumaImageProvider {
         let mut p = LumaImageProvider::new();
-        let mut cfg = ProviderInstanceConfig {
-            api_key: "test-key".to_string(),
-            api_base: Some(api_base.to_string()),
-            ..Default::default()
-        };
+        let mut cfg = ProviderInstanceConfig { api_key: "test-key".to_string(), api_base: Some(api_base.to_string()), ..Default::default() };
         cfg.credentials.api_key = Some("test-key".to_string());
         p.configure(cfg);
         // The mock vendor serves results from loopback.
@@ -274,20 +266,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: None,
-            resolution: None, aspect_ratio: Some("16:9".to_string()),
+            resolution: None,
+            aspect_ratio: Some("16:9".to_string()),
             quality: None,
             style: None,
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -364,10 +362,7 @@ mod tests {
             })))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"LUMAJPEG".to_vec()))
-            .mount(&image_server)
-            .await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"LUMAJPEG".to_vec())).mount(&image_server).await;
 
         let provider = make_provider(&server.uri());
         let schema = ref_schema("luma/photon-1");
@@ -384,10 +379,7 @@ mod tests {
         let received = server.received_requests().await.unwrap();
         let post = received.iter().find(|r| r.method == wiremock::http::Method::POST).unwrap();
         let body: Value = serde_json::from_slice(&post.body).unwrap();
-        assert_eq!(
-            body["character_ref"]["identity0"]["images"],
-            json!(["https://cdn/face1.jpg", "https://cdn/face2.jpg"])
-        );
+        assert_eq!(body["character_ref"]["identity0"]["images"], json!(["https://cdn/face1.jpg", "https://cdn/face2.jpg"]));
     }
 
     /// A 429 turned the call away and is retried, after the `Retry-After`
@@ -406,7 +398,9 @@ mod tests {
                 .await
                 .unwrap_err();
             match wait_ms {
-                Some(ms) => assert!(matches!(&err, ProviderError::RateLimited { retry_after_ms, provider_error: Some(_), .. } if *retry_after_ms == ms), "{err:?}"),
+                Some(ms) => {
+                    assert!(matches!(&err, ProviderError::RateLimited { retry_after_ms, provider_error: Some(_), .. } if *retry_after_ms == ms), "{err:?}")
+                }
                 None => assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(429), .. }), "{err:?}"),
             }
         }
@@ -419,9 +413,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(503).set_body_string("<html>Service Unavailable</html>")).mount(&server).await;
         let err = make_provider(&server.uri())
-                .generate(&ref_schema("luma/photon-1"), &make_base("x", "luma/photon-1"), &make_extras(), &MaterializedRequest { refs: vec![] })
-                .await
-                .unwrap_err();
+            .generate(&ref_schema("luma/photon-1"), &make_base("x", "luma/photon-1"), &make_extras(), &MaterializedRequest { refs: vec![] })
+            .await
+            .unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { retryable: true, status_code: Some(503), .. }), "{err:?}");
     }
 
@@ -460,13 +454,8 @@ mod tests {
             extras.extra = Some(extra);
             let _ = p.generate(&ref_schema(id), &make_base("x", id), &extras, &MaterializedRequest::default()).await;
         }
-        let formats: Vec<Value> = server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["format"].clone())
-            .collect();
+        let formats: Vec<Value> =
+            server.received_requests().await.unwrap().iter().map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["format"].clone()).collect();
         assert_eq!(formats, [json!("jpg"), json!("png"), Value::Null]);
         for (ours, luma) in LUMA_IMAGE_FORMATS {
             assert!(["jpg", "png"].contains(&luma), "{ours} → {luma}");

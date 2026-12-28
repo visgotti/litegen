@@ -14,24 +14,25 @@ async fn a_tenants_refused_key_does_not_open_the_breaker_for_everyone() {
         .mount(&server)
         .await;
     let mut config = crate::config::AppConfig::default();
-    config.providers.insert(
-        "fal".into(),
-        serde_json::from_value(serde_json::json!({ "api_key": "operator-key", "api_base": server.uri() })).unwrap(),
-    );
+    config.providers.insert("fal".into(), serde_json::from_value(serde_json::json!({ "api_key": "operator-key", "api_base": server.uri() })).unwrap());
     config.model_routes = vec![crate::config::ModelRouteConfig {
         model: "fal/flux-dev".into(),
-        deployments: vec![crate::config::DeploymentConfig { provider: "fal".into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 }],
+        deployments: vec![crate::config::DeploymentConfig {
+            provider: "fal".into(),
+            model: None,
+            weight: 1,
+            max_retries: 0,
+            timeout_seconds: 30,
+            rpm_limit: 0,
+        }],
         strategy: Some("fallback".into()),
         cache: None,
     }];
     config.circuit_breaker = crate::config::CircuitBreakerConfig { threshold: 1, open_for_seconds: 60 };
     let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
     registry.init_from_config(&config).await;
-    let router = ProxyRouter::new(
-        registry,
-        Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
-        Arc::new(config),
-    );
+    let router =
+        ProxyRouter::new(registry, Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())), Arc::new(config));
     let schema = crate::capabilities::CapabilityRegistry::shipped().get("fal/flux-dev").unwrap().clone();
     let base = crate::types::BaseGenerationRequest {
         prompt: "a lighthouse".into(),
@@ -106,11 +107,7 @@ async fn routed_with(strategy: &str, model: &str, deployments: &[&str], provider
     config.circuit_breaker = crate::config::CircuitBreakerConfig { threshold, open_for_seconds: 60 };
     let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
     registry.init_from_config(&config).await;
-    ProxyRouter::new(
-        registry,
-        Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())),
-        Arc::new(config),
-    )
+    ProxyRouter::new(registry, Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default())), Arc::new(config))
 }
 
 /// round 3: the adapters' own refusals are asked before anything is
@@ -125,8 +122,10 @@ async fn a_video_preflight_refuses_only_what_every_adapter_it_may_reach_refuses(
     let schema = catalog.get(id).unwrap().clone();
     // What the adapters `router` may reach say of native audio at `resolution`.
     let asked = async |router: &ProxyRouter, resolution: Option<&str>| {
-        let request: VideoGenerationRequest =
-            serde_json::from_value(serde_json::json!({ "prompt": "a lighthouse", "model": id, "duration_seconds": 5, "audio": true, "resolution": resolution })).unwrap();
+        let request: VideoGenerationRequest = serde_json::from_value(
+            serde_json::json!({ "prompt": "a lighthouse", "model": id, "duration_seconds": 5, "audio": true, "resolution": resolution }),
+        )
+        .unwrap();
         let plan = router.plan_video(&catalog, &schema, &request).await;
         router.video_preflight(&schema, &request, &plan).await
     };
@@ -181,11 +180,27 @@ async fn flux_dev(router: &ProxyRouter, creds: OrgCredentials) -> Result<ImageGe
     let base: BaseGenerationRequest = serde_json::from_value(serde_json::json!({ "prompt": "a lighthouse", "model": "fal/flux-dev" })).unwrap();
     let extras = ImageExtras {
         vendor_job: Default::default(),
-        size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
-        guidance_scale: None, strength: None, response_format: "b64_json".to_string(),
-        edit: None, views: Vec::new(), extra: None, output_format: None, background: None,
-        expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-        palette: None, directions: None,
+        size: None,
+        resolution: None,
+        aspect_ratio: None,
+        quality: None,
+        style: None,
+        steps: None,
+        guidance_scale: None,
+        strength: None,
+        response_format: "b64_json".to_string(),
+        edit: None,
+        views: Vec::new(),
+        extra: None,
+        output_format: None,
+        background: None,
+        expand: None,
+        layout: None,
+        mask_prompt: None,
+        preserve_unmasked: None,
+        feather_px: None,
+        palette: None,
+        directions: None,
     };
     let materialized = MaterializedRequest { refs: vec![] };
     router.generate_image(&schema, &base, &extras, &materialized, creds, None).await
@@ -271,8 +286,13 @@ async fn ray_2(router: &ProxyRouter, creds: OrgCredentials) -> Result<VideoGener
         resolution: None,
         fps: None,
         extra: None,
-        camera: None, audio: None, r#loop: None,
-        source: None, direction: None, time_range: None, replace: None,
+        camera: None,
+        audio: None,
+        r#loop: None,
+        source: None,
+        direction: None,
+        time_range: None,
+        replace: None,
     };
     let materialized = MaterializedRequest { refs: vec![] };
     router.generate_video(&schema, &base, &extras, &materialized, creds).await
@@ -324,7 +344,10 @@ async fn a_tenants_revoked_key_on_a_routes_deployment_does_not_open_its_breaker(
     let router = routed("fal/flux-dev", &["openai"], &[("openai", platform)], 1).await;
     let r = flux_dev(&router, OrgCredentials::of("openai", Some(key("org-revoked-openai-key")))).await;
     assert!(r.is_err(), "the vendor refused the tenant's key");
-    assert!(router.let_be("openai", "fal/flux-dev", true).await.is_none(), "one tenant's revoked key on a route's deployment opened its breaker for every tenant");
+    assert!(
+        router.let_be("openai", "fal/flux-dev", true).await.is_none(),
+        "one tenant's revoked key on a route's deployment opened its breaker for every tenant"
+    );
     assert_eq!(authorizations(&openai).await, ["Bearer org-revoked-openai-key"], "the deployment ran on the org's own OpenAI key");
     // The platform's own key refused still counts, as for a direct request.
     let r = flux_dev(&router, OrgCredentials::default()).await;
@@ -411,10 +434,34 @@ async fn ask_fal(router: &ProxyRouter, what: &str) -> Result<(), ProxyError> {
             let base: BaseGenerationRequest = serde_json::from_value(serde_json::json!({ "prompt": "a lighthouse", "model": schema.id })).unwrap();
             let extras = Model3dExtras {
                 output_formats: vec!["glb".into()],
-                texture: None, pbr: None, target_polycount: None, symmetry: None, topology: None, rig: None, extra: None, source: None,
-                animations: Vec::new(), fps: None, skeleton: None, joint_naming: None, height_m: None, preflight: None, fbx_color_space: None,
-                fbx_light_units: None, fbx_encoding: None, usd_light_units: None, dae_morphs: None, usdz_root: None, usd_clips: None, format_source: None,
-                output_packages: None, ktx2_textures: None, texture_resolution: None, keep_uvs: None, ground: None, center: None,
+                texture: None,
+                pbr: None,
+                target_polycount: None,
+                symmetry: None,
+                topology: None,
+                rig: None,
+                extra: None,
+                source: None,
+                animations: Vec::new(),
+                fps: None,
+                skeleton: None,
+                joint_naming: None,
+                height_m: None,
+                preflight: None,
+                fbx_color_space: None,
+                fbx_light_units: None,
+                fbx_encoding: None,
+                usd_light_units: None,
+                dae_morphs: None,
+                usdz_root: None,
+                usd_clips: None,
+                format_source: None,
+                output_packages: None,
+                ktx2_textures: None,
+                texture_resolution: None,
+                keep_uvs: None,
+                ground: None,
+                center: None,
             };
             router.generate_model3d(&schema, &base, &extras, &materialized, None).await.map(drop)
         }
@@ -491,8 +538,8 @@ async fn a_model_that_keeps_failing_holds_up_no_other_of_its_vendor() {
 /// for the one that failed is what should be spared.
 #[tokio::test]
 async fn a_failure_on_a_route_counts_on_the_model_that_ran() {
-    use crate::api::middleware::validator::image_extras;
     use super::plan::{MakeReady, Reading};
+    use crate::api::middleware::validator::image_extras;
     struct AsRead;
     #[async_trait::async_trait]
     impl MakeReady<ImageGenerationRequest, image::ReadyImage> for AsRead {
@@ -526,8 +573,8 @@ async fn a_failure_on_a_route_counts_on_the_model_that_ran() {
 /// have read every image once more for nothing, and held it till the end.
 #[tokio::test]
 async fn a_deployment_at_its_limit_is_handed_nothing() {
-    use crate::api::middleware::validator::image_extras;
     use super::plan::{MakeReady, NotReady, Reading};
+    use crate::api::middleware::validator::image_extras;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Counted(AtomicUsize);
     #[async_trait::async_trait]
@@ -539,7 +586,8 @@ async fn a_deployment_at_its_limit_is_handed_nothing() {
     }
     let mut config = crate::config::AppConfig::default();
     let deployments = serde_json::json!([{ "provider": "fal", "model": "fal/flux-dev", "rpm_limit": 1 }, { "provider": "fal", "model": "fal/flux-2-pro" }]);
-    config.model_routes = vec![serde_json::from_value(serde_json::json!({ "model": "openai/gpt-image-2", "strategy": "fallback", "deployments": deployments })).unwrap()];
+    config.model_routes =
+        vec![serde_json::from_value(serde_json::json!({ "model": "openai/gpt-image-2", "strategy": "fallback", "deployments": deployments })).unwrap()];
     let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
     let (fal, calls) = Makes::new("fal");
     registry.register_image_provider_named("fal", Arc::new(fal)).await;
@@ -558,7 +606,11 @@ async fn a_deployment_at_its_limit_is_handed_nothing() {
 }
 
 /// A router with one route for `asked`, over vendors that answer every call, and how often each was called.
-async fn limited(asked: &str, deployments: serde_json::Value, shared: Option<Arc<crate::shared::SharedRedis>>) -> (ProxyRouter, HashMap<&'static str, Arc<std::sync::atomic::AtomicUsize>>) {
+async fn limited(
+    asked: &str,
+    deployments: serde_json::Value,
+    shared: Option<Arc<crate::shared::SharedRedis>>,
+) -> (ProxyRouter, HashMap<&'static str, Arc<std::sync::atomic::AtomicUsize>>) {
     let route = serde_json::from_value(serde_json::json!({ "model": asked, "strategy": "fallback", "deployments": deployments })).unwrap();
     let config = crate::config::AppConfig { model_routes: vec![route], ..Default::default() };
     let registry = Arc::new(crate::proxy::registry::ProviderRegistry::new());
@@ -570,7 +622,13 @@ async fn limited(asked: &str, deployments: serde_json::Value, shared: Option<Arc
     }
     let cache = Arc::new(crate::proxy::cache::GenerationCache::new(&crate::config::CacheGlobalConfig::default()));
     let router = ProxyRouter::new(registry, cache, Arc::new(config));
-    (match shared { Some(shared) => router.with_shared(shared), None => router }, called)
+    (
+        match shared {
+            Some(shared) => router.with_shared(shared),
+            None => router,
+        },
+        called,
+    )
 }
 
 /// `router`'s answer to a prompt for `model`, whose images `ready` hands to a deployment's own row.
@@ -579,7 +637,12 @@ async fn asked_of(router: &ProxyRouter, model: &str, ready: &dyn super::plan::Ma
 }
 
 /// [`asked_of`], for the picture that `prompt` says.
-async fn asked_for(router: &ProxyRouter, model: &str, prompt: &str, ready: &dyn super::plan::MakeReady<ImageGenerationRequest, image::ReadyImage>) -> Result<(), ProxyError> {
+async fn asked_for(
+    router: &ProxyRouter,
+    model: &str,
+    prompt: &str,
+    ready: &dyn super::plan::MakeReady<ImageGenerationRequest, image::ReadyImage>,
+) -> Result<(), ProxyError> {
     let (catalog, schema) = (crate::capabilities::CapabilityRegistry::shipped(), row(model));
     let request: ImageGenerationRequest = serde_json::from_value(serde_json::json!({ "model": model, "prompt": prompt })).unwrap();
     let extras = crate::api::middleware::validator::image_extras(&schema, &request);
@@ -621,8 +684,8 @@ async fn a_request_an_adapter_refuses_takes_nothing_of_its_deployments_limit() {
 /// out not to be for it, or that there is no room for, takes none of it.
 #[tokio::test]
 async fn a_request_that_is_never_sent_takes_nothing_of_a_deployments_limit() {
-    use crate::api::middleware::validator::image_extras;
     use super::plan::{MakeReady, NotReady, Reading};
+    use crate::api::middleware::validator::image_extras;
     use std::sync::atomic::{AtomicUsize, Ordering};
     /// Not ready the first two times.
     struct AtLast(AtomicUsize);
@@ -638,7 +701,10 @@ async fn a_request_that_is_never_sent_takes_nothing_of_a_deployments_limit() {
     }
     let (router, called) = limited("openai/gpt-image-2", serde_json::json!([{ "provider": "fal", "model": "fal/flux-dev", "rpm_limit": 1 }]), None).await;
     let ready = AtLast(AtomicUsize::new(0));
-    let codes: Vec<_> = [asked_of(&router, "openai/gpt-image-2", &ready).await, asked_of(&router, "openai/gpt-image-2", &ready).await].into_iter().map(|answer| answer.expect_err("not ready").code()).collect();
+    let codes: Vec<_> = [asked_of(&router, "openai/gpt-image-2", &ready).await, asked_of(&router, "openai/gpt-image-2", &ready).await]
+        .into_iter()
+        .map(|answer| answer.expect_err("not ready").code())
+        .collect();
     assert_eq!(codes, ["request_unsupported", "server_at_capacity"]);
     asked_of(&router, "openai/gpt-image-2", &ready).await.expect("the first request that it is sent");
     assert_eq!(called["fal"].load(Ordering::SeqCst), 1);
@@ -671,7 +737,8 @@ async fn a_limit_nobody_can_count_is_not_called_reached() {
         }
     }
     let shared = crate::shared::testing::dead_redis(true).await;
-    let (router, called) = limited("openai/gpt-image-2", serde_json::json!([{ "provider": "fal", "model": "fal/flux-dev", "rpm_limit": 5 }]), Some(shared)).await;
+    let (router, called) =
+        limited("openai/gpt-image-2", serde_json::json!([{ "provider": "fal", "model": "fal/flux-dev", "rpm_limit": 5 }]), Some(shared)).await;
     let refused = asked_of(&router, "openai/gpt-image-2", &ForNothing).await.expect_err("it can't be counted");
     assert_eq!((refused.code(), refused.status_code(), refused.retry_after_secs()), ("rate_limit_unverifiable", 503, Some(1)), "{refused}");
     assert_eq!(called["fal"].load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -701,7 +768,8 @@ async fn a_region_edit_is_charged_what_it_was_quoted() {
         let quoted = router.quote_image(&schema, &request, &plan, &OrgCredentials::default()).await.unwrap().total_cost_usd;
         let extras = crate::api::middleware::validator::image_extras(&schema, &request);
         let materialized = MaterializedRequest { refs: vec![] };
-        let call = ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, plan: &plan, ready: &image::NoRowsOfTheirOwn };
+        let call =
+            ImageCall { schema: &schema, base: &request.base, extras: &extras, materialized: &materialized, plan: &plan, ready: &image::NoRowsOfTheirOwn };
         let made = router.generate_image_cached(call, &OrgCredentials::default(), Looked::default()).await.unwrap().response;
         let charged = made.usage.unwrap().cost_usd;
         assert!((quoted - charged).abs() < 1e-9, "{id}: quoted ${quoted}, charged ${charged}");
@@ -742,7 +810,13 @@ impl crate::providers::ImageProvider for Makes {
         }
         Ok(())
     }
-    async fn generate(&self, model: &ModelSchema, base: &BaseGenerationRequest, extras: &ImageExtras, _r: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
+    async fn generate(
+        &self,
+        model: &ModelSchema,
+        base: &BaseGenerationRequest,
+        extras: &ImageExtras,
+        _r: &MaterializedRequest,
+    ) -> Result<GenerationOutput, ProviderError> {
         self.preflight(model, base, extras, &[])?;
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.broken == Some(model.id.as_str()) {
@@ -797,7 +871,13 @@ impl crate::providers::ImageProvider for SaysTooLittle {
     fn is_configured(&self) -> bool {
         true
     }
-    async fn generate(&self, _m: &ModelSchema, _b: &BaseGenerationRequest, _e: &ImageExtras, _r: &MaterializedRequest) -> Result<GenerationOutput, ProviderError> {
+    async fn generate(
+        &self,
+        _m: &ModelSchema,
+        _b: &BaseGenerationRequest,
+        _e: &ImageExtras,
+        _r: &MaterializedRequest,
+    ) -> Result<GenerationOutput, ProviderError> {
         use crate::providers::vendor_call::{send, Call};
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let answer = send(reqwest::Client::new().post(&self.vendor), "Careless", Call::Billed).await?.json()?;
@@ -827,10 +907,21 @@ async fn work_a_vendor_took_is_billed_whatever_its_adapter_says() {
         let (other, asked) = Makes::new("other");
         router.registry.register_image_provider_named("other", Arc::new(other)).await;
         let answer = ask_fal(&router, "image").await;
-        assert!(calls.load(SeqCst) <= sent && asked.load(SeqCst) == others, "{what}: sent {} times, and {} times elsewhere", calls.load(SeqCst), asked.load(SeqCst));
+        assert!(
+            calls.load(SeqCst) <= sent && asked.load(SeqCst) == others,
+            "{what}: sent {} times, and {} times elsewhere",
+            calls.load(SeqCst),
+            asked.load(SeqCst)
+        );
         assert_eq!(answer.as_ref().err().map(|e| e.made()), made, "{what}: {:?}", answer.err());
     }
-    let refused = failure("m", "p", Some(ProviderError::RequestFailed { message: "no".into(), status_code: Some(503), provider_error: None, retryable: true }), None, false);
+    let refused = failure(
+        "m",
+        "p",
+        Some(ProviderError::RequestFailed { message: "no".into(), status_code: Some(503), provider_error: None, retryable: true }),
+        None,
+        false,
+    );
     assert_eq!(refused.made(), Nothing);
 }
 
@@ -852,7 +943,14 @@ async fn a_vendor_that_answers_without_an_image_has_refused_and_the_next_one_is_
 /// first worked, and never got a sample.
 #[tokio::test]
 async fn a_deployment_nobody_has_timed_is_tried() {
-    let deployment = |provider: &str| crate::config::DeploymentConfig { provider: provider.into(), model: None, weight: 1, max_retries: 0, timeout_seconds: 30, rpm_limit: 0 };
+    let deployment = |provider: &str| crate::config::DeploymentConfig {
+        provider: provider.into(),
+        model: None,
+        weight: 1,
+        max_retries: 0,
+        timeout_seconds: 30,
+        rpm_limit: 0,
+    };
     let config = crate::config::AppConfig {
         model_routes: vec![crate::config::ModelRouteConfig {
             model: "mock/image-gen".into(),
@@ -882,7 +980,8 @@ async fn a_deployment_nobody_has_timed_is_tried() {
 /// only the one that turned the request down already. Given that one again, the request is at its end.
 #[tokio::test]
 async fn a_key_that_comes_round_again_ends_the_search_for_another() {
-    let router = routed("fal/flux-dev", &["fal"], &[("fal", serde_json::json!({ "api_keys": "taken-out,refused", "api_base": "http://127.0.0.1:9" }))], 5).await;
+    let router =
+        routed("fal/flux-dev", &["fal"], &[("fal", serde_json::json!({ "api_keys": "taken-out,refused", "api_base": "http://127.0.0.1:9" }))], 5).await;
     let mut ring = router.ring_of("fal", "fal/flux-dev", &OrgCredentials::default(), None).await;
     let left = crate::providers::ApiKeyPool::new(vec![crate::types::ApiKeyEntry { key: "refused".into(), weight: 1, label: None }]);
     let job = ring.next();

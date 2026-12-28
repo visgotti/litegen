@@ -51,15 +51,10 @@ impl CapabilityRegistry {
         let files = loader::discover_model_files(dir)?;
         let mut inputs: Vec<(String, String)> = Vec::new();
         for p in files {
-            let content = std::fs::read_to_string(&p).map_err(|e| LoadError::Io {
-                path: p.display().to_string(),
-                source: e,
-            })?;
+            let content = std::fs::read_to_string(&p).map_err(|e| LoadError::Io { path: p.display().to_string(), source: e })?;
             inputs.push((p.display().to_string(), content));
         }
-        let refs: Vec<(&str, &str)> = inputs.iter()
-            .map(|(p, c)| (p.as_str(), c.as_str()))
-            .collect();
+        let refs: Vec<(&str, &str)> = inputs.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
         Self::from_yaml_strs(&refs)
     }
 
@@ -81,43 +76,48 @@ impl CapabilityRegistry {
         for (path, yaml) in files {
             match loader::parse_file(path, yaml) {
                 Ok(models) => {
-                    for m in models { all.push((path.to_string(), m)); }
+                    for m in models {
+                        all.push((path.to_string(), m));
+                    }
                 }
                 Err(e) => errors.push(e),
             }
         }
         if !errors.is_empty() {
-            return Err(if errors.len() == 1 {
-                errors.remove(0)
-            } else {
-                LoadError::Aggregate(errors)
-            });
+            return Err(if errors.len() == 1 { errors.remove(0) } else { LoadError::Aggregate(errors) });
         }
 
         let mut models: HashMap<String, Arc<ModelSchema>> = HashMap::new();
         let mut by_provider: HashMap<String, Vec<String>> = HashMap::new();
         for (path, m) in all {
             if models.contains_key(&m.id) {
-                return Err(LoadError::Validate {
-                    path,
-                    message: format!("duplicate model id '{}'", m.id),
-                });
+                return Err(LoadError::Validate { path, message: format!("duplicate model id '{}'", m.id) });
             }
             by_provider.entry(m.provider.clone()).or_default().push(m.id.clone());
             models.insert(m.id.clone(), Arc::new(m));
         }
-        for ids in by_provider.values_mut() { ids.sort(); }
+        for ids in by_provider.values_mut() {
+            ids.sort();
+        }
         Ok(Self { models, by_provider, ..Default::default() })
     }
 
-    pub fn get(&self, id: &str) -> Option<&ModelSchema> { self.models.get(id).map(|m| &**m) }
-    pub fn all(&self) -> impl Iterator<Item = &ModelSchema> { self.models.values().map(|m| &**m) }
+    pub fn get(&self, id: &str) -> Option<&ModelSchema> {
+        self.models.get(id).map(|m| &**m)
+    }
+    pub fn all(&self) -> impl Iterator<Item = &ModelSchema> {
+        self.models.values().map(|m| &**m)
+    }
     pub fn for_provider<'a>(&'a self, provider: &str) -> impl Iterator<Item = &'a ModelSchema> {
         let ids = self.by_provider.get(provider).cloned().unwrap_or_default();
         ids.into_iter().filter_map(move |id| self.get(&id))
     }
-    pub fn len(&self) -> usize { self.models.len() }
-    pub fn is_empty(&self) -> bool { self.models.is_empty() }
+    pub fn len(&self) -> usize {
+        self.models.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty()
+    }
 
     // ─── Runtime layer (management API) ─────────────────────────────────
 
@@ -320,8 +320,7 @@ mod ship_tests {
         if !p.exists() {
             return; // smoke test only runs when models/ is present
         }
-        let r = CapabilityRegistry::from_dir(&p)
-            .expect("models/*.yaml must load cleanly");
+        let r = CapabilityRegistry::from_dir(&p).expect("models/*.yaml must load cleanly");
         assert!(r.len() >= 20, "expected at least 20 shipped models, got {}", r.len());
     }
 
@@ -367,9 +366,15 @@ mod ship_tests {
         // `n` reference images; the row's default role takes each.
         let refs = |n: usize| serde_json::Value::Array((0..n).map(|i| serde_json::json!({ "type": "url", "value": format!("https://x/{i}.png") })).collect());
         // `n` images named as `reference`, on a row whose default role is a frame.
-        let references = |n: usize| serde_json::Value::Array((0..n).map(|i| serde_json::json!({ "type": "url", "value": format!("https://x/{i}.png"), "role": "reference" })).collect());
+        let references = |n: usize| {
+            serde_json::Value::Array((0..n).map(|i| serde_json::json!({ "type": "url", "value": format!("https://x/{i}.png"), "role": "reference" })).collect())
+        };
         // The views of one subject, each named for its side.
-        let views = |names: &[&str]| serde_json::Value::Array(names.iter().map(|v| serde_json::json!({ "type": "url", "value": format!("https://x/{v}.png"), "role": format!("view-{v}") })).collect());
+        let views = |names: &[&str]| {
+            serde_json::Value::Array(
+                names.iter().map(|v| serde_json::json!({ "type": "url", "value": format!("https://x/{v}.png"), "role": format!("view-{v}") })).collect(),
+            )
+        };
         let cases: Vec<(&str, serde_json::Value, serde_json::Value, f64)> = vec![
             // Seedance 1.0 Pro: $2.5 per 1M tokens, 24 fps, 16:9 sizes.
             ("bytedance/doubao-seedance-1-0-pro-250528", serde_json::json!({ "duration_seconds": 10.0 }), none.clone(), 1.224),
@@ -388,7 +393,12 @@ mod ship_tests {
             // images add no tokens.
             ("bytedance/dreamina-seedance-2-6-261215", serde_json::json!({ "resolution": "1080p" }), none.clone(), 3.1104),
             ("bytedance/dreamina-seedance-2-6-261215", serde_json::json!({ "resolution": "4k" }), none.clone(), 5.0544),
-            ("bytedance/dreamina-seedance-2-6-261215", serde_json::json!({ "duration_seconds": 30 }), serde_json::json!([{ "type": "url", "value": "https://x/a.png", "role": "reference" }]), 7.5816),
+            (
+                "bytedance/dreamina-seedance-2-6-261215",
+                serde_json::json!({ "duration_seconds": 30 }),
+                serde_json::json!([{ "type": "url", "value": "https://x/a.png", "role": "reference" }]),
+                7.5816,
+            ),
             ("bytedance/dreamina-seedance-2-6-flash-261215", serde_json::json!({ "resolution": "480p" }), none.clone(), 0.249795),
             ("bytedance/dreamina-seedance-2-6-flash-261215", serde_json::json!({ "resolution": "1080p" }), none.clone(), 1.0206),
             ("bytedance/dreamina-seedance-2-5-260628", serde_json::json!({ "resolution": "480p" }), none.clone(), 0.51400125),
@@ -411,7 +421,12 @@ mod ship_tests {
             // at 1080p; 3.0 Omni with native audio "$0.112", "$0.14", "$0.42"; O1 "$0.112" at 1080p.
             ("kling/video-kling-v4", serde_json::json!({ "resolution": "4k", "duration_seconds": 5 }), none.clone(), 2.745),
             ("kling/video-kling-v4", serde_json::json!({ "duration_seconds": 5, "extra": { "dynamic_range": "hdr" } }), none.clone(), 1.41),
-            ("kling/video-kling-v4", serde_json::json!({ "resolution": "4k", "duration_seconds": 5, "extra": { "dynamic_range": "hdr" } }), none.clone(), 3.135),
+            (
+                "kling/video-kling-v4",
+                serde_json::json!({ "resolution": "4k", "duration_seconds": 5, "extra": { "dynamic_range": "hdr" } }),
+                none.clone(),
+                3.135,
+            ),
             ("kling/video-kling-v4", serde_json::json!({ "resolution": "720p", "extra": { "dynamic_range": "sdr" } }), none.clone(), 1.57),
             ("kling/video-kling-v4-flash", serde_json::json!({ "duration_seconds": 20 }), none.clone(), 1.88),
             ("kling/video-kling-v4-5-preview", serde_json::json!({ "resolution": "480p", "duration_seconds": 6 }), none.clone(), 0.396),
@@ -519,7 +534,12 @@ mod ship_tests {
             ("pixverse/v5.6", serde_json::json!({ "resolution": "720p", "duration_seconds": 10, "audio": true }), references(1), 144.0 / 225.0),
             ("pixverse/v5.5", serde_json::json!({ "duration_seconds": 10, "audio": true }), none.clone(), 109.0 / 225.0),
             ("pixverse/v5.5", serde_json::json!({ "resolution": "1080p", "extra": { "generate_multi_clip_switch": true } }), none.clone(), 150.0 / 225.0),
-            ("pixverse/v5.5", serde_json::json!({ "resolution": "720p", "duration_seconds": 8, "audio": true, "extra": { "generate_multi_clip_switch": true } }), none.clone(), 160.0 / 225.0),
+            (
+                "pixverse/v5.5",
+                serde_json::json!({ "resolution": "720p", "duration_seconds": 8, "audio": true, "extra": { "generate_multi_clip_switch": true } }),
+                none.clone(),
+                160.0 / 225.0,
+            ),
             ("pixverse/v5.5", serde_json::json!({ "extra": { "generate_multi_clip_switch": false } }), none.clone(), 45.0 / 225.0),
             // Pixel tiers and bands (2026-11-03). FLUX 3: a custom size "is billed at the
             // smallest `resolution` with at least as many pixels" (768², 1024², 1536²,
@@ -570,7 +590,12 @@ mod ship_tests {
             // HDR + ¥0.3 at 1080p and + ¥0.5 at 4K; 4.0 Flash ¥0.6.
             ("tokenhub/kling-video-v4", serde_json::json!({ "resolution": "4k" }), none.clone(), 2.6225),
             ("tokenhub/kling-video-v4", serde_json::json!({ "extra": { "dynamic_range": "hdr" } }), none.clone(), 1.349),
-            ("tokenhub/kling-video-v4", serde_json::json!({ "resolution": "4k", "duration_seconds": 10, "extra": { "dynamic_range": "hdr" } }), references(10), 5.995),
+            (
+                "tokenhub/kling-video-v4",
+                serde_json::json!({ "resolution": "4k", "duration_seconds": 10, "extra": { "dynamic_range": "hdr" } }),
+                references(10),
+                5.995,
+            ),
             ("tokenhub/kling-video-v4-flash", serde_json::json!({ "duration_seconds": 20 }), references(3), 1.798),
             ("tokenhub/kling-video-v3-omni", serde_json::json!({ "resolution": "1080p", "audio": true }), references(7), 0.7495),
             // MiniMax H3-Max: "输入图片前2张免费，第三张起 0.5 元/张"; H3-Highspeed and H3-Lite: five free.
@@ -595,7 +620,12 @@ mod ship_tests {
             ("tokenhub/kling-image-v4-long", serde_json::json!({}), refs(2), 0.4556),
             ("tokenhub/kling-image-v4-long", serde_json::json!({ "extra": { "length": "short" } }), refs(1), 0.2278),
             ("tokenhub/kling-image-v4-long", serde_json::json!({ "extra": { "length": "long" } }), refs(3), 0.7584),
-            ("tokenhub/kling-image-v4-long", serde_json::json!({}), serde_json::json!([{ "type": "url", "value": "https://x/s.png", "role": "style" }]), 0.5275),
+            (
+                "tokenhub/kling-image-v4-long",
+                serde_json::json!({}),
+                serde_json::json!([{ "type": "url", "value": "https://x/s.png", "role": "style" }]),
+                0.5275,
+            ),
             // MiniMax H3-Image by tier and input images (a price for one, and for three).
             ("tokenhub/minimax-image-h3", serde_json::json!({ "resolution": "1K" }), none.clone(), 0.0214),
             ("tokenhub/minimax-image-h3", serde_json::json!({ "size": "2720x1536" }), none.clone(), 0.0229),
@@ -722,7 +752,12 @@ mod ship_tests {
             ("fal/tripo-h3.1", serde_json::json!({}), none.clone(), 0.20),
             ("fal/tripo-h3.1", serde_json::json!({ "texture": false, "pbr": false }), none.clone(), 0.10),
             ("fal/tripo-h3.1", serde_json::json!({ "extra": { "texture_quality": "detailed", "geometry_quality": "detailed" } }), refs(1), 0.60),
-            ("fal/tripo-h3.1-multiview", serde_json::json!({ "extra": { "texture_quality": "detailed", "geometry_quality": "detailed" } }), views(&["front", "left"]), 0.60),
+            (
+                "fal/tripo-h3.1-multiview",
+                serde_json::json!({ "extra": { "texture_quality": "detailed", "geometry_quality": "detailed" } }),
+                views(&["front", "left"]),
+                0.60,
+            ),
             ("fal/tripo-h3.1-multiview", serde_json::json!({ "texture": false, "pbr": false }), views(&["front", "left"]), 0.20),
             ("fal/tripo-p1", serde_json::json!({ "texture": false }), refs(1), 0.40),
             // Seed3D 3.0: geometry $0.168 / $0.216 / $0.408 / $0.504 / $2.184, 4K textures $0.288.
@@ -787,8 +822,18 @@ mod ship_tests {
             // $0.20; a style reference keeps the model's rate.
             ("ideogram/ideogram-v3", serde_json::json!({}), refs(1), 0.06),
             ("ideogram/ideogram-v3", serde_json::json!({}), serde_json::json!([{ "type": "url", "value": "https://x/c.png", "role": "character" }]), 0.15),
-            ("ideogram/ideogram-v3-turbo", serde_json::json!({}), serde_json::json!([{ "type": "url", "value": "https://x/c.png", "role": "character" }]), 0.10),
-            ("ideogram/ideogram-v3-quality", serde_json::json!({}), serde_json::json!([{ "type": "url", "value": "https://x/c.png", "role": "character" }]), 0.20),
+            (
+                "ideogram/ideogram-v3-turbo",
+                serde_json::json!({}),
+                serde_json::json!([{ "type": "url", "value": "https://x/c.png", "role": "character" }]),
+                0.10,
+            ),
+            (
+                "ideogram/ideogram-v3-quality",
+                serde_json::json!({}),
+                serde_json::json!([{ "type": "url", "value": "https://x/c.png", "role": "character" }]),
+                0.20,
+            ),
             // Gemini 2.5 Flash Image "$0.039 per image"; 3.1 Flash Lite "equivalent to
             // $0.0336 per image" at 1K, its only size.
             ("google/gemini-2.5-flash-image", serde_json::json!({}), none.clone(), 0.039),
@@ -841,11 +886,7 @@ mod ship_tests {
             "mock/expensive-video",
         ];
         for id in &new_ids {
-            assert!(
-                r.get(id).is_some(),
-                "model '{}' missing from registry",
-                id
-            );
+            assert!(r.get(id).is_some(), "model '{}' missing from registry", id);
         }
     }
 }
@@ -931,7 +972,10 @@ mod lifecycle_tests {
     use super::*;
 
     fn registry(retires_at: &str) -> CapabilityRegistry {
-        CapabilityRegistry::from_yaml_strs(&[("t.yaml", &format!(r#"
+        CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            &format!(
+                r#"
 models:
   - id: x/old
     provider: x
@@ -950,7 +994,10 @@ models:
     pricing: {{ base_cost_usd: 0.01 }}
     capabilities: {{ text_to_image: true }}
     prompt: {{ required: true }}
-"#))]).unwrap()
+"#
+            ),
+        )])
+        .unwrap()
     }
 
     /// L14: from the day after its retirement a model is neither listed nor
@@ -971,7 +1018,9 @@ models:
     /// deprecated at once, since the end is announced.
     #[test]
     fn a_deprecation_dated_ahead_starts_on_its_day() {
-        let r = CapabilityRegistry::from_yaml_strs(&[("t.yaml", r#"
+        let r = CapabilityRegistry::from_yaml_strs(&[(
+            "t.yaml",
+            r#"
 models:
   - id: x/later
     provider: x
@@ -981,13 +1030,19 @@ models:
     capabilities: { text_to_image: true }
     prompt: { required: true }
     deprecated_at: 2030-01-01
-"#)]).unwrap();
+"#,
+        )])
+        .unwrap();
         let m = r.get("x/later").unwrap();
         let day = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
         assert_eq!(m.status_on(day("2029-12-31")), crate::capabilities::ModelStatus::Active);
         assert_eq!(m.status_on(day("2030-01-01")), crate::capabilities::ModelStatus::Deprecated);
         let going = registry("2999-12-31");
-        assert_eq!(going.get("x/old").unwrap().status_on(day("2019-01-01")), crate::capabilities::ModelStatus::Deprecated, "a shutdown date is announced at once");
+        assert_eq!(
+            going.get("x/old").unwrap().status_on(day("2019-01-01")),
+            crate::capabilities::ModelStatus::Deprecated,
+            "a shutdown date is announced at once"
+        );
     }
 
     /// Whoever asks for the models gets the rows there are: a copy of the whole

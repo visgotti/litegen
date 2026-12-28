@@ -4,23 +4,33 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
 use crate::providers::auth::AuthSpec;
 use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{job_id, send, with_json, Answer, Call};
-use crate::providers::{
-    BaseGenerationRequest, Failure, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, Failure, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, Made, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// What litegen itself sends; `extra` cannot replace it. Every
 /// `input_image*` field (`input_image_2` … `input_image_8`) is litegen's too,
 /// FLUX 3's `images` list, FLUX 3.1's `mode` and `bounding_boxes`, and the
 /// `image` and `mask` of an edit.
 const OWNED_FIELDS: &[&str] = &[
-    "prompt", "width", "height", "aspect_ratio", "seed", "output_format", "image_prompt", "steps", "guidance", "images", "resolution",
-    "image", "mask", "mode", "bounding_boxes",
+    "prompt",
+    "width",
+    "height",
+    "aspect_ratio",
+    "seed",
+    "output_format",
+    "image_prompt",
+    "steps",
+    "guidance",
+    "images",
+    "resolution",
+    "image",
+    "mask",
+    "mode",
+    "bounding_boxes",
 ];
 
 /// BFL's free question about a key: the account's credits ("User's current
@@ -29,9 +39,8 @@ const OWNED_FIELDS: &[&str] = &[
 /// @see <https://docs.bfl.ml/api_integration/errors.md> (2026-12-23) — Verbatim: "**403 - `Forbidden`**
 ///   Your API key does not have permission to access the specified resource."; a made-up key got
 ///   403 `{"detail":"Not authenticated"}` (2026-12-23)
-pub(crate) const KEY_QUESTION: Question = Question::get("BFL", "/v1/credits", |a| {
-    a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit())
-});
+pub(crate) const KEY_QUESTION: Question =
+    Question::get("BFL", "/v1/credits", |a| a.body["credits"].as_f64().is_some_and(|credits| credits <= 0.0).then(|| a.no_credit()));
 
 /// The endpoints with a request of their own, by path segment.
 const FLUX_3_1_IMAGE: &str = "flux-3.1-image";
@@ -107,10 +116,8 @@ fn prompt_naming(prompt: &str, boxes: &[(String, String, crate::types::LayoutBox
 fn flux_3_layout_prompt(prompt: &str, layout: &[crate::types::LayoutItem]) -> String {
     let grid = |v: f64| (v * 1000.0).round().clamp(0.0, 1000.0) as u32;
     let boxes = named_boxes(layout);
-    let rows: Value = boxes
-        .iter()
-        .map(|(id, desc, b)| json!({ "id": id, "bbox": [grid(b.y), grid(b.x), grid(b.y + b.h), grid(b.x + b.w)], "desc": desc }))
-        .collect();
+    let rows: Value =
+        boxes.iter().map(|(id, desc, b)| json!({ "id": id, "bbox": [grid(b.y), grid(b.x), grid(b.y + b.h), grid(b.x + b.w)], "desc": desc })).collect();
     format!("{} {rows}", prompt_naming(prompt, &boxes))
 }
 
@@ -141,10 +148,7 @@ pub(crate) fn flux_3_1_layout(prompt: &str, layout: &[crate::types::LayoutItem])
     // Four decimals: within a pixel at the largest side it makes.
     let part = |v: f64| (v.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0;
     let boxes = named_boxes(layout);
-    let rows = boxes
-        .iter()
-        .map(|(id, desc, b)| json!({ "id": id, "bbox": [part(b.y), part(b.x), part(b.y + b.h), part(b.x + b.w)], "desc": desc }))
-        .collect();
+    let rows = boxes.iter().map(|(id, desc, b)| json!({ "id": id, "bbox": [part(b.y), part(b.x), part(b.y + b.h), part(b.x + b.w)], "desc": desc })).collect();
     (prompt_naming(prompt, &boxes), rows)
 }
 
@@ -160,9 +164,7 @@ pub(crate) fn flux_3_1_preflight(model: &str, extras: &ImageExtras, roles: &[&st
     const DESCRIPTION: usize = 1000;
     let images = roles.iter().filter(|r| **r != "mask").count();
     if roles.contains(&"mask") && images > IMAGES_BESIDE_A_MASK {
-        return Err(ProviderError::InvalidRequest(format!(
-            "{model}: FLUX 3.1 Image takes at most {IMAGES_BESIDE_A_MASK} images beside a mask or a region"
-        )));
+        return Err(ProviderError::InvalidRequest(format!("{model}: FLUX 3.1 Image takes at most {IMAGES_BESIDE_A_MASK} images beside a mask or a region")));
     }
     for (i, (_, desc, _)) in named_boxes(extras.layout.as_deref().unwrap_or_default()).iter().enumerate() {
         let chars = desc.chars().count();
@@ -284,9 +286,7 @@ impl BflProvider {
     /// @see <https://docs.bfl.ml/flux_3/flux3_image_generate.md> (2026-10-30)
     pub(crate) fn trusted_polling_url(api_base: &str, url: &str) -> bool {
         crate::providers::model3d::fal::same_origin_url(api_base, Some(url)).is_some()
-            || reqwest::Url::parse(url).is_ok_and(|u| {
-                u.scheme() == "https" && u.host_str().is_some_and(|h| h == "bfl.ai" || h.ends_with(".bfl.ai"))
-            })
+            || reqwest::Url::parse(url).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| h == "bfl.ai" || h.ends_with(".bfl.ai")))
     }
 
     /// The native model id is the endpoint path segment (e.g. `flux-pro-1.1`).
@@ -371,9 +371,7 @@ impl ImageProvider for BflProvider {
         }
         match native {
             FLUX_3_1_IMAGE => flux_3_1_preflight(&model.id, extras, roles),
-            FLUX_1_FILL if !roles.contains(&"mask") => {
-                Err(ProviderError::InvalidRequest(format!("{}: send a mask, or a region to edit", model.id)))
-            }
+            FLUX_1_FILL if !roles.contains(&"mask") => Err(ProviderError::InvalidRequest(format!("{}: send a mask, or a region to edit", model.id))),
             _ => Ok(()),
         }
     }
@@ -499,9 +497,7 @@ impl ImageProvider for BflProvider {
 
     /// One look at an accepted job, read as `generate` reads it.
     async fn poll_job(&self, _model: &str, job: &str, resume: Option<&Value>) -> Result<crate::providers::ImageJobPoll, ProviderError> {
-        let url = resume
-            .and_then(|r| r["polling_url"].as_str())
-            .map_or_else(|| self.result_url(job), str::to_string);
+        let url = resume.and_then(|r| r["polling_url"].as_str()).map_or_else(|| self.result_url(job), str::to_string);
         // The poll carries the key, so it goes only to BFL.
         if !Self::trusted_polling_url(self.api.base(), &url) {
             return Ok(crate::providers::ImageJobPoll::Failed(format!("BFL named a polling URL off its own hosts: {url}").into()));
@@ -517,8 +513,8 @@ impl ImageProvider for BflProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
     use crate::proxy::materializer::MaterializedRefForm;
+    use crate::types::*;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -529,11 +525,7 @@ mod tests {
 
     fn make_provider(api_base: &str) -> BflProvider {
         let mut p = BflProvider::new();
-        let mut cfg = ProviderInstanceConfig {
-            api_key: "bfl-key".to_string(),
-            api_base: Some(api_base.to_string()),
-            ..Default::default()
-        };
+        let mut cfg = ProviderInstanceConfig { api_key: "bfl-key".to_string(), api_base: Some(api_base.to_string()), ..Default::default() };
         cfg.credentials.api_key = Some("bfl-key".to_string());
         p.configure(cfg);
         p.public_assets_only = false;
@@ -558,20 +550,26 @@ mod tests {
         ImageExtras {
             vendor_job: Default::default(),
             size: Some("1024x1024".to_string()),
-            resolution: None, aspect_ratio: None,
+            resolution: None,
+            aspect_ratio: None,
             quality: None,
             style: None,
             steps: None,
             guidance_scale: None,
             strength: None,
             response_format: "url".to_string(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: None,
-            output_format: None, background: None,
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -658,10 +656,7 @@ mod tests {
     #[tokio::test]
     async fn extra_cannot_replace_what_litegen_sends() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" }))).mount(&server).await;
         let mut extras = make_extras();
         extras.extra = Some(json!({
             "prompt": "other", "width": 64, "seed": 9, "output_format": "jpeg", "input_image": "x", "safety_tolerance": 2
@@ -699,10 +694,7 @@ mod tests {
             .generate(&ref_schema("bfl/flux-pro-1.1"), &make_base("x", "bfl/flux-pro-1.1"), &make_extras(), &no_refs())
             .await
             .unwrap_err();
-        assert!(
-            matches!(&err, ProviderError::Verdict { message, .. } if message.contains("No Card Generated")),
-            "{err:?}"
-        );
+        assert!(matches!(&err, ProviderError::Verdict { message, .. } if message.contains("No Card Generated")), "{err:?}");
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "polled past an ending");
     }
 
@@ -711,10 +703,7 @@ mod tests {
     #[tokio::test]
     async fn the_key_goes_only_to_bfl() {
         let elsewhere = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "Pending" })))
-            .mount(&elsewhere)
-            .await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "Pending" }))).mount(&elsewhere).await;
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -772,10 +761,7 @@ mod tests {
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
 
         let limited = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(429).set_body_json(json!({ "detail": "Too many active tasks" })))
-            .mount(&limited)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(429).set_body_json(json!({ "detail": "Too many active tasks" }))).mount(&limited).await;
         let err = make_provider(&limited.uri()).generate(&schema, &base, &make_extras(), &no_refs()).await.unwrap_err();
         assert!(matches!(err, ProviderError::RequestFailed { retryable: true, status_code: Some(429), .. }), "{err:?}");
     }
@@ -802,10 +788,7 @@ mod tests {
         Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_bytes(b"\x89PNG\r\n\x1a\n".to_vec())).mount(&cdn).await;
         let mut provider = make_provider(&server.uri());
         provider.public_assets_only = true;
-        let err = provider
-            .generate(&ref_schema("bfl/flux-pro-1.1"), &make_base("x", "bfl/flux-pro-1.1"), &make_extras(), &no_refs())
-            .await
-            .unwrap_err();
+        let err = provider.generate(&ref_schema("bfl/flux-pro-1.1"), &make_base("x", "bfl/flux-pro-1.1"), &make_extras(), &no_refs()).await.unwrap_err();
         assert!(matches!(err, ProviderError::Lost { unwell: false, .. }), "{err:?}");
         assert!(cdn.received_requests().await.unwrap().is_empty(), "a private address was fetched");
     }
@@ -852,13 +835,12 @@ mod tests {
     async fn an_endless_pending_ends_at_litegens_deadline() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "bfl-slow", "polling_url": format!("{}/v1/get_result?id=bfl-slow", server.uri()) })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "id": "bfl-slow", "polling_url": format!("{}/v1/get_result?id=bfl-slow", server.uri()) })),
+            )
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "Pending" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("GET")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "status": "Pending" }))).mount(&server).await;
         let provider = make_provider(&server.uri());
         let extras = make_extras();
         let started = std::time::Instant::now();
@@ -896,10 +878,7 @@ mod tests {
 
     async fn sent_body(id: &str, extras: &ImageExtras, materialized: &MaterializedRequest) -> Value {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" }))).mount(&server).await;
         let _ = make_provider(&server.uri()).generate(&ref_schema(id), &make_base("x", id), extras, materialized).await;
         serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap()
     }
@@ -992,10 +971,7 @@ mod tests {
     #[tokio::test]
     async fn output_format_goes_only_to_endpoints_that_take_it() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" })))
-            .mount(&server)
-            .await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": "stop" }))).mount(&server).await;
         let mut base = make_base("x", "bfl/flux-3-image");
         base.seed = None;
         let mut extras = flux_3_extras(json!({ "grounding": false }));
@@ -1020,10 +996,7 @@ mod tests {
         base.seed = None;
         let mut extras = flux_3_extras(json!({}));
         extras.size = Some("2560x2048".into());
-        let err = make_provider(&server.uri())
-            .generate(&ref_schema("bfl/flux-3-image"), &base, &extras, &refs(&["init"]))
-            .await
-            .unwrap_err();
+        let err = make_provider(&server.uri()).generate(&ref_schema("bfl/flux-3-image"), &base, &extras, &refs(&["init"])).await.unwrap_err();
         assert!(matches!(&err, ProviderError::InvalidRequest(m) if m.contains("4194304")), "{err:?}");
         assert!(server.received_requests().await.unwrap().is_empty(), "nothing was sent");
         let body = sent_body("bfl/flux-3-image", &extras, &no_refs()).await;
@@ -1093,11 +1066,8 @@ mod tests {
                 for v in &s.enum_values {
                     seen += 1;
                     let sent = bfl_resolution(BflProvider::resolve_model(&m.id), v);
-                    let named: &[&str] = if m.id == "bfl/flux-3.1-image" {
-                        &["1k", "2MP", "2k", "4k"]
-                    } else {
-                        &["768sq", "1k", "1.5k", "2k", "4k", "match_input"]
-                    };
+                    let named: &[&str] =
+                        if m.id == "bfl/flux-3.1-image" { &["1k", "2MP", "2k", "4k"] } else { &["768sq", "1k", "1.5k", "2k", "4k", "match_input"] };
                     assert!(sent.is_some_and(|s| named.contains(&s)), "{}: {v} goes as {sent:?}", m.id);
                 }
             }
@@ -1237,10 +1207,7 @@ mod tests {
         );
         let mut sized = flux_3_1_extras();
         sized.size = Some("1920x1080".into());
-        assert_eq!(
-            flux_3_1_body(&sized, &no_refs()).await,
-            json!({ "prompt": "x", "width": 1920, "height": 1080, "mode": "quality", "output_format": "png" })
-        );
+        assert_eq!(flux_3_1_body(&sized, &no_refs()).await, json!({ "prompt": "x", "width": 1920, "height": 1080, "mode": "quality", "output_format": "png" }));
         // The tiers BFL prices as 1K, 1.5K, 2K and 4K: it has no `1.5k` here.
         for (tier, sent) in [("1K", "1k"), ("1.5K", "2MP"), ("2K", "2k"), ("4K", "4k")] {
             let mut tiered = flux_3_1_extras();
@@ -1285,10 +1252,7 @@ mod tests {
         extras.extra = Some(json!({
             "mode": "fast", "mask": "other", "bounding_boxes": [{ "id": "a" }], "images": ["other"], "resolution": "16MP", "width": 4096
         }));
-        assert_eq!(
-            flux_3_1_body(&extras, &no_refs()).await,
-            json!({ "prompt": "x", "resolution": "1k", "mode": "quality", "output_format": "png" })
-        );
+        assert_eq!(flux_3_1_body(&extras, &no_refs()).await, json!({ "prompt": "x", "resolution": "1k", "mode": "quality", "output_format": "png" }));
     }
 
     /// "With `mask`, `images` takes at most 9 images: the mask counts as image

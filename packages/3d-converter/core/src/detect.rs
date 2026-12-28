@@ -75,8 +75,7 @@ fn zip_kind(data: &[u8]) -> Option<Format> {
     let archive = zip::Archive::parse(data).ok()?;
     let names: Vec<&str> = archive.entries.iter().map(|e| e.name.as_str()).collect();
     let three_mf = names.iter().any(|n| n.eq_ignore_ascii_case("3D/3dmodel.model"))
-        || (names.iter().any(|n| n.eq_ignore_ascii_case("[Content_Types].xml"))
-            && names.iter().any(|n| n.to_ascii_lowercase().ends_with(".model")));
+        || (names.iter().any(|n| n.eq_ignore_ascii_case("[Content_Types].xml")) && names.iter().any(|n| n.to_ascii_lowercase().ends_with(".model")));
     if three_mf {
         return Some(Format::ThreeMf);
     }

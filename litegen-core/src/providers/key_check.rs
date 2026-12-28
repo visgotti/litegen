@@ -219,11 +219,7 @@ impl Question {
 /// Send `request` once, within [`LIMIT`], and read what comes back. `request`
 /// comes with the credential it is authenticated with, which is kept out of
 /// the message, or is the reason there is none to ask with.
-pub(crate) async fn ask(
-    vendor: &'static str,
-    request: Result<(reqwest::RequestBuilder, ProviderCredentials), ProviderError>,
-    read: Read,
-) -> KeyCheck {
+pub(crate) async fn ask(vendor: &'static str, request: Result<(reqwest::RequestBuilder, ProviderCredentials), ProviderError>, read: Read) -> KeyCheck {
     ask_within(LIMIT, vendor, request, read).await
 }
 
@@ -449,7 +445,9 @@ mod tests {
         let key = format!("sk-proj-{}", "0123456789abcdef".repeat(12));
         for before in [0, 40, 120, 190] {
             let said = format!("{} Incorrect API key provided: {key}. Find yours on the keys page.", "x".repeat(before));
-            for body in [ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": said } })), ResponseTemplate::new(401).set_body_string(said.clone())] {
+            for body in
+                [ResponseTemplate::new(401).set_body_json(json!({ "error": { "message": said } })), ResponseTemplate::new(401).set_body_string(said.clone())]
+            {
                 let server = answering(body).await;
                 let creds = Ok::<_, ProviderError>(ProviderCredentials { api_key: Some(key.clone()), ..Default::default() });
                 let check = ACME.ask(&reqwest::Client::new(), &server.uri(), &AuthSpec::bearer(), creds).await;
@@ -621,7 +619,8 @@ mod tests {
         for fine in ["success", "SUCCEED", "Ok"] {
             assert_eq!(words(json!({ "message": fine })), None, "{fine} is no complaint");
         }
-        let text = |text: &str| Answer { vendor: "Acme", status: 401, headers: Default::default(), body: Value::Null, text: text.into(), secrets: Vec::new() }.words();
+        let text =
+            |text: &str| Answer { vendor: "Acme", status: 401, headers: Default::default(), body: Value::Null, text: text.into(), secrets: Vec::new() }.words();
         assert_eq!(text("request unauthorized\n").as_deref(), Some("request unauthorized"));
         assert_eq!(text("<html><body>401</body></html>"), None);
         let long = words(json!({ "error": "é".repeat(5000) })).unwrap();

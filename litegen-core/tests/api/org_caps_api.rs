@@ -166,7 +166,14 @@ impl Gateway {
             let set = signed_up.headers.get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()?.split(';').next()?.split_once('='));
             set.filter(|(k, _)| *k == name).map(|(_, v)| v.to_string()).next().expect("a sign-in cookie")
         };
-        let mut org = Org { id: String::new(), app: String::new(), user: String::new(), session: cookie("litegen_session"), csrf: cookie("litegen_csrf"), key: String::new() };
+        let mut org = Org {
+            id: String::new(),
+            app: String::new(),
+            user: String::new(),
+            session: cookie("litegen_session"),
+            csrf: cookie("litegen_csrf"),
+            key: String::new(),
+        };
         let me = self.owner(&org, "GET", "/v1/auth/me", None).await;
         org.user = me.body["user"]["id"].as_str().expect("their account").to_string();
         org.id = self.owner(&org, "GET", "/v1/orgs", None).await.body[0]["id"].as_str().expect("their organization").to_string();
@@ -255,7 +262,11 @@ async fn an_owner_cannot_lift_what_the_operator_set() {
     on_each_database(async |g| {
         let org = g.sign_up("acme").await;
         let set = g.hold(&org, json!({ "max_budget_usd": 7.0 })).await;
-        assert_eq!((set["entity_type"].as_str(), set["entity_id"].as_str(), set["org_id"].as_str()), (Some("org_cap"), Some(org.id.as_str()), Some(org.id.as_str())), "{set}");
+        assert_eq!(
+            (set["entity_type"].as_str(), set["entity_id"].as_str(), set["org_id"].as_str()),
+            (Some("org_cap"), Some(org.id.as_str()), Some(org.id.as_str())),
+            "{set}"
+        );
         assert_eq!((set["max_budget_usd"].as_f64(), set["spend_usd"].as_f64()), (Some(7.0), Some(0.0)), "{set}");
         let first = g.image(&org, DEAR).await;
         assert_eq!(first.status, 200, "{}", first.body);
@@ -308,7 +319,11 @@ async fn an_organizations_people_see_what_the_operator_set() {
         assert_eq!(g.image(&org, DEAR).await.status, 200);
         for path in ["/v1/limits", "/v1/limits/me", "/v1/limits?entity_type=org_cap"] {
             let seen = g.seen_by(&org, path).await.unwrap_or_else(|| panic!("{path} leaves it out"));
-            assert_eq!((seen["max_budget_usd"].as_f64(), seen["spend_usd"].as_f64(), seen["rpm_limit"].as_u64()), (Some(7.0), Some(5.0), Some(600)), "{path}: {seen}");
+            assert_eq!(
+                (seen["max_budget_usd"].as_f64(), seen["spend_usd"].as_f64(), seen["rpm_limit"].as_u64()),
+                (Some(7.0), Some(5.0), Some(600)),
+                "{path}: {seen}"
+            );
         }
         // What the operator noted beside them is the operator's.
         let noted = g.hold(&org, json!({ "max_budget_usd": 7.0, "metadata": { "note": "two invoices late" } })).await;
@@ -331,7 +346,12 @@ async fn the_operators_routes_know_an_organization_that_isnt_there() {
     on_each_database(async |g| {
         let org = g.sign_up("acme").await;
         let nowhere = "/v1/admin/orgs/nowhere/limits";
-        for (method, path, body) in [("GET", nowhere.to_string(), None), ("PUT", nowhere.to_string(), Some(json!({}))), ("DELETE", nowhere.to_string(), None), ("POST", format!("{nowhere}/reset"), None)] {
+        for (method, path, body) in [
+            ("GET", nowhere.to_string(), None),
+            ("PUT", nowhere.to_string(), Some(json!({}))),
+            ("DELETE", nowhere.to_string(), None),
+            ("POST", format!("{nowhere}/reset"), None),
+        ] {
             let answer = g.operator(method, &path, body).await;
             assert_eq!(answer.said(), (404, "org_not_found"), "{method}: {}", answer.body);
         }
@@ -344,7 +364,11 @@ async fn the_operators_routes_know_an_organization_that_isnt_there() {
         assert_eq!(bad.said(), (400, "invalid_limits"), "{}", bad.body);
         let unknown = g.operator("PUT", &org.cap(), Some(json!({ "allowed_models": ["mock/no-such-model"] }))).await;
         assert_eq!(unknown.said(), (400, "unknown_model"), "{}", unknown.body);
-        assert_eq!(g.operator("PUT", &org.cap(), Some(json!({ "max_budget": 5 }))).await.said(), (400, "unknown_field"), "a misspelt field would take the budget off");
+        assert_eq!(
+            g.operator("PUT", &org.cap(), Some(json!({ "max_budget": 5 }))).await.said(),
+            (400, "unknown_field"),
+            "a misspelt field would take the budget off"
+        );
     })
     .await;
 }
@@ -360,7 +384,9 @@ async fn what_the_operator_reads_can_be_sent_back() {
         assert_eq!((read["max_budget_usd"].as_f64(), read["follows_default"].as_bool()), (Some(5.0), Some(true)), "{read}");
         read["rpm_limit"] = json!(60);
         let set = g.operator("PUT", &org.cap(), Some(read)).await;
-        let of = |l: &Value| (l["max_budget_usd"].as_f64(), l["budget_duration"].as_str().map(str::to_string), l["rpm_limit"].as_u64(), l["follows_default"].as_bool());
+        let of = |l: &Value| {
+            (l["max_budget_usd"].as_f64(), l["budget_duration"].as_str().map(str::to_string), l["rpm_limit"].as_u64(), l["follows_default"].as_bool())
+        };
         assert_eq!((set.status, of(&set.body)), (200, (Some(5.0), Some("30d".to_string()), Some(60), Some(false))), "{}", set.body);
 
         let misspelt = g.operator("PUT", &org.cap(), Some(json!({ "max_budget": 1.0 }))).await;
@@ -384,7 +410,11 @@ async fn the_operator_reads_what_holds_every_organization() {
         };
         let list = all("").await;
         let of = |org: &Org| list["data"].as_array().unwrap().iter().find(|o| o["org_id"] == org.id.as_str()).cloned().unwrap_or_else(|| panic!("{list}"));
-        assert_eq!((of(&held)["name"].as_str(), of(&held)["limits"]["max_budget_usd"].as_f64(), of(&held)["limits"]["spend_usd"].as_f64()), (Some("held"), Some(7.0), Some(5.0)), "{list}");
+        assert_eq!(
+            (of(&held)["name"].as_str(), of(&held)["limits"]["max_budget_usd"].as_f64(), of(&held)["limits"]["spend_usd"].as_f64()),
+            (Some("held"), Some(7.0), Some(5.0)),
+            "{list}"
+        );
         assert_eq!((of(&free)["name"].as_str(), &of(&free)["limits"]), (Some("free"), &Value::Null), "{list}");
 
         let total = list["total"].as_u64().unwrap();
@@ -395,7 +425,11 @@ async fn the_operator_reads_what_holds_every_organization() {
         let mut paged = Vec::new();
         for page in 1..=total {
             let one = all(&format!("?page={page}&per_page=1")).await;
-            assert_eq!((one["total"].as_u64(), one["page"].as_u64(), one["per_page"].as_u64(), one["total_pages"].as_u64()), (Some(total), Some(page), Some(1), Some(total)), "{one}");
+            assert_eq!(
+                (one["total"].as_u64(), one["page"].as_u64(), one["per_page"].as_u64(), one["total_pages"].as_u64()),
+                (Some(total), Some(page), Some(1), Some(total)),
+                "{one}"
+            );
             paged.push(one["data"][0]["org_id"].clone());
         }
         let ids: Vec<Value> = list["data"].as_array().unwrap().iter().map(|o| o["org_id"].clone()).collect();
@@ -462,7 +496,13 @@ async fn a_change_is_in_the_organizations_audit_log() {
         let entries = async || {
             let log = g.owner(&org, "GET", "/v1/audit?per_page=100", None).await;
             assert_eq!(log.status, 200, "{}", log.body);
-            let mut of_cap: Vec<Value> = log.body["data"].as_array().unwrap().iter().filter(|e| e["target_type"] == "org_cap_limits" && e["target_id"] == org.id.as_str()).cloned().collect();
+            let mut of_cap: Vec<Value> = log.body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["target_type"] == "org_cap_limits" && e["target_id"] == org.id.as_str())
+                .cloned()
+                .collect();
             of_cap.reverse();
             of_cap
         };
@@ -485,7 +525,12 @@ async fn a_change_is_in_the_organizations_audit_log() {
             })
             .collect();
         said.sort_by_key(|(action, before, _)| (action.clone(), before.is_some()));
-        let want = [("limits.delete", Some(9.0), None), ("limits.reset_spend", Some(5.0), Some(0.0)), ("limits.update", None, Some(7.0)), ("limits.update", Some(7.0), Some(9.0))];
+        let want = [
+            ("limits.delete", Some(9.0), None),
+            ("limits.reset_spend", Some(5.0), Some(0.0)),
+            ("limits.update", None, Some(7.0)),
+            ("limits.update", Some(7.0), Some(9.0)),
+        ];
         assert_eq!(said, want.map(|(action, before, after)| (action.to_string(), before, after)), "{found:?}");
     })
     .await;
@@ -546,7 +591,11 @@ async fn an_answer_from_the_cache_counts_nothing_against_it() {
             let made = g.image(&org, DEAR).await;
             assert_eq!((made.status, made.headers["x-litegen-cache"].to_str().unwrap()), (200, outcome), "{}", made.body);
         }
-        assert_eq!(g.owner(&org, "GET", &org.limits(), None).await.body["spend_usd"].as_f64(), Some(10.0), "a hit is charged, to whoever the organization charges");
+        assert_eq!(
+            g.owner(&org, "GET", &org.limits(), None).await.body["spend_usd"].as_f64(),
+            Some(10.0),
+            "a hit is charged, to whoever the organization charges"
+        );
         assert_eq!(g.spent(&org).await, 5.0, "but the operator paid once");
     })
     .await;
@@ -581,7 +630,15 @@ async fn a_route_over_both_kinds_of_key_counts_what_the_gateways_made() {
         g.budgets(&org, 100.0).await;
         let quote = g.key(&org, "POST", "/v1/images/cost", Some(json!({ "model": "openai/gpt-image-2", "prompt": "a lighthouse" }))).await;
         let at_openai = quote.body["total_cost_usd"].as_f64().unwrap();
-        let ask = async || g.key(&org, "POST", "/v1/images/generations", Some(json!({ "model": "openai/gpt-image-2", "prompt": "a lighthouse", "response_format": "b64_json" }))).await;
+        let ask = async || {
+            g.key(
+                &org,
+                "POST",
+                "/v1/images/generations",
+                Some(json!({ "model": "openai/gpt-image-2", "prompt": "a lighthouse", "response_format": "b64_json" })),
+            )
+            .await
+        };
 
         // The gateway's OpenAI fails, and the organization's own key makes it. Held meanwhile, given back after.
         let slow = ResponseTemplate::new(500).set_delay(std::time::Duration::from_millis(1500));
@@ -603,7 +660,10 @@ async fn a_route_over_both_kinds_of_key_counts_what_the_gateways_made() {
         assert_eq!(g.both_spent(&org).await, (0.10, 0.0), "the organization's own key made it");
 
         // The gateway's makes the next.
-        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": png }] }))).mount(&openai).await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "created": 1, "data": [{ "b64_json": png }] })))
+            .mount(&openai)
+            .await;
         let made = ask().await;
         assert_eq!((made.status, made.body["provider"].as_str()), (200, Some("openai")), "{}", made.body);
         let (spent, cost) = (g.spent(&org).await, made.body["usage"]["cost_usd"].as_f64().unwrap());
@@ -666,7 +726,12 @@ async fn a_closed_key_is_no_part_of_a_routes_price() {
             g.budgets(&org, 0.12).await;
             g.hold(&org, json!({ "max_budget_usd": left })).await;
             let quote = g.key(&org, "POST", "/v1/images/cost", Some(asks("openai/gpt-image-2"))).await;
-            assert_eq!((quote.body["total_cost_usd"].as_f64(), quote.body["breakdown"]["model"].as_str()), (Some(0.10), Some(CHEAP)), "${left}: {}", quote.body);
+            assert_eq!(
+                (quote.body["total_cost_usd"].as_f64(), quote.body["breakdown"]["model"].as_str()),
+                (Some(0.10), Some(CHEAP)),
+                "${left}: {}",
+                quote.body
+            );
             let made = g.image(&org, "openai/gpt-image-2").await;
             assert_eq!((made.status, made.body["provider"].as_str()), (200, Some("mock")), "${left}: {}", made.body);
             assert_eq!(g.both_spent(&org).await, (0.10, 0.0), "${left}");
@@ -879,7 +944,10 @@ type Endings = Vec<(&'static str, Vec<Says>, bool)>;
 
 /// `vendor` answers as it `says`, from now on.
 async fn answers(vendor: &wiremock::MockServer, says: &[Says]) {
-    use wiremock::{matchers::{method, path_regex}, Mock, ResponseTemplate};
+    use wiremock::{
+        matchers::{method, path_regex},
+        Mock, ResponseTemplate,
+    };
     vendor.reset().await;
     for (verb, at, status, body) in says {
         let answer = ResponseTemplate::new(*status);
@@ -942,7 +1010,11 @@ async fn a_cancelled_job_counts_where_its_vendor_may_bill_for_it() {
             }
             let cancelled = g.cancel(&org, id).await;
             let counted = if counts { 0.48 } else { 0.0 };
-            assert_eq!((cancelled["vendor_cancelled"].as_bool(), g.both_spent(&org).await), (Some(taken), (0.0, counted)), "{status} {says} on a {row} row: {cancelled}");
+            assert_eq!(
+                (cancelled["vendor_cancelled"].as_bool(), g.both_spent(&org).await),
+                (Some(taken), (0.0, counted)),
+                "{status} {says} on a {row} row: {cancelled}"
+            );
         }
     })
     .await;
@@ -962,35 +1034,73 @@ async fn a_cancel_that_finds_the_job_over_takes_its_vendors_word() {
     let alibaba = |status: &str| json!({ "output": { "task_id": "j1", "task_status": status, "message": "no", "video_url": made } });
     let no_longer = || ("POST", "/cancel$", 400, json!({ "code": "UnsupportedOperation", "message": "no" }));
     let jobs: [(&str, &str, Value, Endings); 6] = [
-        ("videos", "fal/ltx-2.3", json!({ "request_id": "r1" }), vec![
-            ("it had failed", vec![too_late(), ("GET", "/status$", 200, at_fal("runner_server_error"))], false),
-            ("its run was refused, which fal may bill", vec![too_late(), ("GET", "/status$", 200, at_fal("content_policy_violation"))], true),
-            ("it was done", vec![too_late(), ("GET", "/status$", 200, json!({ "status": "COMPLETED" })), ("GET", "", 200, json!({ "video": { "url": made } }))], true),
-            ("nobody says", vec![too_late(), ("GET", "", 503, json!("<html>busy</html>"))], true),
-        ]),
-        ("models3d", "fal/hyper3d-rodin", json!({ "request_id": "r1" }), vec![
-            ("it had failed", vec![too_late(), ("GET", "/status$", 200, at_fal("runner_server_error"))], false),
-            ("it was done", vec![too_late(), ("GET", "/status$", 200, json!({ "status": "COMPLETED" })), ("GET", "", 200, json!({ "model_mesh": { "url": made } }))], true),
-        ]),
-        ("videos", "runway/gen4.5", json!({ "id": "j1" }), vec![
-            ("it had failed", vec![("GET", "", 200, runway("FAILED", "INTERNAL"))], false),
-            ("its input was withheld, which Runway bills", vec![("GET", "", 200, runway("FAILED", "SAFETY.INPUT.TEXT"))], true),
-            ("it was done", vec![("GET", "", 200, runway("SUCCEEDED", ""))], true),
-        ]),
-        ("videos", "replicate/video", json!({ "id": "j1", "status": "starting" }), vec![
-            ("it had failed", vec![("POST", "/cancel$", 200, replicate("failed")), ("GET", "", 200, replicate("failed"))], false),
-            ("it was done", vec![("POST", "/cancel$", 200, replicate("succeeded")), ("GET", "", 200, replicate("succeeded"))], true),
-        ]),
-        ("videos", "alibaba/wan3.0-video", json!({ "output": { "task_id": "j1", "task_status": "PENDING" } }), vec![
-            ("it had failed", vec![no_longer(), ("GET", "", 200, alibaba("FAILED"))], false),
-            ("it was done", vec![no_longer(), ("GET", "", 200, alibaba("SUCCEEDED"))], true),
-            ("it runs", vec![no_longer(), ("GET", "", 200, alibaba("RUNNING"))], true),
-        ]),
+        (
+            "videos",
+            "fal/ltx-2.3",
+            json!({ "request_id": "r1" }),
+            vec![
+                ("it had failed", vec![too_late(), ("GET", "/status$", 200, at_fal("runner_server_error"))], false),
+                ("its run was refused, which fal may bill", vec![too_late(), ("GET", "/status$", 200, at_fal("content_policy_violation"))], true),
+                (
+                    "it was done",
+                    vec![too_late(), ("GET", "/status$", 200, json!({ "status": "COMPLETED" })), ("GET", "", 200, json!({ "video": { "url": made } }))],
+                    true,
+                ),
+                ("nobody says", vec![too_late(), ("GET", "", 503, json!("<html>busy</html>"))], true),
+            ],
+        ),
+        (
+            "models3d",
+            "fal/hyper3d-rodin",
+            json!({ "request_id": "r1" }),
+            vec![
+                ("it had failed", vec![too_late(), ("GET", "/status$", 200, at_fal("runner_server_error"))], false),
+                (
+                    "it was done",
+                    vec![too_late(), ("GET", "/status$", 200, json!({ "status": "COMPLETED" })), ("GET", "", 200, json!({ "model_mesh": { "url": made } }))],
+                    true,
+                ),
+            ],
+        ),
+        (
+            "videos",
+            "runway/gen4.5",
+            json!({ "id": "j1" }),
+            vec![
+                ("it had failed", vec![("GET", "", 200, runway("FAILED", "INTERNAL"))], false),
+                ("its input was withheld, which Runway bills", vec![("GET", "", 200, runway("FAILED", "SAFETY.INPUT.TEXT"))], true),
+                ("it was done", vec![("GET", "", 200, runway("SUCCEEDED", ""))], true),
+            ],
+        ),
+        (
+            "videos",
+            "replicate/video",
+            json!({ "id": "j1", "status": "starting" }),
+            vec![
+                ("it had failed", vec![("POST", "/cancel$", 200, replicate("failed")), ("GET", "", 200, replicate("failed"))], false),
+                ("it was done", vec![("POST", "/cancel$", 200, replicate("succeeded")), ("GET", "", 200, replicate("succeeded"))], true),
+            ],
+        ),
+        (
+            "videos",
+            "alibaba/wan3.0-video",
+            json!({ "output": { "task_id": "j1", "task_status": "PENDING" } }),
+            vec![
+                ("it had failed", vec![no_longer(), ("GET", "", 200, alibaba("FAILED"))], false),
+                ("it was done", vec![no_longer(), ("GET", "", 200, alibaba("SUCCEEDED"))], true),
+                ("it runs", vec![no_longer(), ("GET", "", 200, alibaba("RUNNING"))], true),
+            ],
+        ),
         // Which has no way to stop one.
-        ("videos", LUMA_CLIP, json!({ "id": "j1", "state": "queued" }), vec![
-            ("it had failed", vec![("GET", "", 200, json!({ "id": "j1", "state": "failed", "failure_reason": "no" }))], false),
-            ("it runs", vec![("GET", "", 200, json!({ "id": "j1", "state": "dreaming" }))], true),
-        ]),
+        (
+            "videos",
+            LUMA_CLIP,
+            json!({ "id": "j1", "state": "queued" }),
+            vec![
+                ("it had failed", vec![("GET", "", 200, json!({ "id": "j1", "state": "failed", "failure_reason": "no" }))], false),
+                ("it runs", vec![("GET", "", 200, json!({ "id": "j1", "state": "dreaming" }))], true),
+            ],
+        ),
     ];
     const VENDORS: &[(&str, &str)] = &[("fal", ""), ("runway", ""), ("replicate", ""), ("alibaba", ""), ("luma", "")];
     on_each_database_as(Mode::Hosted, with_vendors(VENDORS, vendor.uri()), async |g| {
@@ -1040,21 +1150,36 @@ async fn a_result_nobody_gets_counts_where_its_vendor_made_it() {
     let jobs: [(&str, &str, Value, Endings); 5] = [
         ("videos", clips, clip_taken, clip_ends),
         ("models3d", meshes, mesh_taken, mesh_ends),
-        ("videos", LUMA_CLIP, json!({ "id": "j1", "state": "queued" }), vec![
-            ("its clip is gone", vec![("GET", "", 200, clip("completed"))], true),
-            ("nobody knows its state", vec![("GET", "", 200, clip("melted"))], true),
-            ("it failed", vec![("GET", "", 200, clip("failed"))], false),
-        ]),
-        ("videos", "minimax/T2V-01", json!({ "task_id": "j1", "base_resp": { "status_code": 0 } }), vec![
-            ("its vendor has lost the clip", vec![("GET", "/files/", 404, json!({ "error": "no such file" })), ("GET", "", 200, file("Success"))], true),
-            ("it names no clip", vec![("GET", "", 200, json!({ "status": "Success", "base_resp": { "status_code": 0 } }))], true),
-            ("it failed", vec![("GET", "", 200, file("Fail"))], false),
-        ]),
-        ("models3d", "meshy/meshy-6-lite", json!({ "id": "j1" }), vec![
-            ("its mesh is gone", vec![("GET", "", 200, mesh("SUCCEEDED"))], true),
-            ("it names no mesh", vec![("GET", "", 200, json!({ "id": "j1", "status": "SUCCEEDED" }))], true),
-            ("it failed", vec![("GET", "", 200, mesh("FAILED"))], false),
-        ]),
+        (
+            "videos",
+            LUMA_CLIP,
+            json!({ "id": "j1", "state": "queued" }),
+            vec![
+                ("its clip is gone", vec![("GET", "", 200, clip("completed"))], true),
+                ("nobody knows its state", vec![("GET", "", 200, clip("melted"))], true),
+                ("it failed", vec![("GET", "", 200, clip("failed"))], false),
+            ],
+        ),
+        (
+            "videos",
+            "minimax/T2V-01",
+            json!({ "task_id": "j1", "base_resp": { "status_code": 0 } }),
+            vec![
+                ("its vendor has lost the clip", vec![("GET", "/files/", 404, json!({ "error": "no such file" })), ("GET", "", 200, file("Success"))], true),
+                ("it names no clip", vec![("GET", "", 200, json!({ "status": "Success", "base_resp": { "status_code": 0 } }))], true),
+                ("it failed", vec![("GET", "", 200, file("Fail"))], false),
+            ],
+        ),
+        (
+            "models3d",
+            "meshy/meshy-6-lite",
+            json!({ "id": "j1" }),
+            vec![
+                ("its mesh is gone", vec![("GET", "", 200, mesh("SUCCEEDED"))], true),
+                ("it names no mesh", vec![("GET", "", 200, json!({ "id": "j1", "status": "SUCCEEDED" }))], true),
+                ("it failed", vec![("GET", "", 200, mesh("FAILED"))], false),
+            ],
+        ),
     ];
     on_each_database_as(Mode::Hosted, with_vendors(&[("luma", ""), ("minimax", ""), ("meshy", ""), ("fal", "")], vendor.uri()), async |g| {
         for (kind, model, taken, endings) in &jobs {
@@ -1074,7 +1199,11 @@ async fn a_result_nobody_gets_counts_where_its_vendor_made_it() {
                     }
                     let (status, error) = g.ended(id).await;
                     let counted = if *counts { price } else { 0.0 };
-                    assert_eq!((status.as_str(), g.both_spent(&org).await), ("failed", (0.0, counted)), "{model}: {what}, seen by its client: {client_asks} ({error})");
+                    assert_eq!(
+                        (status.as_str(), g.both_spent(&org).await),
+                        ("failed", (0.0, counted)),
+                        "{model}: {what}, seen by its client: {client_asks} ({error})"
+                    );
                 }
             }
         }
@@ -1140,7 +1269,14 @@ async fn an_image_nobody_gets_counts_where_its_vendor_made_it() {
         answers(&vendor, &call(200, json!({ "masks": [{ "url": "data:image/png;base64,bm90IGFuIGltYWdl" }] }))).await;
         let org = g.sign_up("acme").await;
         g.budgets(&org, 100.0).await;
-        let refused = g.key(&org, "POST", "/v1/images/segmentations", Some(json!({ "model": "fal/sam-3", "image": PIXEL, "prompts": [{ "type": "text", "text": "a fox" }] }))).await;
+        let refused = g
+            .key(
+                &org,
+                "POST",
+                "/v1/images/segmentations",
+                Some(json!({ "model": "fal/sam-3", "image": PIXEL, "prompts": [{ "type": "text", "text": "a fox" }] })),
+            )
+            .await;
         assert_eq!((refused.said(), g.both_spent(&org).await), ((502, "vendor_error"), (0.0, 0.005)), "{}", refused.body);
     })
     .await;
@@ -1225,7 +1361,9 @@ async fn the_default_holds_every_organization_without_limits_of_its_own() {
             let one = g.operator("GET", &org.cap(), None).await;
             assert!(one.status == 200 || one.said() == (404, "limits_not_found"), "{}", one.body);
             seen.push((one.status == 200).then_some(one.body));
-            let of = |l: &Value| (l["max_budget_usd"].as_f64(), l["budget_duration"].as_str().map(str::to_string), l["spend_usd"].as_f64(), l["follows_default"].as_bool());
+            let of = |l: &Value| {
+                (l["max_budget_usd"].as_f64(), l["budget_duration"].as_str().map(str::to_string), l["spend_usd"].as_f64(), l["follows_default"].as_bool())
+            };
             let seen: Vec<_> = seen.iter().map(|l| l.as_ref().map(of)).collect();
             assert!(seen.windows(2).all(|w| w[0] == w[1]), "every route says the same: {seen:?}");
             seen[0].clone()
@@ -1264,27 +1402,31 @@ async fn the_default_holds_every_organization_without_limits_of_its_own() {
 /// of them spent without end.
 #[tokio::test]
 async fn an_organization_made_beside_the_first_has_no_default_of_its_own() {
-    on_each_database_as(Mode::Hosted, |_| {}, async |g| {
-        let org = g.sign_up("acme").await;
-        let another = async |name: &str| {
-            let made = g.owner(&org, "POST", "/v1/orgs", Some(json!({ "name": name }))).await;
-            assert_eq!(made.status, 200, "{}", made.body);
-            format!("/v1/admin/orgs/{}/limits", made.body["id"].as_str().unwrap())
-        };
-        let before = another("before there was a default").await;
-        assert_eq!(g.operator("GET", &before, None).await.said(), (404, "limits_not_found"));
-        g.settings(json!({ "default_org_max_budget_usd": 5.0 })).await;
-        let second = another("a second").await;
-        let held = async |path: &str| {
-            let limits = g.operator("GET", path, None).await.body;
-            (limits["max_budget_usd"].as_f64(), limits["follows_default"].as_bool())
-        };
-        assert_eq!(held(&org.cap()).await, (Some(5.0), Some(true)));
-        assert_eq!(held(&second).await, (Some(0.0), Some(false)), "it runs on vendor keys of its own");
-        // The operator may give it the default all the same.
-        assert_eq!(g.operator("DELETE", &second, None).await.status, 200);
-        assert_eq!(held(&second).await, (Some(5.0), Some(true)));
-    })
+    on_each_database_as(
+        Mode::Hosted,
+        |_| {},
+        async |g| {
+            let org = g.sign_up("acme").await;
+            let another = async |name: &str| {
+                let made = g.owner(&org, "POST", "/v1/orgs", Some(json!({ "name": name }))).await;
+                assert_eq!(made.status, 200, "{}", made.body);
+                format!("/v1/admin/orgs/{}/limits", made.body["id"].as_str().unwrap())
+            };
+            let before = another("before there was a default").await;
+            assert_eq!(g.operator("GET", &before, None).await.said(), (404, "limits_not_found"));
+            g.settings(json!({ "default_org_max_budget_usd": 5.0 })).await;
+            let second = another("a second").await;
+            let held = async |path: &str| {
+                let limits = g.operator("GET", path, None).await.body;
+                (limits["max_budget_usd"].as_f64(), limits["follows_default"].as_bool())
+            };
+            assert_eq!(held(&org.cap()).await, (Some(5.0), Some(true)));
+            assert_eq!(held(&second).await, (Some(0.0), Some(false)), "it runs on vendor keys of its own");
+            // The operator may give it the default all the same.
+            assert_eq!(g.operator("DELETE", &second, None).await.status, 200);
+            assert_eq!(held(&second).await, (Some(5.0), Some(true)));
+        },
+    )
     .await;
 }
 
@@ -1341,39 +1483,43 @@ async fn a_default_that_another_instance_saved_holds_at_once() {
 /// drops a request whose caller is gone, between any two of its steps.
 #[tokio::test]
 async fn whoever_hangs_up_while_an_organization_is_made_gets_no_second_default() {
-    on_each_database_as(Mode::Hosted, |_| {}, async |g| {
-        let org = g.sign_up("acme").await;
-        g.settings(json!({ "default_org_max_budget_usd": 5.0 })).await;
-        let session = format!("litegen_session={}; litegen_csrf={}", org.session, org.csrf);
-        // They go after one look at the request, after two, and so on, until one is answered.
-        for looks in 1.. {
-            let request = Request::builder().method("POST").uri("/v1/orgs").header("cookie", &session).header("x-csrf-token", &org.csrf);
-            let body = Body::from(json!({ "name": format!("after {looks}") }).to_string());
-            let mut asked = Box::pin(g.app.clone().oneshot(request.header("content-type", "application/json").body(body).unwrap()));
-            let mut answered = false;
-            for _ in 0..looks {
-                answered = futures::poll!(&mut asked).is_ready();
+    on_each_database_as(
+        Mode::Hosted,
+        |_| {},
+        async |g| {
+            let org = g.sign_up("acme").await;
+            g.settings(json!({ "default_org_max_budget_usd": 5.0 })).await;
+            let session = format!("litegen_session={}; litegen_csrf={}", org.session, org.csrf);
+            // They go after one look at the request, after two, and so on, until one is answered.
+            for looks in 1.. {
+                let request = Request::builder().method("POST").uri("/v1/orgs").header("cookie", &session).header("x-csrf-token", &org.csrf);
+                let body = Body::from(json!({ "name": format!("after {looks}") }).to_string());
+                let mut asked = Box::pin(g.app.clone().oneshot(request.header("content-type", "application/json").body(body).unwrap()));
+                let mut answered = false;
+                for _ in 0..looks {
+                    answered = futures::poll!(&mut asked).is_ready();
+                    if answered {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+                }
                 if answered {
+                    assert!(looks > 2, "it was made in one go, so this shows nothing");
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(3)).await;
             }
-            if answered {
-                assert!(looks > 2, "it was made in one go, so this shows nothing");
-                break;
+            // Whatever goes on without its caller has had its time.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let made = g.operator("GET", "/v1/admin/orgs/limits", None).await.body["data"].as_array().unwrap().clone();
+            let others: Vec<&Value> = made.iter().filter(|o| o["name"].as_str().is_some_and(|name| name.starts_with("after "))).collect();
+            assert!(!others.is_empty(), "{made:?}");
+            for one in others {
+                assert_eq!((one["limits"]["max_budget_usd"].as_f64(), one["limits"]["follows_default"].as_bool()), (Some(0.0), Some(false)), "{one}");
+                let log = g.operator("GET", &format!("/v1/audit?action=org.create&org_id={}", one["org_id"].as_str().unwrap()), None).await.body;
+                assert_eq!(log["total"], 1, "{one}: {log}");
             }
-        }
-        // Whatever goes on without its caller has had its time.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let made = g.operator("GET", "/v1/admin/orgs/limits", None).await.body["data"].as_array().unwrap().clone();
-        let others: Vec<&Value> = made.iter().filter(|o| o["name"].as_str().is_some_and(|name| name.starts_with("after "))).collect();
-        assert!(!others.is_empty(), "{made:?}");
-        for one in others {
-            assert_eq!((one["limits"]["max_budget_usd"].as_f64(), one["limits"]["follows_default"].as_bool()), (Some(0.0), Some(false)), "{one}");
-            let log = g.operator("GET", &format!("/v1/audit?action=org.create&org_id={}", one["org_id"].as_str().unwrap()), None).await.body;
-            assert_eq!(log["total"], 1, "{one}: {log}");
-        }
-    })
+        },
+    )
     .await;
 }
 
@@ -1452,25 +1598,29 @@ async fn a_default_of_nothing_leaves_an_organization_its_own_keys() {
 /// A single-tenant deployment runs on one organization itself, and the default is not for that one. Others there follow it.
 #[tokio::test]
 async fn the_default_is_not_for_the_organization_a_deployment_runs_on() {
-    on_each_database_as(Mode::SingleTenant, |_| {}, async |g| {
-        g.settings(json!({ "default_org_max_budget_usd": 1.0 })).await;
-        let made = g.operator("POST", "/v1/images/generations", Some(asks(DEAR))).await;
-        assert_eq!(made.status, 200, "{}", made.body);
-        let own = format!("/v1/admin/orgs/{DEFAULT_ORG_ID}/limits");
-        assert_eq!(g.operator("GET", &own, None).await.said(), (404, "limits_not_found"));
-        let listed = g.operator("GET", "/v1/limits", None).await.body;
-        assert_eq!(listed["data"], json!([]), "{listed}");
+    on_each_database_as(
+        Mode::SingleTenant,
+        |_| {},
+        async |g| {
+            g.settings(json!({ "default_org_max_budget_usd": 1.0 })).await;
+            let made = g.operator("POST", "/v1/images/generations", Some(asks(DEAR))).await;
+            assert_eq!(made.status, 200, "{}", made.body);
+            let own = format!("/v1/admin/orgs/{DEFAULT_ORG_ID}/limits");
+            assert_eq!(g.operator("GET", &own, None).await.said(), (404, "limits_not_found"));
+            let listed = g.operator("GET", "/v1/limits", None).await.body;
+            assert_eq!(listed["data"], json!([]), "{listed}");
 
-        // The Owner of the deployment is its operator, and makes a second organization.
-        let owner = g.sign_up("the-deployments").await;
-        assert_eq!(owner.id, DEFAULT_ORG_ID);
-        let second = g.owner(&owner, "POST", "/v1/orgs", Some(json!({ "name": "second" }))).await;
-        let cap = g.owner(&owner, "GET", &format!("/v1/admin/orgs/{}/limits", second.body["id"].as_str().unwrap()), None).await;
-        assert_eq!((cap.status, cap.body["max_budget_usd"].as_f64()), (200, Some(1.0)), "{}", cap.body);
-        // Limits of its own hold there too, if that is what the operator wants.
-        assert_eq!(g.operator("PUT", &own, Some(json!({ "max_budget_usd": 1.0 }))).await.status, 200);
-        assert_eq!(g.operator("POST", "/v1/images/generations", Some(asks(DEAR))).await.said(), (402, "budget_exceeded"));
-    })
+            // The Owner of the deployment is its operator, and makes a second organization.
+            let owner = g.sign_up("the-deployments").await;
+            assert_eq!(owner.id, DEFAULT_ORG_ID);
+            let second = g.owner(&owner, "POST", "/v1/orgs", Some(json!({ "name": "second" }))).await;
+            let cap = g.owner(&owner, "GET", &format!("/v1/admin/orgs/{}/limits", second.body["id"].as_str().unwrap()), None).await;
+            assert_eq!((cap.status, cap.body["max_budget_usd"].as_f64()), (200, Some(1.0)), "{}", cap.body);
+            // Limits of its own hold there too, if that is what the operator wants.
+            assert_eq!(g.operator("PUT", &own, Some(json!({ "max_budget_usd": 1.0 }))).await.status, 200);
+            assert_eq!(g.operator("POST", "/v1/images/generations", Some(asks(DEAR))).await.said(), (402, "budget_exceeded"));
+        },
+    )
     .await;
 }
 
@@ -1555,7 +1705,12 @@ async fn an_end_users_limits_say_what_of_the_default_budget() {
         let slowed = set("ann", json!({ "rpm_limit": 60, "max_budget_usd": 1.0 })).await;
         assert_eq!((slowed.status, slowed.body["max_budget_usd"].as_f64()), (200, Some(1.0)), "{}", slowed.body);
         let free = create("bob", json!({ "rpm_limit": 60, "max_budget_usd": null })).await;
-        assert_eq!((free.status, &free.body["limits"]["max_budget_usd"], free.body["limits"]["follows_default"].as_bool()), (201, &Value::Null, Some(false)), "{}", free.body);
+        assert_eq!(
+            (free.status, &free.body["limits"]["max_budget_usd"], free.body["limits"]["follows_default"].as_bool()),
+            (201, &Value::Null, Some(false)),
+            "{}",
+            free.body
+        );
         let said = assistant.call("set_end_user_limits", json!({ "end_user_id": "ann", "rpm_limit": 600, "max_budget_usd": null })).await;
         assert!(said["isError"] != true, "{said}");
         // Without limits of its own, one follows the default.
@@ -1614,10 +1769,17 @@ async fn the_configuration_file_can_hold_the_default() {
         assert_eq!(g.image(&org, FREE).await.said(), (402, "budget_exceeded"));
         let view = async || g.operator("GET", "/v1/admin/settings", None).await.body;
         let (budget, stored) = (|usd: f64, window: Value| json!({ "max_budget_usd": usd, "budget_duration": window }), view().await);
-        assert_eq!((&stored["effective_default_org_budget"], &stored["effective_default_end_user_budget"]), (&budget(0.0, json!("1mo")), &budget(1.0, Value::Null)));
+        assert_eq!(
+            (&stored["effective_default_org_budget"], &stored["effective_default_end_user_budget"]),
+            (&budget(0.0, json!("1mo")), &budget(1.0, Value::Null))
+        );
         assert_eq!(stored["settings"]["default_org_max_budget_usd"], Value::Null, "{stored}");
         let held = g.operator("GET", &org.cap(), None).await.body;
-        assert_eq!((held["max_budget_usd"].as_f64(), held["budget_duration"].as_str(), held["follows_default"].as_bool()), (Some(0.0), Some("1mo"), Some(true)), "{held}");
+        assert_eq!(
+            (held["max_budget_usd"].as_f64(), held["budget_duration"].as_str(), held["follows_default"].as_bool()),
+            (Some(0.0), Some("1mo"), Some(true)),
+            "{held}"
+        );
 
         g.settings(json!({ "default_org_max_budget_usd": 5.0 })).await;
         assert_eq!(view().await["effective_default_org_budget"], budget(5.0, Value::Null));
@@ -1643,7 +1805,11 @@ async fn the_default_is_a_budget() {
         }
         g.settings(json!({ "default_org_max_budget_usd": 0, "default_org_budget_duration": "1mo" })).await;
         let saved = g.operator("GET", "/v1/admin/settings", None).await.body;
-        assert_eq!((saved["settings"]["default_org_max_budget_usd"].as_f64(), saved["settings"]["default_org_budget_duration"].as_str()), (Some(0.0), Some("1mo")), "{saved}");
+        assert_eq!(
+            (saved["settings"]["default_org_max_budget_usd"].as_f64(), saved["settings"]["default_org_budget_duration"].as_str()),
+            (Some(0.0), Some("1mo")),
+            "{saved}"
+        );
     })
     .await;
 }
@@ -1657,7 +1823,9 @@ async fn a_default_window_goes_with_an_amount() {
         c.default_org_budget_duration = Some("1mo".into());
     };
     on_each_database_as(Mode::Hosted, from_the_file, async |g| {
-        for (amount, window) in [("default_org_max_budget_usd", "default_org_budget_duration"), ("default_end_user_max_budget_usd", "default_end_user_budget_duration")] {
+        for (amount, window) in
+            [("default_org_max_budget_usd", "default_org_budget_duration"), ("default_end_user_max_budget_usd", "default_end_user_budget_duration")]
+        {
             let stored = async || g.operator("GET", "/v1/admin/settings", None).await.body["settings"][window].clone();
             let refuses = async |settings: Value| {
                 let refused = g.operator("PUT", "/v1/admin/settings", Some(settings)).await;

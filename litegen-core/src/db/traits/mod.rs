@@ -1,9 +1,9 @@
-use async_trait::async_trait;
 use super::Listed;
+use async_trait::async_trait;
 use uuid::Uuid;
 
-use crate::auth::lockout::PasswordCheck;
 use super::GenerationText;
+use crate::auth::lockout::PasswordCheck;
 use crate::store::KeptFile;
 use crate::types::*;
 
@@ -32,7 +32,9 @@ pub use webhooks::*;
 /// Trait defining the database operations. Implementations exist for SQLite and PostgreSQL.
 #[async_trait]
 #[allow(clippy::too_many_arguments)] // DB trait methods need many params; would need wrapper structs to reduce
-pub trait DatabaseStore: GenerationStore + IdempotencyStore + RequestLogStore + StatsStore + AuditStore + ApiKeyStore + WebhookStore + AccountStore + OrgStore + FileStore + Send + Sync {
+pub trait DatabaseStore:
+    GenerationStore + IdempotencyStore + RequestLogStore + StatsStore + AuditStore + ApiKeyStore + WebhookStore + AccountStore + OrgStore + FileStore + Send + Sync
+{
     /// The active key with hash `key_hash`, where the person who made it
     /// stands in the key's org ([`KeyOwner`]), and whether that org is
     /// suspended: what authenticating a key needs, in one statement where the
@@ -198,11 +200,7 @@ pub trait GenerationStore: Send + Sync {
     /// Replace a generation's `metadata` JSON blob. Used by the 3D path to
     /// persist the re-hosted asset list; `metadata` is already a nullable TEXT
     /// column in both backends, so this needs no migration.
-    async fn update_generation_metadata(
-        &self,
-        id: &str,
-        metadata: &serde_json::Value,
-    ) -> Result<(), sqlx::Error>;
+    async fn update_generation_metadata(&self, id: &str, metadata: &serde_json::Value) -> Result<(), sqlx::Error>;
 
     /// Note how far a job that still runs has come, in one UPDATE that writes
     /// only a row still `pending` or `processing`: what a poll saw a moment ago
@@ -407,11 +405,7 @@ pub trait GenerationStore: Send + Sync {
     /// The org's generations still `pending` or `processing` (with `app_id`,
     /// one app's), without what was asked for: the jobs deleting it would leave
     /// running (SEC-INMEM).
-    async fn list_active_generations_for_tenant(
-        &self,
-        _org_id: &str,
-        _app_id: Option<&str>,
-    ) -> Result<Vec<Generation>, sqlx::Error> {
+    async fn list_active_generations_for_tenant(&self, _org_id: &str, _app_id: Option<&str>) -> Result<Vec<Generation>, sqlx::Error> {
         Ok(vec![])
     }
 }
@@ -481,12 +475,7 @@ pub trait RequestLogStore: Send + Sync {
     /// parses, with the error when it failed. Only `status` and `error` change.
     /// Called on every terminal transition; callers log a failure and carry on,
     /// since a stale log row must never fail a request or a poller tick.
-    async fn update_request_log_status(
-        &self,
-        id: &str,
-        status: &str,
-        error: Option<&str>,
-    ) -> Result<(), sqlx::Error>;
+    async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error>;
 
     /// Delete up to `limit` request artifacts (`request_artifacts`: a
     /// request's prompt, params and output) made before `before`, the oldest
@@ -635,13 +624,7 @@ pub trait StatsStore: Send + Sync {
             requests_per_minute: 0.0,
             models_used: Vec::new(),
             providers_used: Vec::new(),
-            latency_percentiles: LatencyPercentiles {
-                p50_ms: 0.0,
-                p95_ms: 0.0,
-                p99_ms: 0.0,
-                sample_count: 0,
-                window_minutes: 60,
-            },
+            latency_percentiles: LatencyPercentiles { p50_ms: 0.0, p95_ms: 0.0, p99_ms: 0.0, sample_count: 0, window_minutes: 60 },
         })
     }
 }
@@ -706,12 +689,7 @@ pub trait ApiKeyStore: Send + Sync {
     /// set the person it belongs to doesn't loosen
     /// ([`set_by_others`](crate::management::set_by_others)). `None` when there is
     /// no such key.
-    async fn update_api_key(
-        &self,
-        id: &Uuid,
-        req: &UpdateApiKeyRequest,
-        by: KeyWriter<'_>,
-    ) -> Result<Option<ApiKey>, KeyRefusal>;
+    async fn update_api_key(&self, id: &Uuid, req: &UpdateApiKeyRequest, by: KeyWriter<'_>) -> Result<Option<ApiKey>, KeyRefusal>;
 
     /// Look up a key by its SHA-256 hash. Only returns active, non-expired keys.
     async fn lookup_api_key_by_hash(&self, key_hash: &str) -> Result<Option<ApiKey>, sqlx::Error>;
@@ -719,11 +697,7 @@ pub trait ApiKeyStore: Send + Sync {
     /// Atomically add `cost_usd` to `tokens_used`.
     /// Returns the new `tokens_used` value.
     /// Returns `sqlx::Error::RowNotFound` if the key doesn't exist.
-    async fn atomic_charge_tokens(
-        &self,
-        id: &Uuid,
-        cost_usd: f64,
-    ) -> Result<f64, sqlx::Error>;
+    async fn atomic_charge_tokens(&self, id: &Uuid, cost_usd: f64) -> Result<f64, sqlx::Error>;
 
     /// Atomically reserve `amount` of quota against a key BEFORE dispatching a
     /// (billable) generation. Adds `amount` to `tokens_used` in a single
@@ -736,11 +710,7 @@ pub trait ApiKeyStore: Send + Sync {
     /// pre-flight read, and a single oversized request is rejected up front.
     /// The caller reconciles the delta (or releases the hold) after the
     /// generation completes via [`atomic_charge_tokens`].
-    async fn reserve_tokens(
-        &self,
-        _id: &Uuid,
-        _amount: f64,
-    ) -> Result<bool, sqlx::Error> {
+    async fn reserve_tokens(&self, _id: &Uuid, _amount: f64) -> Result<bool, sqlx::Error> {
         // Default is permissive so lightweight test doubles need not implement
         // quota logic. The production SqliteDatabase/PostgresDatabase impls
         // override this with the atomic conditional reservation.
@@ -791,7 +761,13 @@ pub trait ApiKeyStore: Send + Sync {
 
     /// The app's keys that `_filter` leaves, the newest first: the `_page`th
     /// `_per_page` of them, and how many there are.
-    async fn list_api_keys_for_app(&self, _app_id: &str, _filter: &ApiKeyFilter<'_>, _page: u32, _per_page: u32) -> Result<(Vec<ListedApiKey>, u64), sqlx::Error> {
+    async fn list_api_keys_for_app(
+        &self,
+        _app_id: &str,
+        _filter: &ApiKeyFilter<'_>,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<ListedApiKey>, u64), sqlx::Error> {
         Ok((vec![], 0))
     }
 }
@@ -816,12 +792,7 @@ pub trait WebhookStore: Send + Sync {
     /// Paginated list of webhook deliveries for a specific key.
     /// Returns `(deliveries, total_count)`.
     /// Default impl returns an empty list (for mock/test implementations).
-    async fn list_webhook_deliveries(
-        &self,
-        _key_id: &str,
-        _page: u32,
-        _per_page: u32,
-    ) -> Result<(Vec<WebhookDelivery>, i64), sqlx::Error> {
+    async fn list_webhook_deliveries(&self, _key_id: &str, _page: u32, _per_page: u32) -> Result<(Vec<WebhookDelivery>, i64), sqlx::Error> {
         Ok((Vec::new(), 0))
     }
 
@@ -857,12 +828,7 @@ pub trait WebhookStore: Send + Sync {
     /// no dispatcher's tick takes it. `None` when it has none, its first
     /// attempt has gone (a dispatcher's, after the grace), or another
     /// claimant's lease on it is live.
-    async fn claim_webhook_delivery_of(
-        &self,
-        _generation_id: &str,
-        _claimant: &str,
-        _hold: chrono::Duration,
-    ) -> Result<Option<OutboxDelivery>, sqlx::Error> {
+    async fn claim_webhook_delivery_of(&self, _generation_id: &str, _claimant: &str, _hold: chrono::Duration) -> Result<Option<OutboxDelivery>, sqlx::Error> {
         Ok(None)
     }
 
@@ -960,13 +926,7 @@ pub trait AccountStore: Send + Sync {
         Ok(None)
     }
 
-    async fn update_user(
-        &self,
-        _id: &str,
-        _role: Option<Role>,
-        _is_active: Option<bool>,
-        _password_hash: Option<&str>,
-    ) -> Result<Option<User>, sqlx::Error> {
+    async fn update_user(&self, _id: &str, _role: Option<Role>, _is_active: Option<bool>, _password_hash: Option<&str>) -> Result<Option<User>, sqlx::Error> {
         Ok(None)
     }
 
@@ -980,7 +940,12 @@ pub trait AccountStore: Send + Sync {
     /// Fails with `RowNotFound`, writing nothing, when the role there is another by
     /// now, or when it is Owner and this would move or deactivate it: judge
     /// again. And with a unique violation when another account has the address.
-    async fn update_account(&self, _id: &str, _change: AccountChange<'_>, _judged: Option<(&str, Option<Role>)>) -> Result<Option<(User, Vec<Invitation>)>, sqlx::Error> {
+    async fn update_account(
+        &self,
+        _id: &str,
+        _change: AccountChange<'_>,
+        _judged: Option<(&str, Option<Role>)>,
+    ) -> Result<Option<(User, Vec<Invitation>)>, sqlx::Error> {
         Err(sqlx::Error::Protocol("update_account is not implemented by this store".into()))
     }
 
@@ -1095,7 +1060,14 @@ pub trait AccountStore: Send + Sync {
     /// re-stamping `keep_session` with the new epoch so it stays valid. With a new
     /// address the unused reset links for the account go too, which were
     /// handed to whoever has the old one.
-    async fn change_own_account(&self, user_id: &str, password_hash: Option<&str>, _email: Option<&str>, _verified_hash: &str, keep_session: &str) -> Result<OwnChange, sqlx::Error> {
+    async fn change_own_account(
+        &self,
+        user_id: &str,
+        password_hash: Option<&str>,
+        _email: Option<&str>,
+        _verified_hash: &str,
+        keep_session: &str,
+    ) -> Result<OwnChange, sqlx::Error> {
         if self.update_user(user_id, None, None, password_hash).await?.is_none() {
             return Ok(OwnChange::SignInEnded);
         }
@@ -1141,11 +1113,7 @@ pub trait AccountStore: Send + Sync {
         Ok((vec![], 0))
     }
 
-    async fn bump_session_expiry(
-        &self,
-        _id: &str,
-        _new_expires_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), sqlx::Error> {
+    async fn bump_session_expiry(&self, _id: &str, _new_expires_at: chrono::DateTime<chrono::Utc>) -> Result<(), sqlx::Error> {
         Ok(())
     }
 
@@ -1172,7 +1140,13 @@ pub trait AccountStore: Send + Sync {
     /// The org's invitations that can still be accepted at `_now`, newest first.
     /// The caller's clock says when that is, as it does where one is accepted.
     /// The `_page`th `_per_page` of them, and how many there are.
-    async fn list_unused_invitations(&self, _org_id: &str, _now: chrono::DateTime<chrono::Utc>, _page: u32, _per_page: u32) -> Result<(Vec<Listed<Invitation>>, u64), sqlx::Error> {
+    async fn list_unused_invitations(
+        &self,
+        _org_id: &str,
+        _now: chrono::DateTime<chrono::Utc>,
+        _page: u32,
+        _per_page: u32,
+    ) -> Result<(Vec<Listed<Invitation>>, u64), sqlx::Error> {
         Ok((vec![], 0))
     }
 
@@ -1224,7 +1198,11 @@ pub trait AccountStore: Send + Sync {
     async fn confirm_password_reset(&self, token: &str, password_hash: &str, _mode: crate::config::Mode) -> Result<ResetConfirm, sqlx::Error> {
         let Some(reset) = self.get_password_reset(token).await? else { return Ok(ResetConfirm::Unusable) };
         self.update_user(&reset.user_id, None, None, Some(password_hash)).await?;
-        Ok(if self.mark_password_reset_used(token).await? { ResetConfirm::Done { user_id: reset.user_id, reactivated: false, revoked_invitations: vec![] } } else { ResetConfirm::Unusable })
+        Ok(if self.mark_password_reset_used(token).await? {
+            ResetConfirm::Done { user_id: reset.user_id, reactivated: false, revoked_invitations: vec![] }
+        } else {
+            ResetConfirm::Unusable
+        })
     }
 
     async fn get_password_reset(&self, _token: &str) -> Result<Option<PasswordReset>, sqlx::Error> {
@@ -1260,20 +1238,11 @@ pub trait AccountStore: Send + Sync {
 
     // ─── Members ────────────────────────────────────────────────────────
 
-    async fn add_org_member(
-        &self,
-        _org_id: &str,
-        _user_id: &str,
-        _role: Role,
-    ) -> Result<(), sqlx::Error> {
+    async fn add_org_member(&self, _org_id: &str, _user_id: &str, _role: Role) -> Result<(), sqlx::Error> {
         Ok(())
     }
 
-    async fn get_membership(
-        &self,
-        _org_id: &str,
-        _user_id: &str,
-    ) -> Result<Option<Role>, sqlx::Error> {
+    async fn get_membership(&self, _org_id: &str, _user_id: &str) -> Result<Option<Role>, sqlx::Error> {
         Ok(None)
     }
 
@@ -1404,11 +1373,7 @@ pub trait OrgStore: AccountStore + Send + Sync {
         Ok(Default::default())
     }
 
-    async fn update_organization(
-        &self,
-        _id: &str,
-        _name: Option<&str>,
-    ) -> Result<Option<Organization>, sqlx::Error> {
+    async fn update_organization(&self, _id: &str, _name: Option<&str>) -> Result<Option<Organization>, sqlx::Error> {
         Ok(None)
     }
 
@@ -1446,11 +1411,7 @@ pub trait OrgStore: AccountStore + Send + Sync {
         Ok(vec![])
     }
 
-    async fn update_application(
-        &self,
-        _id: &str,
-        _name: Option<&str>,
-    ) -> Result<Option<Application>, sqlx::Error> {
+    async fn update_application(&self, _id: &str, _name: Option<&str>) -> Result<Option<Application>, sqlx::Error> {
         Ok(None)
     }
 
@@ -1477,18 +1438,11 @@ pub trait OrgStore: AccountStore + Send + Sync {
     }
 
     /// Returns `(ciphertext, nonce)` for the stored credential, if any.
-    async fn get_org_provider_credential(
-        &self,
-        _org_id: &str,
-        _provider: &str,
-    ) -> Result<Option<(String, String)>, sqlx::Error> {
+    async fn get_org_provider_credential(&self, _org_id: &str, _provider: &str) -> Result<Option<(String, String)>, sqlx::Error> {
         Ok(None)
     }
 
-    async fn list_org_provider_credentials(
-        &self,
-        _org_id: &str,
-    ) -> Result<Vec<ProviderCredentialInfo>, sqlx::Error> {
+    async fn list_org_provider_credentials(&self, _org_id: &str) -> Result<Vec<ProviderCredentialInfo>, sqlx::Error> {
         Ok(vec![])
     }
 
@@ -1497,11 +1451,7 @@ pub trait OrgStore: AccountStore + Send + Sync {
         Ok(vec![])
     }
 
-    async fn delete_org_provider_credential(
-        &self,
-        _org_id: &str,
-        _provider: &str,
-    ) -> Result<bool, sqlx::Error> {
+    async fn delete_org_provider_credential(&self, _org_id: &str, _provider: &str) -> Result<bool, sqlx::Error> {
         Ok(false)
     }
 
@@ -1527,12 +1477,7 @@ pub trait OrgStore: AccountStore + Send + Sync {
         Ok(self.models_allowed(None, Some(app_id)).await?.1)
     }
 
-    async fn set_app_model_access(
-        &self,
-        _app_id: &str,
-        _mode: &str,
-        _models: &[String],
-    ) -> Result<(), sqlx::Error> {
+    async fn set_app_model_access(&self, _app_id: &str, _mode: &str, _models: &[String]) -> Result<(), sqlx::Error> {
         Ok(())
     }
 }

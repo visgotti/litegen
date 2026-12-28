@@ -173,7 +173,11 @@ async fn a_route_may_say_only_how_long_its_answers_are_kept() {
 async fn turning_the_cache_off_live_empties_it_and_resizing_rebuilds_it() {
     let app = app(|_| {}).await;
     let view = put_settings(&app, json!({ "cache_enabled": true })).await;
-    assert_eq!(view["effective_cache"], json!({ "enabled": true, "ttl_seconds": 3600, "max_items": 10000, "max_bytes": 268435456, "charge_hits": true }), "{view}");
+    assert_eq!(
+        view["effective_cache"],
+        json!({ "enabled": true, "ttl_seconds": 3600, "max_items": 10000, "max_bytes": 268435456, "charge_hits": true }),
+        "{view}"
+    );
     assert_eq!(image(&app, "a newt", &[]).await, "miss");
     assert_eq!(image(&app, "a newt", &[]).await, "hit");
 
@@ -227,9 +231,17 @@ async fn the_settings_view_says_the_range_each_setting_takes() {
     assert_eq!(
         named,
         [
-            "cache_max_bytes", "cache_max_items", "cache_ttl_seconds", "circuit_breaker_open_for_seconds",
-            "circuit_breaker_threshold", "cost_markup_percent", "retry_backoff_ms", "retry_max_backoff_ms",
-            "retry_max_retries", "storage_access_retention_days", "storage_access_signed_url_ttl_seconds",
+            "cache_max_bytes",
+            "cache_max_items",
+            "cache_ttl_seconds",
+            "circuit_breaker_open_for_seconds",
+            "circuit_breaker_threshold",
+            "cost_markup_percent",
+            "retry_backoff_ms",
+            "retry_max_backoff_ms",
+            "retry_max_retries",
+            "storage_access_retention_days",
+            "storage_access_signed_url_ttl_seconds",
             "vendor_timeout_seconds",
         ],
         "{view}"
@@ -317,14 +329,8 @@ async fn metrics_can_require_a_key() {
     use litegen::db::sqlite::SqliteDatabase;
     let db = std::sync::Arc::new(SqliteDatabase::connect("sqlite::memory:").await.unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let app = harness::app_over_with(
-        db,
-        dir.path(),
-        |c| c.observability.metrics_require_auth = true,
-        Some("test-master"),
-        litegen::config::Mode::SingleTenant,
-    )
-    .await;
+    let app =
+        harness::app_over_with(db, dir.path(), |c| c.observability.metrics_require_auth = true, Some("test-master"), litegen::config::Mode::SingleTenant).await;
     let master = [("authorization", "Bearer test-master")];
     let key = |scopes: &'static str| {
         let app = app.clone();
@@ -433,7 +439,8 @@ async fn the_vendor_timeout_changes_live() {
     assert_eq!(view["effective_circuit_breaker"], json!({ "threshold": 9, "open_for_seconds": 7 }), "{view}");
     // mock/slow-image answers after a day: litegen gives up at the new 5 s.
     let started = std::time::Instant::now();
-    let (status, _, body) = send(&app, "POST", "/v1/images/generations", &[], Some(json!({ "model": "mock/slow-image", "prompt": "a sloth, live timeout" }))).await;
+    let (status, _, body) =
+        send(&app, "POST", "/v1/images/generations", &[], Some(json!({ "model": "mock/slow-image", "prompt": "a sloth, live timeout" }))).await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{body}");
     let took = started.elapsed();
     assert!(took >= std::time::Duration::from_secs(5) && took < std::time::Duration::from_secs(9), "{took:?}");
@@ -516,7 +523,11 @@ async fn an_operator_is_shown_what_was_saved_on_another_instance() {
     let on_b = async |path: &str| send(&b, "GET", path, &[], None).await.2;
     put_settings(&a, json!({ "cost_markup_percent": 7.5 })).await;
     let settings = on_b("/v1/admin/settings").await;
-    assert_eq!((settings["settings"]["cost_markup_percent"].as_f64(), settings["effective_cost_markup_percent"].as_f64()), (Some(7.5), Some(7.5)), "{settings}");
+    assert_eq!(
+        (settings["settings"]["cost_markup_percent"].as_f64(), settings["effective_cost_markup_percent"].as_f64()),
+        (Some(7.5), Some(7.5)),
+        "{settings}"
+    );
     put_routes(&a, json!([{ "model": "mock/image-gen", "deployments": [{ "provider": "mock" }] }])).await;
     let routes = on_b("/v1/admin/routes").await;
     assert_eq!((routes["source"].as_str(), routes["routes"][0]["model"].as_str()), (Some("runtime"), Some("mock/image-gen")), "{routes}");
@@ -621,12 +632,20 @@ async fn stored_settings(state: &litegen::api::middleware::AppState, provider: &
 #[tokio::test]
 async fn the_credential_encryption_switch_holds_on_every_instance() {
     let (a, a_state, b, b_state) = two_instances().await;
-    let (s, _, put) = send(&a, "PUT", "/v1/admin/providers/openai", &[], Some(json!({ "api_key": "sk-test-123456", "extra_headers": { "cf-aig-authorization": "Bearer cf-aig-token-9904" } }))).await;
+    let (s, _, put) = send(
+        &a,
+        "PUT",
+        "/v1/admin/providers/openai",
+        &[],
+        Some(json!({ "api_key": "sk-test-123456", "extra_headers": { "cf-aig-authorization": "Bearer cf-aig-token-9904" } })),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{put}");
     put_settings(&a, json!({ "encrypt_provider_credentials": true })).await;
     assert_eq!(stored_settings(&a_state, "openai").await["extra_headers"], json!({ "cf-aig-authorization": "[redacted]" }));
 
-    let (s, _, put) = send(&b, "PUT", "/v1/admin/providers/mock", &[], Some(json!({ "extra_headers": { "Helicone-Auth": "Bearer helicone-token-9904" } }))).await;
+    let (s, _, put) =
+        send(&b, "PUT", "/v1/admin/providers/mock", &[], Some(json!({ "extra_headers": { "Helicone-Auth": "Bearer helicone-token-9904" } }))).await;
     assert_eq!(s, StatusCode::OK, "{put}");
     assert_eq!(stored_settings(&b_state, "mock").await["extra_headers"], json!({ "Helicone-Auth": "[redacted]" }), "B's save follows the stored setting");
     assert!(litegen::management::runtime::refresh(&b_state).await.unwrap(), "B found A's changes");
@@ -712,7 +731,6 @@ async fn a_failed_refresh_keeps_the_settings() {
     let (_, _, view) = send(&app, "GET", "/v1/admin/settings", &[], None).await;
     assert_eq!(view["effective_cache"]["enabled"], true, "kept: {view}");
 }
-
 
 // ─── The cache's shared tier ────────────────────────────────────────────────
 

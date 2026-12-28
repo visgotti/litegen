@@ -1,16 +1,16 @@
 use super::super::*;
+use crate::api::middleware::rate_limit::RateLimiter;
+use crate::capabilities::CapabilityRegistry;
+use crate::config::{AppConfig, CacheGlobalConfig};
+use crate::db::sqlite::SqliteDatabase;
+use crate::db::testing::TestStore;
+use crate::proxy::cache::GenerationCache;
+use crate::proxy::materializer::Materializer;
+use crate::proxy::registry::ProviderRegistry;
+use crate::proxy::router::ProxyRouter;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
-use crate::db::sqlite::SqliteDatabase;
-use crate::db::testing::TestStore;
-use crate::capabilities::CapabilityRegistry;
-use crate::config::{AppConfig, CacheGlobalConfig};
-use crate::proxy::cache::GenerationCache;
-use crate::proxy::registry::ProviderRegistry;
-use crate::proxy::router::ProxyRouter;
-use crate::proxy::materializer::Materializer;
-use crate::api::middleware::rate_limit::RateLimiter;
 
 async fn build_state() -> Arc<AppState> {
     let db = Arc::new(SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory db"));
@@ -21,7 +21,11 @@ async fn build_state() -> Arc<AppState> {
     let materializer = Arc::new(Materializer::new());
     let cap_registry = Arc::new(CapabilityRegistry::shipped());
     Arc::new(AppState {
-        router, db, master_key: None, registry: cap_registry, materializer,
+        router,
+        db,
+        master_key: None,
+        registry: cap_registry,
+        materializer,
         rate_limiter: Arc::new(RateLimiter::new()),
         in_flight: Arc::new(crate::api::middleware::backpressure::InFlightLimit::new(64)),
 
@@ -34,9 +38,9 @@ async fn build_state() -> Arc<AppState> {
 }
 
 fn build_test_router(state: Arc<AppState>) -> axum::Router {
-    use axum::routing::{get, patch, post};
     use crate::api::middleware::auth_middleware;
     use axum::middleware;
+    use axum::routing::{get, patch, post};
 
     let auth_state = state.clone();
     axum::Router::new()
@@ -64,9 +68,7 @@ async fn list_generations_returns_owned_rows() {
     state.db.insert_generation("lg-list-test-1", None, "mock/v", "mock", "video", None, 0.0, None, None).await.unwrap();
 
     let app = build_test_router(state);
-    let req = Request::builder()
-        .method("GET").uri("/v1/generations")
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("GET").uri("/v1/generations").body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -84,10 +86,8 @@ async fn cancel_generation_pending_returns_cancelled() {
 
     let app = build_test_router(state);
     let body = serde_json::to_vec(&serde_json::json!({"status": "cancelled"})).unwrap();
-    let req = Request::builder()
-        .method("PATCH").uri("/v1/generations/lg-cancel-ep-1")
-        .header("content-type", "application/json")
-        .body(Body::from(body)).unwrap();
+    let req =
+        Request::builder().method("PATCH").uri("/v1/generations/lg-cancel-ep-1").header("content-type", "application/json").body(Body::from(body)).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -103,10 +103,8 @@ async fn cancel_generation_completed_returns_409() {
 
     let app = build_test_router(state);
     let body = serde_json::to_vec(&serde_json::json!({"status": "cancelled"})).unwrap();
-    let req = Request::builder()
-        .method("PATCH").uri("/v1/generations/lg-cancel-ep-2")
-        .header("content-type", "application/json")
-        .body(Body::from(body)).unwrap();
+    let req =
+        Request::builder().method("PATCH").uri("/v1/generations/lg-cancel-ep-2").header("content-type", "application/json").body(Body::from(body)).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CONFLICT);
 }
@@ -122,10 +120,8 @@ async fn cancel_generation_marks_the_request_log_cancelled() {
 
     let app = build_test_router(state);
     let body = serde_json::to_vec(&serde_json::json!({"status": "cancelled"})).unwrap();
-    let req = Request::builder()
-        .method("PATCH").uri("/v1/generations/lg-cancel-log-1")
-        .header("content-type", "application/json")
-        .body(Body::from(body)).unwrap();
+    let req =
+        Request::builder().method("PATCH").uri("/v1/generations/lg-cancel-log-1").header("content-type", "application/json").body(Body::from(body)).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -154,24 +150,20 @@ async fn a_cancel_refunds_the_job_and_sends_its_webhook() {
         .mount(&server)
         .await;
     let state = build_state().await;
-    let key = state.db.create_api_key(
-        "wh", "wh-hash-cancel", "lg-wh", Some(5.0), None, "generate,read", Some(&format!("{}/wh", server.uri())),
-    ).await.unwrap();
+    let key = state.db.create_api_key("wh", "wh-hash-cancel", "lg-wh", Some(5.0), None, "generate,read", Some(&format!("{}/wh", server.uri()))).await.unwrap();
     state.db.atomic_charge_tokens(&key.id, 0.5).await.unwrap();
     state.db.log_request("lg-cancel-refund-1", "mock/priced-video", "mock", "pending", "video", 0.5, 5, None, None, None, None).await.unwrap();
-    state.db.insert_generation(
-        "lg-cancel-refund-1", Some(&key.id), "mock/priced-video", "mock", "video", Some("job-1"), 0.5, None, None,
-    ).await.unwrap();
-    state.db.merge_generation_metadata_if_active(
-        "lg-cancel-refund-1", &serde_json::json!({ "request": { "metadata": { "asset": "knight" } } }),
-    ).await.unwrap();
+    state.db.insert_generation("lg-cancel-refund-1", Some(&key.id), "mock/priced-video", "mock", "video", Some("job-1"), 0.5, None, None).await.unwrap();
+    state.db.merge_generation_metadata_if_active("lg-cancel-refund-1", &serde_json::json!({ "request": { "metadata": { "asset": "knight" } } })).await.unwrap();
     let db = state.db.clone();
 
     let app = build_test_router(state);
     let req = Request::builder()
-        .method("PATCH").uri("/v1/generations/lg-cancel-refund-1")
+        .method("PATCH")
+        .uri("/v1/generations/lg-cancel-refund-1")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"status":"cancelled"}"#)).unwrap();
+        .body(Body::from(r#"{"status":"cancelled"}"#))
+        .unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
@@ -190,10 +182,10 @@ async fn rotate_key_issues_new_secret_in_place() {
     let state = build_state().await;
     let create_body = serde_json::to_vec(&serde_json::json!({
         "name": "rotate-test", "scopes": "generate,read", "token_quota": 10.0
-    })).unwrap();
+    }))
+    .unwrap();
     let app = build_test_router(state.clone());
-    let req = Request::builder().method("POST").uri("/v1/keys")
-        .header("content-type", "application/json").body(Body::from(create_body)).unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(create_body)).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
 
@@ -201,9 +193,7 @@ async fn rotate_key_issues_new_secret_in_place() {
     let key_id = keys[0].id;
     let old_hash = keys[0].key_hash.clone();
 
-    let req = Request::builder().method("POST")
-        .uri(format!("/v1/keys/{}/rotate", key_id))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("POST").uri(format!("/v1/keys/{}/rotate", key_id)).body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "rotate should return 200");
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -230,15 +220,12 @@ async fn test_webhook_without_url_returns_400() {
     let state = build_state().await;
     let create_body = serde_json::to_vec(&serde_json::json!({"name": "no-hook"})).unwrap();
     let app = build_test_router(state.clone());
-    let req = Request::builder().method("POST").uri("/v1/keys")
-        .header("content-type", "application/json").body(Body::from(create_body)).unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(create_body)).unwrap();
     app.clone().oneshot(req).await.unwrap();
     let keys = state.db.list_api_keys().await.unwrap();
     let key_id = keys[0].id;
 
-    let req = Request::builder().method("POST")
-        .uri(format!("/v1/keys/{}/test-webhook", key_id))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("POST").uri(format!("/v1/keys/{}/test-webhook", key_id)).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -252,27 +239,21 @@ async fn test_webhook_delivers_to_mock_server() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/hook"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(1)
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).and(path("/hook")).respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
 
     let state = build_state().await;
     let webhook_url = format!("{}/hook", server.uri());
     let create_body = serde_json::to_vec(&serde_json::json!({
         "name": "hook-key", "webhook_url": webhook_url
-    })).unwrap();
+    }))
+    .unwrap();
     let app = build_test_router(state.clone());
-    let req = Request::builder().method("POST").uri("/v1/keys")
-        .header("content-type", "application/json").body(Body::from(create_body)).unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(create_body)).unwrap();
     app.clone().oneshot(req).await.unwrap();
     let keys = state.db.list_api_keys().await.unwrap();
     let key_id = keys[0].id;
 
-    let req = Request::builder().method("POST")
-        .uri(format!("/v1/keys/{}/test-webhook", key_id))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("POST").uri(format!("/v1/keys/{}/test-webhook", key_id)).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -288,27 +269,21 @@ async fn test_webhook_503_returns_delivered_false() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/hook503"))
-        .respond_with(ResponseTemplate::new(503))
-        .expect(1)
-        .mount(&server)
-        .await;
+    Mock::given(method("POST")).and(path("/hook503")).respond_with(ResponseTemplate::new(503)).expect(1).mount(&server).await;
 
     let state = build_state().await;
     let webhook_url = format!("{}/hook503", server.uri());
     let create_body = serde_json::to_vec(&serde_json::json!({
         "name": "hook-503-key", "webhook_url": webhook_url
-    })).unwrap();
+    }))
+    .unwrap();
     let app = build_test_router(state.clone());
-    let req = Request::builder().method("POST").uri("/v1/keys")
-        .header("content-type", "application/json").body(Body::from(create_body)).unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(create_body)).unwrap();
     app.clone().oneshot(req).await.unwrap();
     let keys = state.db.list_api_keys().await.unwrap();
     let key_id = keys[0].id;
 
-    let req = Request::builder().method("POST")
-        .uri(format!("/v1/keys/{}/test-webhook", key_id))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("POST").uri(format!("/v1/keys/{}/test-webhook", key_id)).body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -333,16 +308,14 @@ async fn test_webhook_is_signed_with_the_keys_secret() {
     let state = build_state().await;
     let create_body = serde_json::to_vec(&serde_json::json!({
         "name": "signed-hook-key", "webhook_url": format!("{}/signed-hook", server.uri())
-    })).unwrap();
+    }))
+    .unwrap();
     let app = build_test_router(state.clone());
-    let req = Request::builder().method("POST").uri("/v1/keys")
-        .header("content-type", "application/json").body(Body::from(create_body)).unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(create_body)).unwrap();
     app.clone().oneshot(req).await.unwrap();
     let key = state.db.list_api_keys().await.unwrap().remove(0);
 
-    let req = Request::builder().method("POST")
-        .uri(format!("/v1/keys/{}/test-webhook", key.id))
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("POST").uri(format!("/v1/keys/{}/test-webhook", key.id)).body(Body::empty()).unwrap();
     assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::OK);
 
     let received = server.received_requests().await.unwrap_or_default();
@@ -363,9 +336,7 @@ async fn logs_csv_export_returns_csv_content_type() {
     state.db.log_request("csv1", "mock/v", "mock", "completed", "image", 0.01, 100, None, None, None, None).await.unwrap();
 
     let app = build_test_router(state);
-    let req = Request::builder()
-        .method("GET").uri("/v1/logs?format=csv")
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("GET").uri("/v1/logs?format=csv").body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
@@ -390,9 +361,7 @@ async fn logs_filter_by_model_via_handler() {
     state.db.log_request("log3", "mock/image-gen", "mock", "failed", "image", 0.0, 5, Some("err"), None, None, None).await.unwrap();
 
     let app = build_test_router(state);
-    let req = Request::builder()
-        .method("GET").uri("/v1/logs?model=mock%2Fimage-gen")
-        .body(Body::empty()).unwrap();
+    let req = Request::builder().method("GET").uri("/v1/logs?model=mock%2Fimage-gen").body(Body::empty()).unwrap();
     let resp = app.oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -404,9 +373,9 @@ async fn logs_filter_by_model_via_handler() {
 /// Create a key via the API, then query the audit log for key.create action.
 #[tokio::test]
 async fn audit_log_records_key_create() {
-    use axum::routing::{get, post};
-    use axum::middleware;
     use crate::api::middleware::auth_middleware;
+    use axum::middleware;
+    use axum::routing::{get, post};
 
     let state = build_state().await;
     let auth_state = state.clone();
@@ -426,11 +395,9 @@ async fn audit_log_records_key_create() {
     let body = serde_json::to_vec(&serde_json::json!({
         "name": "audit-test-key",
         "scopes": "generate"
-    })).unwrap();
-    let req = Request::builder()
-        .method("POST").uri("/v1/keys")
-        .header("content-type", "application/json")
-        .body(Body::from(body)).unwrap();
+    }))
+    .unwrap();
+    let req = Request::builder().method("POST").uri("/v1/keys").header("content-type", "application/json").body(Body::from(body)).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED, "POST /v1/keys should return 201");
 
@@ -465,9 +432,13 @@ async fn a_request_whose_handler_panics_is_answered_500() {
     struct Panics;
     #[async_trait::async_trait]
     impl ImageProvider for Panics {
-        fn name(&self) -> &str { "mock" }
+        fn name(&self) -> &str {
+            "mock"
+        }
         fn configure(&mut self, _config: ProviderInstanceConfig) {}
-        fn is_configured(&self) -> bool { true }
+        fn is_configured(&self) -> bool {
+            true
+        }
         async fn generate(
             &self,
             _model: &crate::capabilities::ModelSchema,
@@ -478,7 +449,13 @@ async fn a_request_whose_handler_panics_is_answered_500() {
             panic!("a vendor adapter that panics")
         }
         // Asked by the quote, and by the generation before it calls the vendor.
-        fn preflight(&self, _model: &crate::capabilities::ModelSchema, _base: &BaseGenerationRequest, _extras: &ImageExtras, _roles: &[&str]) -> Result<(), ProviderError> {
+        fn preflight(
+            &self,
+            _model: &crate::capabilities::ModelSchema,
+            _base: &BaseGenerationRequest,
+            _extras: &ImageExtras,
+            _roles: &[&str],
+        ) -> Result<(), ProviderError> {
             panic!("a check that panics")
         }
         async fn check_key(&self) -> KeyCheck {

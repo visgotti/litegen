@@ -4,15 +4,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::MaterializedRequest;
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Call};
-use crate::providers::{
-    BaseGenerationRequest, GenerationOutput, ImageExtras,
-    ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::MaterializedRequest;
 
 /// ModelArk's free question about a key: one of the account's video tasks. A
 /// key it doesn't take gets a 401; a 403 is about the account or the
@@ -53,15 +50,9 @@ pub(crate) const KEY_QUESTION: Question =
 pub(crate) fn ark_model_id(model_id: &str, api_base: &str) -> String {
     let bare = model_id.strip_prefix("bytedance/").unwrap_or(model_id);
     let bare = bare.strip_prefix("doubao-").unwrap_or(bare);
-    let volcengine = reqwest::Url::parse(api_base)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h == "volces.com" || h.ends_with(".volces.com")))
-        .unwrap_or(false);
+    let volcengine = reqwest::Url::parse(api_base).ok().and_then(|u| u.host_str().map(|h| h == "volces.com" || h.ends_with(".volces.com"))).unwrap_or(false);
     if volcengine {
-        let unbranded = ["dreamina-", "dola-"]
-            .into_iter()
-            .find_map(|brand| bare.strip_prefix(brand))
-            .unwrap_or(bare);
+        let unbranded = ["dreamina-", "dola-"].into_iter().find_map(|brand| bare.strip_prefix(brand)).unwrap_or(bare);
         format!("doubao-{unbranded}")
     } else {
         bare.to_string()
@@ -180,12 +171,11 @@ impl ImageProvider for ByteDanceImageProvider {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::*;
     use crate::proxy::materializer::MaterializedRefForm;
+    use crate::types::*;
     use base64::{engine::general_purpose::STANDARD as B64, Engine};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -207,22 +197,42 @@ mod tests {
 
     fn make_base(prompt: &str, model: &str) -> BaseGenerationRequest {
         BaseGenerationRequest {
-            prompt: prompt.to_string(), model: model.to_string(), n: 1, negative_prompt: None,
-            seed: None, reference_images: vec![], strict: true, extra: None, metadata: None,
+            prompt: prompt.to_string(),
+            model: model.to_string(),
+            n: 1,
+            negative_prompt: None,
+            seed: None,
+            reference_images: vec![],
+            strict: true,
+            extra: None,
+            metadata: None,
         }
     }
 
     fn make_extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: Some("2048x2048".to_string()), resolution: None, aspect_ratio: None, quality: None, style: None,
-            steps: None, guidance_scale: None, strength: None, response_format: "url".to_string(), extra: None,
-            edit: None, views: Vec::new(),
-            output_format: None, background: None,
+            size: Some("2048x2048".to_string()),
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".to_string(),
+            extra: None,
+            edit: None,
+            views: Vec::new(),
+            output_format: None,
+            background: None,
             expand: None,
-            layout: None, mask_prompt: None,
-            preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -269,14 +279,8 @@ mod tests {
         let volcengine = "https://ark.cn-beijing.volces.com/api/v3";
         assert_eq!(ark_model_id("bytedance/seedream-4-0-250828", byteplus), "seedream-4-0-250828");
         assert_eq!(ark_model_id("bytedance/seedream-4-0-250828", volcengine), "doubao-seedream-4-0-250828");
-        assert_eq!(
-            ark_model_id("bytedance/doubao-seedance-1-0-pro-250528", byteplus),
-            "seedance-1-0-pro-250528"
-        );
-        assert_eq!(
-            ark_model_id("bytedance/doubao-seedance-1-0-pro-250528", volcengine),
-            "doubao-seedance-1-0-pro-250528"
-        );
+        assert_eq!(ark_model_id("bytedance/doubao-seedance-1-0-pro-250528", byteplus), "seedance-1-0-pro-250528");
+        assert_eq!(ark_model_id("bytedance/doubao-seedance-1-0-pro-250528", volcengine), "doubao-seedance-1-0-pro-250528");
     }
 
     /// BytePlus documents Seedance 2.0 mini as `dreamina-seedance-2-0-mini-260615`;
@@ -289,23 +293,11 @@ mod tests {
     fn ark_model_id_swaps_the_byteplus_brand_prefix_for_volcengine() {
         let byteplus = "https://ark.ap-southeast.bytepluses.com/api/v3";
         let volcengine = "https://ark.cn-beijing.volces.com/api/v3";
-        assert_eq!(
-            ark_model_id("bytedance/dreamina-seedance-2-0-mini-260615", byteplus),
-            "dreamina-seedance-2-0-mini-260615"
-        );
-        assert_eq!(
-            ark_model_id("bytedance/dreamina-seedance-2-0-mini-260615", volcengine),
-            "doubao-seedance-2-0-mini-260615"
-        );
+        assert_eq!(ark_model_id("bytedance/dreamina-seedance-2-0-mini-260615", byteplus), "dreamina-seedance-2-0-mini-260615");
+        assert_eq!(ark_model_id("bytedance/dreamina-seedance-2-0-mini-260615", volcengine), "doubao-seedance-2-0-mini-260615");
         assert_eq!(ark_model_id("bytedance/seedream-5-0-lite-260128", byteplus), "seedream-5-0-lite-260128");
-        assert_eq!(
-            ark_model_id("bytedance/seedream-5-0-lite-260128", volcengine),
-            "doubao-seedream-5-0-lite-260128"
-        );
-        assert_eq!(
-            ark_model_id("bytedance/seedance-1-0-pro-fast-251015", byteplus),
-            "seedance-1-0-pro-fast-251015"
-        );
+        assert_eq!(ark_model_id("bytedance/seedream-5-0-lite-260128", volcengine), "doubao-seedream-5-0-lite-260128");
+        assert_eq!(ark_model_id("bytedance/seedance-1-0-pro-fast-251015", byteplus), "seedance-1-0-pro-fast-251015");
         assert_eq!(ark_model_id("bytedance/seedream-4-5-251128", byteplus), "seedream-4-5-251128");
         // Seedream 5.0 pro / flash: "dola-seedream-5-0-pro-260628",
         // "dola-seedream-5-0-flash-260915" on BytePlus (2026-11-03).
@@ -322,7 +314,15 @@ mod tests {
         let sent: std::collections::BTreeSet<String> =
             reg.for_provider("bytedance").map(|m| ark_model_id(&m.id, "https://ark.ap-southeast.bytepluses.com/api/v3")).collect();
         assert_eq!(sent.len(), reg.for_provider("bytedance").count(), "two rows send one id: {sent:?}");
-        for id in ["dola-seedream-5-5-261028", "dreamina-seedance-2-6-261215", "dreamina-seedance-2-6-flash-261215", "dreamina-seedance-2-5-flash-261115", "dreamina-seedance-2-5-260628", "dreamina-seedance-2-0-260128", "dreamina-seedance-2-0-fast-260128"] {
+        for id in [
+            "dola-seedream-5-5-261028",
+            "dreamina-seedance-2-6-261215",
+            "dreamina-seedance-2-6-flash-261215",
+            "dreamina-seedance-2-5-flash-261115",
+            "dreamina-seedance-2-5-260628",
+            "dreamina-seedance-2-0-260128",
+            "dreamina-seedance-2-0-fast-260128",
+        ] {
             assert!(sent.contains(id), "no row sends {id}: {sent:?}");
         }
         assert!(sent.iter().all(|id| !id.starts_with("doubao-")), "{sent:?}");
@@ -347,9 +347,16 @@ mod tests {
         let refs = crate::proxy::materializer::MaterializedRequest {
             refs: vec![crate::proxy::materializer::MaterializedRef { role: "init".into(), form: MaterializedRefForm::Base64(jpeg), time_s: None }],
         };
-        make_provider(&server.uri()).generate(&ref_schema("bytedance/seedream-4-0-250828"), &make_base("x", "bytedance/seedream-4-0-250828"), &extras, &refs).await.unwrap();
+        make_provider(&server.uri())
+            .generate(&ref_schema("bytedance/seedream-4-0-250828"), &make_base("x", "bytedance/seedream-4-0-250828"), &extras, &refs)
+            .await
+            .unwrap();
         let body: Value = serde_json::from_slice(&server.received_requests().await.unwrap()[0].body).unwrap();
-        assert_eq!((body["response_format"].as_str(), body["model"].as_str(), body["watermark"].as_bool()), (Some("b64_json"), Some("seedream-4-0-250828"), Some(false)), "{body}");
+        assert_eq!(
+            (body["response_format"].as_str(), body["model"].as_str(), body["watermark"].as_bool()),
+            (Some("b64_json"), Some("seedream-4-0-250828"), Some(false)),
+            "{body}"
+        );
         let image = body["image"].as_str().or_else(|| body["image"][0].as_str()).unwrap_or("");
         assert!(image.starts_with("data:image/jpeg;base64,"), "{body}");
     }
@@ -396,7 +403,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/images/generations"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "b64_json": B64.encode(b"\x89PNG\r\n\x1a\n"), "output_format": "png" }] })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "b64_json": B64.encode(b"\x89PNG\r\n\x1a\n"), "output_format": "png" }] })),
+            )
             .mount(&server)
             .await;
         let id = "bytedance/dola-seedream-5-5-261028";
@@ -448,7 +457,15 @@ mod tests {
             .await;
         let mut p = make_provider(&server.uri());
         p.api.client = reqwest::Client::builder().timeout(std::time::Duration::from_millis(100)).build().unwrap();
-        let err = p.generate(&ref_schema("bytedance/seedream-4-0-250828"), &make_base("x", "bytedance/seedream-4-0-250828"), &make_extras(), &crate::proxy::materializer::MaterializedRequest::default()).await.unwrap_err();
+        let err = p
+            .generate(
+                &ref_schema("bytedance/seedream-4-0-250828"),
+                &make_base("x", "bytedance/seedream-4-0-250828"),
+                &make_extras(),
+                &crate::proxy::materializer::MaterializedRequest::default(),
+            )
+            .await
+            .unwrap_err();
         assert!(matches!(err, ProviderError::Lost { .. }), "{err:?}");
     }
 

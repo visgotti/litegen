@@ -8,27 +8,27 @@
 //! ([`image_at`] does whichever an answer asks for), and [`output`] types it.
 
 pub mod alibaba;
-pub mod openai;
-pub mod replicate;
-pub mod google;
 pub mod bedrock;
 pub mod bfl;
 pub mod bytedance;
 pub mod fal;
+pub mod google;
 pub mod ideogram;
 pub mod kling;
 pub mod leonardo;
 pub mod luma;
 pub mod minimax;
+pub mod mock;
+pub mod openai;
 pub mod pixellab;
 pub mod recraft;
+pub mod replicate;
 pub mod runway;
 pub mod tokenhub;
 pub mod tripo;
 pub mod vidu;
-pub mod xai;
-pub mod mock;
 pub mod visual_mock;
+pub mod xai;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -364,7 +364,9 @@ mod tests {
             let client = client.clone();
             async move { image_at(&answer, "/data/0", &client, false, "Acme").await.map_err(ProviderError::from) }
         };
-        for answer in [json!({ "b64_json": b64(PNG) }), json!({ "url": link }), json!({ "b64_json": format!("data:image/png;base64,{}", b64(PNG)), "url": link })] {
+        for answer in
+            [json!({ "b64_json": b64(PNG) }), json!({ "url": link }), json!({ "b64_json": format!("data:image/png;base64,{}", b64(PNG)), "url": link })]
+        {
             assert_eq!(read(json!({ "data": [answer] })).await.expect("an image"), PNG, "{answer}");
         }
         for (answer, why) in [
@@ -455,11 +457,27 @@ mod tests {
     fn extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            size: None, resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
-            guidance_scale: None, strength: None, response_format: "url".into(),
-            edit: None, views: Vec::new(), extra: None, output_format: None, background: None,
-            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
-            palette: None, directions: None,
+            size: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
+            guidance_scale: None,
+            strength: None,
+            response_format: "url".into(),
+            edit: None,
+            views: Vec::new(),
+            extra: None,
+            output_format: None,
+            background: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
+            palette: None,
+            directions: None,
         }
     }
 
@@ -497,7 +515,12 @@ mod tests {
     /// when it is empty, and nothing when it is missing.
     #[test]
     fn an_empty_list_of_images_is_the_vendors_word() {
-        for (answer, made) in [(json!({ "images": [] }), Made::Nothing), (json!({ "images": [{}] }), Made::Maybe), (json!({}), Made::Maybe), (json!({ "images": null }), Made::Maybe)] {
+        for (answer, made) in [
+            (json!({ "images": [] }), Made::Nothing),
+            (json!({ "images": [{}] }), Made::Maybe),
+            (json!({}), Made::Maybe),
+            (json!({ "images": null }), Made::Maybe),
+        ] {
             assert_eq!(by_its_list(&answer["images"], "none").made(), made, "{answer}");
             assert_eq!(matches!(failed(by_its_list(&answer["images"], "none"), &answer), ProviderError::Verdict { .. }), made == Made::Nothing, "{answer}");
         }

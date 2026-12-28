@@ -50,7 +50,13 @@ pub trait ManagementStore: Send + Sync {
     /// how many there are. `q`: only those that have this in their name, or
     /// whose id begins with it, in any case. `unless_empty` names one that isn't
     /// among them while nobody belongs to it.
-    async fn list_organizations(&self, q: Option<&str>, unless_empty: Option<&str>, page: u32, per_page: u32) -> Result<(Vec<(String, crate::db::Listed<String>)>, u64), sqlx::Error>;
+    async fn list_organizations(
+        &self,
+        q: Option<&str>,
+        unless_empty: Option<&str>,
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<(String, crate::db::Listed<String>)>, u64), sqlx::Error>;
     /// Save a row's configuration, and answer the row, which follows no default
     /// from then on. What it counts (its spend, its window, its alerts) moves
     /// while a caller edits it, so none of that is written from a copy: a row

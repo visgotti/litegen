@@ -1,42 +1,50 @@
 mod accounts;
+#[cfg(test)]
+mod accounts_tests;
+#[cfg(test)]
+mod conformance;
+#[cfg(test)]
+mod defaults_tests;
+#[cfg(test)]
+pub(crate) mod door;
 pub(crate) mod listed;
 mod lists;
+mod postgres;
+#[cfg(test)]
+mod postgres_tests;
+pub(crate) mod rows;
+pub mod sqlite;
+#[cfg(test)]
+mod sqlite_tests;
 mod stores;
 pub(crate) mod sums;
-pub(crate) mod rows;
-mod postgres;
-pub mod sqlite;
 pub mod testing;
 mod traits;
+#[cfg(test)]
+pub(crate) mod upgrade_tests;
 mod written;
-#[cfg(test)] mod accounts_tests;
-#[cfg(test)] mod defaults_tests;
-#[cfg(test)] pub(crate) mod door;
-#[cfg(test)] pub(crate) mod upgrade_tests;
-#[cfg(test)] mod conformance;
-#[cfg(test)] mod sqlite_tests;
-#[cfg(test)] mod postgres_tests;
 
 pub use listed::Listed;
 pub use lists::GenerationText;
-pub(crate) use rows::more_artifacts;
-pub use traits::OutboxAlert;
 pub use postgres::PostgresDatabase;
 #[cfg(test)]
 pub(crate) use postgres::StatementLimits;
+pub(crate) use rows::more_artifacts;
 pub use sqlite::SqliteDatabase;
-pub(crate) use written::{until_it_stands, SoFar};
-pub use traits::{AccountChange, FoundKey, KeptCredential, PassOver};
+pub use traits::OutboxAlert;
 pub use traits::{
-    key_owner_by_lookups, lease_is_free, lease_record, leases_patch, merge_metadata, DatabaseStore, GenerationWrite, IdempotencyBegin, KeyOwner, LoggedRequest, RequestLogFilter,
-    StoredResponse, TenantAuditFilter, Accepted, AuditLogOrg, Disconnected, KeyRefusal, KeySwitch, KeyWriter, NewApiKey, OrgOwner, OwnChange, ResetConfirm, SignIn, SignInWays, IDEMPOTENCY_IN_PROGRESS_STALE, IDEMPOTENCY_TTL,
+    key_owner_by_lookups, lease_is_free, lease_record, leases_patch, merge_metadata, Accepted, AuditLogOrg, DatabaseStore, Disconnected, GenerationWrite,
+    IdempotencyBegin, KeyOwner, KeyRefusal, KeySwitch, KeyWriter, LoggedRequest, NewApiKey, OrgOwner, OwnChange, RequestLogFilter, ResetConfirm, SignIn,
+    SignInWays, StoredResponse, TenantAuditFilter, IDEMPOTENCY_IN_PROGRESS_STALE, IDEMPOTENCY_TTL,
 };
-pub use traits::{OutboxAttempt, OutboxDelivery, OutboxOutcome, OutboxRecord, Redelivery, WebhookLogPurged};
+pub use traits::{AccountChange, FoundKey, KeptCredential, PassOver};
+pub use traits::{AccountStore, ApiKeyStore, AuditStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
+pub use traits::{ApiKeyFilter, GenerationFilter, JobEnd, JobEnded, JobStart, LeasedWork, NameOf, Named, NewJob};
 pub use traits::{Backlog, JobsUnderWay, PoolUse, RecentOf};
 pub use traits::{ExportBatch, ExportFrom, RowAfter};
 pub use traits::{FileAccess, FilesDue, TenantFileDeletion, UploadReservation, LET_GO_BY_THE_DISK};
-pub use traits::{ApiKeyFilter, GenerationFilter, JobEnd, JobEnded, JobStart, LeasedWork, NameOf, Named, NewJob};
-pub use traits::{AccountStore, ApiKeyStore, AuditStore, FileStore, GenerationStore, IdempotencyStore, OrgStore, RequestLogStore, StatsStore, WebhookStore};
+pub use traits::{OutboxAttempt, OutboxDelivery, OutboxOutcome, OutboxRecord, Redelivery, WebhookLogPurged};
+pub(crate) use written::{until_it_stands, SoFar};
 
 /// Each database's transactions, and the connection that one runs on. SQLite's
 /// are sqlx's own. Postgres is behind a network, where a connection can fall

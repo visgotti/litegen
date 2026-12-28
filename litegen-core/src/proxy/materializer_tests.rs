@@ -1,11 +1,8 @@
 #[cfg(test)]
 mod tests {
-    use crate::capabilities::{
-        MediaType, ModelCapabilityFlags, ModelPricing, ModelSchema, PromptSpec,
-        RefInputSpec, RefProviderFormat, RefRoleSpec,
-    };
+    use crate::capabilities::{MediaType, ModelCapabilityFlags, ModelPricing, ModelSchema, PromptSpec, RefInputSpec, RefProviderFormat, RefRoleSpec};
     use crate::proxy::materializer::*;
-    use crate::types::{ReferenceImage, RefImageKind};
+    use crate::types::{RefImageKind, ReferenceImage};
     use base64::Engine;
     use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
@@ -33,15 +30,46 @@ mod tests {
                 data_uri: true,
                 view_order: Vec::new(),
                 roles: BTreeMap::from([
-                    ("init".into(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
-                    ("mask".into(), RefRoleSpec { required: false, min_count: 0, max_count: 1, convention: None, native_grow: false, timing: None, time_step_s: None, max_time_s: None, needs_first_frame: false, not_with: Vec::new() }),
+                    (
+                        "init".into(),
+                        RefRoleSpec {
+                            required: false,
+                            min_count: 0,
+                            max_count: 1,
+                            convention: None,
+                            native_grow: false,
+                            timing: None,
+                            time_step_s: None,
+                            max_time_s: None,
+                            needs_first_frame: false,
+                            not_with: Vec::new(),
+                        },
+                    ),
+                    (
+                        "mask".into(),
+                        RefRoleSpec {
+                            required: false,
+                            min_count: 0,
+                            max_count: 1,
+                            convention: None,
+                            native_grow: false,
+                            timing: None,
+                            time_step_s: None,
+                            max_time_s: None,
+                            needs_first_frame: false,
+                            not_with: Vec::new(),
+                        },
+                    ),
                 ]),
             }),
             extra_allowlist: vec![],
             extra_params: Default::default(),
             litegen_params: Default::default(),
             tags: vec![],
-            deprecated_at: None, retires_at: None, replaced_by: None, status: Default::default(),
+            deprecated_at: None,
+            retires_at: None,
+            replaced_by: None,
+            status: Default::default(),
         }
     }
 
@@ -79,8 +107,7 @@ mod tests {
         let schema = schema_with_format(RefProviderFormat::Url);
         let mat = Materializer::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(PNG_HEAD);
-        let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default())
-            .await.unwrap();
+        let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default()).await.unwrap();
         assert_eq!(uri_of(&out), format!("data:image/png;base64,{b64}"));
     }
 
@@ -90,8 +117,7 @@ mod tests {
         let mat = Materializer::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(PNG_HEAD);
         let value = format!("data:image/jpeg;base64,{b64}");
-        let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &value, "init")], &Default::default())
-            .await.unwrap();
+        let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &value, "init")], &Default::default()).await.unwrap();
         assert_eq!(uri_of(&out), format!("data:image/png;base64,{b64}"), "PNG bytes are a PNG, whatever the label says");
     }
 
@@ -110,8 +136,7 @@ mod tests {
             ("image/a b", "application/octet-stream"),
         ] {
             let value = format!("data:{declared};base64,{b64}");
-            let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &value, "init")], &Default::default())
-                .await.unwrap();
+            let out = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, &value, "init")], &Default::default()).await.unwrap();
             assert_eq!(uri_of(&out), format!("data:{expect};base64,{b64}"), "{declared}");
         }
     }
@@ -157,8 +182,7 @@ mod tests {
     async fn invalid_base64_is_refused_rather_than_forwarded() {
         let schema = schema_with_format(RefProviderFormat::Url);
         let mat = Materializer::new();
-        let err = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, "not base64!!", "init")], &Default::default())
-            .await.err().expect("must be refused");
+        let err = mat.materialize(&schema, vec![ref_(RefImageKind::Base64, "not base64!!", "init")], &Default::default()).await.err().expect("must be refused");
         assert!(matches!(err, MaterializeError::Decode(_)), "{err}");
     }
 
@@ -193,7 +217,8 @@ mod tests {
         assert_eq!((link.to_url().as_str(), link.to_base64().as_str()), ("https://img.test/a.png", "https://img.test/a.png"));
         assert!(link.is_link());
         assert_eq!((link.bytes(), link.image_type(), link.shown_size()), (None, None, None));
-        let part = MaterializedRefForm::MultipartField { field_name: "image".into(), bytes: bytes::Bytes::from_static(&PNG_HEAD), content_type: "image/jpeg".into() };
+        let part =
+            MaterializedRefForm::MultipartField { field_name: "image".into(), bytes: bytes::Bytes::from_static(&PNG_HEAD), content_type: "image/jpeg".into() };
         for (form, bytes, kind) in [
             (MaterializedRefForm::Base64(b64(&JPEG_HEAD)), &JPEG_HEAD[..], Some("image/jpeg")),
             (MaterializedRefForm::Url(format!("data:image/png;base64,{}", b64(&PNG_HEAD))), &PNG_HEAD[..], Some("image/png")),
@@ -221,11 +246,9 @@ mod tests {
 
     #[tokio::test]
     async fn base64_to_multipart_decodes() {
-        let schema = schema_with_format(RefProviderFormat::Multipart(
-            crate::capabilities::RefProviderFormatMultipart {
-                field_map: BTreeMap::from([("init".into(), "image".into())]),
-            },
-        ));
+        let schema = schema_with_format(RefProviderFormat::Multipart(crate::capabilities::RefProviderFormatMultipart {
+            field_map: BTreeMap::from([("init".into(), "image".into())]),
+        }));
         let mat = Materializer::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(b"hello");
         let refs = vec![ref_(RefImageKind::Base64, &b64, "init")];
@@ -317,8 +340,7 @@ mod tests {
 
     fn publisher(base: &str) -> (Arc<crate::proxy::ref_publish::RefPublisher>, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap().keep();
-        let store: Arc<dyn crate::store::ImageStorage> =
-            Arc::new(crate::store::LocalModel3dStorage::new(dir.clone(), base.into()));
+        let store: Arc<dyn crate::store::ImageStorage> = Arc::new(crate::store::LocalModel3dStorage::new(dir.clone(), base.into()));
         (Arc::new(crate::proxy::ref_publish::RefPublisher::new(store, base.into(), Arc::new(ForgetsIt))), dir)
     }
 
@@ -345,10 +367,8 @@ mod tests {
         let (p, _dir) = publisher("https://litegen.example.com");
         let mat = Materializer::new().with_publisher(p);
         let b64 = base64::engine::general_purpose::STANDARD.encode([PNG_HEAD.as_slice(), b"x"].concat());
-        let out = mat
-            .materialize(&schema_with_format(RefProviderFormat::Url), vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default())
-            .await
-            .unwrap();
+        let out =
+            mat.materialize(&schema_with_format(RefProviderFormat::Url), vec![ref_(RefImageKind::Base64, &b64, "init")], &Default::default()).await.unwrap();
         let MaterializedRefForm::Url(url) = &out.refs[0].form else { panic!() };
         assert!(url.starts_with("data:image/png;base64,"), "{url}");
     }

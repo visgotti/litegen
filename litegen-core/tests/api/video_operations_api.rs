@@ -3,10 +3,10 @@
 //! stretches came from the source and which were generated, and frames
 //! outside the generated window are the source's own.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use image::AnimationDecoder;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -19,7 +19,8 @@ async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Vec<u8>) {
 }
 
 async fn post(app: &axum::Router, body: Value) -> (StatusCode, Value) {
-    let (s, b) = call(app, Request::post("/v1/videos/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await;
+    let (s, b) =
+        call(app, Request::post("/v1/videos/generations").header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await;
     (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
@@ -72,15 +73,23 @@ fn close(a: &Value, b: f64) -> bool {
 async fn extending_forward_keeps_the_source_frames_first_and_says_so() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
-    let done = finished(&app, json!({
-        "model": "mock/extend-video", "prompt": "he keeps walking", "source_video": on(&src),
-        "direction": "forward", "duration_seconds": 1,
-    })).await;
+    let done = finished(
+        &app,
+        json!({
+            "model": "mock/extend-video", "prompt": "he keeps walking", "source_video": on(&src),
+            "direction": "forward", "duration_seconds": 1,
+        }),
+    )
+    .await;
     assert!(close(&done["media"]["duration_s"], 3.0), "{done}");
-    assert_eq!(done["segments"], json!([
-        { "start_s": 0.0, "end_s": 2.0, "origin": "source" },
-        { "start_s": 2.0, "end_s": 3.0, "origin": "generated" },
-    ]), "{done}");
+    assert_eq!(
+        done["segments"],
+        json!([
+            { "start_s": 0.0, "end_s": 2.0, "origin": "source" },
+            { "start_s": 2.0, "end_s": 3.0, "origin": "generated" },
+        ]),
+        "{done}"
+    );
     let (before, after) = (frames(&app, src["id"].as_str().unwrap()).await, frames(&app, done["id"].as_str().unwrap()).await);
     assert_eq!(after.len(), 30);
     assert!(before.iter().zip(&after[..20]).all(|(a, b)| a == b), "the source's frames, unchanged");
@@ -90,10 +99,14 @@ async fn extending_forward_keeps_the_source_frames_first_and_says_so() {
 async fn extending_backward_puts_the_new_frames_first() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
-    let done = finished(&app, json!({
-        "model": "mock/extend-video", "prompt": "he walks in", "source_video": on(&src),
-        "direction": "backward", "duration_seconds": 1,
-    })).await;
+    let done = finished(
+        &app,
+        json!({
+            "model": "mock/extend-video", "prompt": "he walks in", "source_video": on(&src),
+            "direction": "backward", "duration_seconds": 1,
+        }),
+    )
+    .await;
     assert_eq!(done["segments"][0], json!({ "start_s": 0.0, "end_s": 1.0, "origin": "generated" }), "{done}");
     let (before, after) = (frames(&app, src["id"].as_str().unwrap()).await, frames(&app, done["id"].as_str().unwrap()).await);
     assert!(before.iter().zip(&after[10..]).all(|(a, b)| a == b), "the source's frames, last");
@@ -103,15 +116,23 @@ async fn extending_backward_puts_the_new_frames_first() {
 async fn a_retake_regenerates_only_its_window() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let src = source(&app).await;
-    let done = finished(&app, json!({
-        "model": "mock/retake-video", "prompt": "he stumbles", "source_video": on(&src),
-        "time_range": { "start_s": 0.5, "end_s": 1.5 }, "replace": "video",
-    })).await;
-    assert_eq!(done["segments"], json!([
-        { "start_s": 0.0, "end_s": 0.5, "origin": "source" },
-        { "start_s": 0.5, "end_s": 1.5, "origin": "generated" },
-        { "start_s": 1.5, "end_s": 2.0, "origin": "source" },
-    ]), "{done}");
+    let done = finished(
+        &app,
+        json!({
+            "model": "mock/retake-video", "prompt": "he stumbles", "source_video": on(&src),
+            "time_range": { "start_s": 0.5, "end_s": 1.5 }, "replace": "video",
+        }),
+    )
+    .await;
+    assert_eq!(
+        done["segments"],
+        json!([
+            { "start_s": 0.0, "end_s": 0.5, "origin": "source" },
+            { "start_s": 0.5, "end_s": 1.5, "origin": "generated" },
+            { "start_s": 1.5, "end_s": 2.0, "origin": "source" },
+        ]),
+        "{done}"
+    );
     let (before, after) = (frames(&app, src["id"].as_str().unwrap()).await, frames(&app, done["id"].as_str().unwrap()).await);
     assert_eq!(after.len(), before.len());
     for (i, (a, b)) in before.iter().zip(&after).enumerate() {
@@ -127,11 +148,27 @@ async fn an_operation_the_source_or_model_cannot_serve_is_refused_before_billing
     let logged = db.get_request_logs(1, 100).await.unwrap().0.len();
     for (body, status, code) in [
         (json!({ "model": "mock/extend-video", "prompt": "x", "direction": "forward", "duration_seconds": 1 }), 400, "source_video_required"),
-        (json!({ "model": "mock/extend-video", "prompt": "x", "source_video": on(&src), "direction": "sideways", "duration_seconds": 1 }), 400, "param_enum_mismatch"),
+        (
+            json!({ "model": "mock/extend-video", "prompt": "x", "source_video": on(&src), "direction": "sideways", "duration_seconds": 1 }),
+            400,
+            "param_enum_mismatch",
+        ),
         (json!({ "model": "mock/retake-video", "prompt": "x", "source_video": on(&src) }), 400, "param_required"),
-        (json!({ "model": "mock/retake-video", "prompt": "x", "source_video": on(&src), "time_range": { "start_s": 1.0, "end_s": 1.2 } }), 400, "param_out_of_range"),
-        (json!({ "model": "mock/retake-video", "prompt": "x", "source_video": on(&src), "time_range": { "start_s": 1.0, "end_s": 2.5 } }), 400, "param_out_of_range"),
-        (json!({ "model": "mock/retake-video", "prompt": "x", "source_video": { "type": "generation", "value": "litegen-vid-nope" }, "time_range": { "start_s": 0.0, "end_s": 1.0 } }), 404, "source_not_found"),
+        (
+            json!({ "model": "mock/retake-video", "prompt": "x", "source_video": on(&src), "time_range": { "start_s": 1.0, "end_s": 1.2 } }),
+            400,
+            "param_out_of_range",
+        ),
+        (
+            json!({ "model": "mock/retake-video", "prompt": "x", "source_video": on(&src), "time_range": { "start_s": 1.0, "end_s": 2.5 } }),
+            400,
+            "param_out_of_range",
+        ),
+        (
+            json!({ "model": "mock/retake-video", "prompt": "x", "source_video": { "type": "generation", "value": "litegen-vid-nope" }, "time_range": { "start_s": 0.0, "end_s": 1.0 } }),
+            404,
+            "source_not_found",
+        ),
         (json!({ "model": "mock/video-gen", "prompt": "x", "source_video": on(&src) }), 400, "param_unsupported"),
     ] {
         let (s, resp) = post(&app, body.clone()).await;
@@ -147,7 +184,11 @@ async fn the_listing_says_what_each_operation_works_on() {
     let list: Value = serde_json::from_slice(&b).unwrap();
     let caps = |id: &str| list["data"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap_or_else(|| panic!("{id}"))["capabilities"].clone();
     let extend = caps("mock/extend-video");
-    assert_eq!((extend["task"].as_str(), extend["supports_source_video"].as_bool(), extend["extend_output"].as_str()), (Some("extend"), Some(true), Some("full")), "{extend}");
+    assert_eq!(
+        (extend["task"].as_str(), extend["supports_source_video"].as_bool(), extend["extend_output"].as_str()),
+        (Some("extend"), Some(true), Some("full")),
+        "{extend}"
+    );
     let retake = caps("mock/retake-video");
     assert_eq!((retake["task"].as_str(), retake["supports_time_range"].as_bool()), (Some("retake"), Some(true)), "{retake}");
     assert_eq!(caps("mock/video-gen")["supports_source_video"], false);
@@ -239,8 +280,18 @@ async fn a_clip_an_edit_cant_be_priced_by_is_refused_at_the_quote_as_at_the_gene
     let heavy = base64::engine::general_purpose::STANDARD.encode(vec![0; 1_000_001]);
     for (source_video, status, code, words) in [
         (gone.clone(), 404, "source_not_found", "litegen-vid-nope"),
-        (json!({ "type": "base64", "value": lasting(500), "format": "gif" }), 422, "source_format_unsupported", "the source is 0.5 s; this model takes at least 1 s"),
-        (json!({ "type": "base64", "value": lasting(60_100), "format": "gif" }), 422, "source_format_unsupported", "the source is 60.1 s; this model takes at most 60 s"),
+        (
+            json!({ "type": "base64", "value": lasting(500), "format": "gif" }),
+            422,
+            "source_format_unsupported",
+            "the source is 0.5 s; this model takes at least 1 s",
+        ),
+        (
+            json!({ "type": "base64", "value": lasting(60_100), "format": "gif" }),
+            422,
+            "source_format_unsupported",
+            "the source is 60.1 s; this model takes at most 60 s",
+        ),
         (json!({ "type": "base64", "value": heavy, "format": "gif" }), 422, "source_too_large", "1000000"),
         (json!({ "type": "base64", "value": "bm90IGEgY2xpcA==", "format": "gif" }), 422, "source_format_unsupported", "length"),
         (Value::Null, 400, "source_video_required", "needs source_video"),
@@ -262,7 +313,8 @@ async fn a_clip_an_edit_cant_be_priced_by_is_refused_at_the_quote_as_at_the_gene
     assert_eq!(s, StatusCode::OK, "{resp}");
     assert!(close(&resp["total_cost_usd"], 60.04 * 0.06), "{resp}");
 
-    let (s, resp) = quote(&app, json!({ "model": "mock/extend-video", "prompt": "x", "source_video": gone, "direction": "forward", "duration_seconds": 1 })).await;
+    let (s, resp) =
+        quote(&app, json!({ "model": "mock/extend-video", "prompt": "x", "source_video": gone, "direction": "forward", "duration_seconds": 1 })).await;
     assert_eq!(s, StatusCode::OK, "its price is the request's alone: {resp}");
 }
 
@@ -284,7 +336,9 @@ async fn a_generation_in_a_container_the_model_doesnt_take_is_refused_before_bil
         body
     };
     let (by_clip, by_request) = (edit("fal/kling-o3-pro-edit-video", json!({})), edit("fal/veo-3.1-extend-video", json!({})));
-    for (at, (s, resp)) in [("cost", quote(&app, by_clip.clone()).await), ("generations", post(&app, by_clip).await), ("generations", post(&app, by_request).await)] {
+    for (at, (s, resp)) in
+        [("cost", quote(&app, by_clip.clone()).await), ("generations", post(&app, by_clip).await), ("generations", post(&app, by_request).await)]
+    {
         assert_eq!((s.as_u16(), resp["error"]["code"].as_str()), (422, Some("source_format_unsupported")), "{at}: {resp}");
         assert!(resp["error"]["message"].as_str().unwrap().contains("is a gif; this model takes mp4"), "{at}: {resp}");
     }

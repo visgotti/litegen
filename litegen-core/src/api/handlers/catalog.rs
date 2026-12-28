@@ -100,7 +100,9 @@ pub async fn list_models(
     let markup_percent = markup_percent(&state);
     let mut models: Vec<ModelInfo> = Vec::new();
     let wanted = |m: &&Arc<crate::capabilities::ModelSchema>| {
-        (q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id))) && provider.as_ref().is_none_or(|p| *p == m.provider) && task.is_none_or(|t| t == m.task)
+        (q.all || allowed.as_ref().is_none_or(|set| set.contains(&m.id)))
+            && provider.as_ref().is_none_or(|p| *p == m.provider)
+            && task.is_none_or(|t| t == m.task)
     };
     for m in served.iter().filter(wanted) {
         let info = project_model_info(m);
@@ -234,9 +236,7 @@ pub async fn get_model_schema(
 /// itself in `litegen_params`; a declared `height_m` with the ceiling the
 /// validator holds it to; and a `source_model` with the largest file that is
 /// taken here. Everything else verbatim.
-pub(crate) fn served_model_schema(
-    schema: &crate::capabilities::ModelSchema,
-) -> crate::capabilities::ModelSchema {
+pub(crate) fn served_model_schema(schema: &crate::capabilities::ModelSchema) -> crate::capabilities::ModelSchema {
     use crate::api::middleware::validator;
     let mut served = schema.clone();
     served.status = schema.status();
@@ -415,9 +415,7 @@ fn segmentation_prompts(s: &crate::capabilities::ModelSchema) -> Option<&crate::
 
 fn extract_sizes(s: &crate::capabilities::ModelSchema) -> Vec<String> {
     match s.params.get("size") {
-        Some(crate::capabilities::ParamSpec::Size(crate::capabilities::SizeSpec::Enum(e))) => {
-            e.values.iter().map(|(w, h)| format!("{}x{}", w, h)).collect()
-        }
+        Some(crate::capabilities::ParamSpec::Size(crate::capabilities::SizeSpec::Enum(e))) => e.values.iter().map(|(w, h)| format!("{}x{}", w, h)).collect(),
         _ => Vec::new(),
     }
 }
@@ -438,9 +436,7 @@ fn extract_output_formats(s: &crate::capabilities::ModelSchema) -> Vec<String> {
     // derives locally — the validator accepts exactly this set, and a
     // capability list narrower than what the API accepts would send clients
     // looking for a vendor that emits obj when we can make one from the glb.
-    s.output_formats_spec()
-        .map(|sp| crate::proxy::model3d_convert::served_output_formats_spec(&sp).enum_values)
-        .unwrap_or_default()
+    s.output_formats_spec().map(|sp| crate::proxy::model3d_convert::served_output_formats_spec(&sp).enum_values).unwrap_or_default()
 }
 
 /// `max_polycount` mirrors the upper bound of the `target_polycount` param.
@@ -483,13 +479,8 @@ mod model_info_tests {
         let reg = shipped_registry();
 
         // Multi-image model: ByteDance Seedream accepts up to 6 init images.
-        let seedream = reg
-            .get("bytedance/seedream-4-0-250828")
-            .expect("seedream present");
-        assert!(
-            project_model_info(seedream).capabilities.max_images >= 2,
-            "multi-image model must report max_images >= 2"
-        );
+        let seedream = reg.get("bytedance/seedream-4-0-250828").expect("seedream present");
+        assert!(project_model_info(seedream).capabilities.max_images >= 2, "multi-image model must report max_images >= 2");
 
         // Single-ref model: FLUX.1 dev on Replicate caps at one init image.
         let flux = reg.get("replicate/flux-dev").expect("flux-dev present");

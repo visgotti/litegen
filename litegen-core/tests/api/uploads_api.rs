@@ -86,7 +86,11 @@ fn stored_uploads(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let (mut found, mut dirs) = (Vec::new(), vec![dir.join("litegen").join("uploads")]);
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            if e.path().is_dir() { dirs.push(e.path()) } else { found.push(e.path()) }
+            if e.path().is_dir() {
+                dirs.push(e.path())
+            } else {
+                found.push(e.path())
+            }
         }
     }
     found
@@ -118,7 +122,15 @@ async fn tenants() -> Tenants {
     let db = Arc::new(SqliteDatabase::connect(&db_url).await.unwrap());
     let (app, state) = harness::app_and_state_in(db.clone(), &dir, |_| {}, Some(MASTER), Mode::Hosted).await;
     let now = chrono::Utc::now();
-    let org = litegen::types::Organization { id: "org-up".into(), name: "Up".into(), slug: "up".into(), plan: "free".into(), status: "active".into(), created_at: now, updated_at: now };
+    let org = litegen::types::Organization {
+        id: "org-up".into(),
+        name: "Up".into(),
+        slug: "up".into(),
+        plan: "free".into(),
+        status: "active".into(),
+        created_at: now,
+        updated_at: now,
+    };
     db.create_organization(&org).await.unwrap();
     let (mut apps, mut keys) = (Vec::new(), Vec::new());
     let mint = |app: String, scopes: &'static str| {
@@ -130,7 +142,15 @@ async fn tenants() -> Tenants {
         }
     };
     for n in ["one", "two"] {
-        let a = litegen::types::Application { id: format!("app-up-{n}"), org_id: org.id.clone(), name: n.into(), slug: n.into(), status: "active".into(), created_at: now, updated_at: now };
+        let a = litegen::types::Application {
+            id: format!("app-up-{n}"),
+            org_id: org.id.clone(),
+            name: n.into(),
+            slug: n.into(),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
         db.create_application(&a).await.unwrap();
         keys.push(mint(a.id.clone(), "generate").await);
         apps.push(a.id);
@@ -154,7 +174,11 @@ async fn a_picture_from_the_callers_machine_is_uploaded_and_edited() {
     let id = up["id"].as_str().unwrap();
     let (s, got) = put(&t.app, up["upload_url"].as_str().unwrap(), png(&picture)).await;
     assert_eq!(s, StatusCode::CREATED, "{got}");
-    assert_eq!((got["id"].as_str(), got["kind"].as_str(), got["content_type"].as_str(), got["format"].as_str()), (Some(id), Some("image"), Some("image/png"), Some("png")), "{got}");
+    assert_eq!(
+        (got["id"].as_str(), got["kind"].as_str(), got["content_type"].as_str(), got["format"].as_str()),
+        (Some(id), Some("image"), Some("image/png"), Some("png")),
+        "{got}"
+    );
     assert_eq!((got["size_bytes"].as_u64(), got["width"].as_u64(), got["height"].as_u64()), (Some(png(&picture).len() as u64), Some(32), Some(24)), "{got}");
     assert_eq!(got["reference"], json!({ "type": "upload", "value": id }));
     let left = seconds_until(&got["expires_at"]);
@@ -190,7 +214,8 @@ async fn an_uploaded_clip_or_mesh_is_a_source() {
         }
     }
     let clip = uploaded(&app, None, clip).await;
-    let extend = |source: Value| json!({ "model": "mock/extend-video", "prompt": "it goes on", "source_video": source, "direction": "forward", "duration_seconds": 1 });
+    let extend =
+        |source: Value| json!({ "model": "mock/extend-video", "prompt": "it goes on", "source_video": source, "direction": "forward", "duration_seconds": 1 });
     let (s, job) = post_as(&app, None, "/v1/videos/generations", extend(json!({ "type": "upload", "value": clip["id"], "format": "gif" }))).await;
     assert_eq!(s, StatusCode::OK, "{job}");
 
@@ -339,7 +364,8 @@ async fn an_upload_is_its_own_apps_alone() {
     let as_unknown = post_as(&t.app, Some(&t.keys[1]), "/v1/images/generations", edit(&uuid::Uuid::new_v4().to_string())).await;
     let theirs = post_as(&t.app, Some(&t.keys[1]), "/v1/images/generations", edit(id)).await;
     assert_eq!((theirs.0, theirs.1["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("source_not_found")), "{}", theirs.1);
-    let without_ids = |v: &Value| v["error"]["message"].as_str().unwrap().split_whitespace().filter(|w| uuid::Uuid::parse_str(w).is_err()).collect::<Vec<_>>().join(" ");
+    let without_ids =
+        |v: &Value| v["error"]["message"].as_str().unwrap().split_whitespace().filter(|w| uuid::Uuid::parse_str(w).is_err()).collect::<Vec<_>>().join(" ");
     assert_eq!(without_ids(&theirs.1), without_ids(&as_unknown.1), "it isn't said to exist");
     for odd in ["", "../app-up-one/x", "%2e%2e/x", "not-an-id"] {
         let (s, e) = post_as(&t.app, Some(&t.keys[0]), "/v1/images/generations", edit(odd)).await;
@@ -387,7 +413,10 @@ async fn an_app_holds_two_gibibytes_of_uploads_at_most() {
     // Eight files of 256 MiB, as their reservations record them.
     let file = litegen::store::KeptFile { url: "http://x/y".into(), place: None };
     for n in 0..8 {
-        let made = t.db.reserve_upload("app", &t.apps[0], &format!("full-{n}"), &file, 256 * MIB as i64, chrono::Duration::hours(24), 2048 * MIB as i64).await.unwrap();
+        let made =
+            t.db.reserve_upload("app", &t.apps[0], &format!("full-{n}"), &file, 256 * MIB as i64, chrono::Duration::hours(24), 2048 * MIB as i64)
+                .await
+                .unwrap();
         assert!(matches!(made, litegen::db::UploadReservation::Reserved(_)), "{n}: {made:?}");
     }
     let (_, url) = link(&t.app, Some(&t.keys[0])).await;
@@ -405,7 +434,10 @@ async fn an_upload_is_deleted_after_a_day_or_with_its_app() {
     tenant_files::delete_all_due(&worker, None, 10).await;
     assert_eq!(stored_uploads(&t.dir).len(), 1, "not due yet");
     let clock = sqlx::SqlitePool::connect(&t.db_url).await.unwrap();
-    sqlx::query("UPDATE tenant_file_deletions SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', next_attempt_at, '-86400 seconds')").execute(&clock).await.unwrap();
+    sqlx::query("UPDATE tenant_file_deletions SET next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', next_attempt_at, '-86400 seconds')")
+        .execute(&clock)
+        .await
+        .unwrap();
     assert_eq!(tenant_files::delete_all_due(&worker, None, 10).await.deleted, 1, "a day later");
     assert!(stored_uploads(&t.dir).is_empty());
     let (s, gone) = post_as(&t.app, Some(&t.keys[0]), "/v1/images/generations", edit(first["id"].as_str().unwrap())).await;
@@ -455,7 +487,11 @@ async fn every_image_a_request_names_takes_its_share_of_the_servers_memory() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let made = db.count_generations().await.unwrap();
     let (s, v) = views(&id, &["front", "back", "left", "right", "top"]).await;
-    assert_eq!((s, v["error"]["code"].as_str(), v["error"]["param"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("source_too_large"), Some("reference_images")), "{v}");
+    assert_eq!(
+        (s, v["error"]["code"].as_str(), v["error"]["param"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("source_too_large"), Some("reference_images")),
+        "{v}"
+    );
     assert!(v["error"]["message"].as_str().is_some_and(|m| m.contains("13107200 bytes")), "it says how much a request may name: {v}");
     assert_eq!(db.count_generations().await.unwrap(), made, "nothing ran");
     let (s, v) = views(&id, &["front", "back"]).await;
@@ -522,7 +558,10 @@ async fn an_image_litegen_kept_is_a_reference_whatever_its_size() {
     let (s, made) = post_as(&app, None, "/v1/images/generations", json!({ "model": "mock/image-gen", "prompt": "a fox" })).await;
     assert_eq!(s, StatusCode::OK, "{made}");
     let id = made["id"].as_str().unwrap();
-    let kept = files_under(dir.path()).into_iter().find(|f| f.to_string_lossy().contains(id)).unwrap_or_else(|| panic!("no file of {id} in {:?}", files_under(dir.path())));
+    let kept = files_under(dir.path())
+        .into_iter()
+        .find(|f| f.to_string_lossy().contains(id))
+        .unwrap_or_else(|| panic!("no file of {id} in {:?}", files_under(dir.path())));
     std::fs::OpenOptions::new().write(true).open(kept).unwrap().set_len(30 * MIB as u64).unwrap();
     let again = json!({ "model": "mock/base64-refs-image", "prompt": "the same, at night", "reference_images": [{ "type": "generation", "value": id, "role": "init" }] });
     let (s, v) = post_as(&app, None, "/v1/images/generations", again).await;
@@ -555,11 +594,18 @@ async fn a_kept_file_that_is_no_picture_is_no_reference() {
 async fn a_mesh_too_large_to_read_is_refused_by_its_size() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _db) = harness::app_with(dir.path(), |_| {}).await;
-    let id = uploaded(&app, None, b"v 0 0 0
+    let id = uploaded(
+        &app,
+        None,
+        b"v 0 0 0
 v 1 0 0
 v 0 1 0
 f 1 2 3
-".to_vec()).await["id"].clone();
+"
+        .to_vec(),
+    )
+    .await["id"]
+        .clone();
     let file = files_under(dir.path()).into_iter().find(|f| f.to_string_lossy().contains(id.as_str().unwrap())).unwrap();
     std::fs::OpenOptions::new().write(true).open(file).unwrap().set_len(129 * MIB as u64).unwrap();
     let ask = json!({ "model": "mock/remesh-3d", "source_model": { "type": "upload", "value": id, "format": "obj" } });

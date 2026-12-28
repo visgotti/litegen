@@ -108,12 +108,13 @@ async fn two_observers_keep_a_finished_video_exactly_once() {
     );
     let id = "g-vid-twice";
     let handle = VideoGenerationHandle { provider_job_id: "mock-video-job-1".into(), provider: "mock".into(), model: "mock/video-gen".into() };
-    router.video_jobs.write().await.insert(id.into(), VideoJob { handle, model: "mock/video-gen".into(), usage: None, provider, key: Default::default(), submitted: tokio::time::Instant::now() });
+    router.video_jobs.write().await.insert(
+        id.into(),
+        VideoJob { handle, model: "mock/video-gen".into(), usage: None, provider, key: Default::default(), submitted: tokio::time::Instant::now() },
+    );
     db.insert_generation(id, None, "mock/video-gen", "mock", "video", Some("mock-video-job-1"), 0.0, None, None).await.unwrap();
-    let counting = Arc::new(Counting {
-        inner: Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://h".into())),
-        puts: Default::default(),
-    });
+    let counting =
+        Arc::new(Counting { inner: Arc::new(LocalModel3dStorage::new(tempfile::tempdir().unwrap().keep(), "https://h".into())), puts: Default::default() });
     let store: Arc<dyn ImageStorage> = counting.clone();
 
     let (client, _) = tokio::join!(
@@ -125,9 +126,7 @@ async fn two_observers_keep_a_finished_video_exactly_once() {
         // The client won: its handler writes the outcome while it holds
         // the claim, as here.
         assert!(claim.is_some());
-        db.update_generation_if_active(id, "completed", 100, client.video_url.as_deref(), None, Some(chrono::Utc::now()), assets.as_ref())
-            .await
-            .unwrap();
+        db.update_generation_if_active(id, "completed", 100, client.video_url.as_deref(), None, Some(chrono::Utc::now()), assets.as_ref()).await.unwrap();
     } else {
         assert_eq!(client.status, GenerationStatus::Processing, "{client:?}");
         assert!(client.video_url.is_none());
@@ -155,13 +154,27 @@ async fn keeping_nothing_hands_out_the_vendor_link_and_stores_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ImageStorage> = Arc::new(LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()));
     let url = "https://cdn.vendor.example/out/clip.webm?sig=abc";
-    let Ok(kept) = rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, Some(url), Some("video/webm"), false, true).await else { panic!("a link to hand out") };
+    let Ok(kept) = rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, Some(url), Some("video/webm"), false, true).await else {
+        panic!("a link to hand out")
+    };
     assert_eq!((kept.url.as_str(), kept.asset.url.as_str()), (url, url));
     assert!(!kept.asset.kept, "litegen kept no copy");
     assert_eq!(kept.asset.format, "webm");
     assert!(kept.asset.size_bytes.is_none() && kept.asset.sha256.is_none(), "nothing was read");
     // Bytes and a link: the link, and still nothing written.
-    let Ok(kept) = rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), Some(crate::providers::VideoData::Bytes(b"GIF89a".to_vec())), Some("https://cdn.vendor.example/a"), Some("image/gif"), false, true).await else { panic!("the link") };
+    let Ok(kept) = rehost_video(
+        &store,
+        &FileNames::tagged_t("litegen/video/g"),
+        Some(crate::providers::VideoData::Bytes(b"GIF89a".to_vec())),
+        Some("https://cdn.vendor.example/a"),
+        Some("image/gif"),
+        false,
+        true,
+    )
+    .await
+    else {
+        panic!("the link")
+    };
     assert_eq!(kept.asset.format, "gif");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing written");
 }
@@ -170,13 +183,26 @@ async fn keeping_nothing_hands_out_the_vendor_link_and_stores_nothing() {
 async fn keeping_nothing_fails_a_video_without_an_http_link() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ImageStorage> = Arc::new(LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()));
-    match rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), Some(crate::providers::VideoData::Bytes(b"GIF89a".to_vec())), None, Some("image/gif"), false, true).await {
+    match rehost_video(
+        &store,
+        &FileNames::tagged_t("litegen/video/g"),
+        Some(crate::providers::VideoData::Bytes(b"GIF89a".to_vec())),
+        None,
+        Some("image/gif"),
+        false,
+        true,
+    )
+    .await
+    {
         Err(RehostError::Permanent(why)) => assert!(why.contains("keeps nothing"), "{why}"),
         Err(RehostError::Transient(why)) => panic!("transient: {why}"),
         Ok(_) => panic!("bytes alone have no link to hand out"),
     }
     for url in [Some("javascript:alert(1)"), Some("/mock/video/1"), None] {
-        assert!(matches!(rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, url, None, false, true).await, Err(RehostError::Permanent(_))), "{url:?}");
+        assert!(
+            matches!(rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, url, None, false, true).await, Err(RehostError::Permanent(_))),
+            "{url:?}"
+        );
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nothing written");
 }
@@ -186,12 +212,18 @@ async fn nothing_to_keep_or_a_refused_url_is_permanent_and_a_lookup_or_store_fai
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn ImageStorage> = Arc::new(LocalModel3dStorage::new(dir.path(), "http://127.0.0.1:4000".into()));
     for (url, what) in [(None, "no video, no URL"), (Some("http://127.0.0.1:9/v.mp4"), "a private URL"), (Some("ftp://example.com/v.mp4"), "not http")] {
-        assert!(matches!(rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, url, None, true, true).await, Err(RehostError::Permanent(_))), "{what}");
+        assert!(
+            matches!(rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, url, None, true, true).await, Err(RehostError::Permanent(_))),
+            "{what}"
+        );
     }
     // A host that can't be looked up right now is a passing failure (a DNS
     // blip), not a verdict on the video: `.invalid` never resolves (RFC 6761).
     assert!(
-        matches!(rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, Some("https://video.invalid/v.mp4"), None, true, true).await, Err(RehostError::Transient(_))),
+        matches!(
+            rehost_video(&store, &FileNames::tagged_t("litegen/video/g"), None, Some("https://video.invalid/v.mp4"), None, true, true).await,
+            Err(RehostError::Transient(_))
+        ),
         "a failed lookup is retried"
     );
     // litegen's own store failing is litegen's problem, not the video's.
@@ -199,7 +231,16 @@ async fn nothing_to_keep_or_a_refused_url_is_permanent_and_a_lookup_or_store_fai
     std::fs::write(&file, b"x").unwrap();
     let broken: Arc<dyn ImageStorage> = Arc::new(LocalModel3dStorage::new(&file, "http://127.0.0.1:4000".into()));
     assert!(matches!(
-        rehost_video(&broken, &FileNames::tagged_t("litegen/video/g"), Some(crate::providers::VideoData::Bytes(b"GIF89a".to_vec())), None, Some("image/gif"), true, true).await,
+        rehost_video(
+            &broken,
+            &FileNames::tagged_t("litegen/video/g"),
+            Some(crate::providers::VideoData::Bytes(b"GIF89a".to_vec())),
+            None,
+            Some("image/gif"),
+            true,
+            true
+        )
+        .await,
         Err(RehostError::Transient(_))
     ));
 }

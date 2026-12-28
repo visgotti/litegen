@@ -175,7 +175,13 @@ mod tests {
             read += piece.unwrap().len();
         }
         assert_eq!(read, sizes.iter().sum::<usize>());
-        tokio::time::timeout(Duration::from_secs(5), async { while Arc::strong_count(&held) > 1 { tokio::time::sleep(Duration::from_millis(5)).await } }).await.expect("it is let go");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(&held) > 1 {
+                tokio::time::sleep(Duration::from_millis(5)).await
+            }
+        })
+        .await
+        .expect("it is let go");
         assert!(began.elapsed() < Duration::from_secs(1), "a reader is told at once that this was all: {:?}", began.elapsed());
     }
 

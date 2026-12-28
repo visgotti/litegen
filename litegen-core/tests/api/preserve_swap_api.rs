@@ -4,11 +4,11 @@
 //! inside it; a `background_swap` model puts the init's subject on a new
 //! background.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use image::{ImageBuffer, Rgba, RgbaImage};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -111,12 +111,20 @@ async fn preservation_the_request_cannot_honour_is_refused_before_billing() {
 async fn a_background_swap_model_puts_the_subject_on_a_new_background() {
     let (app, _db) = harness::app_with_mock_3d().await;
     let sprite: RgbaImage = ImageBuffer::from_fn(30, 20, |x, y| {
-        if (10..20).contains(&x) && (5..15).contains(&y) { Rgba([(x * 9) as u8, 200, (y * 9) as u8, 255]) } else { Rgba([0xff, 0, 0xff, 0xff]) }
+        if (10..20).contains(&x) && (5..15).contains(&y) {
+            Rgba([(x * 9) as u8, 200, (y * 9) as u8, 255])
+        } else {
+            Rgba([0xff, 0, 0xff, 0xff])
+        }
     });
-    let (s, resp) = post(&app, json!({
-        "model": "mock/background-swap-image", "prompt": "a clear sky", "response_format": "b64_json",
-        "reference_images": [{ "type": "base64", "value": b64(&sprite), "role": "init" }],
-    })).await;
+    let (s, resp) = post(
+        &app,
+        json!({
+            "model": "mock/background-swap-image", "prompt": "a clear sky", "response_format": "b64_json",
+            "reference_images": [{ "type": "base64", "value": b64(&sprite), "role": "init" }],
+        }),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{resp}");
     let out = picture(&resp);
     for (x, y, p) in out.enumerate_pixels() {

@@ -22,15 +22,8 @@ where
 {
     type Rejection = std::convert::Infallible;
 
-    fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        _state: &S,
-    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
-        let chain = ChainRequest {
-            hooks: parts.extensions.get::<Arc<crate::hooks::HookSet>>().cloned(),
-            method: parts.method.clone(),
-            uri: parts.uri.clone(),
-        };
+    fn from_request_parts(parts: &mut axum::http::request::Parts, _state: &S) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        let chain = ChainRequest { hooks: parts.extensions.get::<Arc<crate::hooks::HookSet>>().cloned(), method: parts.method.clone(), uri: parts.uri.clone() };
         async move { Ok(chain) }
     }
 }
@@ -74,7 +67,12 @@ impl<'a> FileGate<'a> {
     /// May the caller read `asset`, the file of `gen` this request has chosen
     /// to read? Asked once litegen's own checks passed, as the file route
     /// asks; `Err` is the hook's own answer (`refused_by_hook`, `hook_failed`).
-    pub(in crate::api::handlers) async fn allows(&self, key_ctx: Option<&KeyContext>, gen: &crate::types::Generation, asset: &crate::types::GenerationAsset) -> Result<(), axum::response::Response> {
+    pub(in crate::api::handlers) async fn allows(
+        &self,
+        key_ctx: Option<&KeyContext>,
+        gen: &crate::types::Generation,
+        asset: &crate::types::GenerationAsset,
+    ) -> Result<(), axum::response::Response> {
         let Some(hooks) = self.hooks else { return Ok(()) };
         let file = file_view(gen, asset.index as usize, asset);
         crate::hooks::file_access(hooks, self.method, self.uri, self.headers, key_ctx, file).await
@@ -101,20 +99,23 @@ pub(in crate::api::handlers) fn build_refs_meta(refs: &[crate::types::ReferenceI
     if refs.is_empty() {
         return None;
     }
-    let summaries: Vec<serde_json::Value> = refs.iter().map(|r| {
-        let source_summary = match r.kind {
-            crate::types::RefImageKind::Url => format!("url {}", r.value.chars().take(80).collect::<String>()),
-            crate::types::RefImageKind::Base64 => format!("blob {}KB", r.value.len() / 1024),
-            crate::types::RefImageKind::Blob => format!("field {}", r.value.chars().take(40).collect::<String>()),
-            crate::types::RefImageKind::Generation => format!("generation {}", r.value.chars().take(80).collect::<String>()),
-            crate::types::RefImageKind::Upload => format!("upload {}", r.value.chars().take(80).collect::<String>()),
-        };
-        serde_json::json!({
-            "role": r.role,
-            "kind": format!("{:?}", r.kind).to_lowercase(),
-            "source_summary": source_summary,
+    let summaries: Vec<serde_json::Value> = refs
+        .iter()
+        .map(|r| {
+            let source_summary = match r.kind {
+                crate::types::RefImageKind::Url => format!("url {}", r.value.chars().take(80).collect::<String>()),
+                crate::types::RefImageKind::Base64 => format!("blob {}KB", r.value.len() / 1024),
+                crate::types::RefImageKind::Blob => format!("field {}", r.value.chars().take(40).collect::<String>()),
+                crate::types::RefImageKind::Generation => format!("generation {}", r.value.chars().take(80).collect::<String>()),
+                crate::types::RefImageKind::Upload => format!("upload {}", r.value.chars().take(80).collect::<String>()),
+            };
+            serde_json::json!({
+                "role": r.role,
+                "kind": format!("{:?}", r.kind).to_lowercase(),
+                "source_summary": source_summary,
+            })
         })
-    }).collect();
+        .collect();
     Some(serde_json::json!(summaries))
 }
 
@@ -149,7 +150,11 @@ async fn while_it_waits<T, E>(
         tracing::warn!(org, key, seconds = took.as_secs(), "the files that a request names were slow to come");
     }
     let fetched = fetched?;
-    if place.again().await { Ok(fetched) } else { Err(full()) }
+    if place.again().await {
+        Ok(fetched)
+    } else {
+        Err(full())
+    }
 }
 
 /// [`while_it_waits`], for what a request needs before anything is sent.
@@ -225,17 +230,16 @@ impl ForAnotherRow<'_> {
         read: &[crate::types::ReferenceImage],
         which: &[usize],
     ) -> Result<MaterializedRequest, NotReady> {
-        let refs: Vec<crate::types::ReferenceImage> = read
-            .iter()
-            .zip(which)
-            .filter_map(|(r, at)| Some(crate::types::ReferenceImage { value: self.sent.get(*at)?.value.clone(), ..r.clone() }))
-            .collect();
+        let refs: Vec<crate::types::ReferenceImage> =
+            read.iter().zip(which).filter_map(|(r, at)| Some(crate::types::ReferenceImage { value: self.sent.get(*at)?.value.clone(), ..r.clone() })).collect();
         let ctx = MaterializeContext { room: self.ctx.room.for_copies(), ..self.ctx.clone() };
         let ready = in_one_time(async {
             let refs = resolve_generation_refs(self.state, self.key_ctx, &refs, self.gate, &ctx.room).await.map_err(|why| match why {
                 ChainRefusal::Source(e) => not_ready(&e),
                 // A hook that failed, or says so itself, refused nothing.
-                ChainRefusal::Hook(answer) if answer.status().is_server_error() => NotReady::Now(LeftAlone::HookFailed, "a hook that has to allow a file it names failed".to_string()),
+                ChainRefusal::Hook(answer) if answer.status().is_server_error() => {
+                    NotReady::Now(LeftAlone::HookFailed, "a hook that has to allow a file it names failed".to_string())
+                }
                 ChainRefusal::Hook(_) => NotReady::Ever("a hook refused a file it names".to_string()),
             })?;
             self.state.materializer.materialize(schema, refs, &ctx).await.map_err(|e| match e {

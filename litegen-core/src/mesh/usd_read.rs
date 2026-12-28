@@ -178,12 +178,11 @@ use super::budget::{Budget, Cost};
 use super::corners::Corners;
 use super::math::{self, Mat4};
 use super::names::clip;
-use super::scene::{
-    from_blender_energy, AlphaMode, AnimPath, Animation, Camera, Channel, Image, ImageFormat, Interpolation, Light, LightKind, Material,
-    MorphTarget, Node, Primitive, Projection, Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef,
-    Topology, Transform, UvTransform, Wrap,
-};
 use super::normalize::{channel_means_within, pack_metallic_roughness, MrSource};
+use super::scene::{
+    from_blender_energy, AlphaMode, AnimPath, Animation, Camera, Channel, Image, ImageFormat, Interpolation, Light, LightKind, Material, MorphTarget, Node,
+    Primitive, Projection, Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef, Topology, Transform, UvTransform, Wrap,
+};
 use super::usd_stage::{short, split_property, Attr, Stage, Value, MAX_WARNING_CHARS};
 use super::{LightUnits, MeshError};
 
@@ -573,10 +572,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let st = self.st;
         // The default prim is the asset; a transform-less group there is the
         // scene itself, and its children are the scene's roots.
-        let default = st
-            .meta("defaultPrim")
-            .and_then(Value::as_str)
-            .and_then(|n| st.find(&format!("/{n}")));
+        let default = st.meta("defaultPrim").and_then(Value::as_str).and_then(|n| st.find(&format!("/{n}")));
         if let Some(d) = default {
             self.scene.name = Some(self.display_name(d));
         }
@@ -594,9 +590,25 @@ impl<'s, 'f> Reader<'s, 'f> {
             }
             let own = !matches!(
                 prim.type_name(),
-                "" | "Scope" | "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "BlendShape" | "SkelAnimation"
-                    | "RectLight" | "DiskLight" | "CylinderLight" | "DomeLight" | "DomeLight_1" | "GeometryLight"
-                    | "PortalLight" | "PluginLight" | "RenderSettings" | "RenderProduct" | "RenderVar" | "RenderPass"
+                "" | "Scope"
+                    | "Material"
+                    | "Shader"
+                    | "NodeGraph"
+                    | "GeomSubset"
+                    | "BlendShape"
+                    | "SkelAnimation"
+                    | "RectLight"
+                    | "DiskLight"
+                    | "CylinderLight"
+                    | "DomeLight"
+                    | "DomeLight_1"
+                    | "GeometryLight"
+                    | "PortalLight"
+                    | "PluginLight"
+                    | "RenderSettings"
+                    | "RenderProduct"
+                    | "RenderVar"
+                    | "RenderPass"
                     | "PhysicsScene"
             );
             content[p] = own || prim.children.iter().any(|c| content.get(*c).copied().unwrap_or(false));
@@ -623,12 +635,8 @@ impl<'s, 'f> Reader<'s, 'f> {
             match ty {
                 "Material" | "Shader" | "NodeGraph" | "GeomSubset" | "BlendShape" | "SkelAnimation" => continue,
                 "RenderSettings" | "RenderProduct" | "RenderVar" | "RenderPass" | "PhysicsScene" => continue,
-                "RectLight" | "DiskLight" | "CylinderLight" | "DomeLight" | "DomeLight_1" | "GeometryLight" | "PortalLight"
-                | "PluginLight" => {
-                    self.warn(format!(
-                        "{ty} {} is not carried: the scene holds directional, point and spot lights only",
-                        short(self.path(p))
-                    ));
+                "RectLight" | "DiskLight" | "CylinderLight" | "DomeLight" | "DomeLight_1" | "GeometryLight" | "PortalLight" | "PluginLight" => {
+                    self.warn(format!("{ty} {} is not carried: the scene holds directional, point and spot lights only", short(self.path(p))));
                     continue;
                 }
                 "PointInstancer" => {
@@ -671,8 +679,8 @@ impl<'s, 'f> Reader<'s, 'f> {
                 "Skeleton" => self.read_skeleton(p, Some(node))?,
                 "DistantLight" | "SphereLight" => self.read_light(p, node),
                 "Camera" => self.read_camera(p, node),
-                "NurbsCurves" | "HermiteCurves" | "NurbsPatch" | "Cube" | "Sphere"
-                | "Cylinder" | "Cylinder_1" | "Cone" | "Capsule" | "Capsule_1" | "Plane" | "TetMesh" | "Volume" => {
+                "NurbsCurves" | "HermiteCurves" | "NurbsPatch" | "Cube" | "Sphere" | "Cylinder" | "Cylinder_1" | "Cone" | "Capsule" | "Capsule_1" | "Plane"
+                | "TetMesh" | "Volume" => {
                     self.warn(format!("{ty} {} is not a mesh; its geometry is not carried", short(self.path(p))));
                 }
                 _ => {}
@@ -772,10 +780,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let mut read: HashMap<&str, Rc<Attr>> = HashMap::new();
         for raw in names {
             if raw == "!resetXformStack!" {
-                self.warn(format!(
-                    "{} resets the transform stack; its transform is read relative to its parent instead",
-                    short(self.path(p))
-                ));
+                self.warn(format!("{} resets the transform stack; its transform is read relative to its parent instead", short(self.path(p))));
                 continue;
             }
             let (name, invert) = match raw.strip_prefix("!invert!") {
@@ -786,11 +791,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 Some(a) => Rc::clone(a),
                 None => {
                     let Some(a) = st.attr(p, name).map(Rc::new) else {
-                        return Err(malformed(format!(
-                            "{} lists {:?} in xformOpOrder but has no such attribute",
-                            short(self.path(p)),
-                            short(name)
-                        )));
+                        return Err(malformed(format!("{} lists {:?} in xformOpOrder but has no such attribute", short(self.path(p)), short(name))));
                     };
                     read.insert(name, Rc::clone(&a));
                     a
@@ -1225,10 +1226,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             return None;
         }
         if indices.is_none() && n_values < expected {
-            self.warn(format!(
-                "{shown} on {} has {n_values} values where its interpolation needs {expected}; ignored",
-                short(self.path(p))
-            ));
+            self.warn(format!("{shown} on {} has {n_values} values where its interpolation needs {expected}; ignored", short(self.path(p))));
             return None;
         }
         Some(Primvar { values, width: w, interp, indices })
@@ -1264,11 +1262,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         }
         let total: usize = counts.iter().map(|c| *c as usize).fold(0usize, |a, b| a.saturating_add(b));
         if total != fv_indices.len() {
-            return Err(malformed(format!(
-                "mesh {} has {} face-vertex indices for faces totalling {total}",
-                short(&path),
-                fv_indices.len()
-            )));
+            return Err(malformed(format!("mesh {} has {} face-vertex indices for faces totalling {total}", short(&path), fv_indices.len())));
         }
         if let Some(bad) = fv_indices.iter().find(|i| **i < 0 || **i as usize >= n_points) {
             return Err(malformed(format!("mesh {} indexes point {bad} of {n_points}", short(&path))));
@@ -1358,10 +1352,8 @@ impl<'s, 'f> Reader<'s, 'f> {
                 // Fanned when convex, ear-clipped when not (`polygon`; three.js's
                 // USD loader ear-clips too), in right-handed corner order.
                 let order: Vec<(usize, usize, usize)> = (0..n).map(corner).collect();
-                let pts: Option<Vec<[f64; 3]>> = order
-                    .iter()
-                    .map(|&(_, pt, _)| points.get(3 * pt..3 * pt + 3).map(|q| [f64::from(q[0]), f64::from(q[1]), f64::from(q[2])]))
-                    .collect();
+                let pts: Option<Vec<[f64; 3]>> =
+                    order.iter().map(|&(_, pt, _)| points.get(3 * pt..3 * pt + 3).map(|q| [f64::from(q[0]), f64::from(q[1]), f64::from(q[2])])).collect();
                 let (tris, fanned) = match pts {
                     Some(pts) => super::polygon::triangles(&pts),
                     None => ((1..n - 1).map(|k| [0, k, k + 1]).collect(), false),
@@ -1437,10 +1429,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 return Ok(());
             }
             None => {
-                self.warn(format!(
-                    "BasisCurves {} has no type, which USD reads as cubic; only linear curves are carried, so it was left out",
-                    short(&path)
-                ));
+                self.warn(format!("BasisCurves {} has no type, which USD reads as cubic; only linear curves are carried, so it was left out", short(&path)));
                 return Ok(());
             }
         }
@@ -1463,10 +1452,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         }
         let total = counts.iter().map(|c| usize::try_from(*c).unwrap_or(usize::MAX)).fold(0usize, |a, b| a.saturating_add(b));
         if total != n_points {
-            return Err(malformed(format!(
-                "BasisCurves {} has curves of {total} vertices in all and {n_points} points",
-                short(&path)
-            )));
+            return Err(malformed(format!("BasisCurves {} has curves of {total} vertices in all and {n_points} points", short(&path))));
         }
         let topo = (counts.len(), n_points, n_points);
         let groups = vec![(self.binding_of(p, true), ())];
@@ -1533,8 +1519,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         let path = self.path(p).to_string();
         let n_points = points.len() / 3;
         let double_sided = st.attr(p, "doubleSided").and_then(|a| a.rest()?.as_bool()).unwrap_or(false);
-        let has_skin = self.skel_binding(p, "primvars:skel:jointIndices").is_some()
-            && self.skel_binding(p, "primvars:skel:jointWeights").is_some();
+        let has_skin = self.skel_binding(p, "primvars:skel:jointIndices").is_some() && self.skel_binding(p, "primvars:skel:jointWeights").is_some();
 
         let mut mesh = SceneMesh { name: Some(self.display_name(p)), ..Default::default() };
         let mut point_maps: Vec<Vec<u32>> = Vec::new();
@@ -1599,8 +1584,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             let color = reads.color.and_then(|n| primvar(self, n, 3));
             let opacity = reads.opacity.and_then(|n| primvar(self, n, 1));
 
-            let per_point = normals.as_ref().is_none_or(Primvar::per_point)
-                && uv_pvs.iter().flatten().chain(&color).chain(&opacity).all(|pv| pv.per_point());
+            let per_point = normals.as_ref().is_none_or(Primvar::per_point) && uv_pvs.iter().flatten().chain(&color).chain(&opacity).all(|pv| pv.per_point());
 
             // The topology's corners: what a Mesh, Points or BasisCurves prim
             // says (the caller's closure), charged before it allocates.
@@ -1622,14 +1606,24 @@ impl<'s, 'f> Reader<'s, 'f> {
                 prim.indices = corners.iter().map(|c| c.1 as u32).collect();
                 prim.positions = points.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
                 let fill3 = |pv: &Primvar| -> Vec<[f32; 3]> {
-                    (0..n_points).map(|i| { let v = pv.get(pv.index(0, i, 0)); [v[0], v[1], v[2]] }).collect()
+                    (0..n_points)
+                        .map(|i| {
+                            let v = pv.get(pv.index(0, i, 0));
+                            [v[0], v[1], v[2]]
+                        })
+                        .collect()
                 };
                 if let Some(n) = &normals {
                     prim.normals = Some(fill3(n));
                 }
                 for pv in &uv_pvs {
                     prim.uvs.push(match pv {
-                        Some(u) => (0..n_points).map(|i| { let v = u.get(u.index(0, i, 0)); [v[0], 1.0 - v[1]] }).collect(),
+                        Some(u) => (0..n_points)
+                            .map(|i| {
+                                let v = u.get(u.index(0, i, 0));
+                                [v[0], 1.0 - v[1]]
+                            })
+                            .collect(),
                         None => vec![[0.0, 0.0]; n_points],
                     });
                 }
@@ -1780,12 +1774,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             }
             let expected = if constant { element_size } else { element_size.saturating_mul(n_points) };
             if ji.len() != expected || jw.len() != expected {
-                self.warn(format!(
-                    "mesh {} has {}/{} joint indices/weights where {expected} are needed; it is not skinned",
-                    short(&path),
-                    ji.len(),
-                    jw.len()
-                ));
+                self.warn(format!("mesh {} has {}/{} joint indices/weights where {expected} are needed; it is not skinned", short(&path), ji.len(), jw.len()));
             } else {
                 self.skinned.push(SkinnedMesh {
                     node,
@@ -1864,7 +1853,10 @@ impl<'s, 'f> Reader<'s, 'f> {
                         return Err(malformed(format!("blend shape {} has {} point indices for {n} {what}", short(&path), ix.len())));
                     }
                     for (k, &i) in ix.iter().enumerate() {
-                        let i = usize::try_from(i).ok().filter(|i| *i < n_points).ok_or_else(|| malformed(format!("blend shape {} indexes point {i}", short(&path))))?;
+                        let i = usize::try_from(i)
+                            .ok()
+                            .filter(|i| *i < n_points)
+                            .ok_or_else(|| malformed(format!("blend shape {} indexes point {i}", short(&path))))?;
                         out[i] = [flat[k * 3], flat[k * 3 + 1], flat[k * 3 + 2]];
                     }
                 }
@@ -2048,11 +2040,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         };
         let id = self.token(s, "info:id").unwrap_or_default();
         if id != "UsdPreviewSurface" {
-            self.warn(format!(
-                "material {} uses shader {:?}, not UsdPreviewSurface; a default surface is used",
-                short(&mpath),
-                short(id)
-            ));
+            self.warn(format!("material {} uses shader {:?}, not UsdPreviewSurface; a default surface is used", short(&mpath), short(id)));
             return Ok((mat, reads));
         }
         let mut uv_names: Vec<&'s str> = Vec::new();
@@ -2103,8 +2091,7 @@ impl<'s, 'f> Reader<'s, 'f> {
                 opacity_connected = true;
                 match self.token(t, "info:id") {
                     Some("UsdUVTexture") => {
-                        let same = mat.base_color_texture.is_some()
-                            && self.texture_file(t) == self.texture_file_of_base(s, base_input);
+                        let same = mat.base_color_texture.is_some() && self.texture_file(t) == self.texture_file_of_base(s, base_input);
                         if out == "a" && same {
                             let scale = self.float4(t, "inputs:scale", [1.0; 4]);
                             mat.base_color[3] = scale[3];
@@ -2151,9 +2138,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             mat.roughness = v.as_f64().unwrap_or(0.5) as f32;
         }
         match (&metal, &rough) {
-            (Resolved::Output(mt, mo), Resolved::Output(rt, ro))
-                if mo == "b" && ro == "g" && self.texture_file(*mt) == self.texture_file(*rt) =>
-            {
+            (Resolved::Output(mt, mo), Resolved::Output(rt, ro)) if mo == "b" && ro == "g" && self.texture_file(*mt) == self.texture_file(*rt) => {
                 if let Some(tex) = self.texture(*rt, &mut uv_names, false)? {
                     mat.roughness = tex.scale[1];
                     mat.metallic = self.float4(*mt, "inputs:scale", [1.0; 4])[2];
@@ -2277,10 +2262,7 @@ impl<'s, 'f> Reader<'s, 'f> {
         // clearcoat keeps 1.5 (`usd::losses` names the same on writing).
         if let (Some(c), Some(ior)) = (&mat.clearcoat, mat.ior) {
             if c.factor > 0.0 && ior != super::scene::DEFAULT_IOR {
-                self.warn(format!(
-                    "material {} has a clearcoat and an ior of {ior}: USD's clearcoat reflects with that ior, glTF's with 1.5",
-                    short(&mpath)
-                ));
+                self.warn(format!("material {} has a clearcoat and an ior of {ior}: USD's clearcoat reflects with that ior, glTF's with 1.5", short(&mpath)));
             }
         }
         reads.uv_names = uv_names;
@@ -2295,7 +2277,14 @@ impl<'s, 'f> Reader<'s, 'f> {
     /// factor only scales its map), or outside 0 to 1, a non-finite number
     /// included. All of that is checked before the map is read, so a value
     /// left out leaves no texture behind.
-    fn coat_input(&mut self, s: usize, input: &str, channel: usize, mpath: &str, uv_names: &mut Vec<&'s str>) -> Result<Option<(f32, Option<TextureRef>)>, MeshError> {
+    fn coat_input(
+        &mut self,
+        s: usize,
+        input: &str,
+        channel: usize,
+        mpath: &str,
+        uv_names: &mut Vec<&'s str>,
+    ) -> Result<Option<(f32, Option<TextureRef>)>, MeshError> {
         let name = ["r", "g", "b", "a"][channel];
         let (value, map) = match self.resolve(s, &format!("inputs:{input}")) {
             Resolved::Value(v, _) => match v.as_f64() {
@@ -2432,10 +2421,7 @@ impl<'s, 'f> Reader<'s, 'f> {
             };
         }
         self.prune_textures = true;
-        self.warn(format!(
-            "material {} maps metallic and roughness so they cannot share glTF's one map; each keeps its map's mean",
-            short(mpath)
-        ));
+        self.warn(format!("material {} maps metallic and roughness so they cannot share glTF's one map; each keeps its map's mean", short(mpath)));
     }
 
     /// `metal` and `rough` packed into one map, made once for every material
@@ -2610,7 +2596,15 @@ impl<'s, 'f> Reader<'s, 'f> {
             if v.len() != joints.len() * 16 || !this.visit(v.len()) {
                 return None;
             }
-            Some(v.chunks_exact(16).map(|c| { let mut m = [0.0; 16]; m.copy_from_slice(c); m }).collect())
+            Some(
+                v.chunks_exact(16)
+                    .map(|c| {
+                        let mut m = [0.0; 16];
+                        m.copy_from_slice(c);
+                        m
+                    })
+                    .collect(),
+            )
         };
         let bind = match mats(self, "bindTransforms") {
             Some(b) => b,
@@ -2733,7 +2727,11 @@ impl<'s, 'f> Reader<'s, 'f> {
         // Blend shape weights are independent of them.
         let mut missing = Vec::new();
         let mut attrs = Vec::new();
-        let kinds = [("translations", "float3[]", AnimPath::Translation, 3), ("rotations", "quatf[]", AnimPath::Rotation, 4), ("scales", "half3[]", AnimPath::Scale, 3)];
+        let kinds = [
+            ("translations", "float3[]", AnimPath::Translation, 3),
+            ("rotations", "quatf[]", AnimPath::Rotation, 4),
+            ("scales", "half3[]", AnimPath::Scale, 3),
+        ];
         for (name, ty, path, width) in kinds.into_iter().filter(|_| listed > 0) {
             let Some(at) = st.attr(a, name).filter(|at| (at.type_name.is_empty() || at.type_name == ty) && at.rest().is_some()) else {
                 missing.push(name);
@@ -2995,13 +2993,13 @@ impl<'s, 'f> Reader<'s, 'f> {
                     self.budget.charge(Cost::SkinEntries, info.joint_nodes.len(), what)?;
                     let mut ibms = Vec::with_capacity(info.bind.len());
                     for b in &info.bind {
-                        let inv = math::invert(b).ok_or_else(|| malformed(format!("skeleton {} has a singular bind transform", short(self.path(info.prim)))))?;
+                        let inv =
+                            math::invert(b).ok_or_else(|| malformed(format!("skeleton {} has a singular bind transform", short(self.path(info.prim)))))?;
                         ibms.push(math::mat_mul(&inv, &g));
                     }
                     // Joints no other joint holds as a child: one pass over
                     // their children, not every joint against every other.
-                    let held: std::collections::HashSet<usize> =
-                        info.joint_nodes.iter().flat_map(|o| self.scene.nodes[*o].children.iter().copied()).collect();
+                    let held: std::collections::HashSet<usize> = info.joint_nodes.iter().flat_map(|o| self.scene.nodes[*o].children.iter().copied()).collect();
                     let roots: Vec<usize> = info.joint_nodes.iter().copied().filter(|j| !held.contains(j)).collect();
                     self.scene.skins.push(Skin {
                         name: Some(self.display_name(info.prim)),
@@ -3266,9 +3264,7 @@ impl<'s, 'f> Reader<'s, 'f> {
     fn finish_animation(&mut self) {
         let mut channels = std::mem::take(&mut self.channels);
         // Channels on nodes that ended up without the data they animate.
-        channels.retain(|c| {
-            c.path != AnimPath::Weights || self.scene.nodes[c.node].mesh.is_some_and(|m| self.scene.meshes[m].target_count() > 0)
-        });
+        channels.retain(|c| c.path != AnimPath::Weights || self.scene.nodes[c.node].mesh.is_some_and(|m| self.scene.meshes[m].target_count() > 0));
         if channels.is_empty() {
             return;
         }
@@ -3514,11 +3510,7 @@ fn clip_end(st: &Stage<'_>, anims: &[usize]) -> Option<f32> {
 /// `channels` held still until `end` seconds: the channel that ends last gets
 /// one more key, at `end`, with its last value, when `end` is later than it.
 fn hold_until(channels: &mut [Channel], end: f32) {
-    let Some(last) = channels
-        .iter_mut()
-        .filter(|c| !c.times.is_empty())
-        .reduce(|a, b| if b.times.last() > a.times.last() { b } else { a })
-    else {
+    let Some(last) = channels.iter_mut().filter(|c| !c.times.is_empty()).reduce(|a, b| if b.times.last() > a.times.last() { b } else { a }) else {
         return;
     };
     if last.times.last().is_some_and(|t| end > *t) {
@@ -3647,8 +3639,7 @@ fn trs_shaped(ops: &[XformOp]) -> bool {
     ops.iter().all(|(_, inv, _)| !inv)
         && matches!(
             kinds.as_slice(),
-            ["translate"] | ["orient"] | ["scale"] | ["translate", "orient"] | ["translate", "scale"] | ["orient", "scale"]
-                | ["translate", "orient", "scale"]
+            ["translate"] | ["orient"] | ["scale"] | ["translate", "orient"] | ["translate", "scale"] | ["orient", "scale"] | ["translate", "orient", "scale"]
         )
 }
 

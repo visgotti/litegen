@@ -111,9 +111,23 @@ models:
     #[test]
     fn the_gateway_owns_where_results_go_and_who_sees_them() {
         for key in [
-            "callback_url", "callbackUrl", "CallbackURL", "callback", "webhook_url", "webhook", "WebhookUrl",
-            "status_callback", "fal_webhook", "notify_url", "storageUri", "storage_uri", "outputDataConfig",
-            "isPublic", "is_public", "public", "Public",
+            "callback_url",
+            "callbackUrl",
+            "CallbackURL",
+            "callback",
+            "webhook_url",
+            "webhook",
+            "WebhookUrl",
+            "status_callback",
+            "fal_webhook",
+            "notify_url",
+            "storageUri",
+            "storage_uri",
+            "outputDataConfig",
+            "isPublic",
+            "is_public",
+            "public",
+            "Public",
         ] {
             assert!(gateway_owned_extra(key).is_some(), "{key} is litegen's");
         }
@@ -130,10 +144,7 @@ models:
         // from what yaml round-trips.
         let empty = serde_json::to_value(ParamSpecStringArray::default()).unwrap();
         assert!(empty.get("derivable_values").is_none(), "{empty}");
-        let served = serde_json::to_value(ParamSpecStringArray {
-            derivable_values: vec!["glb".into()],
-            ..Default::default()
-        }).unwrap();
+        let served = serde_json::to_value(ParamSpecStringArray { derivable_values: vec!["glb".into()], ..Default::default() }).unwrap();
         assert_eq!(served["derivable_values"], serde_json::json!(["glb"]));
     }
 

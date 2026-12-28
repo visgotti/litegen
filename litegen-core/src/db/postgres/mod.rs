@@ -74,7 +74,9 @@ impl StatementLimits {
     /// server's processes is at its other end, and whether it takes writes.
     async fn apply(self, conn: &mut sqlx::PgConnection) -> Result<(i32, bool), sqlx::Error> {
         let (process, takes_writes, _set): (i32, bool, i64) = sqlx::query_as(concat!(
-            "SELECT pg_backend_pid(), ", takes_writes!(), ", \
+            "SELECT pg_backend_pid(), ",
+            takes_writes!(),
+            ", \
                     COUNT(set_config(name, CASE name WHEN 'statement_timeout' THEN $1 WHEN 'lock_timeout' THEN $2 ELSE $3 END, false)) \
              FROM pg_settings WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout') AND source = 'default'",
         ))
@@ -313,7 +315,8 @@ impl PostgresDatabase {
         // The budgets that go, and those that stay and get back what its
         // running jobs were charged: all in the order that whoever gives back
         // takes them (`management::reservations_sql`).
-        let (kinds, owners): (Vec<&str>, Vec<&str>) = jobs.iter().flat_map(|job| &job.owed_to).map(|owed| (owed.entity_type.as_str(), owed.entity_id.as_str())).unzip();
+        let (kinds, owners): (Vec<&str>, Vec<&str>) =
+            jobs.iter().flat_map(|job| &job.owed_to).map(|owed| (owed.entity_type.as_str(), owed.entity_id.as_str())).unzip();
         sqlx::query(
             "SELECT 1 FROM entity_limits WHERE (entity_type = 'app' AND entity_id = $1) \
                 OR (entity_type = 'key' AND entity_id IN (SELECT id FROM api_keys WHERE app_id = $1)) \
@@ -337,10 +340,7 @@ impl PostgresDatabase {
         ] {
             sqlx::query(stmt).bind(id).execute(&mut *tx).await?;
         }
-        let result = sqlx::query("DELETE FROM applications WHERE id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        let result = sqlx::query("DELETE FROM applications WHERE id = $1").bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok((result.rows_affected() > 0).then(|| jobs.into_iter().map(|job| job.id).collect()))
     }
@@ -461,9 +461,7 @@ fn is_in_flight(status: &str) -> bool {
 }
 
 fn metadata_cas_exhausted(id: &str) -> sqlx::Error {
-    sqlx::Error::Protocol(format!(
-        "metadata of generation {id} kept changing under {METADATA_CAS_ATTEMPTS} write attempts"
-    ))
+    sqlx::Error::Protocol(format!("metadata of generation {id} kept changing under {METADATA_CAS_ATTEMPTS} write attempts"))
 }
 
 /// The query that finds the sign-in `from` live (review round 6, finding
@@ -546,7 +544,16 @@ async fn begin_idempotency(
             return Ok(IdempotencyBegin::Started);
         }
         #[allow(clippy::type_complexity)]
-        let row: Option<(String, String, Option<i64>, Option<String>, Option<Vec<u8>>, chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>, Option<bool>)> = sqlx::query_as(
+        let row: Option<(
+            String,
+            String,
+            Option<i64>,
+            Option<String>,
+            Option<Vec<u8>>,
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+            Option<bool>,
+        )> = sqlx::query_as(
             "SELECT request_hash, state, CAST(response_status AS BIGINT), response_headers, response_body, created_at, \
                     now() + make_interval(secs => $3), held_until < now() + make_interval(secs => $3) \
              FROM idempotency_keys WHERE scope = $1 AND idem_key = $2",
@@ -581,9 +588,7 @@ async fn begin_idempotency(
         if state != "completed" && !in_files {
             return Ok(IdempotencyBegin::InProgress);
         }
-        let headers: Vec<(String, String)> = headers
-            .and_then(|h| serde_json::from_str(&h).ok())
-            .unwrap_or_default();
+        let headers: Vec<(String, String)> = headers.and_then(|h| serde_json::from_str(&h).ok()).unwrap_or_default();
         return Ok(IdempotencyBegin::Replay(crate::db::StoredResponse {
             status: status.unwrap_or(200).clamp(100, 599) as u16,
             headers,
@@ -701,15 +706,8 @@ impl PostgresDatabase {
             return Ok(crate::db::GenerationWrite::Written);
         }
         // Zero rows: the job has ended, or there is no such row.
-        let exists: Option<(i32,)> = sqlx::query_as("SELECT 1 FROM generations WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(if exists.is_some() {
-            crate::db::GenerationWrite::AlreadyTerminal
-        } else {
-            crate::db::GenerationWrite::Missing
-        })
+        let exists: Option<(i32,)> = sqlx::query_as("SELECT 1 FROM generations WHERE id = $1").bind(id).fetch_optional(&self.pool).await?;
+        Ok(if exists.is_some() { crate::db::GenerationWrite::AlreadyTerminal } else { crate::db::GenerationWrite::Missing })
     }
 
     pub(super) async fn claim_active_generations(
@@ -771,11 +769,11 @@ impl PostgresDatabase {
             "UPDATE generations SET poll_claimed_until = now() + make_interval(secs => $3) \
              WHERE poll_claimed_by = $1 AND id = ANY($2) AND status IN ('pending', 'processing')",
         )
-            .bind(claimant)
-            .bind(ids.to_vec())
-            .bind(hold.num_milliseconds() as f64 / 1000.0)
-            .execute(&self.pool)
-            .await?;
+        .bind(claimant)
+        .bind(ids.to_vec())
+        .bind(hold.num_milliseconds() as f64 / 1000.0)
+        .execute(&self.pool)
+        .await?;
         Ok(renewed.rows_affected())
     }
 
@@ -785,10 +783,7 @@ impl PostgresDatabase {
     }
 
     pub(super) async fn clock_now(&self) -> Result<chrono::DateTime<chrono::Utc>, sqlx::Error> {
-        sqlx::query_scalar("SELECT now() + make_interval(secs => $1)")
-            .bind(self.clock_offset_secs())
-            .fetch_one(&self.pool)
-            .await
+        sqlx::query_scalar("SELECT now() + make_interval(secs => $1)").bind(self.clock_offset_secs()).fetch_one(&self.pool).await
     }
 
     pub(super) async fn list_active_generations_for_tenant(&self, org_id: &str, app_id: Option<&str>) -> Result<Vec<Generation>, sqlx::Error> {
@@ -798,10 +793,7 @@ impl PostgresDatabase {
             unasked_generation_cols(PG_UNASKED)
         );
         // As many as there are, so a row at a time.
-        let mut rows = sqlx::query_as::<_, GenerationRow>(&sql)
-            .bind(org_id)
-            .bind(app_id)
-            .fetch(&self.pool);
+        let mut rows = sqlx::query_as::<_, GenerationRow>(&sql).bind(org_id).bind(app_id).fetch(&self.pool);
         let mut jobs = Vec::new();
         while let Some(row) = futures::TryStreamExt::try_next(&mut rows).await? {
             jobs.push(unasked_from_row(row));
@@ -832,12 +824,7 @@ impl PostgresDatabase {
         Ok(done.rows_affected())
     }
 
-    pub(super) async fn update_request_log_status(
-        &self,
-        id: &str,
-        status: &str,
-        error: Option<&str>,
-    ) -> Result<(), sqlx::Error> {
+    pub(super) async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
         // See the SQLite twin: an async row that settles is re-stamped with its
         // end-to-end latency so `/v1/stats` percentiles keep one meaning; a row
         // that was never `pending` keeps the latency its handler measured.
@@ -851,20 +838,16 @@ impl PostgresDatabase {
             WHERE id = $3
             "#,
         )
-            .bind(status)
-            .bind(error.map(storable))
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        .bind(status)
+        .bind(error.map(storable))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
     pub(super) async fn purge_request_artifacts(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
-        let done = sqlx::query(&delete_artifacts("created_at < $1 ORDER BY created_at", "$2"))
-        .bind(before)
-        .bind(i64::from(limit))
-        .execute(&self.pool)
-        .await?;
+        let done = sqlx::query(&delete_artifacts("created_at < $1 ORDER BY created_at", "$2")).bind(before).bind(i64::from(limit)).execute(&self.pool).await?;
         Ok(done.rows_affected())
     }
 
@@ -922,16 +905,12 @@ impl PostgresDatabase {
         Ok(())
     }
 
-    pub(super) async fn atomic_charge_tokens(
-        &self,
-        id: &Uuid,
-        cost_usd: f64,
-    ) -> Result<f64, sqlx::Error> {
+    pub(super) async fn atomic_charge_tokens(&self, id: &Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
         // Single-statement UPDATE ... RETURNING is atomic in Postgres; no
         // need for an explicit BEGIN/COMMIT around one query.
         let row: Option<(f64,)> = sqlx::query_as(
             "UPDATE api_keys SET tokens_used = tokens_used + $1 \
-             WHERE id = $2 RETURNING tokens_used"
+             WHERE id = $2 RETURNING tokens_used",
         )
         .bind(cost_usd)
         .bind(id.to_string())
@@ -940,7 +919,13 @@ impl PostgresDatabase {
         row.map(|r| r.0).ok_or(sqlx::Error::RowNotFound)
     }
 
-    pub(super) async fn queue_webhook_alert(&self, id: &str, org_id: Option<&str>, alert: &crate::db::OutboxAlert, after: chrono::Duration) -> Result<bool, sqlx::Error> {
+    pub(super) async fn queue_webhook_alert(
+        &self,
+        id: &str,
+        org_id: Option<&str>,
+        alert: &crate::db::OutboxAlert,
+        after: chrono::Duration,
+    ) -> Result<bool, sqlx::Error> {
         let made = sqlx::query(
             "INSERT INTO webhook_outbox (id, generation_id, key_id, org_id, event, payload_json, next_attempt_at) \
              VALUES ($1, $1, '', $2, $3, $4, now() + make_interval(secs => $5)) ON CONFLICT DO NOTHING",
@@ -1087,7 +1072,12 @@ impl PostgresDatabase {
         Ok(done.rows_affected() > 0)
     }
 
-    pub(super) async fn redeliver_webhook_delivery(&self, key_id: &str, delivery_id: &str, cooldown: chrono::Duration) -> Result<crate::db::Redelivery, sqlx::Error> {
+    pub(super) async fn redeliver_webhook_delivery(
+        &self,
+        key_id: &str,
+        delivery_id: &str,
+        cooldown: chrono::Duration,
+    ) -> Result<crate::db::Redelivery, sqlx::Error> {
         let sql = format!(
             "UPDATE webhook_outbox \
              SET status = 'pending', attempts = 0, next_attempt_at = now(), \
@@ -1333,10 +1323,12 @@ impl PostgresDatabase {
     }
 
     pub(super) async fn note_files_delete_failed(&self, id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE generations SET files_delete_attempted_at = now() WHERE id = $1 AND (files_deleted_at IS NULL OR files_deleted_reason = 'local_store')")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE generations SET files_delete_attempted_at = now() WHERE id = $1 AND (files_deleted_at IS NULL OR files_deleted_reason = 'local_store')",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

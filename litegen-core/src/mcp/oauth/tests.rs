@@ -95,12 +95,18 @@ async fn cimd_document_rules() {
     let invalid = |doc: Value| async move { resolve_client(store, &Stub::new(doc), "https://other.example.org/client.json", now).await };
     let other = "https://other.example.org/client.json";
     assert!(
-        matches!(invalid(json!({ "client_id": "https://evil.example/c.json", "redirect_uris": ["https://other.example.org/cb"] })).await, Err(ClientError::InvalidMetadata(_))),
+        matches!(
+            invalid(json!({ "client_id": "https://evil.example/c.json", "redirect_uris": ["https://other.example.org/cb"] })).await,
+            Err(ClientError::InvalidMetadata(_))
+        ),
         "client_id must be the document's own URL"
     );
     assert!(matches!(invalid(json!({ "client_id": other, "redirect_uris": [] })).await, Err(ClientError::InvalidMetadata(_))));
     assert!(matches!(invalid(json!({ "client_id": other })).await, Err(ClientError::InvalidMetadata(_))));
-    assert!(matches!(invalid(json!({ "client_id": other, "redirect_uris": ["http://example.com/cb"] })).await, Err(ClientError::InvalidMetadata(_))), "https or loopback only");
+    assert!(
+        matches!(invalid(json!({ "client_id": other, "redirect_uris": ["http://example.com/cb"] })).await, Err(ClientError::InvalidMetadata(_))),
+        "https or loopback only"
+    );
     assert!(matches!(
         invalid(json!({ "client_id": other, "redirect_uris": ["https://other.example.org/cb"], "token_endpoint_auth_method": "client_secret_basic" })).await,
         Err(ClientError::InvalidMetadata(_))
@@ -117,11 +123,16 @@ async fn cimd_document_rules() {
         assert!(matches!(invalid(keyless.clone()).await, Err(ClientError::InvalidMetadata(_))), "{keyless}");
     }
     // Grant types, when listed, must include the authorization-code flow.
-    assert!(matches!(invalid(json!({ "client_id": other, "redirect_uris": cb, "grant_types": ["client_credentials"] })).await, Err(ClientError::InvalidMetadata(_))));
+    assert!(matches!(
+        invalid(json!({ "client_id": other, "redirect_uris": cb, "grant_types": ["client_credentials"] })).await,
+        Err(ClientError::InvalidMetadata(_))
+    ));
     // (A valid document is kept for a day: this one last.)
-    let keyed = invalid(json!({ "client_id": other, "redirect_uris": cb, "token_endpoint_auth_method": "private_key_jwt", "jwks_uri": "https://other.example.org/jwks.json" }))
-        .await
-        .unwrap();
+    let keyed = invalid(
+        json!({ "client_id": other, "redirect_uris": cb, "token_endpoint_auth_method": "private_key_jwt", "jwks_uri": "https://other.example.org/jwks.json" }),
+    )
+    .await
+    .unwrap();
     assert_eq!(keyed.client_name, "other.example.org");
 
     // It is kept with each grant, and listed: as long as a URL may be anywhere, and no longer.
@@ -166,11 +177,7 @@ async fn limited_endpoint(limiter: AddressLimiter, per_minute: u32) -> axum::Rou
 
     let mut config = AppConfig::default();
     config.mcp.oauth.rate_limit_per_minute = per_minute;
-    let router = Arc::new(ProxyRouter::new(
-        Arc::new(ProviderRegistry::new()),
-        Arc::new(GenerationCache::new(&CacheGlobalConfig::default())),
-        Arc::new(config),
-    ));
+    let router = Arc::new(ProxyRouter::new(Arc::new(ProviderRegistry::new()), Arc::new(GenerationCache::new(&CacheGlobalConfig::default())), Arc::new(config)));
     let state = Arc::new(AppState {
         router,
         db: Arc::new(crate::db::sqlite::SqliteDatabase::connect("sqlite::memory:").await.expect("in-memory sqlite")),
@@ -244,11 +251,7 @@ async fn a_dead_redis_keeps_the_429_answer_when_fail_closed_is_off() {
     assert_eq!(refused.headers().get("cache-control").expect("Cache-Control"), "no-store");
     let body: Value = serde_json::from_slice(&axum::body::to_bytes(refused.into_body(), 1 << 16).await.unwrap()).unwrap();
     assert_eq!(body["error"], "temporarily_unavailable", "{body}");
-    assert_eq!(
-        body["error_description"],
-        format!("too many sign-in requests from this network; try again in {wait} seconds"),
-        "{body}"
-    );
+    assert_eq!(body["error_description"], format!("too many sign-in requests from this network; try again in {wait} seconds"), "{body}");
 }
 
 #[test]
@@ -294,12 +297,7 @@ enum TestKey {
 impl TestKey {
     fn all() -> Vec<TestKey> {
         let rsa = || aws_lc_rs::rsa::KeyPair::generate(aws_lc_rs::rsa::KeySize::Rsa2048).unwrap();
-        vec![
-            TestKey::Rs256(rsa()),
-            TestKey::Ps256(rsa()),
-            TestKey::es256(),
-            TestKey::EdDsa(sig::Ed25519KeyPair::generate().unwrap()),
-        ]
+        vec![TestKey::Rs256(rsa()), TestKey::Ps256(rsa()), TestKey::es256(), TestKey::EdDsa(sig::Ed25519KeyPair::generate().unwrap())]
     }
 
     fn es256() -> TestKey {
@@ -485,9 +483,17 @@ async fn assertion_rules() {
     let parts: Vec<&str> = genuine.split('.').collect();
     let forged_claims = b64(json!({ "iss": SIGNED_CLIENT, "sub": SIGNED_CLIENT, "aud": ISSUER, "exp": now + 300, "jti": "forged" }).to_string().as_bytes());
     refused(format!("{}.{forged_claims}.{}", parts[0], parts[2]), "signature").await;
-    let unsigned = format!("{}.{}.", b64(br#"{"alg":"none"}"#), b64(json!({ "iss": SIGNED_CLIENT, "sub": SIGNED_CLIENT, "aud": ISSUER, "exp": now + 300 }).to_string().as_bytes()));
+    let unsigned = format!(
+        "{}.{}.",
+        b64(br#"{"alg":"none"}"#),
+        b64(json!({ "iss": SIGNED_CLIENT, "sub": SIGNED_CLIENT, "aud": ISSUER, "exp": now + 300 }).to_string().as_bytes())
+    );
     refused(unsigned, "'none'").await;
-    refused(key.sign(&json!({ "alg": "HS256", "kid": "k1" }), &json!({ "iss": SIGNED_CLIENT, "sub": SIGNED_CLIENT, "aud": ISSUER, "exp": now + 300 })), "'HS256'").await;
+    refused(
+        key.sign(&json!({ "alg": "HS256", "kid": "k1" }), &json!({ "iss": SIGNED_CLIENT, "sub": SIGNED_CLIENT, "aud": ISSUER, "exp": now + 300 })),
+        "'HS256'",
+    )
+    .await;
     refused("not.a.jwt".into(), "not a signed JWT").await;
     refused("two.parts".into(), "not a signed JWT").await;
 

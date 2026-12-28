@@ -43,11 +43,7 @@ impl SqliteDatabase {
         refuse_other_schemes(database_url)?;
         let options = SqliteConnectOptions::from_str(database_url)?;
         let named = database_url.starts_with("sqlite:");
-        let file = DatabaseFile {
-            path: options.get_filename().to_path_buf(),
-            creates: named && asks_to_create(database_url),
-            named,
-        };
+        let file = DatabaseFile { path: options.get_filename().to_path_buf(), creates: named && asks_to_create(database_url), named };
         if file.creates {
             // Empty for an in-memory database, and for a file in the working directory.
             if let Some(dir) = file.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
@@ -119,10 +115,7 @@ impl SqliteDatabase {
     /// A row's status and its `metadata` exactly as stored: the "before" a
     /// compare-and-swap on the column compares against.
     async fn status_and_metadata(&self, id: &str) -> Result<Option<(String, Option<String>)>, sqlx::Error> {
-        sqlx::query_as("SELECT status, metadata FROM generations WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await
+        sqlx::query_as("SELECT status, metadata FROM generations WHERE id = ?").bind(id).fetch_optional(&self.pool).await
     }
 }
 
@@ -201,9 +194,7 @@ impl DatabaseFile {
     /// The file can't be opened, or its directory made.
     fn cannot_open(&self, cause: &str) -> sqlx::Error {
         if !self.named {
-            return sqlx::Error::Configuration(
-                format!("litegen cannot open its SQLite database ({cause}): {READ_AS_A_FILE}; {URL_FORMS}").into(),
-            );
+            return sqlx::Error::Configuration(format!("litegen cannot open its SQLite database ({cause}): {READ_AS_A_FILE}; {URL_FORMS}").into());
         }
         let create = if self.creates { "" } else { "; add ?mode=rwc to the URL to have litegen create it" };
         sqlx::Error::Configuration(
@@ -263,9 +254,7 @@ fn is_in_flight(status: &str) -> bool {
 }
 
 fn metadata_cas_exhausted(id: &str) -> sqlx::Error {
-    sqlx::Error::Protocol(format!(
-        "metadata of generation {id} kept changing under {METADATA_CAS_ATTEMPTS} write attempts"
-    ))
+    sqlx::Error::Protocol(format!("metadata of generation {id} kept changing under {METADATA_CAS_ATTEMPTS} write attempts"))
 }
 
 /// Claim an `Idempotency-Key` ([`IdempotencyStore::idempotency_begin_held`]),
@@ -335,9 +324,7 @@ async fn begin_idempotency(
         if state != "completed" && !in_files {
             return Ok(IdempotencyBegin::InProgress);
         }
-        let headers: Vec<(String, String)> = headers
-            .and_then(|h| serde_json::from_str(&h).ok())
-            .unwrap_or_default();
+        let headers: Vec<(String, String)> = headers.and_then(|h| serde_json::from_str(&h).ok()).unwrap_or_default();
         return Ok(IdempotencyBegin::Replay(crate::db::StoredResponse {
             status: status.unwrap_or(200).clamp(100, 599) as u16,
             headers,
@@ -456,15 +443,8 @@ impl SqliteDatabase {
             return Ok(crate::db::GenerationWrite::Written);
         }
         // Zero rows: the job has ended, or there is no such row.
-        let exists: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM generations WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(if exists.is_some() {
-            crate::db::GenerationWrite::AlreadyTerminal
-        } else {
-            crate::db::GenerationWrite::Missing
-        })
+        let exists: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM generations WHERE id = ?").bind(id).fetch_optional(&self.pool).await?;
+        Ok(if exists.is_some() { crate::db::GenerationWrite::AlreadyTerminal } else { crate::db::GenerationWrite::Missing })
     }
 
     pub(super) async fn claim_active_generations(
@@ -525,11 +505,11 @@ impl SqliteDatabase {
              WHERE poll_claimed_by = ?1 AND status IN ('pending', 'processing') \
                AND id IN (SELECT value FROM json_each(?3))",
         )
-            .bind(claimant)
-            .bind(hold)
-            .bind(serde_json::Value::from(ids.to_vec()).to_string())
-            .execute(&self.pool)
-            .await?;
+        .bind(claimant)
+        .bind(hold)
+        .bind(serde_json::Value::from(ids.to_vec()).to_string())
+        .execute(&self.pool)
+        .await?;
         Ok(renewed.rows_affected())
     }
 
@@ -551,11 +531,7 @@ impl SqliteDatabase {
             unasked_generation_cols(SQLITE_UNASKED)
         );
         // As many as there are, so a row at a time.
-        let mut rows = sqlx::query_as::<_, GenerationRow>(&sql)
-            .bind(org_id)
-            .bind(app_id)
-            .bind(app_id)
-            .fetch(&self.pool);
+        let mut rows = sqlx::query_as::<_, GenerationRow>(&sql).bind(org_id).bind(app_id).bind(app_id).fetch(&self.pool);
         let mut jobs = Vec::new();
         while let Some(row) = futures::TryStreamExt::try_next(&mut rows).await? {
             jobs.push(unasked_from_row(row));
@@ -575,20 +551,16 @@ impl SqliteDatabase {
     }
 
     pub(super) async fn purge_idempotency_keys(&self, limit: u32) -> Result<u64, sqlx::Error> {
-        let done = sqlx::query("DELETE FROM idempotency_keys WHERE rowid IN (SELECT rowid FROM idempotency_keys WHERE created_at < ? ORDER BY created_at LIMIT ?)")
-            .bind(self.now() - crate::db::IDEMPOTENCY_TTL)
-            .bind(i64::from(limit))
-            .execute(&self.pool)
-            .await?;
+        let done =
+            sqlx::query("DELETE FROM idempotency_keys WHERE rowid IN (SELECT rowid FROM idempotency_keys WHERE created_at < ? ORDER BY created_at LIMIT ?)")
+                .bind(self.now() - crate::db::IDEMPOTENCY_TTL)
+                .bind(i64::from(limit))
+                .execute(&self.pool)
+                .await?;
         Ok(done.rows_affected())
     }
 
-    pub(super) async fn update_request_log_status(
-        &self,
-        id: &str,
-        status: &str,
-        error: Option<&str>,
-    ) -> Result<(), sqlx::Error> {
+    pub(super) async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
         // Re-stamp the latency of an ASYNC row when it settles.
         //
         // `/v1/stats` percentiles sample `latency_ms` over rows with
@@ -611,11 +583,11 @@ impl SqliteDatabase {
             WHERE id = ?
             "#,
         )
-            .bind(status)
-            .bind(error.map(storable))
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        .bind(status)
+        .bind(error.map(storable))
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -624,10 +596,10 @@ impl SqliteDatabase {
 
     pub(super) async fn purge_request_artifacts(&self, before: chrono::DateTime<chrono::Utc>, limit: u32) -> Result<u64, sqlx::Error> {
         let done = sqlx::query(&delete_artifacts("created_at < ?1 ORDER BY created_at", "?2"))
-        .bind(request_log_time(before))
-        .bind(i64::from(limit))
-        .execute(&self.pool)
-        .await?;
+            .bind(request_log_time(before))
+            .bind(i64::from(limit))
+            .execute(&self.pool)
+            .await?;
         Ok(done.rows_affected())
     }
 
@@ -689,18 +661,14 @@ impl SqliteDatabase {
         Ok(())
     }
 
-    pub(super) async fn atomic_charge_tokens(
-        &self,
-        id: &Uuid,
-        cost_usd: f64,
-    ) -> Result<f64, sqlx::Error> {
+    pub(super) async fn atomic_charge_tokens(&self, id: &Uuid, cost_usd: f64) -> Result<f64, sqlx::Error> {
         // Wrap the increment-and-read in a single transaction so concurrent
         // charges don't double-read the same intermediate state. The
         // RETURNING clause hands us the post-update value atomically.
         let mut tx = self.pool.begin().await?;
         let row: Option<(f64,)> = sqlx::query_as(
             "UPDATE api_keys SET tokens_used = tokens_used + ? \
-             WHERE id = ? RETURNING tokens_used"
+             WHERE id = ? RETURNING tokens_used",
         )
         .bind(cost_usd)
         .bind(id.to_string())
@@ -710,7 +678,13 @@ impl SqliteDatabase {
         row.map(|r| r.0).ok_or(sqlx::Error::RowNotFound)
     }
 
-    pub(super) async fn queue_webhook_alert(&self, id: &str, org_id: Option<&str>, alert: &crate::db::OutboxAlert, after: chrono::Duration) -> Result<bool, sqlx::Error> {
+    pub(super) async fn queue_webhook_alert(
+        &self,
+        id: &str,
+        org_id: Option<&str>,
+        alert: &crate::db::OutboxAlert,
+        after: chrono::Duration,
+    ) -> Result<bool, sqlx::Error> {
         let made = sqlx::query(
             "INSERT INTO webhook_outbox (id, generation_id, key_id, org_id, event, payload_json, next_attempt_at, created_at) \
              VALUES (?1, ?1, '', ?2, ?3, ?4, strftime('%Y-%m-%d %H:%M:%f', 'now', ?5), strftime('%Y-%m-%d %H:%M:%f', 'now')) ON CONFLICT DO NOTHING",
@@ -850,7 +824,12 @@ impl SqliteDatabase {
         Ok(done.rows_affected() > 0)
     }
 
-    pub(super) async fn redeliver_webhook_delivery(&self, key_id: &str, delivery_id: &str, cooldown: chrono::Duration) -> Result<crate::db::Redelivery, sqlx::Error> {
+    pub(super) async fn redeliver_webhook_delivery(
+        &self,
+        key_id: &str,
+        delivery_id: &str,
+        cooldown: chrono::Duration,
+    ) -> Result<crate::db::Redelivery, sqlx::Error> {
         let sql = format!(
             "UPDATE webhook_outbox \
              SET status = 'pending', attempts = 0, next_attempt_at = strftime('%Y-%m-%d %H:%M:%f', 'now'), \
@@ -860,12 +839,8 @@ impl SqliteDatabase {
                AND (redelivered_at IS NULL OR redelivered_at <= strftime('%Y-%m-%d %H:%M:%f', 'now', ?3)) \
              RETURNING {WEBHOOK_OUTBOX_COLS}"
         );
-        let redelivered = sqlx::query_as::<_, WebhookOutboxRow>(&sql)
-            .bind(delivery_id)
-            .bind(key_id)
-            .bind(sqlite_seconds(-cooldown))
-            .fetch_optional(&self.pool)
-            .await?;
+        let redelivered =
+            sqlx::query_as::<_, WebhookOutboxRow>(&sql).bind(delivery_id).bind(key_id).bind(sqlite_seconds(-cooldown)).fetch_optional(&self.pool).await?;
         if let Some(row) = redelivered {
             return Ok(crate::db::Redelivery::Redelivered(webhook_outbox_from_row(row)));
         }
@@ -1010,10 +985,7 @@ impl SqliteDatabase {
         ] {
             sqlx::query(stmt).bind(id).execute(&mut *tx).await?;
         }
-        let result = sqlx::query("DELETE FROM applications WHERE id = ?")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        let result = sqlx::query("DELETE FROM applications WHERE id = ?").bind(id).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok((result.rows_affected() > 0).then(|| jobs.into_iter().map(|job| job.id).collect()))
     }
@@ -1193,13 +1165,7 @@ pub(crate) fn compute_percentiles(rows: Vec<(i64,)>, window_minutes: i64) -> Lat
         let idx = rank.saturating_sub(1).min(n - 1);
         values[idx]
     };
-    LatencyPercentiles {
-        p50_ms: percentile(50.0),
-        p95_ms: percentile(95.0),
-        p99_ms: percentile(99.0),
-        sample_count: n as u64,
-        window_minutes,
-    }
+    LatencyPercentiles { p50_ms: percentile(50.0), p95_ms: percentile(95.0), p99_ms: percentile(99.0), sample_count: n as u64, window_minutes }
 }
 
 /// `t` as the request log writes its `created_at` (`datetime('now')`:
@@ -1369,7 +1335,8 @@ async fn delete_jobs(tx: &mut sqlx::SqliteConnection, tenant: Tenant<'_>, limit:
     let (mut deleted, mut files) = (0, Vec::new());
     {
         // A limit of -1 is none.
-        let mut gone = sqlx::query_as::<_, (String, Option<String>, Option<String>, bool)>(&sql).bind(org).bind(app).bind(limit.map_or(-1, i64::from)).fetch(&mut *tx);
+        let mut gone =
+            sqlx::query_as::<_, (String, Option<String>, Option<String>, bool)>(&sql).bind(org).bind(app).bind(limit.map_or(-1, i64::from)).fetch(&mut *tx);
         while let Some((generation, result_url, metadata, files_deleted)) = gone.try_next().await? {
             deleted += 1;
             if !files_deleted {
@@ -1471,8 +1438,7 @@ mod tests {
     async fn org_provider_credential_roundtrip() {
         let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
         // org FK target
-        sqlx::query("INSERT INTO organizations (id, name, slug, created_at) VALUES ('o1','Org1','org1',datetime('now'))")
-            .execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO organizations (id, name, slug, created_at) VALUES ('o1','Org1','org1',datetime('now'))").execute(db.pool()).await.unwrap();
 
         db.upsert_org_provider_credential("o1", "openai", "CT", "NONCE", Some("…1234")).await.unwrap();
         assert_eq!(db.get_org_provider_credential("o1", "openai").await.unwrap(), Some(("CT".into(), "NONCE".into())));
@@ -1494,8 +1460,7 @@ mod tests {
     #[tokio::test]
     async fn resolves_org_credential_for_request() {
         let db = SqliteDatabase::connect("sqlite::memory:").await.unwrap();
-        sqlx::query("INSERT INTO organizations (id, name, slug, created_at) VALUES ('o1','O','o1',datetime('now'))")
-            .execute(db.pool()).await.unwrap();
+        sqlx::query("INSERT INTO organizations (id, name, slug, created_at) VALUES ('o1','O','o1',datetime('now'))").execute(db.pool()).await.unwrap();
         db.upsert_org_provider_credential("o1", "mock", "CT", "N", Some("…1")).await.unwrap();
         // get_org_provider_credential is what the resolver now calls:
         assert!(db.get_org_provider_credential("o1", "mock").await.unwrap().is_some());

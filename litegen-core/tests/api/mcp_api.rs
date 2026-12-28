@@ -49,13 +49,7 @@ async fn discover_answers_on_current_protocol() {
 #[tokio::test]
 async fn get_is_405() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
-    let req = Request::builder()
-        .method("GET")
-        .uri("/mcp")
-        .header("host", "localhost")
-        .header("accept", "text/event-stream")
-        .body(Body::empty())
-        .unwrap();
+    let req = Request::builder().method("GET").uri("/mcp").header("host", "localhost").header("accept", "text/event-stream").body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
@@ -118,11 +112,7 @@ async fn public_host_passes_and_foreign_host_is_403() {
     let (app, _db, _dir) = mcp_support::app(|c| c.server.public_base_url = Some("https://app.example.com/api".into())).await;
     let ok = Mcp::new(&app, "/mcp").host("app.example.com").rpc("server/discover", json!({})).await;
     assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
-    let origin_ok = Mcp::new(&app, "/mcp")
-        .host("app.example.com")
-        .header("origin", "https://app.example.com")
-        .rpc("server/discover", json!({}))
-        .await;
+    let origin_ok = Mcp::new(&app, "/mcp").host("app.example.com").header("origin", "https://app.example.com").rpc("server/discover", json!({})).await;
     assert_eq!(origin_ok.status, StatusCode::OK, "the public origin itself is allowed: {}", origin_ok.body);
     let foreign = Mcp::new(&app, "/mcp").host("evil.example").rpc("server/discover", json!({})).await;
     assert_eq!(foreign.status, StatusCode::FORBIDDEN, "{}", foreign.body);
@@ -254,14 +244,7 @@ async fn legacy_and_current_protocols_list_tools() {
 // ─── Task 6: tools/call through the API router ────────────────────────────────
 
 fn text_of(result: &serde_json::Value) -> String {
-    result["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|c| c["type"] == "text")
-        .filter_map(|c| c["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+    result["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "text").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")
 }
 
 /// What a result says beside its data. It is in the data: a client that shows
@@ -282,10 +265,8 @@ fn is_error(result: &serde_json::Value) -> bool {
 async fn generate_image_with_mock_returns_data() {
     let (app, _db, _dir) = mcp_support::secured_app(Mode::SingleTenant).await;
     let key = mcp_support::create_key(&app, "generate,read").await;
-    let result = Mcp::new(&app, "/mcp")
-        .bearer(&key)
-        .call("generate_image", json!({ "model": "mock/image-gen", "prompt": "a red cube", "preview": false }))
-        .await;
+    let result =
+        Mcp::new(&app, "/mcp").bearer(&key).call("generate_image", json!({ "model": "mock/image-gen", "prompt": "a red cube", "preview": false })).await;
     assert!(!is_error(&result), "{result}");
     let first = &result["structuredContent"]["data"][0];
     assert!(first.get("url").is_some() || first.get("b64_json").is_some(), "{result}");
@@ -315,9 +296,7 @@ async fn get_model_with_slash_id() {
 #[tokio::test]
 async fn bad_arguments_return_api_error() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
-    let rpc = Mcp::new(&app, "/mcp")
-        .rpc("tools/call", json!({ "name": "generate_image", "arguments": { "model": "mock/image-gen", "prompt": 5 } }))
-        .await;
+    let rpc = Mcp::new(&app, "/mcp").rpc("tools/call", json!({ "name": "generate_image", "arguments": { "model": "mock/image-gen", "prompt": 5 } })).await;
     assert!(rpc.error.is_none(), "a bad argument is a tool error, not a protocol error: {}", rpc.body);
     let result = rpc.result.unwrap();
     assert!(is_error(&result), "{result}");
@@ -348,16 +327,10 @@ async fn budget_is_enforced_through_mcp() {
     let admin_key = mcp_support::create_key(&app, "generate,read,admin").await;
     let (key_id, key) = mcp_support::create_key_with_id(&app, "generate").await;
 
-    let set = Mcp::new(&app, "/admin/mcp")
-        .bearer(&admin_key)
-        .call("set_key_limits", json!({ "id": key_id, "max_budget_usd": 0.0000001 }))
-        .await;
+    let set = Mcp::new(&app, "/admin/mcp").bearer(&admin_key).call("set_key_limits", json!({ "id": key_id, "max_budget_usd": 0.0000001 })).await;
     assert!(!is_error(&set), "{set}");
 
-    let result = Mcp::new(&app, "/mcp")
-        .bearer(&key)
-        .call("generate_image", json!({ "model": "mock/expensive-image", "prompt": "x", "preview": false }))
-        .await;
+    let result = Mcp::new(&app, "/mcp").bearer(&key).call("generate_image", json!({ "model": "mock/expensive-image", "prompt": "x", "preview": false })).await;
     assert!(is_error(&result), "{result}");
     assert!(text_of(&result).contains("budget_exceeded"), "{result}");
 }
@@ -474,10 +447,27 @@ async fn list_models_is_a_short_list_to_choose_from() {
     let result = Mcp::new(&app, "/mcp").call("list_models", json!({})).await;
     let models = result["structuredContent"]["data"].as_array().unwrap();
     assert!(models.len() > 20, "{}", models.len());
-    let kept = ["id", "name", "description", "provider", "media_type", "task", "status", "replaced_by", "is_available", "base_cost_usd", "tags", "needs_image", "usd_per_second", "default_seconds"];
+    let kept = [
+        "id",
+        "name",
+        "description",
+        "provider",
+        "media_type",
+        "task",
+        "status",
+        "replaced_by",
+        "is_available",
+        "base_cost_usd",
+        "tags",
+        "needs_image",
+        "usd_per_second",
+        "default_seconds",
+    ];
     // What nearly every model says is said once, for all of them.
     assert!(result["structuredContent"]["_compact"].as_str().unwrap().contains("unless it says otherwise"), "{result}");
-    assert!(models.iter().any(|m| m["task"] == "segment") && models.iter().all(|m| m["task"] != "generate" && m["status"] != "active" && m["is_available"] != true));
+    assert!(
+        models.iter().any(|m| m["task"] == "segment") && models.iter().all(|m| m["task"] != "generate" && m["status"] != "active" && m["is_available"] != true)
+    );
     // One that makes nothing from words alone says so, and a clip what its seconds cost.
     let one = |id: &str| models.iter().find(|m| m["id"] == id).unwrap_or_else(|| panic!("{id} isn't listed"));
     assert_eq!((&one("mock/remove-background")["needs_image"], &one("mock/image-gen")["needs_image"]), (&json!(true), &serde_json::Value::Null));
@@ -597,9 +587,7 @@ async fn generate_image_includes_preview_and_link() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
     // mock/visual-image-gen draws its picture (mock/image-gen's is one pixel);
     // 1024x1024 exercises the downscale.
-    let result = Mcp::new(&app, "/mcp")
-        .call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a red cube", "size": "1024x1024" }))
-        .await;
+    let result = Mcp::new(&app, "/mcp").call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a red cube", "size": "1024x1024" })).await;
     assert!(!is_error(&result), "{result}");
 
     let images = blocks(&result, "image");
@@ -656,9 +644,8 @@ async fn an_image_that_is_not_kept_comes_back_whole() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
     let mcp = Mcp::new(&app, "/mcp");
     for preview in [true, false] {
-        let result = mcp
-            .call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a red cube", "keep_outputs": false, "preview": preview }))
-            .await;
+        let result =
+            mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a red cube", "keep_outputs": false, "preview": preview })).await;
         assert!(!is_error(&result), "{result}");
         let files = embedded(&result);
         assert_eq!(files.len(), 1, "preview {preview}: {result}");
@@ -695,7 +682,10 @@ async fn segment_image_takes_the_image_by_generation_or_url() {
     // A picture written as a URL is the picture.
     let inline = {
         use base64::Engine as _;
-        format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(litegen::providers::image::visual_mock::generate_visual_image_png("a knight")))
+        format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(litegen::providers::image::visual_mock::generate_visual_image_png("a knight"))
+        )
     };
     let result = mcp.call("segment_image", ask(json!({ "image_url": inline }))).await;
     assert!(!is_error(&result), "{result}");
@@ -1056,9 +1046,7 @@ async fn segmentation_masks_come_back_as_files() {
 #[tokio::test]
 async fn preview_false_has_no_image() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
-    let result = Mcp::new(&app, "/mcp")
-        .call("generate_image", json!({ "model": "mock/image-gen", "prompt": "a red cube", "preview": false }))
-        .await;
+    let result = Mcp::new(&app, "/mcp").call("generate_image", json!({ "model": "mock/image-gen", "prompt": "a red cube", "preview": false })).await;
     assert!(!is_error(&result), "{result}");
     assert!(blocks(&result, "image").is_empty(), "{result}");
 }
@@ -1069,10 +1057,7 @@ async fn convert_round_trip() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
     let triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     let result = Mcp::new(&app, "/mcp")
-        .call(
-            "convert_3d_model",
-            json!({ "from": "obj", "to": "glb", "data_base64": base64::engine::general_purpose::STANDARD.encode(triangle) }),
-        )
+        .call("convert_3d_model", json!({ "from": "obj", "to": "glb", "data_base64": base64::engine::general_purpose::STANDARD.encode(triangle) }))
         .await;
     assert!(!is_error(&result), "{result}");
     let resource = blocks(&result, "resource");
@@ -1184,10 +1169,7 @@ async fn wait_sends_progress() {
     let id = job["structuredContent"]["id"].as_str().unwrap().to_string();
 
     let rpc = mcp
-        .rpc(
-            "tools/call",
-            json!({ "name": "wait_for_generation", "arguments": { "id": id, "timeout_seconds": 3 }, "_meta": { "progressToken": "p1" } }),
-        )
+        .rpc("tools/call", json!({ "name": "wait_for_generation", "arguments": { "id": id, "timeout_seconds": 3 }, "_meta": { "progressToken": "p1" } }))
         .await;
     assert_eq!(rpc.status, StatusCode::OK, "{}", rpc.body);
     let progress: Vec<&serde_json::Value> = rpc.notifications.iter().filter(|n| n["method"] == "notifications/progress").collect();
@@ -1262,10 +1244,7 @@ async fn sse_has_no_buffering_header() {
     let job = mcp.call("generate_3d_model", json!({ "model": "mock/mesh-3d", "prompt": "a fox" })).await;
     let id = job["structuredContent"]["id"].as_str().unwrap().to_string();
     let rpc = mcp
-        .rpc(
-            "tools/call",
-            json!({ "name": "wait_for_generation", "arguments": { "id": id, "timeout_seconds": 1 }, "_meta": { "progressToken": "p" } }),
-        )
+        .rpc("tools/call", json!({ "name": "wait_for_generation", "arguments": { "id": id, "timeout_seconds": 1 }, "_meta": { "progressToken": "p" } }))
         .await;
     let content_type = rpc.headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
     assert!(content_type.starts_with("text/event-stream"), "progress needs a stream: {content_type}");
@@ -1380,12 +1359,8 @@ async fn an_mcp_call_is_charged_once_against_the_generation_body_budget() {
     let args = json!({ "model": "mock/image-gen", "prompt": "x".repeat(13 * 1024 * 1024) });
     let head = |text: &str| text.chars().take(300).collect::<String>();
     // The same body sent directly fits the budget and is validated.
-    let direct = Request::builder()
-        .method("POST")
-        .uri("/v1/images/cost")
-        .header("content-type", "application/json")
-        .body(Body::from(args.to_string()))
-        .unwrap();
+    let direct =
+        Request::builder().method("POST").uri("/v1/images/cost").header("content-type", "application/json").body(Body::from(args.to_string())).unwrap();
     let (status, _, body) = raw(&app, direct).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{}", head(&body));
     assert!(body.contains("\"prompt_too_long\""), "{}", head(&body));
@@ -1633,7 +1608,8 @@ async fn everything_replaced(app: &axum::Router) -> Vec<Replaced> {
         "api_key": "sk-test-123456", "api_base": "https://user:pw@openai.example.com/v1", "model_mapping": { "a": "b" }, "extra_headers": { "X-Team": "art" },
         "options": { "note": "x" }, "region": "eu-west-1", "credentials_extra": { "workspace_id": "w1" }, "enabled": false
     });
-    let access = json!({ "mode": "signed", "owner_scope": "app", "signed_url_ttl_seconds": 600, "keep_outputs": true, "retention_days": 30, "signed_links": "litegen" });
+    let access =
+        json!({ "mode": "signed", "owner_scope": "app", "signed_url_ttl_seconds": 600, "keep_outputs": true, "retention_days": 30, "signed_links": "litegen" });
     let storage = json!({
         "backend": "s3", "bucket_name": "theirs", "region": "eu-west-1", "endpoint_url": "https://s3.example.com", "custom_public_url": "https://cdn.example.com",
         "path_prefix": "litegen", "access_key_id": "AKIATEST", "secret_access_key": "secret", "credential_mode": "access_key", "fallback_to_litegen_store": false
@@ -1720,7 +1696,12 @@ async fn tightening_a_key_does_not_lift_its_budget() {
         assert!(said.contains(part), "{part:?}: {said}");
     }
     // What it names can be sent back as it is.
-    let kept = mcp.call("set_key_limits", json!({ "id": id, "allowed_models": ["mock/image-gen"], "max_budget_usd": 10, "budget_duration": "1mo", "soft_budget_usd": null })).await;
+    let kept = mcp
+        .call(
+            "set_key_limits",
+            json!({ "id": id, "allowed_models": ["mock/image-gen"], "max_budget_usd": 10, "budget_duration": "1mo", "soft_budget_usd": null }),
+        )
+        .await;
     assert!(!is_error(&kept), "{kept}");
     let now = &mcp.call("get_key_limits", json!({ "id": id })).await["structuredContent"];
     assert_eq!((&now["max_budget_usd"], &now["budget_duration"], &now["soft_budget_usd"]), (&json!(10.0), &json!("1mo"), &json!(null)), "{now}");
@@ -1771,7 +1752,16 @@ async fn a_key_sets_limits_of_its_organization_without_its_id() {
     let admin = mcp_support::create_key(&app, "read,admin").await;
     let mcp = Mcp::new(&app, "/admin/mcp").bearer(&admin);
     let tools = mcp.tools().await;
-    for name in ["get_org_limits", "set_org_limits", "reset_org_limits", "delete_org_limits", "get_member_limits", "set_member_limits", "reset_member_limits", "delete_member_limits"] {
+    for name in [
+        "get_org_limits",
+        "set_org_limits",
+        "reset_org_limits",
+        "delete_org_limits",
+        "get_member_limits",
+        "set_member_limits",
+        "reset_member_limits",
+        "delete_member_limits",
+    ] {
         let schema = &tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name}"))["inputSchema"];
         let required = schema["required"].as_array().cloned().unwrap_or_default();
         assert!(!required.contains(&json!("id")), "{name}: {required:?}");
@@ -2081,7 +2071,11 @@ async fn an_agent_names_customers_and_tags_in_their_own_letters() {
     let said = text_of(&refused);
     assert!(is_error(&refused) && said.contains("idempotency_key must be 1 to 255 visible ASCII characters"), "{said}");
     let long = mcp.call("generate_image", ask(json!({ "end_user": "x".repeat(300) }))).await;
-    assert!(is_error(&long) && text_of(&long).contains("end_user") && !text_of(&long).contains("x-litegen"), "by the argument, not the header: {}", text_of(&long));
+    assert!(
+        is_error(&long) && text_of(&long).contains("end_user") && !text_of(&long).contains("x-litegen"),
+        "by the argument, not the header: {}",
+        text_of(&long)
+    );
 }
 
 // ─── What a job made can be fetched ───────────────────────────────────────────
@@ -2144,7 +2138,9 @@ async fn a_slow_image_asked_for_again_is_there_once_it_is_made() {
 #[tokio::test]
 async fn a_tool_call_takes_one_of_a_keys_requests() {
     let (app, _db, _dir) = mcp_support::secured_app(Mode::SingleTenant).await;
-    let key = async |scopes: &str, rpm: u32| mcp_support::create_key_from(&app, json!({ "name": format!("{rpm} a minute"), "scopes": scopes, "rpm_limit": rpm })).await.1;
+    let key = async |scopes: &str, rpm: u32| {
+        mcp_support::create_key_from(&app, json!({ "name": format!("{rpm} a minute"), "scopes": scopes, "rpm_limit": rpm })).await.1
+    };
     let refused = |result: &serde_json::Value| is_error(result) && text_of(result).contains("rate_limit_exceeded");
 
     let painter = key("generate", 3).await;
@@ -2269,7 +2265,10 @@ async fn an_agent_reads_everything_that_limits_it() {
 
     let (_, free) = mcp_support::create_key_with_id(&app, "generate").await;
     assert!(notes_of(&limits(&free).await).contains("Nothing limits you"), "whoever has no limit is told so still");
-    let set = Mcp::new(&app, "/admin/mcp").bearer(mcp_support::MASTER_KEY).call("set_app_allowed_models", json!({ "app_id": DEFAULT_APP_ID, "mode": "select", "models": ["mock/image-gen"] })).await;
+    let set = Mcp::new(&app, "/admin/mcp")
+        .bearer(mcp_support::MASTER_KEY)
+        .call("set_app_allowed_models", json!({ "app_id": DEFAULT_APP_ID, "mode": "select", "models": ["mock/image-gen"] }))
+        .await;
     assert!(!is_error(&set), "{set}");
     let told = limits(&free).await;
     assert_eq!(told["structuredContent"]["models_restricted_by"], json!(["app"]), "{told}");
@@ -2284,8 +2283,12 @@ async fn a_file_that_is_gone_is_no_link() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
     let mcp = Mcp::new(&app, "/mcp");
     let picture = a_picture(&mcp).await;
-    let mesh = mcp.call("generate_3d_model", json!({ "model": "mock/mesh-3d", "prompt": "a fox" })).await["structuredContent"]["id"].as_str().unwrap().to_string();
-    let clip = mcp.call("generate_video", json!({ "model": "mock/visual-video-gen", "prompt": "waves" })).await["structuredContent"]["id"].as_str().unwrap().to_string();
+    let mesh =
+        mcp.call("generate_3d_model", json!({ "model": "mock/mesh-3d", "prompt": "a fox" })).await["structuredContent"]["id"].as_str().unwrap().to_string();
+    let clip = mcp.call("generate_video", json!({ "model": "mock/visual-video-gen", "prompt": "waves" })).await["structuredContent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     for (id, status_tool) in [(picture, None), (mesh, Some("get_3d_model_status")), (clip, Some("get_video_status"))] {
         assert_eq!(mcp.call("wait_for_generation", json!({ "id": id })).await["structuredContent"]["status"], "completed", "{id}");
         let tools = ["get_generation", "wait_for_generation", "list_generation_assets"].into_iter().chain(status_tool);
@@ -2316,7 +2319,12 @@ async fn a_link_that_asks_for_a_key_says_so() {
         let made = mcp.call("generate_image", json!({ "model": "mock/visual-image-gen", "prompt": "a cube" })).await;
         let id = made["structuredContent"]["id"].as_str().unwrap().to_string();
         let mut answers = vec![("generate_image", made)];
-        for (tool, args) in [("get_generation", json!({ "id": id })), ("wait_for_generation", json!({ "id": id })), ("list_generation_assets", json!({ "id": id })), ("list_generations", json!({}))] {
+        for (tool, args) in [
+            ("get_generation", json!({ "id": id })),
+            ("wait_for_generation", json!({ "id": id })),
+            ("list_generation_assets", json!({ "id": id })),
+            ("list_generations", json!({})),
+        ] {
             answers.push((tool, mcp.call(tool, args).await));
         }
         for (tool, answer) in answers {
@@ -2335,12 +2343,20 @@ async fn a_link_that_asks_for_a_key_says_so() {
 async fn a_path_on_the_users_computer_is_answered_with_create_upload() {
     let (app, _db, _dir) = mcp_support::app(|_| {}).await;
     let mcp = Mcp::new(&app, "/mcp");
-    let image = |kind: &str, value: &str| ("generate_image", json!({ "model": "mock/base64-refs-image", "prompt": "at night", "reference_images": [{ "type": kind, "value": value, "role": "init" }] }));
+    let image = |kind: &str, value: &str| {
+        (
+            "generate_image",
+            json!({ "model": "mock/base64-refs-image", "prompt": "at night", "reference_images": [{ "type": kind, "value": value, "role": "init" }] }),
+        )
+    };
     for (tool, args) in [
         image("url", "~/Desktop/photo.png"),
         image("url", "file:///Users/me/photo.png"),
         image("base64", "/Users/me/photo.png"),
-        ("generate_video", json!({ "model": "mock/extend-video", "prompt": "on", "source_video": { "type": "url", "value": "/Users/me/clip.gif", "format": "gif" } })),
+        (
+            "generate_video",
+            json!({ "model": "mock/extend-video", "prompt": "on", "source_video": { "type": "url", "value": "/Users/me/clip.gif", "format": "gif" } }),
+        ),
         ("generate_3d_model", json!({ "model": "mock/rig-3d", "source_model": { "type": "url", "value": r"C:\me\fox.glb", "format": "glb" } })),
         ("segment_image", json!({ "model": "mock/segment-image", "image_url": "~/photo.png", "prompts": [{ "type": "box", "x": 0, "y": 0, "w": 8, "h": 8 }] })),
         ("convert_3d_model", json!({ "source_url": "/Users/me/fox.glb", "to": "obj" })),

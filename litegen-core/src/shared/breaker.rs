@@ -38,11 +38,7 @@ impl RedisBreaker {
     /// A breaker that opens after `threshold` consecutive failures (at least 1)
     /// and probes again `recovery` after it opened.
     pub fn new(threshold: u32, recovery: Duration) -> Self {
-        Self {
-            threshold: threshold.max(1),
-            recovery,
-            state: Mutex::new(State { phase: Phase::Closed, failures: 0 }),
-        }
+        Self { threshold: threshold.max(1), recovery, state: Mutex::new(State { phase: Phase::Closed, failures: 0 }) }
     }
 
     /// Whether a call may go to Redis at `now`. When the breaker is open and

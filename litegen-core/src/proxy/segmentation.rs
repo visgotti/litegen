@@ -87,7 +87,8 @@ mod tests {
     #[test]
     fn a_coloured_mask_on_transparency_becomes_white_on_black_with_its_box() {
         // Blue where selected, transparent elsewhere; one translucent pixel.
-        let mut img = RgbaImage::from_fn(20, 10, |x, y| if (4..9).contains(&x) && (2..5).contains(&y) { Rgba([0, 0, 255, 255]) } else { Rgba([255, 255, 255, 0]) });
+        let mut img =
+            RgbaImage::from_fn(20, 10, |x, y| if (4..9).contains(&x) && (2..5).contains(&y) { Rgba([0, 0, 255, 255]) } else { Rgba([255, 255, 255, 0]) });
         img.put_pixel(15, 8, Rgba([255, 255, 255, 40]));
         let m = normalise(&encode(&img), 20, 10, Some(0.7)).unwrap().unwrap();
         assert_eq!((m.bounds, m.score), (Region { x: 4, y: 2, w: 5, h: 3 }, Some(0.7)));

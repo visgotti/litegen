@@ -83,9 +83,7 @@ fn shape(scene: &Scene, anim_time: Option<f32>) -> Shape {
             let area = 0.5 * (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             s.triangles += 1;
             s.area += area;
-            s.volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-                + a[2] * (b[0] * c[1] - b[1] * c[0]))
-                / 6.0;
+            s.volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0;
             for k in 0..3 {
                 s.centroid[k] += area * (a[k] + b[k] + c[k]) / 3.0;
                 for v in [a, b, c] {
@@ -176,11 +174,8 @@ fn uv_layout(s: &Scene) -> Vec<(usize, Vec<(&'static str, u32)>)> {
         .expect("pose")
         .iter()
         .map(|wp| {
-            let mut bindings: Vec<(&'static str, u32)> = wp
-                .material
-                .and_then(|m| s.materials.get(m))
-                .map(|m| m.texture_refs().map(|(slot, r)| (slot.as_str(), r.uv_set)).collect())
-                .unwrap_or_default();
+            let mut bindings: Vec<(&'static str, u32)> =
+                wp.material.and_then(|m| s.materials.get(m)).map(|m| m.texture_refs().map(|(slot, r)| (slot.as_str(), r.uv_set)).collect()).unwrap_or_default();
             bindings.sort_unstable();
             (wp.uvs.len(), bindings)
         })
@@ -264,10 +259,7 @@ fn names_them_all(what: &str, noun: &str) -> bool {
 
 fn check_pair(name: &str, fixture: &Scene, from: MeshFormat, to: MeshFormat, opts: WriteOptions) {
     let ctx = format!("{name}: {from} -> {to}{}", if opts.self_contained { " (single file)" } else { "" });
-    let expected = from
-        .prepare(fixture, opts)
-        .and_then(|s| to.prepare(&s, opts))
-        .unwrap_or_else(|e| panic!("{ctx}: prepare: {e}"));
+    let expected = from.prepare(fixture, opts).and_then(|s| to.prepare(&s, opts)).unwrap_or_else(|e| panic!("{ctx}: prepare: {e}"));
     let (source, mut losses) = written(fixture, from, opts);
     let (got, more) = written(&source, to, opts);
     losses.extend(more);
@@ -360,10 +352,8 @@ fn check_pair(name: &str, fixture: &Scene, from: MeshFormat, to: MeshFormat, opt
     // Lights and cameras: all the fixture's survive where both containers
     // keep them and none elsewhere, and the two writes name each kind once
     // wherever they go, as "N light(s) […]" or "N camera(s) […]".
-    let counts: [(LossKind, bool, fn(&Scene) -> usize, &str); 2] = [
-        (LossKind::Lights, caps.lights, |s| s.lights.len(), " light(s) ["),
-        (LossKind::Cameras, caps.cameras, |s| s.cameras.len(), " camera(s) ["),
-    ];
+    let counts: [(LossKind, bool, fn(&Scene) -> usize, &str); 2] =
+        [(LossKind::Lights, caps.lights, |s| s.lights.len(), " light(s) ["), (LossKind::Cameras, caps.cameras, |s| s.cameras.len(), " camera(s) [")];
     for (kind, keeps, count, noun) in counts {
         let kept = if keeps { count(fixture) } else { 0 };
         assert_eq!(count(&expected), kept, "{ctx}: the expected scene's {kind}");
@@ -820,7 +810,13 @@ fn every_format_names_the_points_and_lines_it_cannot_hold() {
                 .filter(|l| fmt != MeshFormat::ThreeMf || !l.what.contains("node(s) without geometry"))
                 .collect();
             let named = |kind: LossKind| -> Vec<String> { with.iter().filter(|l| l.kind == kind).map(|l| l.what.clone()).collect() };
-            let says = |holds: bool, what: &str| -> Vec<String> { if holds { Vec::new() } else { vec![what.to_string()] } };
+            let says = |holds: bool, what: &str| -> Vec<String> {
+                if holds {
+                    Vec::new()
+                } else {
+                    vec![what.to_string()]
+                }
+            };
             assert_eq!(named(LossKind::Points), says(holds_points, "1 point primitive(s)"), "{ctx}");
             assert_eq!(named(LossKind::Lines), says(caps.lines, "1 line primitive(s)"), "{ctx}");
             if matches!(fmt, MeshFormat::Usda | MeshFormat::Usdc | MeshFormat::Usdz) {
@@ -831,7 +827,8 @@ fn every_format_names_the_points_and_lines_it_cannot_hold() {
                 // lines and points are stripped, and those are named above:
                 // a third line about the same nodes tells the caller nothing.
                 // A node that drew nothing to begin with is still named.
-                let without_geometry = |l: &[Loss]| -> Vec<String> { l.iter().filter(|l| l.what.contains("node(s) without geometry")).map(|l| l.what.clone()).collect() };
+                let without_geometry =
+                    |l: &[Loss]| -> Vec<String> { l.iter().filter(|l| l.what.contains("node(s) without geometry")).map(|l| l.what.clone()).collect() };
                 assert_eq!(without_geometry(&with), Vec::<String>::new(), "{ctx}: the nodes the strip emptied are not nodes without geometry: {with:?}");
                 let mut bare = wire.clone();
                 bare.add_root(super::scene::Node { name: Some("bare".into()), ..Default::default() });
@@ -908,16 +905,10 @@ fn points_to_stl_is_named() {
     let both = wire_keeping(&[Topology::Lines, Topology::Points]);
     assert_eq!(refused(&points, MeshFormat::Stl), named("stl holds triangles only; this scene has 9 points and no triangles"));
     assert_eq!(refused(&lines, MeshFormat::Stl), named("stl holds triangles only; this scene has 4 line segments and no triangles"));
-    assert_eq!(
-        refused(&both, MeshFormat::ThreeMf),
-        named("3mf holds triangles only; this scene has 4 line segments and 9 points and no triangles")
-    );
+    assert_eq!(refused(&both, MeshFormat::ThreeMf), named("3mf holds triangles only; this scene has 4 line segments and 9 points and no triangles"));
     assert_eq!(refused(&points, MeshFormat::Fbx), named("fbx holds triangles only; this scene has 9 points and no triangles"));
     // Collada holds lines, not points.
-    assert_eq!(
-        refused(&points, MeshFormat::Dae),
-        named("dae holds triangles and lines; this scene has 9 points and no triangles or lines")
-    );
+    assert_eq!(refused(&points, MeshFormat::Dae), named("dae holds triangles and lines; this scene has 9 points and no triangles or lines"));
     assert_eq!(refused(&lines, MeshFormat::Dae), None);
     // One of each is singular.
     let mut one = points.clone();
@@ -1059,14 +1050,25 @@ fn skinned_and_morphed_lines_pose_like_triangles() {
     // The comparisons bite: a line primitive posed without its skin, or
     // without its morph targets, is not where the triangles are.
     for (what, wrong) in [
-        ("skin", { let mut w = full.clone(); w.meshes[0].primitives[1].skin = None; w }),
-        ("morph targets", { let mut w = full.clone(); w.meshes[0].primitives[1].targets.clear(); w }),
+        ("skin", {
+            let mut w = full.clone();
+            w.meshes[0].primitives[1].skin = None;
+            w
+        }),
+        ("morph targets", {
+            let mut w = full.clone();
+            w.meshes[0].primitives[1].targets.clear();
+            w
+        }),
     ] {
         let at = |s: &Scene, topology: Topology| -> Vec<[f32; 3]> { drawn(s, Some(1.0), topology) };
         assert!(farthest(&at(&wrong, Topology::Lines), &at(&full, Topology::Lines)) > 0.05, "a line primitive without its {what} must be posed differently");
         let glb = MeshFormat::Glb.prepare(&wrong, WriteOptions::default()).expect("prepare");
         let (got, _) = written(&full, MeshFormat::Glb, WriteOptions::default());
-        assert!(farthest(&drawn(&glb, Some(1.0), Topology::Lines), &drawn(&got, Some(1.0), Topology::Lines)) > 0.05, "the round-trip comparison must see a line primitive without its {what}");
+        assert!(
+            farthest(&drawn(&glb, Some(1.0), Topology::Lines), &drawn(&got, Some(1.0), Topology::Lines)) > 0.05,
+            "the round-trip comparison must see a line primitive without its {what}"
+        );
     }
 
     // Every container that holds points or lines and a skin or a morph, in
@@ -1132,7 +1134,8 @@ fn skinned_and_morphed_lines_pose_like_triangles() {
             let ctx = format!("{fmt}{}", if opts.self_contained { " (single file)" } else { "" });
             let (got, _) = written(&full, fmt, opts);
             // PLY holds the points of a file with no faces or edges alone.
-            let kept = if fmt == MeshFormat::Ply { vec![Topology::Triangles, Topology::Lines] } else { vec![Topology::Triangles, Topology::Lines, Topology::Points] };
+            let kept =
+                if fmt == MeshFormat::Ply { vec![Topology::Triangles, Topology::Lines] } else { vec![Topology::Triangles, Topology::Lines, Topology::Points] };
             for topology in kept {
                 let (want, have) = (drawn(&full, None, topology), drawn(&got, None, topology));
                 assert!(!want.is_empty() && farthest(&want, &have) < 1e-5, "{ctx}: {topology:?} baked {} from the evaluator's", farthest(&want, &have));
@@ -1209,7 +1212,11 @@ fn obj_bakes_lines_to_world_space() {
         let (back, _) = written(&s, MeshFormat::Obj, opts);
         for topology in [Topology::Lines, Topology::Points] {
             let (source, read) = (drawn(&s, None, topology), drawn(&back, None, topology));
-            assert!(!source.is_empty() && farthest(&source, &read) < 1e-5, "{ctx}: {topology:?} read back {} from the source's world positions", farthest(&source, &read));
+            assert!(
+                !source.is_empty() && farthest(&source, &read) < 1e-5,
+                "{ctx}: {topology:?} read back {} from the source's world positions",
+                farthest(&source, &read)
+            );
         }
     }
 }
@@ -1348,7 +1355,9 @@ fn a_usdcat_crate_of_the_wire_fixture_reads_with_its_points_and_lines() {
     let r = read_scene(WIRE_USDC, MeshFormat::Usda, &NoSidecars).expect("read the crate");
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     let got = r.scene;
-    let count = |s: &Scene, t: Topology| -> usize { s.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology == t).map(|p| p.indices.len() / t.indices_per_element()).sum() };
+    let count = |s: &Scene, t: Topology| -> usize {
+        s.meshes.iter().flat_map(|m| &m.primitives).filter(|p| p.topology == t).map(|p| p.indices.len() / t.indices_per_element()).sum()
+    };
     assert_eq!(count(&got, Topology::Points), 9, "the 3 x 3 grid");
     assert_eq!(count(&got, Topology::Lines), 4, "the ring's four segments");
     assert_eq!(count(&got, Topology::Triangles), 12, "the cube");

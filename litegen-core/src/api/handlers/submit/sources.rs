@@ -79,7 +79,13 @@ fn unreadable(what: &str, why: &dyn std::fmt::Display) -> SourceError {
 /// bytes, takes too long to come ([`in_its_time`]) or there is no `room` for it
 /// ([`read_pieces`]). `None` when nothing is there. `what` names it in an
 /// error.
-pub(in crate::api) async fn read_stored(store: &dyn ImageStorage, key: &str, max: u64, room: &Room, what: &str) -> Result<Option<(Bytes, String)>, SourceError> {
+pub(in crate::api) async fn read_stored(
+    store: &dyn ImageStorage,
+    key: &str,
+    max: u64,
+    room: &Room,
+    what: &str,
+) -> Result<Option<(Bytes, String)>, SourceError> {
     let read = async {
         let Some(file) = store.open(key, None).await.map_err(|e| unreadable(what, &e))? else { return Ok(None) };
         let bytes = read_pieces(file.len, file.body, max, room.for_a_file(), what).await?;
@@ -197,9 +203,7 @@ pub(in crate::api::handlers) async fn resolve_source_video(
         Some(ParamSpec::SourceVideo(s)) => s,
         _ => return Err(refuse(SourceError::FormatUnsupported("this model takes no source_video".into()))),
     };
-    let not_chainable = |msg: String| {
-        (StatusCode::BAD_REQUEST, Json(err_body("source_not_chainable", &msg, Some("source_video"), &schema.id))).into_response()
-    };
+    let not_chainable = |msg: String| (StatusCode::BAD_REQUEST, Json(err_body("source_not_chainable", &msg, Some("source_video"), &schema.id))).into_response();
     // A vendor that works only on its own earlier generations takes no URL
     // or upload: refused before anything is fetched.
     if spec.own_generations_only && src.kind != SourceKind::Generation {
@@ -245,9 +249,8 @@ pub(in crate::api::handlers) async fn resolve_source_video(
     }
     // Reading a clip walks all of it, so not on a thread that serves others.
     let (clip, priced) = (bytes.clone(), crate::capabilities::pricing::priced_by_source(schema));
-    let read = tokio::task::spawn_blocking(move || {
-        if priced { crate::proxy::video_probe::measure(&clip) } else { Ok(crate::proxy::video_probe::probe(&clip)) }
-    });
+    let read =
+        tokio::task::spawn_blocking(move || if priced { crate::proxy::video_probe::measure(&clip) } else { Ok(crate::proxy::video_probe::probe(&clip)) });
     let media = read
         .await
         .unwrap_or_else(|e| {
@@ -255,10 +258,8 @@ pub(in crate::api::handlers) async fn resolve_source_video(
             Err("litegen cannot read this clip".into())
         })
         .map_err(|why| refuse(SourceError::FormatUnsupported(why)))?;
-    let duration_s = media
-        .duration_s
-        .filter(|d| *d > 0.0)
-        .ok_or_else(|| refuse(SourceError::FormatUnsupported("litegen cannot read the source clip's length".into())))?;
+    let duration_s =
+        media.duration_s.filter(|d| *d > 0.0).ok_or_else(|| refuse(SourceError::FormatUnsupported("litegen cannot read the source clip's length".into())))?;
     if let Some(min) = spec.min_duration_s.filter(|min| duration_s < *min - 1e-6) {
         return Err(refuse(SourceError::FormatUnsupported(format!("the source is {duration_s} s; this model takes at least {min} s"))));
     }
@@ -378,11 +379,8 @@ pub(in crate::api::handlers) async fn resolve_source_model(
         let memory = memory.filter(|has| !own || heavy::in_all().is_some_and(|most| (*has as u64) < most));
         prepare(bytes.clone(), &format, &spec_owned, most, draco, memory)
     };
-    let needed: fn(&SourceError) -> Option<usize> = if own {
-        |e| e.memory_needed().map(|needs| heavy::in_all().map_or(needs, |all| needs.min(all as usize)))
-    } else {
-        SourceError::memory_needed
-    };
+    let needed: fn(&SourceError) -> Option<usize> =
+        if own { |e| e.memory_needed().map(|needs| heavy::in_all().map_or(needs, |all| needs.min(all as usize))) } else { SourceError::memory_needed };
     let prepared = mesh_work(received as usize, needed, work).await.map_err(|e| match e {
         heavy::NotDone::NoRoom => SourceError::Busy,
         heavy::NotDone::Broke(e) => {
@@ -399,11 +397,8 @@ pub(in crate::api::handlers) async fn resolve_source_model(
     let mut chain_from = origin.clone();
     for _ in 0..8 {
         let Some(g) = chain_from.as_ref() else { break };
-        let animation = state
-            .registry
-            .resolve(&g.model)
-            .or_else(|| state.registry.retired(&g.model))
-            .is_some_and(|m| m.task == crate::capabilities::ModelTask::Animate);
+        let animation =
+            state.registry.resolve(&g.model).or_else(|| state.registry.retired(&g.model)).is_some_and(|m| m.task == crate::capabilities::ModelTask::Animate);
         if !animation {
             break;
         }
@@ -422,19 +417,12 @@ pub(in crate::api::handlers) async fn resolve_source_model(
     // animates the rig as it stored it, in its own names, so an animation
     // of it is delivered in this naming (`DeliveryPlan::for_request`). A
     // row whose plan is missing or does not read names none.
-    let joint_naming = chain_from
-        .as_ref()
-        .and_then(|g| g.metadata.as_ref()?["delivery"]["joint_naming"].as_str().map(str::to_string));
+    let joint_naming = chain_from.as_ref().and_then(|g| g.metadata.as_ref()?["delivery"]["joint_naming"].as_str().map(str::to_string));
     // Where the source's delivered mesh faces, by its own manifest: an
     // operation that keeps its source's axes faces there too.
-    let front = origin.as_ref().and_then(|g| {
-        g.metadata.as_ref()?["assets"]
-            .as_array()?
-            .iter()
-            .find(|a| a["kind"] == "mesh")?["scene"]["front"]
-            .as_str()
-            .map(str::to_string)
-    });
+    let front = origin
+        .as_ref()
+        .and_then(|g| g.metadata.as_ref()?["assets"].as_array()?.iter().find(|a| a["kind"] == "mesh")?["scene"]["front"].as_str().map(str::to_string));
     let mut record = serde_json::json!({
         "generation_id": origin.as_ref().map(|g| g.id.clone()),
         "sha256": prepared.sha256,
@@ -459,7 +447,6 @@ pub(in crate::api::handlers) async fn resolve_source_model(
     };
     Ok((input, record))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -584,7 +571,10 @@ mod tests {
     #[tokio::test]
     async fn a_source_with_no_room_now_is_answered_as_an_overloaded_server() {
         let ValidationRejection(status, body) = source_refusal(&SourceError::TooMuchNamed { most: 1024 }, "source_video", "m");
-        assert_eq!((status, body["error"]["code"].as_str(), body["error"]["param"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("source_too_large"), Some("source_video")));
+        assert_eq!(
+            (status, body["error"]["code"].as_str(), body["error"]["param"].as_str()),
+            (StatusCode::UNPROCESSABLE_ENTITY, Some("source_too_large"), Some("source_video"))
+        );
         assert!(body["error"]["message"].as_str().is_some_and(|m| m.contains("1024 bytes")), "{body}");
 
         let busy = source_refusal(&SourceError::Busy, "source_video", "m").into_response();

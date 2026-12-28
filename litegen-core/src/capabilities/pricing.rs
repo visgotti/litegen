@@ -11,8 +11,7 @@ use super::{ModelSchema, ParamSpec, PriceRule};
 use crate::types::BaseGenerationRequest;
 
 /// Derived facts a rule may name besides the model's params.
-pub const DERIVED_FACTS: &[&str] =
-    &["views", "added_views", "keyframes", "animations", "duration_seconds", "megapixels", "references", LONG_PROMPT_FACT];
+pub const DERIVED_FACTS: &[&str] = &["views", "added_views", "keyframes", "animations", "duration_seconds", "megapixels", "references", LONG_PROMPT_FACT];
 
 /// How many tokens of text a request sends its model past the first 1,000,
 /// which are part of a row's base price: what a vendor that bills text by the
@@ -42,10 +41,8 @@ impl PriceFacts {
     /// Facts from a validated request, or from the extras built from one:
     /// `params` is either, serialised (their priced fields share names).
     pub fn new(schema: &ModelSchema, base: &BaseGenerationRequest, params: &Value) -> Self {
-        let mut facts: Map<String, Value> = params
-            .as_object()
-            .map(|o| o.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default();
+        let mut facts: Map<String, Value> =
+            params.as_object().map(|o| o.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
         for (name, spec) in &schema.params {
             if !facts.contains_key(name) {
                 if let Some(default) = param_default(spec) {
@@ -73,8 +70,7 @@ impl PriceFacts {
             }
         }
         let views = roles().filter(|r| r.starts_with("view-")).count();
-        let keyframes: Vec<f64> =
-            base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).filter_map(|r| r.time_s).collect();
+        let keyframes: Vec<f64> = base.reference_images.iter().filter(|r| r.role.as_deref() == Some("keyframe")).filter_map(|r| r.time_s).collect();
         if views > 0 {
             facts.insert("views".into(), Value::from(views));
         }
@@ -224,11 +220,7 @@ impl PriceRule {
 /// for — an image model's `n`, else one (a multiview call, a video, a mesh).
 /// `params` is the validated request or the extras built from it, serialised.
 pub fn request_price_usd(schema: &ModelSchema, base: &BaseGenerationRequest, params: &Value) -> f64 {
-    let units = if schema.media_type == super::MediaType::Image && schema.task != super::ModelTask::Multiview {
-        f64::from(base.n.max(1))
-    } else {
-        1.0
-    };
+    let units = if schema.media_type == super::MediaType::Image && schema.task != super::ModelTask::Multiview { f64::from(base.n.max(1)) } else { 1.0 };
     unit_price_usd(schema, &PriceFacts::new(schema, base, params)) * units
 }
 
@@ -281,9 +273,14 @@ pub fn by_length(schema: &ModelSchema) -> ByLength {
     let usual = crate::capabilities::resolve_duration_seconds(schema, None);
     // Between two lengths that no rule tells apart the price is a straight line,
     // so its ends and the usual length say all of it.
-    let told_apart = schema.pricing.variable_pricing.iter().any(|rule| rule.when.keys().any(|fact| fact == "duration_seconds" || SOURCE_FACTS.contains(&fact.as_str())));
+    let told_apart =
+        schema.pricing.variable_pricing.iter().any(|rule| rule.when.keys().any(|fact| fact == "duration_seconds" || SOURCE_FACTS.contains(&fact.as_str())));
     let within = |min: f64, max: f64| -> Vec<f64> {
-        if told_apart { (min.ceil() as i64..=max.floor() as i64).map(|s| s as f64).chain([min, max]).collect() } else { vec![min, usual, max] }
+        if told_apart {
+            (min.ceil() as i64..=max.floor() as i64).map(|s| s as f64).chain([min, max]).collect()
+        } else {
+            vec![min, usual, max]
+        }
     };
     let lengths = match own {
         Some(ParamSpec::Int(s)) if !s.values.is_empty() => s.values.iter().map(|v| *v as f64).collect(),
@@ -377,7 +374,8 @@ models:
         unit_price_usd(m, &PriceFacts::new(m, &base(Value::Null, json!([])), &params))
     }
 
-    const VIDEO_PARAMS: &str = "      duration_seconds: { kind: float, min: 1, max: 10, default: 5 }\n      resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }";
+    const VIDEO_PARAMS: &str =
+        "      duration_seconds: { kind: float, min: 1, max: 10, default: 5 }\n      resolution: { kind: string, enum_values: [720p, 1080p], default: 720p }";
 
     #[test]
     fn a_per_second_rate_follows_the_clip_and_its_resolution() {
@@ -508,7 +506,8 @@ models:
         crate::capabilities::CapabilityRegistry::from_yaml_strs(&[("t.yaml", &yaml)]).unwrap().get("x/m").unwrap().clone()
     }
 
-    const EXTENDS: &str = "      duration_seconds: { kind: int, min: 2, max: 10, default: 6 }\n      resolution: { kind: string, enum_values: [480p, 720p], default: 480p }";
+    const EXTENDS: &str =
+        "      duration_seconds: { kind: int, min: 2, max: 10, default: 6 }\n      resolution: { kind: string, enum_values: [480p, 720p], default: 480p }";
 
     /// A vendor that bills the clip it is given beside the one it makes. fal's
     /// own example for Grok Imagine: "a 6-second 480p video from a 6-second
@@ -662,7 +661,8 @@ models:
     #[test]
     fn a_clip_made_of_keyframes_lasts_until_its_last_one() {
         let m = row("      {}", "        - { per_second_usd: 0.1 }");
-        let refs = json!([{ "type": "url", "value": "a", "role": "keyframe", "time_s": 0.0 }, { "type": "url", "value": "b", "role": "keyframe", "time_s": 7.0 }]);
+        let refs =
+            json!([{ "type": "url", "value": "a", "role": "keyframe", "time_s": 0.0 }, { "type": "url", "value": "b", "role": "keyframe", "time_s": 7.0 }]);
         let p = unit_price_usd(&m, &PriceFacts::new(&m, &base(Value::Null, refs), &json!({})));
         assert!((p - 0.7).abs() < 1e-9, "{p}");
     }

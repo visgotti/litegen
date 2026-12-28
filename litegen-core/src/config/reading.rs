@@ -69,7 +69,11 @@ fn written_in(value: &Value) -> String {
 
 /// The path of `key` in the section at `path`.
 fn below(path: &str, key: &str) -> String {
-    if path.is_empty() || key.starts_with('[') { format!("{path}{key}") } else { format!("{path}.{key}") }
+    if path.is_empty() || key.starts_with('[') {
+        format!("{path}{key}")
+    } else {
+        format!("{path}.{key}")
+    }
 }
 
 /// The names of litegen's own settings: the top level of its config file.

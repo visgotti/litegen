@@ -163,13 +163,17 @@ pub async fn named_mesh(shared: &McpShared, caller: &Caller, args: &mut JsonObje
             let read = uploads::read(&shared.state, Some(&caller.ctx), id, max_mesh_bytes(), &caller.rooms.files).await;
             (read.map_err(|e| e.message())?, None)
         }
-        (None, None, Some(url), None) if url.starts_with("data:") => (decoded(crate::util::content::strip_data_prefix(url).trim(), &caller.rooms.files)?.into(), None),
+        (None, None, Some(url), None) if url.starts_with("data:") => {
+            (decoded(crate::util::content::strip_data_prefix(url).trim(), &caller.rooms.files)?.into(), None)
+        }
         (None, None, Some(url), None) => {
             let path = url.split(['?', '#']).next().unwrap_or(url);
             let format = path.rsplit_once('.').and_then(|(_, extension)| MeshFormat::parse(extension));
             (file_at(shared, caller, url, max_mesh_bytes(), "source_url").await?, format)
         }
-        (None, None, None, Some(data)) if names_a_file(data) => return Err(by_upload("data_base64", "is where a file is, and not the file in base64", "source_upload_id")),
+        (None, None, None, Some(data)) if names_a_file(data) => {
+            return Err(by_upload("data_base64", "is where a file is, and not the file in base64", "source_upload_id"))
+        }
         (None, None, None, Some(data)) => (decoded(data.trim(), &caller.rooms.files)?.into(), None),
         _ => return Err(format!("give exactly one of {}", FILE_SOURCES.join(", "))),
     };
@@ -198,7 +202,9 @@ async fn mesh_of(shared: &McpShared, caller: &Caller, id: &str, index: Option<&V
     };
     let Some(file) = file else {
         let which = index.map(|i| format!("no file {i}")).unwrap_or_else(|| "no mesh".to_string());
-        return Err(format!("generation '{id}' has {which}. If it is still running, wait_for_generation says when it is done; list_generation_assets lists its files"));
+        return Err(format!(
+            "generation '{id}' has {which}. If it is still running, wait_for_generation says when it is done; list_generation_assets lists its files"
+        ));
     };
     let (kind, format) = (file["kind"].as_str().unwrap_or("file"), file["format"].as_str().unwrap_or_default());
     // A package is a zip of one, and the files of any other kind are pictures.
@@ -402,7 +408,11 @@ pub async fn as_it_stands(shared: &McpShared, caller: &Caller, spec: &ToolSpec, 
     let state: Value = serde_json::from_slice(&now.body).unwrap_or_default();
     let ended = ["completed", "failed", "cancelled"].iter().any(|end| state["status"] == *end);
     // What the first answer's headers say of the request holds still.
-    if ended { HttpReply { headers: reply.headers, ..now } } else { reply }
+    if ended {
+        HttpReply { headers: reply.headers, ..now }
+    } else {
+        reply
+    }
 }
 
 /// GET one of LiteGen's files, as the caller, into the room the call has, if it
@@ -443,7 +453,11 @@ pub async fn send(api: &axum::Router, req: Request<Body>, rooms: &Rooms, most: u
     match read {
         Ok(body) => HttpReply { status: parts.status, headers: parts.headers, body, file, too_long: false },
         Err(SourceError::TooLarge { .. }) if file => HttpReply { status: parts.status, headers: parts.headers, body: Bytes::new(), file, too_long: true },
-        Err(SourceError::TooLarge { .. }) => refused(StatusCode::BAD_GATEWAY, "reply_too_large", "The reply was larger than MCP can read. Ask for fewer rows (per_page), or call the HTTP API directly."),
+        Err(SourceError::TooLarge { .. }) => refused(
+            StatusCode::BAD_GATEWAY,
+            "reply_too_large",
+            "The reply was larger than MCP can read. Ask for fewer rows (per_page), or call the HTTP API directly.",
+        ),
         Err(e) => refused(StatusCode::from_u16(e.status()).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), e.code(), &e.message()),
     }
 }
@@ -504,9 +518,11 @@ fn memory_of_the_values(json: &[u8]) -> u64 {
             b'{' => memory += 640,
             b'[' | b',' => memory += 128,
             // Through the string, past what its backslashes escape.
-            b'"' => while rest.find(|b| matches!(b, b'"' | b'\\')).is_some_and(|b| *b == b'\\') {
-                rest.next();
-            },
+            b'"' => {
+                while rest.find(|b| matches!(b, b'"' | b'\\')).is_some_and(|b| *b == b'\\') {
+                    rest.next();
+                }
+            }
             _ => {}
         }
     }
@@ -536,7 +552,11 @@ mod tests {
             let asked = asked.clone();
             Room::new(move |from, to| {
                 asked.lock().unwrap().push((of, from, to));
-                if to <= most { Ok(()) } else { Err(NoRoom::Now) }
+                if to <= most {
+                    Ok(())
+                } else {
+                    Err(NoRoom::Now)
+                }
             })
         };
         let rooms = Rooms { files: room("files"), own: room("own") };
@@ -616,7 +636,12 @@ mod tests {
             ([(header::CONTENT_TYPE, "application/json")], json)
         };
         let api = axum::Router::new()
-            .route("/export", get(|| async { ([(header::CONTENT_TYPE, "text/csv")], Body::from_stream(futures::stream::iter(["id,a\n", "1,{[\n"].map(Ok::<_, std::io::Error>)))) }))
+            .route(
+                "/export",
+                get(|| async {
+                    ([(header::CONTENT_TYPE, "text/csv")], Body::from_stream(futures::stream::iter(["id,a\n", "1,{[\n"].map(Ok::<_, std::io::Error>))))
+                }),
+            )
             .route("/some", get(move || async move { nested(1000) }))
             .route("/too-many", get(move || async move { nested(60_000) }));
         let (wide, asked) = rooms(u64::MAX);

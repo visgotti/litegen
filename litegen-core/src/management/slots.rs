@@ -68,9 +68,7 @@ impl SharedSlot {
                             tracing::debug!(%member, "a parallel slot's lease is gone from Redis; it is no longer renewed");
                             break;
                         }
-                        Err(error) => {
-                            warn_upkeep(&error, "a slot's lease may run out under its request, and the cap then undercounts")
-                        }
+                        Err(error) => warn_upkeep(&error, "a slot's lease may run out under its request, and the cap then undercounts"),
                     }
                 }
             }
@@ -109,12 +107,7 @@ impl Drop for SharedSlot {
 /// A full cap is [`LimitRefusal::Exceeded`] with `retry_after_secs` 0: a slot
 /// frees when a request ends, not on a clock, and the 429 it becomes carries no
 /// `Retry-After`.
-pub async fn acquire_slot(
-    limiter: &RateLimiter,
-    entity_type: EntityType,
-    entity_id: &str,
-    max: u32,
-) -> Result<SlotGuard, LimitRefusal> {
+pub async fn acquire_slot(limiter: &RateLimiter, entity_type: EntityType, entity_id: &str, max: u32) -> Result<SlotGuard, LimitRefusal> {
     acquire_slot_with(limiter, entity_type, entity_id, max, SLOT_LEASE, SLOT_REFRESH_EVERY).await
 }
 
@@ -231,14 +224,7 @@ mod tests {
 
     /// Take a slot, trying again until the cap has room: a release is a task
     /// spawned by the drop, so it lands a moment later. Panics after 2 s.
-    async fn slot_within_2s(
-        limiter: &RateLimiter,
-        entity_type: EntityType,
-        id: &str,
-        max: u32,
-        lease: Duration,
-        refresh_every: Duration,
-    ) -> SlotGuard {
+    async fn slot_within_2s(limiter: &RateLimiter, entity_type: EntityType, id: &str, max: u32, lease: Duration, refresh_every: Duration) -> SlotGuard {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             match acquire_slot_with(limiter, entity_type, id, max, lease, refresh_every).await {
@@ -354,9 +340,7 @@ mod tests {
         let direct = SharedRedis::connect(&RedisSettings::from_url(&url), &prefix).await.unwrap();
         let held = |id: &str| {
             let (direct, set) = (direct.clone(), direct.key(&["slots", EntityType::Key.as_str(), id]));
-            async move {
-                direct.run(|mut c| async move { redis::cmd("ZCARD").arg(set).query_async::<i64>(&mut c).await }).await.unwrap()
-            }
+            async move { direct.run(|mut c| async move { redis::cmd("ZCARD").arg(set).query_async::<i64>(&mut c).await }).await.unwrap() }
         };
         // The script is loaded and the connection made while answers come
         // back, and that slot's release has landed before the replies stop.
@@ -461,11 +445,7 @@ mod tests {
         // for good; the release task holds one only until it has failed.
         let deadline = Instant::now() + Duration::from_secs(2);
         while Arc::strong_count(&shared) > baseline {
-            assert!(
-                Instant::now() < deadline,
-                "{} holders of the client are left; the refresher was not stopped",
-                Arc::strong_count(&shared) - baseline
-            );
+            assert!(Instant::now() < deadline, "{} holders of the client are left; the refresher was not stopped", Arc::strong_count(&shared) - baseline);
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

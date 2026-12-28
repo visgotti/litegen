@@ -418,10 +418,9 @@ use super::package::{self, NoSidecars, Package, PackageFile, Sidecars};
 use super::polygon::{triangulate, Triangulation, MAX_EAR_CLIP};
 use super::pose::{self, Moved};
 use super::scene::{
-    AlphaMode, AnimPath, Animation, Camera, Capabilities, Channel, Filter, Image, ImageFormat, Interpolation,
-    LayerSupport, Light, LightKind, Loss, LossKind, Material, MaterialSupport, MorphTarget, Node, Primitive, Projection,
-    Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef, TextureSlot, Topology, Transform, Wrap,
-    MAX_JOINTS, MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_VERTICES,
+    AlphaMode, AnimPath, Animation, Camera, Capabilities, Channel, Filter, Image, ImageFormat, Interpolation, LayerSupport, Light, LightKind, Loss, LossKind,
+    Material, MaterialSupport, MorphTarget, Node, Primitive, Projection, Sampler, Scene, SceneMesh, Skin, SkinWeights, Texture, TextureRef, TextureSlot,
+    Topology, Transform, Wrap, MAX_JOINTS, MAX_MORPH_TARGETS, MAX_NODES, MAX_SCENE_VERTICES,
 };
 use super::xml::Element;
 use super::{DaeMorphs, MeshError, MeshFormat, SceneRead, WriteOptions};
@@ -502,7 +501,6 @@ const MAX_CLIP_CHANNELS: usize = 2_000_000;
 /// columns of the interleaved `<p>` list; real files use a handful.
 const MAX_INPUT_OFFSET: usize = 64;
 
-
 /// Sampling rate for animation the writer bakes and the reader resamples.
 const RESAMPLE_FPS: f32 = 30.0;
 
@@ -549,7 +547,11 @@ fn unsupported(detail: impl fmt::Display) -> MeshError {
 /// refused ([`Budget::spend`]). What many refer to is kept, all the same.
 fn children<'a>(budget: &Budget, e: &'a Element) -> std::slice::Iter<'a, Element> {
     let paid = budget.spend(Cost::Visits, e.children.len(), "collada: the elements looked through");
-    if paid { e.children.iter() } else { <&[Element]>::default().iter() }
+    if paid {
+        e.children.iter()
+    } else {
+        <&[Element]>::default().iter()
+    }
 }
 
 /// Those with this local name, borrowing from the document rather than from
@@ -724,11 +726,7 @@ pub fn prepare(scene: &Scene, opts: WriteOptions) -> Result<Scene, MeshError> {
         let Scene { materials, textures, images, .. } = &mut s;
         for m in materials.iter_mut() {
             for (_, slot) in m.texture_slots_mut() {
-                let portable = slot
-                    .as_ref()
-                    .and_then(|r| textures.get(r.texture))
-                    .and_then(|t| images.get(t.image))
-                    .is_some_and(|im| im.format.is_universal());
+                let portable = slot.as_ref().and_then(|r| textures.get(r.texture)).and_then(|t| images.get(t.image)).is_some_and(|im| im.format.is_universal());
                 if !portable {
                     *slot = None;
                 }
@@ -796,9 +794,8 @@ fn kept_target_names(mesh: &mut SceneMesh) {
     if mesh.target_count() == 0 {
         return;
     }
-    mesh.target_names = (0..mesh.target_count())
-        .map(|i| ncname(mesh.target_names.get(i).map(String::as_str)).unwrap_or_else(|| format!("target{i}")))
-        .collect();
+    mesh.target_names =
+        (0..mesh.target_count()).map(|i| ncname(mesh.target_names.get(i).map(String::as_str)).unwrap_or_else(|| format!("target{i}"))).collect();
 }
 
 /// Every mesh with morph targets replaced, per node, by its geometry at that
@@ -895,11 +892,7 @@ fn reduce_material(m: &mut Material) {
     m.occlusion_strength = 1.0;
     m.metallic_roughness_texture = None;
     m.metallic = 0.0;
-    m.roughness = if m.roughness >= 1.0 {
-        1.0
-    } else {
-        roughness_from_shininess(shininess_from_roughness(m.roughness))
-    };
+    m.roughness = if m.roughness >= 1.0 { 1.0 } else { roughness_from_shininess(shininess_from_roughness(m.roughness)) };
     m.unlit = false;
     // Collada has transparency but no alpha test.
     match m.alpha_mode {
@@ -947,16 +940,9 @@ pub fn extra_losses(scene: &Scene, opts: WriteOptions) -> Vec<Loss> {
     }
     // Materials matching `f`, named (by scene index when unnamed).
     let pick = |f: &dyn Fn(&Material) -> bool| -> Vec<String> {
-        scene
-            .materials
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| f(m))
-            .map(|(i, m)| m.name.clone().unwrap_or_else(|| format!("#{i}")))
-            .collect()
+        scene.materials.iter().enumerate().filter(|(_, m)| f(m)).map(|(i, m)| m.name.clone().unwrap_or_else(|| format!("#{i}"))).collect()
     };
-    let weight_channels =
-        scene.animations.iter().flat_map(|a| &a.channels).filter(|c| c.path == AnimPath::Weights).count();
+    let weight_channels = scene.animations.iter().flat_map(|a| &a.channels).filter(|c| c.path == AnimPath::Weights).count();
     if weight_channels > 0 && opts.dae_morphs == DaeMorphs::Bake {
         push(
             LossKind::MorphTargets,
@@ -1199,9 +1185,7 @@ fn read_light(budget: &Budget, el: &Element, meter: f64) -> Result<(Light, Vec<S
             Some((Err(_), c)) => quoted(&c.text),
             None => "unstated".into(),
         };
-        return Err(format!(
-            "it is an ambient light, colour {colour}, which the scene does not carry: it holds directional, point and spot lights only"
-        ));
+        return Err(format!("it is an ambient light, colour {colour}, which the scene does not carry: it holds directional, point and spot lights only"));
     }
     let name = el.attr("name").filter(|n| !n.is_empty()).map(str::to_string);
     let mut kind = match shape.name.as_str() {
@@ -1270,10 +1254,7 @@ fn exact_light(budget: &Budget, t: &Element, kind: LightKind, meter: f64) -> Res
     let intensity = need("gltf_intensity")?;
     let range = optional_number(budget, t, "gltf_range")?;
     let kind = match kind {
-        LightKind::Spot { .. } => LightKind::Spot {
-            inner_cone: need("gltf_inner_cone_angle")? as f32,
-            outer_cone: need("gltf_outer_cone_angle")? as f32,
-        },
+        LightKind::Spot { .. } => LightKind::Spot { inner_cone: need("gltf_inner_cone_angle")? as f32, outer_cone: need("gltf_outer_cone_angle")? as f32 },
         other => other,
     };
     let mut notes = Vec::new();
@@ -1675,12 +1656,7 @@ fn root_name(bytes: &[u8]) -> Option<String> {
             }
             i += j + 1;
         } else if rest.first() == Some(&b'<') {
-            let name: Vec<u8> = rest[1..]
-                .iter()
-                .take_while(|b| !b.is_ascii_whitespace() && **b != b'/' && **b != b'>')
-                .take(256)
-                .copied()
-                .collect();
+            let name: Vec<u8> = rest[1..].iter().take_while(|b| !b.is_ascii_whitespace() && **b != b'/' && **b != b'>').take(256).copied().collect();
             let name = String::from_utf8(name).ok()?;
             return Some(name.rsplit(':').next().unwrap_or("").to_string());
         } else {
@@ -1749,10 +1725,7 @@ impl<'a> Doc<'a> {
         let e = match self.get(url) {
             Some(e) => e,
             None if !url.trim().starts_with('#') => {
-                return Err(unsupported(format!(
-                    "{at} refers to {}, outside this document; only #id references within the file are followed",
-                    quoted(url)
-                )))
+                return Err(unsupported(format!("{at} refers to {}, outside this document; only #id references within the file are followed", quoted(url))))
             }
             None => return Err(malformed(format!("{at} refers to {}, which is not in the document", quoted(url)))),
         };
@@ -1811,10 +1784,7 @@ impl View<'_> {
         if self.count == 0 {
             return Ok(());
         }
-        let last = (self.count - 1)
-            .checked_mul(self.stride)
-            .and_then(|x| x.checked_add(self.offset))
-            .and_then(|x| x.checked_add(self.comps.last()));
+        let last = (self.count - 1).checked_mul(self.stride).and_then(|x| x.checked_add(self.offset)).and_then(|x| x.checked_add(self.comps.last()));
         match last {
             Some(l) if l < len => Ok(()),
             _ => Err(malformed(format!(
@@ -1866,9 +1836,7 @@ fn view_of<'a>(doc: &Doc<'a>, source: &'a Element) -> Result<View<'a>, MeshError
         Some(url) => doc.get(url).ok_or_else(|| malformed(format!("{at} names {}, which is not in the document", quoted(url))))?,
         // The accessor's `source` is required; the array beside it is the
         // only thing it could have meant.
-        None => children(budget, source)
-            .find(|c| c.name.ends_with("_array"))
-            .ok_or_else(|| malformed(format!("{at} names no array")))?,
+        None => children(budget, source).find(|c| c.name.ends_with("_array")).ok_or_else(|| malformed(format!("{at} names no array")))?,
     };
     if !matches!(array.name.as_str(), "float_array" | "int_array" | "Name_array" | "IDREF_array" | "bool_array") {
         return Err(malformed(format!("{at} names a <{}>, not an array", clip(&array.name, 40))));
@@ -2299,11 +2267,7 @@ impl<'a> Reader<'a> {
         let id = arr.attr("id").unwrap_or("");
         if let Some(declared) = attr_count(arr, "count", &format!("<{}> {}", clip(&arr.name, 20), quoted(id)))? {
             if declared != n {
-                return Err(malformed(format!(
-                    "<{}> {} declares {declared} values and holds {n}",
-                    clip(&arr.name, 20),
-                    quoted(id)
-                )));
+                return Err(malformed(format!("<{}> {} declares {declared} values and holds {n}", clip(&arr.name, 20), quoted(id))));
             }
         }
         self.charge(n, &format!("array {}", quoted(id)))?;
@@ -2461,8 +2425,7 @@ impl<'a> Reader<'a> {
                         "triangles" | "polylist" | "polygons" | "trifans" | "tristrips" | "lines" | "linestrips" => {}
                         _ => continue,
                     }
-                    let vertices = vertices
-                        .ok_or_else(|| malformed(format!("geometry {} has primitives but no <vertices>", quoted(gid))))?;
+                    let vertices = vertices.ok_or_else(|| malformed(format!("geometry {} has primitives but no <vertices>", quoted(gid))))?;
                     if let Some(p) = self.primitive(gid, prim, vertices)? {
                         data.prims.push(p);
                     }
@@ -2524,8 +2487,7 @@ impl<'a> Reader<'a> {
         let mut stride = 0usize;
         for inp in kids(self.budget, prim, "input") {
             let semantic = inp.attr("semantic").ok_or_else(|| malformed(format!("{at} has an <input> without a semantic")))?;
-            let offset = attr_count(inp, "offset", &at)?
-                .ok_or_else(|| malformed(format!("{at} input {semantic} has no offset")))?;
+            let offset = attr_count(inp, "offset", &at)?.ok_or_else(|| malformed(format!("{at} input {semantic} has no offset")))?;
             if offset > MAX_INPUT_OFFSET {
                 return Err(malformed(format!("{at} input {semantic} has offset {offset}")));
             }
@@ -2550,10 +2512,7 @@ impl<'a> Reader<'a> {
         if stride == 0 {
             return Err(malformed(format!("{at} has no inputs")));
         }
-        let pos = ins
-            .iter()
-            .find(|i| i.semantic == "POSITION")
-            .ok_or_else(|| malformed(format!("{at} has no POSITION (VERTEX) input")))?;
+        let pos = ins.iter().find(|i| i.semantic == "POSITION").ok_or_else(|| malformed(format!("{at} has no POSITION (VERTEX) input")))?;
         if !pos.in_vertices {
             return Err(malformed(format!("{at} takes POSITION outside <vertices>, where skins and morphs cannot index it")));
         }
@@ -2837,9 +2796,7 @@ impl<'a> Reader<'a> {
             self.warn(format!("{at} has {degenerate} polygon(s) of fewer than 3 corners; they were skipped"));
         }
         if fanned_concave > 0 {
-            self.warn(format!(
-                "{at} has {fanned_concave} concave polygon(s) of more than {MAX_EAR_CLIP} corners; they were fan-triangulated"
-            ));
+            self.warn(format!("{at} has {fanned_concave} concave polygon(s) of more than {MAX_EAR_CLIP} corners; they were fan-triangulated"));
         }
         Ok((p, tris))
     }
@@ -3021,10 +2978,7 @@ impl<'a> Reader<'a> {
                 "transparency" => data.transparency = self.float_param(c, &params, &at)?,
                 "shininess" => data.shininess = self.float_param(c, &params, &at)?,
                 "index_of_refraction" => data.ior = self.index_of_refraction(c, &params, &at),
-                "bump" => self.warn_once(
-                    "bump",
-                    format!("{at}: bump maps are not carried (Collada does not say whether one is a height or a normal map)"),
-                ),
+                "bump" => self.warn_once("bump", format!("{at}: bump maps are not carried (Collada does not say whether one is a height or a normal map)")),
                 _ => {}
             }
         }
@@ -3041,12 +2995,7 @@ impl<'a> Reader<'a> {
         Ok(rc)
     }
 
-    fn color_or_texture(
-        &mut self,
-        e: &'a Element,
-        params: &HashMap<&'a str, &'a Element>,
-        at: &str,
-    ) -> Result<Option<TexSource>, MeshError> {
+    fn color_or_texture(&mut self, e: &'a Element, params: &HashMap<&'a str, &'a Element>, at: &str) -> Result<Option<TexSource>, MeshError> {
         for c in &e.children {
             match c.name.as_str() {
                 "color" => return Ok(Some(TexSource::Color(color4(&c.text, at)?))),
@@ -3078,12 +3027,7 @@ impl<'a> Reader<'a> {
                 },
                 _ => continue,
             };
-            let v = text
-                .trim()
-                .parse::<f32>()
-                .ok()
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| malformed(format!("{at} holds {}, not a number", quoted(text))))?;
+            let v = text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| malformed(format!("{at} holds {}, not a number", quoted(text))))?;
             return Ok(Some(v));
         }
         Ok(None)
@@ -3155,10 +3099,7 @@ impl<'a> Reader<'a> {
                 // accepts that too (its "#12530" fallback).
                 let direct = self.doc.by_id(name).filter(|e| e.name == "image");
                 if direct.is_some() {
-                    self.warn_once(
-                        "direct texture",
-                        format!("{at} names image {} directly instead of a sampler; it was used as one", quoted(name)),
-                    );
+                    self.warn_once("direct texture", format!("{at} names image {} directly instead of a sampler; it was used as one", quoted(name)));
                 }
                 direct
             }
@@ -3214,11 +3155,7 @@ impl<'a> Reader<'a> {
                 Some(format) => {
                     // Every `<image>` has a copy, and any number may name one file.
                     self.budget.charge(Cost::Images, data.len(), "collada: the images")?;
-                    self.scene.images.push(Image {
-                        name: img.attr("name").filter(|s| !s.is_empty()).map(str::to_string),
-                        format,
-                        data,
-                    });
+                    self.scene.images.push(Image { name: img.attr("name").filter(|s| !s.is_empty()).map(str::to_string), format, data });
                     Some(self.scene.images.len() - 1)
                 }
                 None => {
@@ -3285,13 +3222,7 @@ impl<'a> Reader<'a> {
 
     /// The scene material for a Collada material bound with `inputs`, as
     /// drawn by a primitive whose texture coordinate sets are `prim_sets`.
-    fn material(
-        &mut self,
-        mat: &'a Element,
-        sets: &TexcoordSets<'a>,
-        prim_sets: &[u32],
-        double_sided: bool,
-    ) -> Result<Option<usize>, MeshError> {
+    fn material(&mut self, mat: &'a Element, sets: &TexcoordSets<'a>, prim_sets: &[u32], double_sided: bool) -> Result<Option<usize>, MeshError> {
         let mid = mat.attr("id").unwrap_or("");
         let Some(fx) = self.material_effect(mat)? else { return Ok(None) };
         // Which scene UV set a texcoord name means for this primitive.
@@ -3324,7 +3255,8 @@ impl<'a> Reader<'a> {
             match uv_index(texcoord) {
                 Some(uv_set) => Some(TextureRef { texture: *texture, uv_set, transform: None }),
                 None => {
-                    let w = format!("material {}: the {what} texture's coordinates ({}) are not on the primitive; it was dropped", quoted(mid), quoted(texcoord));
+                    let w =
+                        format!("material {}: the {what} texture's coordinates ({}) are not on the primitive; it was dropped", quoted(mid), quoted(texcoord));
                     warnings.push(clip(&w, MAX_DETAIL).into_owned());
                     None
                 }
@@ -3395,10 +3327,7 @@ impl<'a> Reader<'a> {
                 if mode == "A_ONE" && Some(*image) == diffuse_image {
                     (factor, true)
                 } else {
-                    self.warn(format!(
-                        "material {}: opacity from a separate texture ({mode}) is not carried; it was ignored",
-                        quoted(mid)
-                    ));
+                    self.warn(format!("material {}: opacity from a separate texture ({mode}) is not carried; it was ignored", quoted(mid)));
                     (1.0, false)
                 }
             }
@@ -3808,11 +3737,7 @@ impl<'a> Reader<'a> {
         }
         self.budget.keep(super::budget::NODE, "collada: the nodes of the scene")?;
         let m = compose_ops(&ops)?;
-        let node = Node {
-            name: name.filter(|s| !s.is_empty()).map(|n| self.own(n)).transpose()?,
-            transform: Transform::from_matrix(m),
-            ..Default::default()
-        };
+        let node = Node { name: name.filter(|s| !s.is_empty()).map(|n| self.own(n)).transpose()?, transform: Transform::from_matrix(m), ..Default::default() };
         self.scene.nodes.push(node);
         let ir = self.scene.nodes.len() - 1;
         match parent {
@@ -3868,12 +3793,7 @@ impl<'a> Reader<'a> {
             if geom.prims.is_empty() {
                 continue;
             }
-            let key = format!(
-                "{:x}\u{1}{}\u{1}{:?}",
-                mat_ptr(elem),
-                part.binding.signature,
-                skin.as_ref().map(|(_, s, j)| (*s, *j))
-            );
+            let key = format!("{:x}\u{1}{}\u{1}{:?}", mat_ptr(elem), part.binding.signature, skin.as_ref().map(|(_, s, j)| (*s, *j)));
             resolved.push(Resolved { key, geom, binding: part.binding, skin, morph });
         }
         // Parts that share a skin (or have none) and carry no morph merge into
@@ -3898,7 +3818,8 @@ impl<'a> Reader<'a> {
             let mesh = match self.mesh_cache.get(&key) {
                 Some(&m) => m,
                 None => {
-                    let m = self.build_mesh(&members.iter().map(|r| (r.geom.clone(), r.binding.clone(), r.skin.clone(), r.morph.clone())).collect::<Vec<_>>())?;
+                    let m =
+                        self.build_mesh(&members.iter().map(|r| (r.geom.clone(), r.binding.clone(), r.skin.clone(), r.morph.clone())).collect::<Vec<_>>())?;
                     self.mesh_cache.insert(key, m);
                     m
                 }
@@ -4026,17 +3947,13 @@ impl<'a> Reader<'a> {
             // listed 1,024 times is decoded and copied 1,024 times.
             let need = count.saturating_mul(if base_nrm.is_some() { 6 } else { 3 });
             self.budget.charge(Cost::MorphValues, need, format_args!("collada: morph target {}", quoted(tid)))?;
-            let (values, view) =
-                self.vertices_stream(t, "POSITION")?.ok_or_else(|| malformed(format!("morph target {} has no POSITION", quoted(tid))))?;
+            let (values, view) = self.vertices_stream(t, "POSITION")?.ok_or_else(|| malformed(format!("morph target {} has no POSITION", quoted(tid))))?;
             if view.count != count || count != base.vertex_count {
                 return Err(malformed(format!("morph target {} has {} vertices and its base {count}", quoted(tid), view.count)));
             }
             let tp = triples(&values, &view);
-            let positions: Vec<[f32; 3]> = if md.relative {
-                tp
-            } else {
-                tp.iter().zip(&base_pos).map(|(t, b)| [t[0] - b[0], t[1] - b[1], t[2] - b[2]]).collect()
-            };
+            let positions: Vec<[f32; 3]> =
+                if md.relative { tp } else { tp.iter().zip(&base_pos).map(|(t, b)| [t[0] - b[0], t[1] - b[1], t[2] - b[2]]).collect() };
             let normals = match (&base_nrm, self.vertices_stream(t, "NORMAL")?) {
                 (Some(bn), Some((values, view))) if view.count == count => {
                     let tn = triples(&values, &view);
@@ -4130,10 +4047,7 @@ impl<'a> Reader<'a> {
             .filter_map(|e| self.nodes_by_element.get(&mat_ptr(e)).and_then(|v| v.first().copied()))
             .collect();
         if roots.len() < skeletons.len() {
-            self.warn(format!(
-                "skin {}: a <skeleton> names no node of the scene; its joints were looked up everywhere",
-                quoted(ctrl.attr("id").unwrap_or(""))
-            ));
+            self.warn(format!("skin {}: a <skeleton> names no node of the scene; its joints were looked up everywhere", quoted(ctrl.attr("id").unwrap_or(""))));
         }
         self.budget.charge(Cost::SkinEntries, sd.joints.len(), format_args!("collada: skin {}", quoted(ctrl.attr("id").unwrap_or(""))))?;
         let mut joints = Vec::with_capacity(sd.joints.len());
@@ -4147,9 +4061,10 @@ impl<'a> Reader<'a> {
                     .or_else(|| self.lookup_global(name, LookupKey::Id))
                     .or_else(|| self.lookup_global(name, LookupKey::Name))
             };
-            joints.push(found.ok_or_else(|| {
-                malformed(format!("skin {} joint {} matches no node of the scene", quoted(ctrl.attr("id").unwrap_or("")), quoted(name)))
-            })?);
+            joints.push(
+                found
+                    .ok_or_else(|| malformed(format!("skin {} joint {} matches no node of the scene", quoted(ctrl.attr("id").unwrap_or("")), quoted(name))))?,
+            );
         }
         let mut ibms = sd.ibms.clone();
         // "-1 refers to the bind shape": the vertex follows the instancing
@@ -4284,9 +4199,7 @@ impl<'a> Reader<'a> {
                     if let Some(&(start, end)) = under.get(&mat_ptr(a)) {
                         referenced = referenced.saturating_add(end - start);
                         if referenced > MAX_CLIP_CHANNELS {
-                            return Err(unsupported(format!(
-                                "the animation clips reference more than {MAX_CLIP_CHANNELS} channels in total"
-                            )));
+                            return Err(unsupported(format!("the animation clips reference more than {MAX_CLIP_CHANNELS} channels in total")));
                         }
                         chans.extend(start..end);
                     }
@@ -4302,13 +4215,19 @@ impl<'a> Reader<'a> {
                 let time = |k: &str| clip_el.attr(k).map(|v| v.trim().parse::<f32>().ok().filter(|f| f.is_finite()));
                 let window = match (time("start"), time("end")) {
                     (Some(None), _) | (_, Some(None)) => {
-                        self.warn_once("clip-time", format!("animation clip {} has a start or end that is not a number; it plays whole", quoted(clip_el.attr("id").unwrap_or(""))));
+                        self.warn_once(
+                            "clip-time",
+                            format!("animation clip {} has a start or end that is not a number; it plays whole", quoted(clip_el.attr("id").unwrap_or(""))),
+                        );
                         None
                     }
                     (s, e) => {
                         let (s, e) = (s.flatten().unwrap_or(0.0), e.flatten());
                         if e.is_some_and(|e| e < s) {
-                            self.warn_once("clip-time", format!("animation clip {} ends before it starts; it plays whole", quoted(clip_el.attr("id").unwrap_or(""))));
+                            self.warn_once(
+                                "clip-time",
+                                format!("animation clip {} ends before it starts; it plays whole", quoted(clip_el.attr("id").unwrap_or(""))),
+                            );
                             None
                         } else {
                             Some((s, e))
@@ -4319,10 +4238,7 @@ impl<'a> Reader<'a> {
             }
             let unclipped = in_a_clip.iter().filter(|f| !**f).count();
             if unclipped > 0 {
-                self.warn_once(
-                    "unclipped",
-                    format!("{unclipped} animation channel(s) are in no <animation_clip>; with clips present they were not read"),
-                );
+                self.warn_once("unclipped", format!("{unclipped} animation channel(s) are in no <animation_clip>; with clips present they were not read"));
             }
         }
         for (name, idx, window) in groups {
@@ -4361,10 +4277,7 @@ impl<'a> Reader<'a> {
                 let dim = if index.is_some() { 1 } else { targets };
                 let curve = self.shared_curve(sampler, dim, &at)?;
                 if self.morph_nodes.get(&controller).is_none_or(Vec::is_empty) {
-                    self.warn_once(
-                        &format!("unplaced {target}"),
-                        format!("{at} animates the weights of a morph no node of the scene draws; it was skipped"),
-                    );
+                    self.warn_once(&format!("unplaced {target}"), format!("{at} animates the weights of a morph no node of the scene draws; it was skipped"));
                 }
                 Aim::Morph(controller, (index, curve))
             }
@@ -4642,11 +4555,7 @@ impl<'a> Reader<'a> {
         // between samples nothing but dense keys can follow it.
         let grid = !all_step && (!whole_matrices || splines);
         let times = self.sample_times(curves.iter().map(|(_, _, c)| c.as_ref()), all_step, grid)?;
-        self.budget.charge(
-            Cost::Evaluations,
-            times.len().saturating_mul(curves.len() + ops.len()),
-            format_args!("collada: the animation of node {ir}"),
-        )?;
+        self.budget.charge(Cost::Evaluations, times.len().saturating_mul(curves.len() + ops.len()), format_args!("collada: the animation of node {ir}"))?;
         let is_root = self.is_root.get(ir).copied().unwrap_or(false);
         let mut tr = Vec::with_capacity(times.len() * 3);
         let mut rot = Vec::with_capacity(times.len() * 4);
@@ -4678,9 +4587,8 @@ impl<'a> Reader<'a> {
                     m = math::mat_mul(cm, &m);
                 }
             }
-            let (t3, mut q4, s3) = math::decompose_near(&m, prev_q).ok_or_else(|| {
-                unsupported(format!("node {ir} is animated into a sheared transform at t={t}, which TRS keys cannot express"))
-            })?;
+            let (t3, mut q4, s3) = math::decompose_near(&m, prev_q)
+                .ok_or_else(|| unsupported(format!("node {ir} is animated into a sheared transform at t={t}, which TRS keys cannot express")))?;
             if let Some(p) = prev_q {
                 if math::quat_dot(p, q4) < 0.0 {
                     q4 = [-q4[0], -q4[1], -q4[2], -q4[3]];
@@ -5042,9 +4950,7 @@ fn decode_hex(text: &str) -> Option<Vec<u8>> {
 /// `<double_sided>` anywhere in an `<extra>` of this element: GOOGLEEARTH,
 /// MAYA, MAX3D and FCOLLADA all spell it the same.
 fn double_sided_extra(budget: &Budget, e: &Element) -> bool {
-    kids(budget, e, "extra").any(|x| {
-        x.descendants_named("double_sided").iter().any(|d| matches!(d.text.trim(), "1" | "true" | "TRUE" | "True"))
-    })
+    kids(budget, e, "extra").any(|x| x.descendants_named("double_sided").iter().any(|d| matches!(d.text.trim(), "1" | "true" | "TRUE" | "True")))
 }
 
 /// Wrap modes from the MAYA `<extra>` of a `<texture>` (what three.js reads).
@@ -5130,12 +5036,7 @@ fn parse_ops(node: &Element) -> Result<Vec<Op<'_>>, MeshError> {
             "rotate" => OpKind::Rotate,
             "scale" => OpKind::Scale,
             "lookat" => OpKind::LookAt,
-            "skew" => {
-                return Err(unsupported(format!(
-                    "node {} has a <skew> transform, which this converter does not model",
-                    quoted(nid)
-                )))
-            }
+            "skew" => return Err(unsupported(format!("node {} has a <skew> transform, which this converter does not model", quoted(nid)))),
             _ => continue,
         };
         let want = match kind {
@@ -5285,11 +5186,7 @@ impl Ids {
     /// target address, where `.` selects a member (1.4.1 "Address Syntax":
     /// `node/sid.X`).
     fn make(&mut self, base: &str, fallback: &str) -> String {
-        let mut s: String = base
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
-            .take(64)
-            .collect();
+        let mut s: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' }).take(64).collect();
         if s.is_empty() {
             s = fallback.to_string();
         }
@@ -5591,8 +5488,7 @@ impl<'s> Writer<'s> {
         }
         let skinned_of: Vec<usize> = s.meshes.iter().map(|m| m.primitives.iter().filter(|p| p.skin.is_some()).count()).collect();
         for (i, n) in s.nodes.iter().enumerate() {
-            let w = (self.is_joint[i] && n.mesh.is_some())
-                .then(|| self.ids.make(&format!("{}-geometry", self.node_ids[i]), "geometry"));
+            let w = (self.is_joint[i] && n.mesh.is_some()).then(|| self.ids.make(&format!("{}-geometry", self.node_ids[i]), "geometry"));
             self.wrapper_ids.push(w);
             let skinned = match (n.mesh, n.skin) {
                 (Some(m), Some(_)) => skinned_of[m],
@@ -5716,12 +5612,7 @@ impl<'s> Writer<'s> {
         });
         // The skin controllers over a morph: one for each skinned primitive of
         // each (mesh, skin, set) a node draws through.
-        let skins: HashSet<(usize, usize, usize)> = s
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(ni, n)| Some((n.mesh?, n.skin?, self.node_set[ni]?)))
-            .collect();
+        let skins: HashSet<(usize, usize, usize)> = s.nodes.iter().enumerate().filter_map(|(ni, n)| Some((n.mesh?, n.skin?, self.node_set[ni]?))).collect();
         let (mut skin_controllers, mut skin_vertices, mut skin_joints) = (0usize, 0usize, 0usize);
         for (mi, ski, _) in skins {
             let joints = s.skins.get(ski).map_or(0, |k| k.joints.len());
@@ -5789,8 +5680,7 @@ impl<'s> Writer<'s> {
             return;
         }
         let pose = pose::default_pose(s);
-        let animated: HashSet<usize> =
-            s.animations.iter().flat_map(|a| &a.channels).filter(|c| c.path == AnimPath::Weights).map(|c| c.node).collect();
+        let animated: HashSet<usize> = s.animations.iter().flat_map(|a| &a.channels).filter(|c| c.path == AnimPath::Weights).map(|c| c.node).collect();
         let mut by_key: HashMap<(usize, Vec<u32>, Option<usize>), usize> = HashMap::new();
         for (ni, n) in s.nodes.iter().enumerate() {
             let Some(mi) = n.mesh else { continue };
@@ -6142,8 +6032,7 @@ impl<'s> Writer<'s> {
             // NORMALIZED blends absolute geometries, so the target is the base
             // moved by its offsets. A target with no normal offsets still
             // carries normals, the base's own: it must not blend toward none.
-            let positions: Vec<[f32; 3]> =
-                p.positions.iter().zip(&t.positions).map(|(b, o)| [b[0] + o[0], b[1] + o[1], b[2] + o[2]]).collect();
+            let positions: Vec<[f32; 3]> = p.positions.iter().zip(&t.positions).map(|(b, o)| [b[0] + o[0], b[1] + o[1], b[2] + o[2]]).collect();
             let normals: Option<Vec<[f32; 3]>> = p.normals.as_ref().map(|base| {
                 base.iter()
                     .enumerate()
@@ -6184,8 +6073,7 @@ impl<'s> Writer<'s> {
         let n = positions_in.len();
         let xyz = [("X", "float"), ("Y", "float"), ("Z", "float")];
         let positions = self.source(&format!("{gid}-positions"), "float_array", &join_f32(positions_in.iter().flatten().copied()), n * 3, n, 3, &xyz);
-        let normals = normals_in
-            .map(|ns| self.source(&format!("{gid}-normals"), "float_array", &join_f32(ns.iter().flatten().copied()), n * 3, n, 3, &xyz));
+        let normals = normals_in.map(|ns| self.source(&format!("{gid}-normals"), "float_array", &join_f32(ns.iter().flatten().copied()), n * 3, n, 3, &xyz));
         let mut uv_sources = Vec::new();
         for (set, uvs) in p.uvs.iter().enumerate().take(if base { UV_SETS } else { 0 }) {
             // V flipped to Collada's bottom-left origin. Both values in f64:
@@ -6234,10 +6122,7 @@ impl<'s> Writer<'s> {
                 self.out.empty("input", &[("semantic", "NORMAL"), ("source", &format!("#{nid}")), ("offset", "0")]);
             }
             for (set, sid) in &uv_sources {
-                self.out.empty(
-                    "input",
-                    &[("semantic", "TEXCOORD"), ("source", &format!("#{sid}")), ("offset", "0"), ("set", &set.to_string())],
-                );
+                self.out.empty("input", &[("semantic", "TEXCOORD"), ("source", &format!("#{sid}")), ("offset", "0"), ("set", &set.to_string())]);
             }
             let mut idx = String::with_capacity(p.indices.len() * 6);
             for (k, i) in p.indices.iter().enumerate() {
@@ -6384,15 +6269,11 @@ impl<'s> Writer<'s> {
         let mut clips = Vec::new();
         let mut open = false;
         for (ai, a) in s.animations.iter().enumerate() {
-            let nodes: BTreeSet<usize> =
-                a.channels.iter().filter(|c| c.path != AnimPath::Weights).map(|c| c.node).collect();
+            let nodes: BTreeSet<usize> = a.channels.iter().filter(|c| c.path != AnimPath::Weights).map(|c| c.node).collect();
             // `Keep` writes the weight channels as well, which makes a clip
             // of weights alone worth writing.
-            let weight_nodes: BTreeSet<usize> = if self.morphs {
-                a.channels.iter().filter(|c| c.path == AnimPath::Weights).map(|c| c.node).collect()
-            } else {
-                BTreeSet::new()
-            };
+            let weight_nodes: BTreeSet<usize> =
+                if self.morphs { a.channels.iter().filter(|c| c.path == AnimPath::Weights).map(|c| c.node).collect() } else { BTreeSet::new() };
             if nodes.is_empty() && weight_nodes.is_empty() {
                 continue;
             }
@@ -6707,10 +6588,7 @@ impl<'s> Writer<'s> {
             self.out.open("instance_material", &[("symbol", &mid), ("target", &target)]);
             for set in sets {
                 let set_s = set.to_string();
-                self.out.empty(
-                    "bind_vertex_input",
-                    &[("semantic", &format!("UVSET{set}")), ("input_semantic", "TEXCOORD"), ("input_set", &set_s)],
-                );
+                self.out.empty("bind_vertex_input", &[("semantic", &format!("UVSET{set}")), ("input_semantic", "TEXCOORD"), ("input_set", &set_s)]);
             }
             self.out.close("instance_material");
         }
@@ -6750,11 +6628,11 @@ pub fn write(mesh: &Mesh) -> Result<Vec<u8>, MeshError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::fixtures;
     use super::super::fixtures::lightcam;
-    use super::super::package::MemorySidecars;
     use super::super::fixtures::sweeps::{layer_sweep, lean_layered, span};
+    use super::super::package::MemorySidecars;
+    use super::*;
 
     // ── builders ────────────────────────────────────────────────────────────
 
@@ -6877,12 +6755,8 @@ mod tests {
                             // writer drops zero weights and normalises.
                             let norm = |js: &[u16], ws: &[f32]| -> Vec<(u16, i64)> {
                                 let sum: f32 = ws.iter().filter(|w| **w > 0.0).sum();
-                                let mut out: Vec<(u16, i64)> = js
-                                    .iter()
-                                    .zip(ws)
-                                    .filter(|(_, w)| **w > 0.0)
-                                    .map(|(j, w)| (*j, (w / sum * 1e5).round() as i64))
-                                    .collect();
+                                let mut out: Vec<(u16, i64)> =
+                                    js.iter().zip(ws).filter(|(_, w)| **w > 0.0).map(|(j, w)| (*j, (w / sum * 1e5).round() as i64)).collect();
                                 out.sort();
                                 out
                             };
@@ -7106,11 +6980,7 @@ mod tests {
         // Names are NCNames too (1.4.1's type for `name`; SceneKit cuts a
         // name at its first space): letters of any script survive, the rest
         // become `_`.
-        let names: Vec<String> = root
-            .descendants_named("node")
-            .iter()
-            .filter_map(|n| n.attr("name").map(str::to_string))
-            .collect();
+        let names: Vec<String> = root.descendants_named("node").iter().filter_map(|n| n.attr("name").map(str::to_string)).collect();
         for want in ["_1_box", "box", "_____", "ünï__cødé"] {
             assert!(names.iter().any(|n| n == want), "{want} not among {names:?}");
         }
@@ -7123,19 +6993,15 @@ mod tests {
 
     /// `scene` written as `to` and read back with the files it wrote.
     fn through(scene: &Scene, to: MeshFormat, self_contained: bool) -> Scene {
-        let w = super::super::write_scene(scene, to, WriteOptions { self_contained, ..Default::default() })
-            .unwrap_or_else(|e| panic!("write {to}: {e}"));
-        super::super::read_scene(&w.package.files[0].bytes, to, &w.package.resolver())
-            .unwrap_or_else(|e| panic!("read {to}: {e}"))
-            .scene
+        let w = super::super::write_scene(scene, to, WriteOptions { self_contained, ..Default::default() }).unwrap_or_else(|e| panic!("write {to}: {e}"));
+        super::super::read_scene(&w.package.files[0].bytes, to, &w.package.resolver()).unwrap_or_else(|e| panic!("read {to}: {e}")).scene
     }
 
     /// Each distinct vertex of `p` as its position and its uv sets, in
     /// position order: a reader numbers vertices its own way (FBX's welds the
     /// corners of its polygons).
     fn corner_uvs(p: &Primitive) -> Vec<([f32; 3], Vec<[f32; 2]>)> {
-        let mut out: Vec<([f32; 3], Vec<[f32; 2]>)> =
-            (0..p.positions.len()).map(|v| (p.positions[v], p.uvs.iter().map(|set| set[v]).collect())).collect();
+        let mut out: Vec<([f32; 3], Vec<[f32; 2]>)> = (0..p.positions.len()).map(|v| (p.positions[v], p.uvs.iter().map(|set| set[v]).collect())).collect();
         out.sort_by_key(|(at, _)| at.map(f32::to_bits));
         out.dedup();
         out
@@ -7277,13 +7143,11 @@ mod tests {
             h
         }
         let file = |path: &str, hash: u64| (path.to_string(), format!("{hash:016x}"));
-        let got = [(MeshFormat::Dae, false), (MeshFormat::Dae, true), (MeshFormat::Fbx, false), (MeshFormat::Fbx, true)].map(
-            |(to, self_contained)| {
-                let opts = WriteOptions { self_contained, ..Default::default() };
-                let w = super::super::write_scene(&fixtures::textured(), to, opts).unwrap();
-                (to, self_contained, w.package.files.iter().map(|f| file(&f.path, fnv(&f.bytes))).collect::<Vec<_>>())
-            },
-        );
+        let got = [(MeshFormat::Dae, false), (MeshFormat::Dae, true), (MeshFormat::Fbx, false), (MeshFormat::Fbx, true)].map(|(to, self_contained)| {
+            let opts = WriteOptions { self_contained, ..Default::default() };
+            let w = super::super::write_scene(&fixtures::textured(), to, opts).unwrap();
+            (to, self_contained, w.package.files.iter().map(|f| file(&f.path, fnv(&f.bytes))).collect::<Vec<_>>())
+        });
         let want = [
             (MeshFormat::Dae, false, vec![file("model.dae", 0x028472e5241e208d), file("textures/quadrants.png", 0x952b1e0ad94254c4)]),
             (MeshFormat::Dae, true, vec![file("model.dae", 0x64560ce190f60ca1)]),
@@ -7379,9 +7243,8 @@ mod tests {
         let s = fixtures::morph();
         let channels = s.animations.iter().flat_map(|a| &a.channels).filter(|c| c.path == AnimPath::Weights).count();
         assert!(channels > 0, "the morph fixture animates its weights");
-        let weights_lost = |opts: WriteOptions| {
-            extra_losses(&s, opts).into_iter().filter(|l| l.kind == LossKind::MorphTargets).map(|l| l.what).collect::<Vec<_>>()
-        };
+        let weights_lost =
+            |opts: WriteOptions| extra_losses(&s, opts).into_iter().filter(|l| l.kind == LossKind::MorphTargets).map(|l| l.what).collect::<Vec<_>>();
         let bake = WriteOptions { dae_morphs: DaeMorphs::Bake, ..Default::default() };
         let keep = WriteOptions { dae_morphs: DaeMorphs::Keep, ..Default::default() };
         assert!(!capabilities(bake).morph_targets, "Bake writes no morph targets");
@@ -7449,11 +7312,7 @@ mod tests {
             .into_iter()
             .map(|m| {
                 let base = ref_id(m.attr("source").unwrap_or("")).to_string();
-                let ids = m
-                    .descendants_named("IDREF_array")
-                    .first()
-                    .map(|a| a.text.split_ascii_whitespace().map(str::to_string).collect())
-                    .unwrap_or_default();
+                let ids = m.descendants_named("IDREF_array").first().map(|a| a.text.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default();
                 (base, ids)
             })
             .collect()
@@ -7684,7 +7543,8 @@ mod tests {
         let t = text(&pkg);
         assert_eq!(t.matches("<instance_controller").count(), 3, "{t}");
         let node = t.find("<node id=\"sheet_node\"").unwrap();
-        let (part1, part2) = (t.find("<node id=\"sheet_node-morph1\"").expect("a node for the second"), t.find("<node id=\"sheet_node-morph2\"").expect("and the third"));
+        let (part1, part2) =
+            (t.find("<node id=\"sheet_node-morph1\"").expect("a node for the second"), t.find("<node id=\"sheet_node-morph2\"").expect("and the third"));
         assert!(node < part1 && part1 < part2, "the parts sit inside the node, after what it draws itself");
         assert_eq!(t[node..part1].matches("<instance_controller").count(), 1, "one on the node itself");
         assert_unique_ids(&super::super::xml::parse(&pkg.files[0].bytes).unwrap());
@@ -7721,8 +7581,7 @@ mod tests {
         let weights: Vec<Vec<f32>> = drawn.iter().map(|&i| back.meshes[back.nodes[i].mesh.unwrap()].weights.clone()).collect();
         assert_eq!(weights, [vec![0.25, 0.0], vec![1.0, 0.5], vec![1.0, 0.5], vec![0.0, 1.0]]);
         assert_eq!(back.nodes[drawn[1]].mesh, back.nodes[drawn[2]].mesh, "the copies with one set of weights share a mesh");
-        let animated: Vec<usize> =
-            back.animations[0].channels.iter().filter(|c| c.path == AnimPath::Weights).map(|c| c.node).collect();
+        let animated: Vec<usize> = back.animations[0].channels.iter().filter(|c| c.path == AnimPath::Weights).map(|c| c.node).collect();
         assert_eq!(animated, [drawn[0]], "only the first node's weights are animated");
         assert_posed_alike(&fixture, &back, 1e-5, "instances");
     }
@@ -7775,8 +7634,7 @@ mod tests {
     /// The morph fixture with its one weight channel replaced.
     fn morph_with_weight_keys(interpolation: Interpolation, times: &[f32], values: &[f32]) -> Scene {
         let mut s = fixtures::morph();
-        s.animations[0].channels[0] =
-            Channel { node: 0, path: AnimPath::Weights, interpolation, times: times.to_vec(), values: values.to_vec() };
+        s.animations[0].channels[0] = Channel { node: 0, path: AnimPath::Weights, interpolation, times: times.to_vec(), values: values.to_vec() };
         s
     }
 
@@ -7788,9 +7646,8 @@ mod tests {
         let step = morph_with_weight_keys(Interpolation::Step, &[0.5, 1.0, 1.5], &[0.9, 0.1, 0.2, 0.8, 0.6, 0.4]);
         let back = kept_back(&step);
         let node = back.nodes.iter().position(|n| n.mesh.is_some()).unwrap();
-        let weights_channel = |s: &Scene| {
-            s.animations.first().and_then(|a| a.channels.iter().find(|c| c.path == AnimPath::Weights)).cloned().expect("a weight channel")
-        };
+        let weights_channel =
+            |s: &Scene| s.animations.first().and_then(|a| a.channels.iter().find(|c| c.path == AnimPath::Weights)).cloned().expect("a weight channel");
         assert_eq!(weights_channel(&back).times[0], 0.0, "a key at 0");
         for t in [0.0, 0.25, 0.5, 0.75, 0.9998, 1.0, 1.25, 1.4998, 1.5, 1.9] {
             let (want, got) = (weights_of(&step, 0, 0, t), weights_of(&back, 0, node, t));
@@ -7862,9 +7719,8 @@ mod tests {
                 weight_channels += 1;
                 let element = by_id(&root, id);
                 assert_eq!(element.name, "source", "{name}: {target} names a <{}>, not a <source>", element.name);
-                let morph_weight = root.descendants_named("input").into_iter().any(|i| {
-                    i.attr("semantic") == Some("MORPH_WEIGHT") && i.attr("source").map(ref_id) == Some(id)
-                });
+                let morph_weight =
+                    root.descendants_named("input").into_iter().any(|i| i.attr("semantic") == Some("MORPH_WEIGHT") && i.attr("source").map(ref_id) == Some(id));
                 assert!(morph_weight, "{name}: {target}: no <targets> input MORPH_WEIGHT names it");
             }
             let controllers = root.descendants_named("morph").len();
@@ -7924,9 +7780,8 @@ mod tests {
         assert_eq!(kept.meshes[0].target_count(), 2);
         assert_eq!(kept.meshes[0].target_names, s.meshes[0].target_names);
         assert_eq!(kept.meshes[0].weights, s.meshes[0].weights);
-        let weights = |s: &Scene| -> Vec<Channel> {
-            s.animations.iter().flat_map(|a| a.channels.iter().filter(|c| c.path == AnimPath::Weights).cloned()).collect()
-        };
+        let weights =
+            |s: &Scene| -> Vec<Channel> { s.animations.iter().flat_map(|a| a.channels.iter().filter(|c| c.path == AnimPath::Weights).cloned()).collect() };
         assert_eq!(weights(&kept), weights(&s), "the weight channel is kept whole");
         // Bake applies the targets and drops the channel.
         let baked = prepare(&s, WriteOptions::default()).unwrap();
@@ -7976,20 +7831,10 @@ mod tests {
             targets: vec![MorphTarget { positions: vec![[0.0, 0.0, 1.0]; 3], normals: None }; targets],
             ..Default::default()
         };
-        let mesh = SceneMesh {
-            name: Some("shared".into()),
-            primitives: vec![primitive; primitives],
-            weights: vec![0.0; targets],
-            target_names: Vec::new(),
-        };
+        let mesh = SceneMesh { name: Some("shared".into()), primitives: vec![primitive; primitives], weights: vec![0.0; targets], target_names: Vec::new() };
         let mut s = Scene { meshes: vec![mesh], ..Default::default() };
         for i in 0..nodes {
-            s.add_root(Node {
-                name: Some(format!("n{i}")),
-                mesh: Some(0),
-                weights: Some(vec![(i + 1) as f32 / 10_000.0; targets]),
-                ..Default::default()
-            });
+            s.add_root(Node { name: Some(format!("n{i}")), mesh: Some(0), weights: Some(vec![(i + 1) as f32 / 10_000.0; targets]), ..Default::default() });
         }
         s
     }
@@ -8126,12 +7971,7 @@ mod tests {
             targets: vec![MorphTarget { positions: vec![[0.0, 0.0, 1.0]; 3], normals: None }; targets],
             ..Default::default()
         };
-        let mesh = SceneMesh {
-            name: Some("wide".into()),
-            primitives: vec![primitive; primitives],
-            weights: vec![0.0; targets],
-            target_names: Vec::new(),
-        };
+        let mesh = SceneMesh { name: Some("wide".into()), primitives: vec![primitive; primitives], weights: vec![0.0; targets], target_names: Vec::new() };
         let mut s = Scene { meshes: vec![mesh], ..Default::default() };
         s.add_root(Node { name: Some("wide_node".into()), mesh: Some(0), ..Default::default() });
         s.animations.push(Animation {
@@ -8175,18 +8015,11 @@ mod tests {
         assert!(times * 60 <= pose::MAX_RESAMPLED_VALUES, "counted by target alone, the clip passes");
         assert!(times * 60 * 60 * 3 > pose::MAX_RESAMPLED_VALUES, "counted as Keep writes it, it does not");
         let keep = super::super::write_scene(&s, MeshFormat::Dae, keep_opts());
-        assert!(
-            matches!(&keep, Err(MeshError::Unsupported(m)) if m.contains("keyed values")),
-            "Keep refuses it before sampling anything: {:?}",
-            keep.err()
-        );
+        assert!(matches!(&keep, Err(MeshError::Unsupported(m)) if m.contains("keyed values")), "Keep refuses it before sampling anything: {:?}", keep.err());
         // The refusal names the weights the clip has and the values a key
         // writes for them, so the number that crossed the cap is in it (DM13).
         let Err(MeshError::Unsupported(message)) = &keep else { unreachable!("matched above") };
-        assert!(
-            message.contains("60 morph weights, written as 10800 values a key"),
-            "the refusal names both counts: {message}"
-        );
+        assert!(message.contains("60 morph weights, written as 10800 values a key"), "the refusal names both counts: {message}");
         // Bake writes no weight animation, so the same scene passes.
         let bake = super::super::write_scene(&s, MeshFormat::Dae, WriteOptions::default());
         assert!(bake.is_ok(), "Bake passes the budget: {:?}", bake.err());
@@ -8204,11 +8037,7 @@ mod tests {
         let MeshError::Unsupported(message) = err else { panic!("unsupported: {err:?}") };
         assert_eq!(
             message,
-            format!(
-                "the animation would resample to more than {} keyed values (clip 0: 0 nodes, {} morph weights)",
-                pose::MAX_RESAMPLED_VALUES,
-                12 * 1024
-            )
+            format!("the animation would resample to more than {} keyed values (clip 0: 0 nodes, {} morph weights)", pose::MAX_RESAMPLED_VALUES, 12 * 1024)
         );
     }
 
@@ -8219,19 +8048,12 @@ mod tests {
         // reader will give back: an unnamed target `target{i}`, a name with a
         // space the underscored one.
         let mut fixture = fixtures::morph();
-        let cases: [(Vec<String>, [&str; 2]); 2] = [
-            (vec![String::new(), "has space".into()], ["target0", "has_space"]),
-            (Vec::new(), ["target0", "target1"]),
-        ];
+        let cases: [(Vec<String>, [&str; 2]); 2] = [(vec![String::new(), "has space".into()], ["target0", "has_space"]), (Vec::new(), ["target0", "target1"])];
         for (names, want) in cases {
             fixture.meshes[0].target_names = names;
             let prepared = prepare(&fixture, keep_opts()).unwrap();
             assert_eq!(prepared.meshes[0].target_names, want, "the names prepare gives");
-            assert_eq!(
-                kept_back(&fixture).meshes[0].target_names,
-                prepared.meshes[0].target_names,
-                "the reader gives back the names prepare says"
-            );
+            assert_eq!(kept_back(&fixture).meshes[0].target_names, prepared.meshes[0].target_names, "the reader gives back the names prepare says");
             let root = kept_xml(&fixture);
             let (_, targets) = morph_controllers(&root).remove(0);
             let written: Vec<&str> = targets.iter().map(|id| by_id(&root, id).attr("name").unwrap_or("")).collect();
@@ -8246,14 +8068,7 @@ mod tests {
         // own, and a skin over it.
         let mut fixture = skinned_and_morphed();
         let transform = Transform::Trs { translation: [2.0, 0.0, 0.0], rotation: math::QUAT_IDENTITY, scale: [1.0; 3] };
-        fixture.add_root(Node {
-            name: Some("tube_copy".into()),
-            transform,
-            mesh: Some(0),
-            skin: Some(0),
-            weights: Some(vec![1.0]),
-            ..Default::default()
-        });
+        fixture.add_root(Node { name: Some("tube_copy".into()), transform, mesh: Some(0), skin: Some(0), weights: Some(vec![1.0]), ..Default::default() });
         let pkg = package(&fixture, keep_opts());
         let root = super::super::xml::parse(&pkg.files[0].bytes).unwrap();
         assert_unique_ids(&root);
@@ -8335,7 +8150,11 @@ mod tests {
         // first corner it would cover the notch and flip a triangle.
         let pos = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 5.0, 1.0, 0.0, 3.0, 2.0, 0.0, 4.0, 1.0, 0.0];
         let body = scene_doc(
-            &geom("g", &pos, r##"<polylist count="2"><input semantic="VERTEX" source="#g-v" offset="0"/><vcount>4 4</vcount><p>0 1 2 3 4 5 6 7</p></polylist>"##),
+            &geom(
+                "g",
+                &pos,
+                r##"<polylist count="2"><input semantic="VERTEX" source="#g-v" offset="0"/><vcount>4 4</vcount><p>0 1 2 3 4 5 6 7</p></polylist>"##,
+            ),
             r##"<node id="n"><instance_geometry url="#g"/></node>"##,
         );
         let s = read_doc(&body).unwrap().scene;
@@ -8368,7 +8187,11 @@ mod tests {
     #[test]
     fn reads_lines_beside_triangles_and_refuses_holes() {
         let body = scene_doc(
-            &geom("g", &TRI, r##"<triangles count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles><lines count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1</p></lines>"##),
+            &geom(
+                "g",
+                &TRI,
+                r##"<triangles count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles><lines count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1</p></lines>"##,
+            ),
             r##"<node id="n"><instance_geometry url="#g"/></node>"##,
         );
         let r = read_doc(&body).unwrap();
@@ -8416,9 +8239,7 @@ mod tests {
     /// pp. 5-72, 5-74, 5-80).
     #[test]
     fn dae_lines_and_linestrips_read() {
-        let prims = format!(
-            r#"<lines count="2">{VERT_IN}<p>0 1 2 3</p></lines><linestrips count="2">{VERT_IN}<p>0 1 2 3</p><p>3 4</p></linestrips>"#
-        );
+        let prims = format!(r#"<lines count="2">{VERT_IN}<p>0 1 2 3</p></lines><linestrips count="2">{VERT_IN}<p>0 1 2 3</p><p>3 4</p></linestrips>"#);
         let r = read_doc(&lines_doc(&prims)).unwrap();
         let ps = &r.scene.meshes[0].primitives;
         assert_eq!(ps.len(), 2, "one primitive for each element");
@@ -8439,9 +8260,7 @@ mod tests {
     /// splits a vertex where two segments meet with different normals.
     #[test]
     fn lines_take_the_inputs_triangles_take() {
-        let prims = format!(
-            r##"<lines count="2">{VERT_IN}<input semantic="NORMAL" source="#nrm" offset="1"/><p>0 0 1 0 1 1 2 1</p></lines>"##
-        );
+        let prims = format!(r##"<lines count="2">{VERT_IN}<input semantic="NORMAL" source="#nrm" offset="1"/><p>0 0 1 0 1 1 2 1</p></lines>"##);
         let s = read_doc(&lines_doc(&prims)).unwrap().scene;
         let p = &s.meshes[0].primitives[0];
         assert_eq!(p.positions, [zig(0), zig(1), zig(1), zig(2)], "point 1 once for each normal it is used with");
@@ -8580,7 +8399,8 @@ mod tests {
             let back = back.unwrap().scene;
             assert_eq!((back.triangle_count(), back.drawable_count()), (0, 4), "{ctx}");
         }
-        let doc_of_lines = super::super::read_scene(&doc(&lines_doc(&format!(r#"<lines count="1">{VERT_IN}<p>0 1</p></lines>"#))), MeshFormat::Dae, &NoSidecars);
+        let doc_of_lines =
+            super::super::read_scene(&doc(&lines_doc(&format!(r#"<lines count="1">{VERT_IN}<p>0 1</p></lines>"#))), MeshFormat::Dae, &NoSidecars);
         assert!(doc_of_lines.is_ok(), "{:?}", doc_of_lines.map(|_| ()));
 
         let wire = fixtures::wire();
@@ -8589,10 +8409,7 @@ mod tests {
         dots.nodes.push(Node { name: Some("points_node".into()), mesh: Some(0), ..Default::default() });
         dots.roots = vec![0];
         let r = super::super::write_scene(&dots, MeshFormat::Dae, WriteOptions::default());
-        assert_eq!(
-            r.map(|w| w.losses),
-            Err(MeshError::Unsupported("dae holds triangles and lines; this scene has 9 points and no triangles or lines".into()))
-        );
+        assert_eq!(r.map(|w| w.losses), Err(MeshError::Unsupported("dae holds triangles and lines; this scene has 9 points and no triangles or lines".into())));
     }
 
     /// Lines over vertices their segments share, each with a normal, a uv and
@@ -8630,7 +8447,8 @@ mod tests {
             let scene = tangled_lines(false);
             let want = MeshFormat::Dae.prepare(&scene, opts).unwrap_or_else(|e| panic!("{ctx}: {e}"));
             let w = super::super::write_scene(&scene, MeshFormat::Dae, opts).unwrap_or_else(|e| panic!("{ctx}: {e}"));
-            let back = super::super::read_scene(&w.package.files[0].bytes, MeshFormat::Dae, &w.package.resolver()).unwrap_or_else(|e| panic!("{ctx}: {e}")).scene;
+            let back =
+                super::super::read_scene(&w.package.files[0].bytes, MeshFormat::Dae, &w.package.resolver()).unwrap_or_else(|e| panic!("{ctx}: {e}")).scene;
             let (a, b) = (&want.meshes[0].primitives[0], &back.meshes[0].primitives[0]);
             assert_eq!((a.topology, b.topology), (Topology::Lines, Topology::Lines), "{ctx}");
             assert_eq!(a.positions.len(), 4, "{ctx}: the four shared vertices are not split");
@@ -8644,7 +8462,8 @@ mod tests {
             let loose = tangled_lines(true);
             let kept = MeshFormat::Dae.prepare(&loose, opts).unwrap_or_else(|e| panic!("{ctx}: {e}"));
             let w = super::super::write_scene(&loose, MeshFormat::Dae, opts).unwrap_or_else(|e| panic!("{ctx}: {e}"));
-            let back = super::super::read_scene(&w.package.files[0].bytes, MeshFormat::Dae, &w.package.resolver()).unwrap_or_else(|e| panic!("{ctx}: {e}")).scene;
+            let back =
+                super::super::read_scene(&w.package.files[0].bytes, MeshFormat::Dae, &w.package.resolver()).unwrap_or_else(|e| panic!("{ctx}: {e}")).scene;
             let (a, b) = (&kept.meshes[0].primitives[0], &back.meshes[0].primitives[0]);
             assert_eq!((a.positions.len(), b.positions.len()), (5, 4), "{ctx}: the vertex nothing names is not read");
             assert_eq!(segment_ends(b), segment_ends(a), "{ctx}: the same segments");
@@ -8667,9 +8486,7 @@ mod tests {
     /// returns.
     #[test]
     fn dae_lines_survive_truncation_and_bit_flips() {
-        let prims = format!(
-            r#"<lines count="2">{VERT_IN}<p>0 1 2 3</p></lines><linestrips count="3">{VERT_IN}<p>0 1 2 3</p><p>3 4</p><p>1</p></linestrips>"#
-        );
+        let prims = format!(r#"<lines count="2">{VERT_IN}<p>0 1 2 3</p></lines><linestrips count="3">{VERT_IN}<p>0 1 2 3</p><p>3 4</p><p>1</p></linestrips>"#);
         let hand = doc(&lines_doc(&prims));
         let name = "lean <lines> and <linestrips> as Collada";
         let whole = super::super::read_scene(&hand, MeshFormat::Dae, &NoSidecars).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -8743,7 +8560,11 @@ mod tests {
     #[test]
     fn texture_coordinates_flip_to_v_down_and_follow_their_set_numbers() {
         // One set, numbered 1 (SceneKit's spelling), plus a second numbered 3.
-        let uv = |id: &str, v: &str| format!(r##"<source id="{id}"><float_array id="{id}a" count="6">{v}</float_array><technique_common><accessor source="#{id}a" count="3" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common></source>"##);
+        let uv = |id: &str, v: &str| {
+            format!(
+                r##"<source id="{id}"><float_array id="{id}a" count="6">{v}</float_array><technique_common><accessor source="#{id}a" count="3" stride="2"><param name="S" type="float"/><param name="T" type="float"/></accessor></technique_common></source>"##
+            )
+        };
         let prims = r##"<triangles count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><input semantic="TEXCOORD" source="#t3" offset="0" set="3"/><input semantic="TEXCOORD" source="#t1" offset="0" set="1"/><p>0 1 2</p></triangles>"##;
         let g = geom("g", &TRI, prims).replacen("<vertices", &format!("{}{}<vertices", uv("t1", "0 0 1 0 0 1"), uv("t3", "0.25 0.25 0.5 0.5 0.75 0.75")), 1);
         let s = read_doc(&scene_doc(&g, r##"<node id="n"><instance_geometry url="#g"/></node>"##)).unwrap().scene;
@@ -8757,15 +8578,18 @@ mod tests {
 
     #[test]
     fn converts_units_and_up_axes_at_the_root() {
-        let cases = [
-            ("Z_UP", "0.01", [0.01f32, 0.03, -0.02]),
-            ("X_UP", "1", [-2.0, 1.0, 3.0]),
-            ("Y_UP", "2", [2.0, 4.0, 6.0]),
-        ];
+        let cases = [("Z_UP", "0.01", [0.01f32, 0.03, -0.02]), ("X_UP", "1", [-2.0, 1.0, 3.0]), ("Y_UP", "2", [2.0, 4.0, 6.0])];
         for (up, meter, want) in cases {
             let body = format!(
                 r#"<asset><unit meter="{meter}"/><up_axis>{up}</up_axis></asset>{}"#,
-                scene_doc(&geom("g", &[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], r##"<triangles count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##), r##"<node id="n"><instance_geometry url="#g"/></node>"##)
+                scene_doc(
+                    &geom(
+                        "g",
+                        &[1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                        r##"<triangles count="1"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##
+                    ),
+                    r##"<node id="n"><instance_geometry url="#g"/></node>"##
+                )
             );
             // A second <asset> would be invalid; build the document by hand.
             let bytes = format!(r#"<?xml version="1.0"?><COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">{body}</COLLADA>"#);
@@ -8819,7 +8643,9 @@ mod tests {
             lib.push_str(&format!(r##"<node id="n{i}"><instance_node url="#n{}"/><instance_node url="#n{}"/></node>"##, i + 1, i + 1));
         }
         lib.push_str(r#"<node id="n40"/>"#);
-        let body = format!(r##"<library_nodes>{lib}</library_nodes><library_visual_scenes><visual_scene id="vs"><node id="r"><instance_node url="#n0"/></node></visual_scene></library_visual_scenes><scene><instance_visual_scene url="#vs"/></scene>"##);
+        let body = format!(
+            r##"<library_nodes>{lib}</library_nodes><library_visual_scenes><visual_scene id="vs"><node id="r"><instance_node url="#n0"/></node></visual_scene></library_visual_scenes><scene><instance_visual_scene url="#vs"/></scene>"##
+        );
         let started = std::time::Instant::now();
         assert!(matches!(read_doc(&body), Err(MeshError::Unsupported(_))));
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
@@ -8829,7 +8655,9 @@ mod tests {
     fn deep_nesting_is_bounded() {
         let open: String = (0..600).map(|i| format!(r#"<node id="d{i}">"#)).collect();
         let close = "</node>".repeat(600);
-        let body = format!(r##"<library_visual_scenes><visual_scene id="vs">{open}{close}</visual_scene></library_visual_scenes><scene><instance_visual_scene url="#vs"/></scene>"##);
+        let body = format!(
+            r##"<library_visual_scenes><visual_scene id="vs">{open}{close}</visual_scene></library_visual_scenes><scene><instance_visual_scene url="#vs"/></scene>"##
+        );
         assert!(read_doc(&body).is_err());
     }
 
@@ -8921,7 +8749,12 @@ mod tests {
         );
         format!(
             r##"<library_images><image id="img"><init_from>tex/a.png</init_from></image></library_images><library_effects><effect id="fx"><profile_COMMON>{newparams}<technique sid="common">{effect}</technique></profile_COMMON></effect></library_effects><library_materials><material id="m" name="mat"><instance_effect url="#fx"/></material></library_materials>{}"##,
-            scene_doc(&g, &format!(r##"<node id="n"><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="sym" target="#m">{bind}</instance_material></technique_common></bind_material></instance_geometry></node>"##))
+            scene_doc(
+                &g,
+                &format!(
+                    r##"<node id="n"><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="sym" target="#m">{bind}</instance_material></technique_common></bind_material></instance_geometry></node>"##
+                )
+            )
         )
     }
 
@@ -9017,7 +8850,8 @@ mod tests {
         let s = read_doc(&material_doc(r#"<constant><emission><color>1 0 0 1</color></emission></constant>"#, "", "", "")).unwrap().scene;
         assert!(s.materials[0].unlit && s.materials[0].base_color[..3] == [1.0, 0.0, 0.0]);
         let np = r#"<newparam sid="tint"><float4>0 1 0 1</float4></newparam>"#;
-        let fx = r#"<lambert><diffuse><param ref="tint"/></diffuse></lambert><extra><technique profile="MAX3D"><double_sided>1</double_sided></technique></extra>"#;
+        let fx =
+            r#"<lambert><diffuse><param ref="tint"/></diffuse></lambert><extra><technique profile="MAX3D"><double_sided>1</double_sided></technique></extra>"#;
         let s = read_doc(&material_doc(fx, np, "", "")).unwrap().scene;
         assert_eq!(s.materials[0].base_color[..3], [0.0, 1.0, 0.0]);
         assert!(s.materials[0].double_sided);
@@ -9198,7 +9032,10 @@ mod tests {
             r##"<library_controllers><controller id="c"><skin source="#g">{bind_shape}<source id="cj">{joints}<technique_common><accessor source="#cja" count="2" stride="1"><param name="JOINT" type="name"/></accessor></technique_common></source><source id="cm"><float_array id="cma" count="32">1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 1 0 -1 0 0 1 0 0 0 0 1</float_array><technique_common><accessor source="#cma" count="2" stride="16"><param name="TRANSFORM" type="float4x4"/></accessor></technique_common></source><source id="cw"><float_array id="cwa" count="{}">{weights}</float_array><technique_common><accessor source="#cwa" count="{}" stride="1"><param name="WEIGHT" type="float"/></accessor></technique_common></source><joints><input semantic="JOINT" source="#cj"/><input semantic="INV_BIND_MATRIX" source="#cm"/></joints><vertex_weights count="3"><input semantic="JOINT" source="#cj" offset="0"/><input semantic="WEIGHT" source="#cw" offset="1"/><vcount>{vcount}</vcount><v>{v}</v></vertex_weights></skin></controller></library_controllers>{}"##,
             weights.split_whitespace().count(),
             weights.split_whitespace().count(),
-            scene_doc(&g, r##"<node id="j0" name="j0" sid="J0" type="JOINT"><node id="j1" name="j1" sid="J1" type="JOINT"><translate>0 1 0</translate></node></node><node id="m"><translate>9 9 9</translate><instance_controller url="#c"><skeleton>#j0</skeleton></instance_controller></node>"##)
+            scene_doc(
+                &g,
+                r##"<node id="j0" name="j0" sid="J0" type="JOINT"><node id="j1" name="j1" sid="J1" type="JOINT"><translate>0 1 0</translate></node></node><node id="m"><translate>9 9 9</translate><instance_controller url="#c"><skeleton>#j0</skeleton></instance_controller></node>"##
+            )
         )
     }
 
@@ -9265,7 +9102,8 @@ mod tests {
         let n = 20_001;
         let pos: Vec<f32> = (0..n).flat_map(|i| [i as f32, (i % 7) as f32, 0.0]).collect();
         let p: String = (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(" ");
-        let base = geom("base", &pos, &format!(r##"<triangles count="{}"><input semantic="VERTEX" source="#base-v" offset="0"/><p>{p}</p></triangles>"##, n / 3));
+        let base =
+            geom("base", &pos, &format!(r##"<triangles count="{}"><input semantic="VERTEX" source="#base-v" offset="0"/><p>{p}</p></triangles>"##, n / 3));
         let tgt = geom("tgt", &pos, "");
         let k = MAX_MORPH_TARGETS;
         let ids = vec!["tgt"; k].join(" ");
@@ -9285,7 +9123,11 @@ mod tests {
     fn a_skin_vertex_s_influences_are_gathered_once_for_every_corner_using_it() {
         let corners = 3000;
         let nrm: Vec<f32> = (0..corners).flat_map(|i| [0.0, 0.0, 1.0 + i as f32]).collect();
-        let nsrc = format!(r##"<source id="g-n"><float_array id="g-na" count="{}">{}</float_array><technique_common><accessor source="#g-na" count="{corners}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>"##, nrm.len(), floats(&nrm));
+        let nsrc = format!(
+            r##"<source id="g-n"><float_array id="g-na" count="{}">{}</float_array><technique_common><accessor source="#g-na" count="{corners}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>"##,
+            nrm.len(),
+            floats(&nrm)
+        );
         let p: String = (0..corners).map(|i| format!("{} {i}", i % 3)).collect::<Vec<_>>().join(" ");
         let g = geom("g", &TRI, &format!(r##"<triangles count="{}"><input semantic="VERTEX" source="#g-v" offset="0"/><input semantic="NORMAL" source="#g-n" offset="1"/><p>{p}</p></triangles>"##, corners / 3)).replace("<vertices", &format!("{nsrc}<vertices"));
         let heavy = 20_000;
@@ -9416,7 +9258,11 @@ mod tests {
     #[test]
     fn animation_clips_become_separate_animations() {
         let a = anim("n/t.X", "0 1", "0 1", 1, None, "");
-        let b = a.replace(r#"id="an""#, r#"id="an2""#).replace("0 1</float_array>", "0 2</float_array>").replace(r#"id="sm""#, r#"id="sm2""#).replace("#sm\"", "#sm2\"");
+        let b = a
+            .replace(r#"id="an""#, r#"id="an2""#)
+            .replace("0 1</float_array>", "0 2</float_array>")
+            .replace(r#"id="sm""#, r#"id="sm2""#)
+            .replace("#sm\"", "#sm2\"");
         let clips = r##"<library_animation_clips><animation_clip id="walk" name="Walk" start="0" end="1"><instance_animation url="#an"/></animation_clip><animation_clip id="run" end="1"><instance_animation url="#an2"/></animation_clip></library_animation_clips>"##;
         let body = format!("{a}{}{clips}{}", b.replace("<library_animations>", "<library_animations>"), tri_doc(r#"<translate sid="t">0 0 0</translate>"#));
         let s = read_doc(&body).unwrap().scene;
@@ -9449,7 +9295,11 @@ mod tests {
     #[test]
     fn an_animation_in_no_clip_is_reported() {
         let a = anim("n/t.X", "0 1", "0 1", 1, None, "");
-        let b = a.replace(r#"id="an""#, r#"id="an2""#).replace("0 1</float_array>", "0 2</float_array>").replace(r#"id="sm""#, r#"id="sm2""#).replace("#sm\"", "#sm2\"");
+        let b = a
+            .replace(r#"id="an""#, r#"id="an2""#)
+            .replace("0 1</float_array>", "0 2</float_array>")
+            .replace(r#"id="sm""#, r#"id="sm2""#)
+            .replace("#sm\"", "#sm2\"");
         let clips = r##"<library_animation_clips><animation_clip id="walk"><instance_animation url="#an"/></animation_clip></library_animation_clips>"##;
         let r = read_doc(&format!("{a}{b}{clips}{}", tri_doc(r#"<translate sid="t">0 0 0</translate>"#))).unwrap();
         assert_eq!(r.scene.animations.len(), 1);
@@ -9627,8 +9477,7 @@ mod tests {
         let side = &MemorySidecars { files: &pkg.files };
         let whole = super::super::read_scene(file, MeshFormat::Dae, side).unwrap_or_else(|e| panic!("multiuv as Collada: {e}"));
         assert_eq!(whole.scene.meshes[0].primitives[0].uvs.len(), 4, "the document itself carries the four sets");
-        let survives =
-            move |bytes: &[u8]| std::panic::catch_unwind(move || super::super::read_scene(bytes, MeshFormat::Dae, side)).is_ok();
+        let survives = move |bytes: &[u8]| std::panic::catch_unwind(move || super::super::read_scene(bytes, MeshFormat::Dae, side)).is_ok();
         for cut in 0..file.len() {
             assert!(survives(&file[..cut]), "cut to {cut} bytes");
         }
@@ -10012,7 +9861,11 @@ mod tests {
         let (mut lo, mut hi) = (f64::from(0.2f32), f64::from(0.6f32));
         for _ in 0..100 {
             let mid = (lo + hi) / 2.0;
-            if gltf(mid) > 0.5 { lo = mid } else { hi = mid }
+            if gltf(mid) > 0.5 {
+                lo = mid
+            } else {
+                hi = mid
+            }
         }
         assert!((lo.cos().powf(e) - 0.5).abs() < 1e-9, "cosᵉ at glTF's half: {}", lo.cos().powf(e));
         // Each table entry worked by hand: glTF's cones → the exponent → the
@@ -10022,7 +9875,15 @@ mod tests {
             let e = falloff_exponent(inner, outer);
             assert!((e - want).abs() <= 1e-9 * want, "({inner}, {outer}): {e} against {want}");
         }
-        for (inner, outer) in [(0.2f32, 0.6f32), (0.0, 0.6), (0.6 * (1.0 - 1e-4), 0.6), (0.0, std::f32::consts::FRAC_PI_2), (1.5, std::f32::consts::FRAC_PI_2), (0.001, 0.002), (0.3, 0.31)] {
+        for (inner, outer) in [
+            (0.2f32, 0.6f32),
+            (0.0, 0.6),
+            (0.6 * (1.0 - 1e-4), 0.6),
+            (0.0, std::f32::consts::FRAC_PI_2),
+            (1.5, std::f32::consts::FRAC_PI_2),
+            (0.001, 0.002),
+            (0.3, 0.31),
+        ] {
             let e = falloff_exponent(inner, outer);
             assert!(e.is_finite() && e > 0.0, "({inner}, {outer}): {e}");
             let back = inner_cone(outer.into(), e);
@@ -10094,7 +9955,8 @@ mod tests {
         for f in &want_cameras {
             assert!(near3(facing(&f.node), f.forward, 1e-12), "{}: {:?} against {:?}", f.node, facing(&f.node), f.forward);
         }
-        let written: Vec<&str> = root.descendants_named("instance_light").iter().chain(root.descendants_named("instance_camera").iter()).filter_map(|e| e.attr("url")).collect();
+        let written: Vec<&str> =
+            root.descendants_named("instance_light").iter().chain(root.descendants_named("instance_camera").iter()).filter_map(|e| e.attr("url")).collect();
         assert_eq!(written.len(), 5, "each light and camera node instances its own: {written:?}");
     }
 
@@ -10167,7 +10029,8 @@ mod tests {
             "<spot><color>1 1 1</color></spot>",
             &litegen_extra("<gltf_color>1 1 1</gltf_color><gltf_intensity>5</gltf_intensity><gltf_inner_cone_angle>0.7</gltf_inner_cone_angle><gltf_outer_cone_angle>0.6</gltf_outer_cone_angle>"),
         );
-        let (flare, flare_node) = one_light("flare", "<point><color>1 1 1</color></point>", &litegen_extra("<gltf_color>1 1 1</gltf_color><gltf_intensity>inf</gltf_intensity>"));
+        let (flare, flare_node) =
+            one_light("flare", "<point><color>1 1 1</color></point>", &litegen_extra("<gltf_color>1 1 1</gltf_color><gltf_intensity>inf</gltf_intensity>"));
         let (shot, shot_node) = one_camera("shot", "<perspective><yfov>40</yfov><znear>0</znear><zfar>10</zfar></perspective>", "");
         let r = read_doc(&lit_doc(&format!("{lamp}{flare}"), &shot, &format!("{lamp_node}{flare_node}{shot_node}"))).unwrap();
         assert_eq!(
@@ -10193,7 +10056,9 @@ mod tests {
         let r = read_doc(&lit_doc(&amb, "", &node)).unwrap();
         assert_eq!(
             r.warnings,
-            [r#"light "amb" is dropped: it is an ambient light, colour (0.2, 0.25, 0.5), which the scene does not carry: it holds directional, point and spot lights only"#]
+            [
+                r#"light "amb" is dropped: it is an ambient light, colour (0.2, 0.25, 0.5), which the scene does not carry: it holds directional, point and spot lights only"#
+            ]
         );
         assert!(r.scene.lights.is_empty());
         assert!(r.scene.nodes.iter().any(|n| n.name.as_deref() == Some("amb_node")), "its node stays");
@@ -10207,7 +10072,8 @@ mod tests {
     /// so that nothing else about it is warned.
     #[test]
     fn a_hard_edged_collada_spot_is_softened_once() {
-        let falloff = "<constant_attenuation>0</constant_attenuation><linear_attenuation>0</linear_attenuation><quadratic_attenuation>1</quadratic_attenuation>";
+        let falloff =
+            "<constant_attenuation>0</constant_attenuation><linear_attenuation>0</linear_attenuation><quadratic_attenuation>1</quadratic_attenuation>";
         // A 60° cone, 30° (π/6) from the axis (Ruling R23).
         let (spot, node) = one_light("spot", &format!("<spot><color>1 1 1</color>{falloff}<falloff_angle>60</falloff_angle></spot>"), "");
         let r = read_doc(&lit_doc(&spot, "", &node)).unwrap();
@@ -10233,8 +10099,10 @@ mod tests {
     /// hemisphere and stays a spot.
     #[test]
     fn a_collada_spot_wider_than_a_hemisphere_reads_as_a_point_light() {
-        let falloff = "<constant_attenuation>0</constant_attenuation><linear_attenuation>0</linear_attenuation><quadratic_attenuation>1</quadratic_attenuation>";
-        let spot = |angle: &str| format!("<spot><color>1 1 1</color>{falloff}<falloff_angle>{angle}</falloff_angle><falloff_exponent>2</falloff_exponent></spot>");
+        let falloff =
+            "<constant_attenuation>0</constant_attenuation><linear_attenuation>0</linear_attenuation><quadratic_attenuation>1</quadratic_attenuation>";
+        let spot =
+            |angle: &str| format!("<spot><color>1 1 1</color>{falloff}<falloff_angle>{angle}</falloff_angle><falloff_exponent>2</falloff_exponent></spot>");
         let (flood, flood_node) = one_light("flood", &spot("200"), "");
         let (edge, edge_node) = one_light("edge", &spot("180"), "");
         let r = read_doc(&lit_doc(&format!("{flood}{edge}"), "", &format!("{flood_node}{edge_node}"))).unwrap();
@@ -10337,7 +10205,8 @@ mod tests {
     /// 5-93).
     #[test]
     fn every_legal_perspective_and_orthographic_combination_reads() {
-        let persp = |yfov: f64, aspect: Option<f64>| Projection::Perspective { yfov: yfov as f32, aspect: aspect.map(|a| a as f32), znear: 0.1, zfar: Some(100.0) };
+        let persp =
+            |yfov: f64, aspect: Option<f64>| Projection::Perspective { yfov: yfov as f32, aspect: aspect.map(|a| a as f32), znear: 0.1, zfar: Some(100.0) };
         let ortho = |xmag: f64, ymag: f64| Projection::Orthographic { xmag: xmag as f32, ymag: ymag as f32, znear: 0.0, zfar: 20.0 };
         let p = |fov: &str| format!("<perspective>{fov}<znear>0.1</znear><zfar>100</zfar></perspective>");
         let o = |mag: &str| format!("<orthographic>{mag}<znear>0</znear><zfar>20</zfar></orthographic>");
@@ -10365,10 +10234,9 @@ mod tests {
         for (name, _, want, warned) in &cases {
             let got = camera_on(&r.scene, &format!("{name}_node")).map(|c| c.projection);
             let same = match (got, *want) {
-                (
-                    Some(Projection::Perspective { yfov, aspect, znear, zfar }),
-                    Projection::Perspective { yfov: wy, aspect: wa, znear: wn, zfar: wf },
-                ) => near(yfov, wy) && aspect.is_some() == wa.is_some() && near(aspect.unwrap_or(0.0), wa.unwrap_or(0.0)) && near(znear, wn) && zfar == wf,
+                (Some(Projection::Perspective { yfov, aspect, znear, zfar }), Projection::Perspective { yfov: wy, aspect: wa, znear: wn, zfar: wf }) => {
+                    near(yfov, wy) && aspect.is_some() == wa.is_some() && near(aspect.unwrap_or(0.0), wa.unwrap_or(0.0)) && near(znear, wn) && zfar == wf
+                }
                 (Some(Projection::Orthographic { xmag, ymag, znear, zfar }), Projection::Orthographic { xmag: wx, ymag: wy, znear: wn, zfar: wf }) => {
                     near(xmag, wx) && near(ymag, wy) && near(znear, wn) && near(zfar, wf)
                 }
@@ -10381,7 +10249,10 @@ mod tests {
         let (cm_p, cm_pn) = one_camera("cm_p", "<perspective><yfov>45</yfov><znear>10</znear><zfar>5000</zfar></perspective>", "");
         let (cm_o, cm_on) = one_camera("cm_o", "<orthographic><xmag>300</xmag><ymag>200</ymag><znear>0</znear><zfar>2000</zfar></orthographic>", "");
         let r = read_doc_in("0.01", &lit_doc("", &format!("{cm_p}{cm_o}"), &format!("{cm_pn}{cm_on}"))).unwrap();
-        assert_eq!(camera_on(&r.scene, "cm_p_node").map(|c| c.projection), Some(Projection::Perspective { yfov: std::f32::consts::FRAC_PI_4, aspect: None, znear: 0.1, zfar: Some(50.0) }));
+        assert_eq!(
+            camera_on(&r.scene, "cm_p_node").map(|c| c.projection),
+            Some(Projection::Perspective { yfov: std::f32::consts::FRAC_PI_4, aspect: None, znear: 0.1, zfar: Some(50.0) })
+        );
         assert_eq!(camera_on(&r.scene, "cm_o_node").map(|c| c.projection), Some(Projection::Orthographic { xmag: 3.0, ymag: 2.0, znear: 0.0, zfar: 20.0 }));
     }
 
@@ -10445,7 +10316,11 @@ mod tests {
     /// document's Dist is 100, so its quadratic 1 is 10,000.
     #[test]
     fn a_lights_colour_and_attenuation_fold_into_its_intensity() {
-        let falloff = |q: &str| format!("<constant_attenuation>0</constant_attenuation><linear_attenuation>0</linear_attenuation><quadratic_attenuation>{q}</quadratic_attenuation>");
+        let falloff = |q: &str| {
+            format!(
+                "<constant_attenuation>0</constant_attenuation><linear_attenuation>0</linear_attenuation><quadratic_attenuation>{q}</quadratic_attenuation>"
+            )
+        };
         let tint = [1.0, 0.5, 0.25];
         let cases = [
             ("sun", "<directional><color>2 1 0.5</color></directional>".to_string(), "1", 2.0, [1.0, 0.5, 0.25], false),
@@ -10472,7 +10347,11 @@ mod tests {
     /// by the documented mapping.
     #[test]
     fn a_litegen_extra_that_does_not_read_falls_back_to_the_common_technique() {
-        let (l, n) = one_light("lamp", "<directional><color>2 1 0.5</color></directional>", &litegen_extra("<gltf_color>1 1</gltf_color><gltf_intensity>3</gltf_intensity>"));
+        let (l, n) = one_light(
+            "lamp",
+            "<directional><color>2 1 0.5</color></directional>",
+            &litegen_extra("<gltf_color>1 1</gltf_color><gltf_intensity>3</gltf_intensity>"),
+        );
         let r = read_doc(&lit_doc(&l, "", &n)).unwrap();
         assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
         assert!(r.warnings[0].starts_with(r#"light "lamp" "#) && r.warnings[0].contains("litegen") && r.warnings[0].contains("gltf_color"), "{:?}", r.warnings);
@@ -10585,11 +10464,7 @@ mod tests {
         assert!(about.iter().any(|w| w.starts_with(r#"light "spot_node" had a hard edge"#)), "{about:?}");
         assert!(s.nodes.iter().any(|n| n.name.as_deref() == Some("ortho_camera_node") && n.camera.is_none()), "its node stays");
         let near = |a: f32, b: f64, eps: f64| (f64::from(a) - b).abs() <= eps;
-        for (node, intensity, colour) in [
-            ("sun_node", 3.0, [1.0, 0.875, 0.75]),
-            ("bulb_node", 20.0, [1.0, 0.75, 0.5]),
-            ("spot_node", 40.0, [0.5, 0.75, 1.0]),
-        ] {
+        for (node, intensity, colour) in [("sun_node", 3.0, [1.0, 0.875, 0.75]), ("bulb_node", 20.0, [1.0, 0.75, 0.5]), ("spot_node", 40.0, [0.5, 0.75, 1.0])] {
             let l = light_on(s, node).unwrap_or_else(|| panic!("no light on {node}"));
             assert!(near(l.intensity, intensity, 1e-6 * intensity), "{node}: intensity {} against {intensity}", l.intensity);
             assert!((0..3).all(|k| near(l.color[k], colour[k], 1e-6)), "{node}: colour {:?} against {colour:?}", l.color);
@@ -10611,7 +10486,11 @@ mod tests {
             assert!(near3(g.position, w.position, 1e-5) && near3(g.direction, w.direction, 1e-5), "{}: {g:?} against {w:?}", w.node);
         }
         let w = want_cameras.iter().find(|c| c.node == "persp_camera_node").unwrap();
-        assert!(near3(got_cameras[0].eye, w.eye, 1e-5) && near3(got_cameras[0].forward, w.forward, 1e-5) && near3(got_cameras[0].up, w.up, 1e-5), "{:?} against {w:?}", got_cameras[0]);
+        assert!(
+            near3(got_cameras[0].eye, w.eye, 1e-5) && near3(got_cameras[0].forward, w.forward, 1e-5) && near3(got_cameras[0].up, w.up, 1e-5),
+            "{:?} against {w:?}",
+            got_cameras[0]
+        );
     }
 
     // ── what a read may cost ────────────────────────────────────────────────
@@ -10740,7 +10619,9 @@ mod tests {
         // `sm2` ends at 9 where `sm` ends at 1.
         let x = anim("n/t.X", "0 1", "0 1", 1, Some("LINEAR"), "");
         let own = ["an", "ti", "tia", "vo", "voa", "ii", "iia", "sm"];
-        let other = |a: String| own.iter().fold(a, |a, id| a.replace(&format!("\"{id}\""), &format!("\"{id}2\"")).replace(&format!("\"#{id}\""), &format!("\"#{id}2\"")));
+        let other = |a: String| {
+            own.iter().fold(a, |a, id| a.replace(&format!("\"{id}\""), &format!("\"{id}2\"")).replace(&format!("\"#{id}\""), &format!("\"#{id}2\"")))
+        };
         let y = other(anim("n/t.X", "0 1", "0 9", 1, Some("LINEAR"), ""));
         let channel = r##"<channel source="#sm" target="n/t.X"/>"##;
         assert!(x.contains(channel));
@@ -10769,7 +10650,9 @@ mod tests {
         let one = anim("n/t.X", "0 1 2 3", "0 1 2 3", 1, None, "");
         let sampler = one[one.find("<sampler").unwrap()..one.find("</animation>").unwrap()].to_string();
         let of = |samplers: usize| {
-            let extra: String = (0..samplers).map(|k| sampler.replace("\"sm\"", &format!("\"sm{k}\"")).replace("\"#sm\"", &format!("\"#sm{k}\"")).replace("t.X", "t.Y")).collect();
+            let extra: String = (0..samplers)
+                .map(|k| sampler.replace("\"sm\"", &format!("\"sm{k}\"")).replace("\"#sm\"", &format!("\"#sm{k}\"")).replace("t.X", "t.Y"))
+                .collect();
             format!("{}{}", one.replace("</animation>", &format!("{extra}</animation>")), tri_doc(node))
         };
         let each = held(&of(2)) - held(&of(1));
@@ -10832,20 +10715,30 @@ mod tests {
     fn what_many_refer_to_is_looked_through_once() {
         let nothing = "<asset/>".repeat(3_000);
         let within = |xml: String, tag: &str| xml.replacen(tag, &format!("{tag}{nothing}"), 1);
-        let triangles = |n: usize| r##"<triangles count="1" material="s"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##.repeat(n);
+        let triangles =
+            |n: usize| r##"<triangles count="1" material="s"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##.repeat(n);
         let one = r##"<node><instance_geometry url="#g"/></node>"##;
-        let effect = |shader: &str| format!(r##"<library_effects><effect id="fx"><profile_COMMON><newparam sid="c"><float4>1 0 0 1</float4></newparam><technique sid="t"><lambert>{shader}</lambert></technique></profile_COMMON></effect></library_effects><library_materials><material id="m"><instance_effect url="#fx"/></material></library_materials>"##);
+        let effect = |shader: &str| {
+            format!(
+                r##"<library_effects><effect id="fx"><profile_COMMON><newparam sid="c"><float4>1 0 0 1</float4></newparam><technique sid="t"><lambert>{shader}</lambert></technique></profile_COMMON></effect></library_effects><library_materials><material id="m"><instance_effect url="#fx"/></material></library_materials>"##
+            )
+        };
         let bound = r##"<node><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="s" target="#m"/></technique_common></bind_material></instance_geometry></node>"##;
         let table: [(&str, &dyn Fn(usize) -> String); 6] = [
             ("copies of a node", &|n| {
-                let nodes = within(format!(r##"<library_nodes><node id="n">{}</node></library_nodes>"##, r##"<instance_geometry url="#g"/>"##), r#"<node id="n">"#);
+                let nodes =
+                    within(format!(r##"<library_nodes><node id="n">{}</node></library_nodes>"##, r##"<instance_geometry url="#g"/>"##), r#"<node id="n">"#);
                 format!("{nodes}{}", scene_doc(&geom("g", &TRI, &triangles(1)), &format!("<node>{}</node>", r##"<instance_node url="#n"/>"##.repeat(n))))
             }),
             ("primitives of a mesh's vertices", &|n| scene_doc(&within(geom("g", &TRI, &triangles(n)), r#"<vertices id="g-v">"#), one)),
             ("inputs of a source", &|n| scene_doc(&within(geom("g", &TRI, &triangles(n)), r#"<source id="g-p">"#), one)),
             ("morph targets of a geometry", &|n| {
                 let geometries = format!("{}{}", geom("base", &TRI, &triangles(1).replace("#g-v", "#base-v")), within(geom("tgt", &TRI, ""), "<mesh>"));
-                format!("<library_controllers>{}</library_controllers>{}", morph("mc", n), scene_doc(&geometries, r##"<node><instance_controller url="#mc"/></node>"##))
+                format!(
+                    "<library_controllers>{}</library_controllers>{}",
+                    morph("mc", n),
+                    scene_doc(&geometries, r##"<node><instance_controller url="#mc"/></node>"##)
+                )
             }),
             ("primitives of a material", &|n| format!("{}{}", within(effect(""), r#"<material id="m">"#), scene_doc(&geom("g", &TRI, &triangles(n)), bound))),
             ("colours of a parameter", &|n| {
@@ -10872,7 +10765,9 @@ mod tests {
         let of = |n: usize| {
             let nothing = "<asset/>".repeat(3_000);
             let shader = format!("<transparency>{}</transparency>", r#"<param ref="c"/>"#.repeat(n));
-            let effect = format!(r##"<library_effects><effect id="fx"><profile_COMMON><newparam sid="c">{nothing}</newparam><technique sid="t"><lambert>{shader}</lambert></technique></profile_COMMON></effect></library_effects><library_materials><material id="m"><instance_effect url="#fx"/></material></library_materials>"##);
+            let effect = format!(
+                r##"<library_effects><effect id="fx"><profile_COMMON><newparam sid="c">{nothing}</newparam><technique sid="t"><lambert>{shader}</lambert></technique></profile_COMMON></effect></library_effects><library_materials><material id="m"><instance_effect url="#fx"/></material></library_materials>"##
+            );
             let g = geom("g", &TRI, r##"<triangles count="1" material="s"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##);
             let node = r##"<node><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="s" target="#m"/></technique_common></bind_material></instance_geometry></node>"##;
             format!("{effect}{}", scene_doc(&g, node))
@@ -10895,8 +10790,13 @@ mod tests {
         };
         let symbol = |name: &str| {
             let materials: String = (0..4).map(|i| format!(r##"<material id="m{i}"><instance_effect url="#fx"/></material>"##)).collect();
-            let effect = r##"<library_effects><effect id="fx"><profile_COMMON><technique sid="t"><lambert/></technique></profile_COMMON></effect></library_effects>"##;
-            let g = geom("g", &TRI, &format!(r##"<triangles count="1" material="{name}"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##));
+            let effect =
+                r##"<library_effects><effect id="fx"><profile_COMMON><technique sid="t"><lambert/></technique></profile_COMMON></effect></library_effects>"##;
+            let g = geom(
+                "g",
+                &TRI,
+                &format!(r##"<triangles count="1" material="{name}"><input semantic="VERTEX" source="#g-v" offset="0"/><p>0 1 2</p></triangles>"##),
+            );
             let nodes: String = (0..4).map(|i| format!(r##"<node><instance_geometry url="#g"><bind_material><technique_common><instance_material symbol="{name}" target="#m{i}"/></technique_common></bind_material></instance_geometry></node>"##)).collect();
             format!("{effect}<library_materials>{materials}</library_materials>{}", scene_doc(&g, &nodes))
         };
@@ -10911,7 +10811,11 @@ mod tests {
             let controllers: String = (0..4).map(|i| morph(&format!("mc{i}"), 1)).collect();
             let nodes: String = (0..4).map(|i| format!(r##"<node><instance_controller url="#mc{i}"/></node>"##)).collect();
             let prims = |id: &str| format!(r##"<triangles count="1"><input semantic="VERTEX" source="#{id}-v" offset="0"/><p>0 1 2</p></triangles>"##);
-            let geometries = format!("{}{}", geom("base", &TRI, &prims("base")), geom("tgt", &TRI, "").replace(r#"<geometry id="tgt""#, &format!(r#"<geometry id="{name}""#)));
+            let geometries = format!(
+                "{}{}",
+                geom("base", &TRI, &prims("base")),
+                geom("tgt", &TRI, "").replace(r#"<geometry id="tgt""#, &format!(r#"<geometry id="{name}""#))
+            );
             format!("<library_controllers>{}</library_controllers>{}", controllers.replace(">tgt<", &format!(">{name}<")), scene_doc(&geometries, &nodes))
         };
         assert_eq!(paid(&symbol), 4, "a material's symbol, by four meshes");
@@ -10932,18 +10836,28 @@ mod tests {
         };
         let materials = |count: usize, name: &str| {
             let list: String = (0..count).map(|i| format!(r##"<material id="m{i}" name="{name}"><instance_effect url="#fx"/></material>"##)).collect();
-            format!(r##"<library_effects><effect id="fx"><profile_COMMON><technique sid="t"><lambert/></technique></profile_COMMON></effect></library_effects><library_materials>{list}</library_materials>"##)
+            format!(
+                r##"<library_effects><effect id="fx"><profile_COMMON><technique sid="t"><lambert/></technique></profile_COMMON></effect></library_effects><library_materials>{list}</library_materials>"##
+            )
         };
-        let bound = |geometry: &str, material: usize| format!(r##"<node><instance_geometry url="#{geometry}"><bind_material><technique_common><instance_material symbol="s" target="#m{material}"/></technique_common></bind_material></instance_geometry></node>"##);
+        let bound = |geometry: &str, material: usize| {
+            format!(
+                r##"<node><instance_geometry url="#{geometry}"><bind_material><technique_common><instance_material symbol="s" target="#m{material}"/></technique_common></bind_material></instance_geometry></node>"##
+            )
+        };
         let morphs = |target: &str, controllers: &str, nodes: &str| {
-            format!("<library_controllers>{controllers}</library_controllers>{}", scene_doc(&format!("{}{}", tri("base", "base", ""), tri("tgt", target, "")), nodes))
+            format!(
+                "<library_controllers>{controllers}</library_controllers>{}",
+                scene_doc(&format!("{}{}", tri("base", "base", ""), tri("tgt", target, "")), nodes)
+            )
         };
         let geometry = |name: &str| format!("{}{}", materials(4, "m"), scene_doc(&tri("g", name, ""), &(0..4).map(|i| bound("g", i)).collect::<String>()));
         let shape = |name: &str| {
             let nodes: String = (0..3).map(|i| format!(r##"<node><instance_controller url="#mc{i}"/></node>"##)).collect();
             morphs(name, &(0..3).map(|i| morph(&format!("mc{i}"), 5)).collect::<String>(), &nodes)
         };
-        let part = |name: &str| morphs("tgt", &morph("mc", 1), &format!(r##"<node name="{name}">{}</node>"##, r##"<instance_controller url="#mc"/>"##.repeat(4)));
+        let part =
+            |name: &str| morphs("tgt", &morph("mc", 1), &format!(r##"<node name="{name}">{}</node>"##, r##"<instance_controller url="#mc"/>"##.repeat(4)));
         // Every node that draws it is the bind shape of a skin of its own.
         let skin = |name: &str| {
             let more = r##"<node><instance_controller url="#c"><skeleton>#j0</skeleton></instance_controller></node>"##.repeat(3);
@@ -10955,7 +10869,11 @@ mod tests {
         // Bound to a geometry that is seen from both sides, and to one that is not.
         let material = |name: &str| {
             let both = r#"<extra><technique profile="MAYA"><double_sided>1</double_sided></technique></extra>"#;
-            format!("{}{}", materials(1, name), scene_doc(&format!("{}{}", tri("g", "g", ""), tri("h", "h", both)), &format!("{}{}", bound("g", 0), bound("h", 0))))
+            format!(
+                "{}{}",
+                materials(1, name),
+                scene_doc(&format!("{}{}", tri("g", "g", ""), tri("h", "h", both)), &format!("{}{}", bound("g", 0), bound("h", 0)))
+            )
         };
         let table: [(&str, &dyn Fn(&str) -> String, usize); 5] =
             [("a geometry", &geometry, 4), ("a blend shape", &shape, 15), ("a node's parts", &part, 4), ("a skin", &skin, 4), ("a material", &material, 2)];
@@ -11059,7 +10977,10 @@ mod tests {
             for _ in 0..count {
                 let weights = SkinWeights { influences: 4, joints: vec![0; 12], weights: [1.0, 0.0, 0.0, 0.0].repeat(3) };
                 let positions = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-                s.meshes.push(SceneMesh { primitives: vec![Primitive { positions, indices: vec![0, 1, 2], skin: Some(weights), ..Default::default() }], ..Default::default() });
+                s.meshes.push(SceneMesh {
+                    primitives: vec![Primitive { positions, indices: vec![0, 1, 2], skin: Some(weights), ..Default::default() }],
+                    ..Default::default()
+                });
                 s.add_root(Node { mesh: Some(s.meshes.len() - 1), skin: Some(0), ..Default::default() });
             }
             s
@@ -11079,7 +11000,9 @@ mod tests {
         s.meshes.push(wrapped);
         s.add_root(Node { name: Some("packaging".into()), mesh: Some(1), ..Default::default() });
         let whole = text(&package(&s, WriteOptions::default()));
-        let said = |doc: &str| -> Vec<String> { read_scene(doc.as_bytes(), &NoSidecars).unwrap().warnings.into_iter().filter(|w| w.contains("mesh") || w.contains("geometr")).collect() };
+        let said = |doc: &str| -> Vec<String> {
+            read_scene(doc.as_bytes(), &NoSidecars).unwrap().warnings.into_iter().filter(|w| w.contains("mesh") || w.contains("geometr")).collect()
+        };
         assert_eq!(said(&whole), [""; 0]);
         // The second node in a visual scene of its own.
         let at = whole.rfind("<node ").unwrap();

@@ -374,7 +374,13 @@ mod tests {
             "billing": { "limits": [{ "entity_type": "user", "entity_id": "u-1" }] },
         });
         recorded.as_object_mut().unwrap().extend(own.as_object().unwrap().clone());
-        for (row, out) in [(Some(recorded.clone()), told.clone()), (Some(told.clone()), told.clone()), (Some(own), json!({})), (Some(json!("text")), json!("text")), (None, Value::Null)] {
+        for (row, out) in [
+            (Some(recorded.clone()), told.clone()),
+            (Some(told.clone()), told.clone()),
+            (Some(own), json!({})),
+            (Some(json!("text")), json!("text")),
+            (None, Value::Null),
+        ] {
             assert_eq!(serde_json::to_value(Row(row)).unwrap(), out);
         }
 
@@ -385,7 +391,13 @@ mod tests {
         recorded["assets"] = told["assets"].clone();
         let before = json!({ "id": "litegen-img-1", "metadata": recorded }).to_string();
         assert_eq!(serde_json::from_str::<Value>(&shown(before)).unwrap(), json!({ "id": "litegen-img-1", "metadata": told }));
-        for sent in [format!(r#"{{ "id": 1, "metadata": {told} }}"#), r#"{ "metadata": null }"#.into(), r#"{"type": "alert.test"}"#.into(), String::new(), "no JSON".into()] {
+        for sent in [
+            format!(r#"{{ "id": 1, "metadata": {told} }}"#),
+            r#"{ "metadata": null }"#.into(),
+            r#"{"type": "alert.test"}"#.into(),
+            String::new(),
+            "no JSON".into(),
+        ] {
             assert_eq!(shown(sent.clone()), sent, "as it was sent, to the letter");
         }
     }

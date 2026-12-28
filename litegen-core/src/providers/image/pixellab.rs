@@ -4,15 +4,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::capabilities::ModelSchema;
-use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
-use crate::providers::key_check::Question;
 use crate::providers::auth::AuthSpec;
+use crate::providers::key_check::Question;
 use crate::providers::vendor_api::VendorApi;
 use crate::providers::vendor_call::{send, with_json, Call};
-use crate::providers::{
-    BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError,
-    ProviderInstanceConfig,
-};
+use crate::providers::{BaseGenerationRequest, GenerationOutput, ImageExtras, ImageProvider, KeyCheck, ProviderError, ProviderInstanceConfig};
+use crate::proxy::materializer::{MaterializedRef, MaterializedRequest};
 use crate::util::content::{image_content_type, image_size};
 
 /// PixelLab's free question about a key: the balance, in USD and in the
@@ -70,8 +67,19 @@ impl Operation {
 
 /// What litegen itself sends to PixelLab; `extra` cannot replace it.
 const OWNED_FIELDS: &[&str] = &[
-    "description", "negative_description", "image_size", "output_size", "image", "init_image", "style_image", "inpainting_image", "mask_image",
-    "color_image", "no_background", "seed", "text_guidance_scale",
+    "description",
+    "negative_description",
+    "image_size",
+    "output_size",
+    "image",
+    "init_image",
+    "style_image",
+    "inpainting_image",
+    "mask_image",
+    "color_image",
+    "no_background",
+    "seed",
+    "text_guidance_scale",
 ];
 
 /// PixelLab v2: native pixel art (PixelGenie L16). Every operation carried
@@ -87,9 +95,7 @@ pub struct PixelLabProvider {
 
 impl PixelLabProvider {
     pub fn new() -> Self {
-        Self {
-            api: VendorApi::new("pixellab", "https://api.pixellab.ai/v2", AuthSpec::bearer(), super::LONGEST_CALL),
-        }
+        Self { api: VendorApi::new("pixellab", "https://api.pixellab.ai/v2", AuthSpec::bearer(), super::LONGEST_CALL) }
     }
 
     /// A palette as PixelLab's `color_image`: a strip one pixel per colour.
@@ -122,7 +128,8 @@ impl PixelLabProvider {
     fn body(operation: Operation, base: &BaseGenerationRequest, extras: &ImageExtras, materialized: &MaterializedRequest) -> Result<Value, ProviderError> {
         let size = |(width, height): (u32, u32)| json!({ "width": width, "height": height });
         let find = |role: &str| materialized.refs.iter().find(|r| r.role == role).map(Self::image).transpose();
-        let mut body = Value::Object(crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)).map(|(k, v)| (k.clone(), v.clone())).collect());
+        let mut body =
+            Value::Object(crate::providers::extra_fields(extras.extra.as_ref(), |k| OWNED_FIELDS.contains(&k)).map(|(k, v)| (k.clone(), v.clone())).collect());
         let init = find("init")?;
         match operation {
             Operation::Pixflux | Operation::Pixen | Operation::Bitforge => {
@@ -282,15 +289,24 @@ mod tests {
     fn extras() -> ImageExtras {
         ImageExtras {
             vendor_job: Default::default(),
-            expand: None, layout: None, mask_prompt: None, preserve_unmasked: None, feather_px: None,
+            expand: None,
+            layout: None,
+            mask_prompt: None,
+            preserve_unmasked: None,
+            feather_px: None,
             palette: Some(vec!["#081820".into(), "#346856".into(), "#88c070".into(), "#e0f8d0".into()]),
             directions: None,
             size: Some("64x48".into()),
-            resolution: None, aspect_ratio: None, quality: None, style: None, steps: None,
+            resolution: None,
+            aspect_ratio: None,
+            quality: None,
+            style: None,
+            steps: None,
             guidance_scale: Some(9.5),
             strength: None,
             response_format: "b64_json".into(),
-            edit: None, views: Vec::new(),
+            edit: None,
+            views: Vec::new(),
             extra: Some(json!({ "outline": "single color black outline" })),
             output_format: None,
             background: Some("transparent".into()),
@@ -311,7 +327,11 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/create-image-pixflux"))
             .and(header("authorization", "Bearer pl-key"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "usage": { "type": "usd", "usd": 0.009 }, "image": { "type": "base64", "base64": B64.encode(&art), "format": "png" } })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({ "usage": { "type": "usd", "usd": 0.009 }, "image": { "type": "base64", "base64": B64.encode(&art), "format": "png" } }),
+                ),
+            )
             .mount(&server)
             .await;
         let out = provider(&server.uri())
@@ -338,10 +358,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(422).set_body_json(json!({ "detail": [{ "msg": "image_size.width must be at most 400" }] })))
             .mount(&server)
             .await;
-        let err = provider(&server.uri())
-            .generate(&ref_schema("pixellab/pixflux"), &base("x"), &extras(), &MaterializedRequest { refs: vec![] })
-            .await
-            .unwrap_err();
+        let err =
+            provider(&server.uri()).generate(&ref_schema("pixellab/pixflux"), &base("x"), &extras(), &MaterializedRequest { refs: vec![] }).await.unwrap_err();
         assert!(matches!(&err, ProviderError::RequestFailed { status_code: Some(422), retryable: false, .. }), "{err:?}");
         assert!(err.to_string().contains("at most 400"), "{err}");
     }
@@ -360,7 +378,10 @@ mod tests {
     /// An image of each role, `w` by `h`, as the base64 rows hand it over.
     fn images(roles: &[&str], w: u32, h: u32) -> MaterializedRequest {
         MaterializedRequest {
-            refs: roles.iter().map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Base64(B64.encode(png(w, h))), time_s: None }).collect(),
+            refs: roles
+                .iter()
+                .map(|role| MaterializedRef { role: role.to_string(), form: MaterializedRefForm::Base64(B64.encode(png(w, h))), time_s: None })
+                .collect(),
         }
     }
 
@@ -378,7 +399,10 @@ mod tests {
         let server = MockServer::start().await;
         let data_url = format!("data:image/png;base64,{}", B64.encode(b"PIXELS"));
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "usage": { "type": "usd", "usd": 0.007 }, "image": { "type": "base64", "base64": data_url } })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "usage": { "type": "usd", "usd": 0.007 }, "image": { "type": "base64", "base64": data_url } })),
+            )
             .mount(&server)
             .await;
         server
@@ -398,7 +422,11 @@ mod tests {
         let cases: Vec<(&str, ImageExtras, MaterializedRequest, Value)> = vec![
             (
                 "pixen",
-                ImageExtras { background: Some("transparent".into()), extra: Some(json!({ "detail": "low detail", "description": "other" })), ..sized("256x128") },
+                ImageExtras {
+                    background: Some("transparent".into()),
+                    extra: Some(json!({ "detail": "low detail", "description": "other" })),
+                    ..sized("256x128")
+                },
                 images(&[], 1, 1),
                 json!({ "description": "a knight", "image_size": wh(256, 128), "no_background": true, "detail": "low detail" }),
             ),
@@ -421,7 +449,12 @@ mod tests {
                 images(&["init"], 48, 40),
                 json!({ "text": "the knight", "image": b64(48, 40), "image_size": wh(48, 40) }),
             ),
-            ("image-to-pixelart", sized("64x64"), images(&["init"], 256, 256), json!({ "image": b64(256, 256), "image_size": wh(256, 256), "output_size": wh(64, 64) })),
+            (
+                "image-to-pixelart",
+                sized("64x64"),
+                images(&["init"], 256, 256),
+                json!({ "image": b64(256, 256), "image_size": wh(256, 256), "output_size": wh(64, 64) }),
+            ),
             // "Recommended output sizes is 1/4 of the input size", same shape.
             (
                 "image-to-pixelart",
@@ -473,7 +506,10 @@ mod tests {
         let catalog = crate::capabilities::CapabilityRegistry::shipped();
         let mut ids: Vec<&str> = catalog.for_provider("pixellab").map(|m| m.id.as_str()).collect();
         ids.sort();
-        assert_eq!(ids, ["pixellab/bitforge", "pixellab/image-to-pixelart", "pixellab/inpaint", "pixellab/pixen", "pixellab/pixflux", "pixellab/remove-background"]);
+        assert_eq!(
+            ids,
+            ["pixellab/bitforge", "pixellab/image-to-pixelart", "pixellab/inpaint", "pixellab/pixen", "pixellab/pixflux", "pixellab/remove-background"]
+        );
     }
 
     /// A key is checked by asking for the balance: "both USD credits and

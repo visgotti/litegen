@@ -68,7 +68,8 @@ impl Change {
 /// The e-mail address of account `id`, for an entry that names it. None when it
 /// can't be read, which is no reason to fail the change.
 pub(crate) async fn email_of(state: &AppState, id: &str) -> Option<String> {
-    let account = state.db.get_user_by_id(id).await.inspect_err(|error| tracing::warn!(%error, user_id = %id, "an audit entry goes without an account's address"));
+    let account =
+        state.db.get_user_by_id(id).await.inspect_err(|error| tracing::warn!(%error, user_id = %id, "an audit entry goes without an account's address"));
     account.ok().flatten().map(|account| account.email)
 }
 
@@ -95,14 +96,7 @@ impl From<Option<serde_json::Value>> for Change {
 
 /// An entry as every writer builds one: a fresh id, the time now, and what is
 /// given. `org_id` is the org it is filed under ([`audit_org`] says which).
-pub(crate) fn entry(
-    actor: Actor,
-    org_id: Option<String>,
-    action: &str,
-    target_type: &str,
-    target_id: &str,
-    change: impl Into<Change>,
-) -> AuditLogEntry {
+pub(crate) fn entry(actor: Actor, org_id: Option<String>, action: &str, target_type: &str, target_id: &str, change: impl Into<Change>) -> AuditLogEntry {
     let Change { before, after } = change.into();
     AuditLogEntry {
         id: format!("audit-{}", uuid::Uuid::new_v4()),

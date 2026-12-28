@@ -213,7 +213,9 @@ impl Server {
                 (patience, nobody) = (self.at_once(), true);
             } else {
                 let waited = asked.elapsed().as_secs();
-                tracing::warn!("a connection to Postgres hasn't answered for {waited} s, and the server isn't at work for it: it is closed, and another takes its place");
+                tracing::warn!(
+                    "a connection to Postgres hasn't answered for {waited} s, and the server isn't at work for it: it is closed, and another takes its place"
+                );
                 break Err(no_answer());
             }
         };
@@ -272,7 +274,15 @@ impl Connections {
         // Postgres keeps 63 bytes of a name.
         let name = options.get_application_name().unwrap_or("litegen").to_string();
         let options = options.application_name(&format!("{} {mark}", &name[..name.floor_char_boundary(50)]));
-        let server = Arc::new(Server { options: options.clone(), mark, limits, lost: Mutex::default(), away: Mutex::default(), newest: Mutex::default(), at_work: Default::default() });
+        let server = Arc::new(Server {
+            options: options.clone(),
+            mark,
+            limits,
+            lost: Mutex::default(),
+            away: Mutex::default(),
+            newest: Mutex::default(),
+            at_work: Default::default(),
+        });
         let all: Vec<Place> = (0..most).map(|_| Self::place(&server)).collect();
         let places = Arc::new(Places { free: Mutex::new(all.clone()), turns: Arc::new(Semaphore::new(all.len())), all });
         let connections = Self { places, server };
@@ -329,7 +339,14 @@ impl Connections {
                 Ok(Ok(held)) => {
                     self.server.found_somebody();
                     let process = taken.place.process.load(Ordering::Relaxed);
-                    return Ok(Connection { held: Some(held), taken: Some(taken), process, server: self.server.clone(), in_transaction: false, course: Course::default() });
+                    return Ok(Connection {
+                        held: Some(held),
+                        taken: Some(taken),
+                        process,
+                        server: self.server.clone(),
+                        in_transaction: false,
+                        course: Course::default(),
+                    });
                 }
                 Ok(Err(Error::PoolClosed)) => return Err(Error::PoolClosed),
                 Ok(Err(e)) => {

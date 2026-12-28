@@ -2,11 +2,11 @@
 //! `POST /v1/images/generations` with only an `init` image — and return an
 //! RGBA PNG; the listing says which models do it.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine;
 use image::{ImageBuffer, Rgba, RgbaImage};
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -21,9 +21,17 @@ fn b64(bytes: &[u8]) -> String {
 /// A sprite on PixelGenie's flat #ff00ff: a patterned 20×12 block in the
 /// middle of a 40×24 magenta field.
 fn sprite() -> RgbaImage {
-    ImageBuffer::from_fn(40, 24, |x, y| {
-        if (10..30).contains(&x) && (6..18).contains(&y) { Rgba([(x * 9) as u8, (y * 7) as u8, 40, 255]) } else { Rgba(MAGENTA) }
-    })
+    ImageBuffer::from_fn(
+        40,
+        24,
+        |x, y| {
+            if (10..30).contains(&x) && (6..18).contains(&y) {
+                Rgba([(x * 9) as u8, (y * 7) as u8, 40, 255])
+            } else {
+                Rgba(MAGENTA)
+            }
+        },
+    )
 }
 
 fn png(img: &RgbaImage) -> Vec<u8> {

@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use litegen_3d_converter::{convert, Format, Input, Model, ReadOptions, Unit, UpAxis, WriteOptions};
+use litegen_3d_converter::{Format, Input, Model, ReadOptions, Unit, UpAxis, WriteOptions, convert};
 
 struct Counting;
 

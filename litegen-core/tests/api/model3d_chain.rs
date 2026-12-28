@@ -7,10 +7,10 @@
 //! `scripts/mesh-verify` has its node dependencies (`npm ci` there) — by
 //! `@gltf-transform/core`, a reader litegen does not share code with.
 
-use litegen::db::testing::TestStore;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use base64::Engine;
+use litegen::db::testing::TestStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -76,34 +76,55 @@ async fn a_still_becomes_an_animated_rig_through_restarts_and_retries() {
 
     // 1. A base64 still → a mesh.
     let (app, db) = deployment.boot().await;
-    let mesh = step(&app, &db, "chain-mesh", json!({
-        "model": "mock/mesh-3d",
-        "prompt": "a knight",
-        "reference_images": [{ "type": "base64", "value": png, "role": "init" }],
-    })).await;
+    let mesh = step(
+        &app,
+        &db,
+        "chain-mesh",
+        json!({
+            "model": "mock/mesh-3d",
+            "prompt": "a knight",
+            "reference_images": [{ "type": "base64", "value": png, "role": "init" }],
+        }),
+    )
+    .await;
     drop(app);
 
     // 2. A restart, then the mesh rigged by its generation id.
     let (app, db) = deployment.boot().await;
-    let rig = step(&app, &db, "chain-rig", json!({
-        "model": "mock/rig-3d",
-        "source_model": { "type": "generation", "value": mesh["id"] },
-    })).await;
+    let rig = step(
+        &app,
+        &db,
+        "chain-rig",
+        json!({
+            "model": "mock/rig-3d",
+            "source_model": { "type": "generation", "value": mesh["id"] },
+        }),
+    )
+    .await;
     drop(app);
 
     // 3. Another restart, then the rig animated: an in-place walk and idle.
     let (app, db) = deployment.boot().await;
-    let animated = step(&app, &db, "chain-animate", json!({
-        "model": "mock/animate-3d",
-        "source_model": { "type": "generation", "value": rig["id"] },
-        "animations": [
-            { "name": "walk", "preset": "walk", "in_place": true, "loop": true },
-            { "name": "idle", "preset": "idle", "in_place": true, "loop": true },
-        ],
-    })).await;
+    let animated = step(
+        &app,
+        &db,
+        "chain-animate",
+        json!({
+            "model": "mock/animate-3d",
+            "source_model": { "type": "generation", "value": rig["id"] },
+            "animations": [
+                { "name": "walk", "preset": "walk", "in_place": true, "loop": true },
+                { "name": "idle", "preset": "idle", "in_place": true, "loop": true },
+            ],
+        }),
+    )
+    .await;
 
     // The manifest: a humanoid map, both clips held in place, facing +Z.
-    let glb_asset = animated["assets"].as_array().unwrap().iter()
+    let glb_asset = animated["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|a| a["kind"] == "mesh" && a["format"] == "glb")
         .unwrap_or_else(|| panic!("no glb: {animated}"))
         .clone();
@@ -138,12 +159,7 @@ async fn a_still_becomes_an_animated_rig_through_restarts_and_retries() {
     }
     let file = deployment.dir.path().join("chain.glb");
     std::fs::write(&file, &bytes).unwrap();
-    let out = std::process::Command::new("node")
-        .arg("read-gltf.mjs")
-        .arg(&file)
-        .current_dir(&verify)
-        .output()
-        .expect("node runs");
+    let out = std::process::Command::new("node").arg("read-gltf.mjs").arg(&file).current_dir(&verify).output().expect("node runs");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let seen: Value = serde_json::from_slice(&out.stdout).unwrap();
     let anims = seen["animations"].as_array().unwrap();

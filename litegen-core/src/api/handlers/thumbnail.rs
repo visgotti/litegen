@@ -28,13 +28,17 @@ struct Small {
 }
 
 /// Those made lately, by their generation and their place in it: 8 MB of them, thousands of JPEGs or hundreds of PNGs.
-static MADE: LazyLock<moka::future::Cache<(String, usize), Small>> = LazyLock::new(|| {
-    moka::future::Cache::builder().weigher(|_, small: &Small| small.bytes.len() as u32).max_capacity(8 << 20).build()
-});
+static MADE: LazyLock<moka::future::Cache<(String, usize), Small>> =
+    LazyLock::new(|| moka::future::Cache::builder().weigher(|_, small: &Small| small.bytes.len() as u32).max_capacity(8 << 20).build());
 
 /// `asset`, which stands at `index` of `gen`, made small, for a caller who may have it. None for what has no small
 /// picture: a clip, a mesh, a picture that is as small already, one that litegen didn't keep or can't read.
-pub(super) async fn thumbnail(state: &Arc<AppState>, gen: &crate::types::Generation, index: usize, asset: &GenerationAsset) -> Option<axum::response::Response> {
+pub(super) async fn thumbnail(
+    state: &Arc<AppState>,
+    gen: &crate::types::Generation,
+    index: usize,
+    asset: &GenerationAsset,
+) -> Option<axum::response::Response> {
     let a_picture = ["png", "jpg", "jpeg", "webp", "gif"].contains(&asset.format.as_str());
     let small_already = asset.width.zip(asset.height).is_some_and(|(width, height)| width.max(height) <= EDGE);
     if !a_picture || small_already || !asset.kept || gen.files_deleted_at.is_some() {

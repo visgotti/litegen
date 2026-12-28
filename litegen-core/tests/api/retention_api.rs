@@ -5,9 +5,9 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
-use litegen::db::prelude::*;
 use litegen::access::present::Presenting;
 use litegen::api::middleware::{AppState, DEFAULT_APP_ID};
+use litegen::db::prelude::*;
 use litegen::db::sqlite::SqliteDatabase;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -180,7 +180,9 @@ async fn a_retention_somebody_set_governs_litegens_own_disk() {
     let own = format!("/v1/apps/{DEFAULT_APP_ID}/access");
     let id = mesh(&app).await;
     for days in [365, 0] {
-        for (set, body) in [("/v1/admin/settings", serde_json::json!({ "storage_access_retention_days": days })), (&*own, serde_json::json!({ "retention_days": days }))] {
+        for (set, body) in
+            [("/v1/admin/settings", serde_json::json!({ "storage_access_retention_days": days })), (&*own, serde_json::json!({ "retention_days": days }))]
+        {
             let (s, v) = call(&app, "PUT", set, Some(body)).await;
             assert_eq!(s, StatusCode::OK, "{v}");
             assert!(local_store_days(&app, &own, "effective").await.is_null(), "{days} days are set at {set}");
@@ -238,7 +240,9 @@ async fn everywhere(app: &Router, route: &str, id: &str, field: &str) -> Vec<ser
 async fn every_answer_says_until_when_files_are_kept_and_the_sweep_goes_by_the_same() {
     let (app, state, _db, dir) = app().await;
     let minute = chrono::Duration::minutes(1);
-    for (gateways, apps, days) in [(None, None, Some(7)), (Some(30), None, Some(30)), (Some(30), Some(2), Some(2)), (Some(30), Some(0), None), (Some(0), None, None)] {
+    for (gateways, apps, days) in
+        [(None, None, Some(7)), (Some(30), None, Some(30)), (Some(30), Some(2), Some(2)), (Some(30), Some(0), None), (Some(0), None, None)]
+    {
         let (s, v) = call(&app, "PUT", "/v1/admin/settings", Some(serde_json::json!({ "storage_access_retention_days": gateways }))).await;
         assert_eq!(s, StatusCode::OK, "{v}");
         set_retention(&app, serde_json::json!(apps)).await;
@@ -303,7 +307,11 @@ async fn what_keeps_nothing_says_no_time() {
         ("/v1/images/generations", serde_json::json!({ "model": "mock/image-gen", "prompt": "a cube" })),
         ("/v1/models3d/generations", serde_json::json!({ "model": "mock/mesh-3d", "prompt": "a cube" })),
     ] {
-        let req = Request::post(path).header("content-type", "application/json").header("x-litegen-keep-outputs", "false").body(Body::from(body.to_string())).unwrap();
+        let req = Request::post(path)
+            .header("content-type", "application/json")
+            .header("x-litegen-keep-outputs", "false")
+            .body(Body::from(body.to_string()))
+            .unwrap();
         let first = harness::json_body(app.clone().oneshot(req).await.unwrap()).await;
         let id = first["id"].as_str().unwrap_or_else(|| panic!("{first}")).to_string();
         let (route, done) = if path.contains("images") { ("images", first) } else { ("models3d", harness::poll_until_terminal(&app, &id).await) };
@@ -324,11 +332,18 @@ async fn the_week_is_for_litegens_own_disk_alone() {
     let vendors = "https://cdn.vendor.example/v.mp4";
     let assets = |url: &str, place: serde_json::Value, kept: bool| serde_json::json!({ "assets": [{ "index": 0, "kind": "video", "format": "mp4", "url": url, "kept": kept, "place": place }] });
     for (id, status, url, meta) in [
-        ("g-in-the-apps-bucket", "completed", Some(elsewhere), Some(assets(elsewhere, serde_json::json!({ "store": "s3:bucket.example/b", "key": "renders/g/video.mp4" }), true))),
+        (
+            "g-in-the-apps-bucket",
+            "completed",
+            Some(elsewhere),
+            Some(assets(elsewhere, serde_json::json!({ "store": "s3:bucket.example/b", "key": "renders/g/video.mp4" }), true)),
+        ),
         ("g-at-the-vendor", "completed", Some(vendors), Some(assets(vendors, serde_json::Value::Null, false))),
         ("g-failed", "failed", None, None),
     ] {
-        db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
+        db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
+            .await
+            .unwrap();
         db.update_generation_if_active(id, status, 100, url, None, Some(chrono::Utc::now()), meta.as_ref()).await.unwrap();
     }
     for other in ["g-in-the-apps-bucket", "g-at-the-vendor", "g-failed"] {
@@ -450,9 +465,8 @@ async fn a_sweep_keeps_going_while_it_deletes() {
     for _ in 0..5 {
         ids.push(mesh(&app).await);
     }
-    let report = litegen::proxy::retention::sweep_until_done(
-        &Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::from_secs(60),
-    ).await;
+    let report =
+        litegen::proxy::retention::sweep_until_done(&Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::from_secs(60)).await;
     assert_eq!((report.generations, report.failed), (5, 0), "{report:?}");
     for id in &ids {
         assert!(generation(&app, id).await["files_deleted_at"].is_string(), "{id} was swept");
@@ -468,15 +482,14 @@ async fn a_sweep_stops_at_its_time_budget() {
     for _ in 0..5 {
         mesh(&app).await;
     }
-    let report = litegen::proxy::retention::sweep_until_done(
-        &Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::ZERO,
-    ).await;
+    let report = litegen::proxy::retention::sweep_until_done(&Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::ZERO).await;
     assert_eq!(report.generations, 2, "one batch: {report:?}");
 }
 
 /// An app of the default org with a retention of its own.
 async fn app_with_retention(app: &Router, name: &str, days: u32) -> String {
-    let (s, created) = call(app, "POST", &format!("/v1/orgs/{}/apps", litegen::api::middleware::DEFAULT_ORG_ID), Some(serde_json::json!({ "name": name }))).await;
+    let (s, created) =
+        call(app, "POST", &format!("/v1/orgs/{}/apps", litegen::api::middleware::DEFAULT_ORG_ID), Some(serde_json::json!({ "name": name }))).await;
     assert!(s.is_success(), "{created}");
     let app_id = created["id"].as_str().unwrap().to_string();
     let (s, v) = call(app, "PUT", &format!("/v1/apps/{app_id}/access"), Some(serde_json::json!({ "retention_days": days }))).await;
@@ -487,12 +500,8 @@ async fn app_with_retention(app: &Router, name: &str, days: u32) -> String {
 /// A finished mesh of `app_id` (a request makes only the default app's), kept
 /// in litegen's store. Returns its file.
 async fn kept_mesh_of(state: &Arc<AppState>, db: &SqliteDatabase, dir: &std::path::Path, app_id: &str, id: &str) -> std::path::PathBuf {
-    let url = state
-        .router
-        .model3d_store
-        .put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary")
-        .await
-        .unwrap();
+    let url =
+        state.router.model3d_store.put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary").await.unwrap();
     db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(app_id)).await.unwrap();
     let meta = serde_json::json!({ "assets": [{ "index": 0, "kind": "mesh", "format": "glb", "url": url }] });
     db.update_generation_if_active(id, "completed", 100, Some(&url), None, Some(chrono::Utc::now()), Some(&meta)).await.unwrap();
@@ -520,9 +529,8 @@ async fn a_pass_whose_deletes_fail_is_tried_once_while_another_works_off_its_bac
     for _ in 0..5 {
         ids.push(mesh(&app).await);
     }
-    let report = litegen::proxy::retention::sweep_until_done(
-        &Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::from_secs(60),
-    ).await;
+    let report =
+        litegen::proxy::retention::sweep_until_done(&Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::from_secs(60)).await;
     assert_eq!((report.generations, report.failed), (5, 1), "the default app's 5, two at a time, and the refused one tried once: {report:?}");
     for id in &ids {
         assert!(generation(&app, id).await["files_deleted_at"].is_string(), "{id} was swept");
@@ -547,9 +555,7 @@ async fn every_pass_gets_a_batch_before_the_budget_ends() {
     for _ in 0..3 {
         ids.push(mesh(&app).await);
     }
-    let report = litegen::proxy::retention::sweep_until_done(
-        &Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::ZERO,
-    ).await;
+    let report = litegen::proxy::retention::sweep_until_done(&Presenting::of(&state), chrono::Utc::now() + DAY * 2, 2, std::time::Duration::ZERO).await;
     assert_eq!((report.generations, report.failed), (4, 0), "a batch of 2 for the busy app's pass and one for the gateway's: {report:?}");
     let mut swept = 0;
     for id in &ids {
@@ -588,7 +594,9 @@ async fn kept_false_assets_are_not_deleted_anywhere() {
     let (app, state, db, _dir) = app().await;
     set_retention(&app, 1.into()).await;
     let id = "litegen-vid-retention-vendor";
-    db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID)).await.unwrap();
+    db.insert_generation(id, None, "mock/video-gen", "mock", "video", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(DEFAULT_APP_ID))
+        .await
+        .unwrap();
     let meta = serde_json::json!({ "keep_outputs": false, "assets": [{ "index": 0, "kind": "video", "format": "mp4", "url": "https://cdn.vendor.example/v.mp4", "kept": false }] });
     db.update_generation_if_active(id, "completed", 100, Some("https://cdn.vendor.example/v.mp4"), None, Some(chrono::Utc::now()), Some(&meta)).await.unwrap();
     let report = sweep(&state, chrono::Utc::now() + DAY * 2, 500).await;
@@ -635,7 +643,8 @@ async fn deleting_a_generation_deletes_its_files_and_request() {
 #[tokio::test]
 async fn a_signed_link_to_deleted_files_answers_410() {
     let (app, _state, _db, _dir) = app().await;
-    let (s, v) = call(&app, "PUT", &format!("/v1/apps/{DEFAULT_APP_ID}/access"), Some(serde_json::json!({ "mode": "signed", "signed_links": "litegen" }))).await;
+    let (s, v) =
+        call(&app, "PUT", &format!("/v1/apps/{DEFAULT_APP_ID}/access"), Some(serde_json::json!({ "mode": "signed", "signed_links": "litegen" }))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let id = mesh(&app).await;
     let gen = generation(&app, &id).await;
@@ -684,7 +693,8 @@ async fn deleting_needs_the_delete_permission() {
     let key = |name: &'static str| send("POST", "/v1/keys".into(), as_key(MASTER), Some(serde_json::json!({ "name": name })));
     let maker = key("maker").await.1["key"].as_str().unwrap().to_string();
     let other = key("other").await.1["key"].as_str().unwrap().to_string();
-    let (s, v) = send("POST", "/v1/models3d/generations".into(), as_key(&maker), Some(serde_json::json!({ "model": "mock/mesh-3d", "prompt": "a cube" }))).await;
+    let (s, v) =
+        send("POST", "/v1/models3d/generations".into(), as_key(&maker), Some(serde_json::json!({ "model": "mock/mesh-3d", "prompt": "a cube" }))).await;
     assert!(s.is_success(), "{v}");
     let id = v["id"].as_str().unwrap().to_string();
     for _ in 0..20 {
@@ -701,16 +711,13 @@ async fn deleting_needs_the_delete_permission() {
 #[tokio::test]
 async fn deleting_an_app_deletes_its_files_in_litegens_store() {
     let (app, state, db, dir) = app().await;
-    let (s, created) = call(&app, "POST", &format!("/v1/orgs/{}/apps", litegen::api::middleware::DEFAULT_ORG_ID), Some(serde_json::json!({ "name": "short-lived" }))).await;
+    let (s, created) =
+        call(&app, "POST", &format!("/v1/orgs/{}/apps", litegen::api::middleware::DEFAULT_ORG_ID), Some(serde_json::json!({ "name": "short-lived" }))).await;
     assert!(s.is_success(), "{created}");
     let app_id = created["id"].as_str().unwrap().to_string();
     let id = "litegen-3d-app-going";
-    let url = state
-        .router
-        .model3d_store
-        .put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary")
-        .await
-        .unwrap();
+    let url =
+        state.router.model3d_store.put(&format!("litegen/3d/{id}/model.glb"), &bytes::Bytes::from_static(b"glTF-ish"), "model/gltf-binary").await.unwrap();
     db.insert_generation(id, None, "mock/mesh-3d", "mock", "model3d", None, 0.0, Some(litegen::api::middleware::DEFAULT_ORG_ID), Some(&app_id)).await.unwrap();
     let meta = serde_json::json!({ "assets": [{ "index": 0, "kind": "mesh", "format": "glb", "url": url }] });
     db.update_generation_if_active(id, "completed", 100, Some(&url), None, Some(chrono::Utc::now()), Some(&meta)).await.unwrap();
@@ -888,7 +895,12 @@ async fn the_answers_of_yesterdays_keys_go_with_the_hourly_round() {
     let at = |hours: i64| now - chrono::Duration::hours(hours);
     let made = (0..250).map(|n| (format!("old-{n}"), at(25))).chain([("fresh".to_string(), at(23))]);
     for (key, at) in made {
-        sqlx::query("INSERT INTO idempotency_keys (scope, idem_key, request_hash, state, created_at) VALUES ('s', ?, 'h', 'completed', ?)").bind(key).bind(at).execute(&side).await.unwrap();
+        sqlx::query("INSERT INTO idempotency_keys (scope, idem_key, request_hash, state, created_at) VALUES ('s', ?, 'h', 'completed', ?)")
+            .bind(key)
+            .bind(at)
+            .execute(&side)
+            .await
+            .unwrap();
     }
     litegen::proxy::retention::retention_round(&Presenting::of(&state)).await;
     let left: Vec<String> = sqlx::query_scalar("SELECT idem_key FROM idempotency_keys").fetch_all(&side).await.unwrap();

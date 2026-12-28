@@ -172,7 +172,11 @@ async fn a_database_that_is_away_is_nobodys_fault() {
                     None => concrete(path),
                     Some(id) => path.split('/').map(|part| if part.starts_with('{') { id } else { part }).collect::<Vec<_>>().join("/"),
                 };
-                let request = Request::builder().method(method.clone()).uri(&uri).header("authorization", format!("Bearer {master}")).header("content-type", "application/json");
+                let request = Request::builder()
+                    .method(method.clone())
+                    .uri(&uri)
+                    .header("authorization", format!("Bearer {master}"))
+                    .header("content-type", "application/json");
                 let body = if method == Method::GET || method == Method::DELETE { Body::empty() } else { Body::from("{}") };
                 let response = app.clone().oneshot(request.body(body).unwrap()).await.unwrap();
                 let (status, wait) = (response.status(), response.headers().get("retry-after").cloned());
@@ -255,10 +259,5 @@ async fn every_documented_operation_is_routed() {
         }
     }
     assert!(checked > 0, "the OpenAPI document lists no operation");
-    assert!(
-        failures.is_empty(),
-        "{} of {checked} documented operations are not routed under their method:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+    assert!(failures.is_empty(), "{} of {checked} documented operations are not routed under their method:\n{}", failures.len(), failures.join("\n"));
 }
