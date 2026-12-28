@@ -457,9 +457,11 @@ test('nothing moves while a run begins: a double click makes one run, which goes
   await chooseModel(page, 'mock/held-video');
   await expect(page.getByTestId('playground-cost')).toBeVisible();
   const patches = sent(page, ['PATCH'], /^\/v1\/generations\//);
-  await doubleClick(page, generate);
-  await expect(stage).toContainText('50%');
+  await generate.scrollIntoViewIfNeeded();
+  await press(page, generate);
+  // At once: a second after the first half it would be a press of its own.
   await press(page, cancel, 2);
+  await expect(stage).toContainText('50%');
   await page.waitForTimeout(300);
   expect(patches, 'the second half of a double click cancels nothing').toEqual([]);
   await press(page, cancel);

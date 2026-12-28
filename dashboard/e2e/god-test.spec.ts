@@ -289,6 +289,12 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
 
   // ─── Step 3: Logs page ───────────────────────────────────────────────────────
   await feature('Logs — every log the server returned is a row');
+  // One at least, whatever the tests beside this one have done by now.
+  const pictured = await page.request.post(`${API_BASE}/v1/images/generations`, {
+    headers: { Authorization: `Bearer ${MASTER_KEY}` },
+    data: { model: 'mock/image-gen', prompt: 'something for the log' },
+  });
+  expect(pictured.status()).toBe(200);
   const logsCall = nextCall(page, 'GET', /^\/v1\/logs$/);
   await page.getByRole('link', { name: 'Logs' }).click();
   const logsPage = (await (await logsCall).json()) as { data: Array<{ id: string }> };
@@ -349,9 +355,8 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   // ─── Step 6: Keys page — full CRUD ──────────────────────────────────────────
   await feature('API keys — create, use, edit, persist, revoke');
   await page.getByRole('link', { name: 'API keys' }).click();
-  await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
-
-  // May or may not be empty initially; that's fine
+  // There may be no key yet, or none in use: then there is no table.
+  await expect(page.getByTestId('new-key-name')).toBeVisible({ timeout: 10_000 });
 
   // Create key
   await page.getByTestId('new-key-name').fill('playwright-test-key');
@@ -490,10 +495,9 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await page.reload();
   await expect(page.getByTestId('auth-status')).toBeVisible({ timeout: 10_000 });
   await page.getByRole('link', { name: 'API keys' }).click();
-  await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
 
-  // Key still shows as revoked, among the revoked ones
-  await page.getByTestId('keys-revoked').check();
+  // Key still shows as revoked, among the revoked ones: without them there may be no table
+  await page.getByTestId('keys-revoked').check({ timeout: 10_000 });
   await expect(page.getByTestId(`key-status-${keyRowId}`)).toContainText('revoked', { timeout: 10_000 });
   // …and the gateway refuses it.
   expect((await withKey(keyText!)).status(), 'a revoked key is refused').toBe(401);
@@ -897,9 +901,7 @@ test('clicks every UI feature with real backend, full CRUD round-trip', async ({
   await feature('Rate limits — X-RateLimit headers on a 60 rpm key');
   // Navigate to keys and create a fresh key with rpm_limit=60
   await page.getByRole('link', { name: 'API keys' }).click();
-  await expect(page.locator('table')).toBeVisible({ timeout: 10_000 });
-
-  await page.getByTestId('new-key-name').fill('ratelimit-test-key');
+  await page.getByTestId('new-key-name').fill('ratelimit-test-key', { timeout: 10_000 });
   await page.getByTestId('new-key-rpm-limit').fill('60');
   const newRpmScopesInput = page.getByTestId('new-key-scopes');
   await newRpmScopesInput.clear();

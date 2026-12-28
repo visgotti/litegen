@@ -12,11 +12,13 @@ test('a page whose file a deploy has replaced is loaded anew, on the address tha
   await page.goto('/');
   let gone = true;
   await page.route(KEYS, route => (gone ? route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }) : route.fallback()));
-  // The document itself is asked for again, not only the address changed.
-  const loadedAnew = page.waitForRequest(r => r.isNavigationRequest() && new URL(r.url()).pathname === '/keys');
+  // The document itself is asked for again, not only the address changed, and it names the files that are there now. Set here and not after
+  // the click: the page may ask for its file before a test that waits for the document goes on.
+  page.on('request', r => {
+    if (r.isNavigationRequest() && new URL(r.url()).pathname === '/keys') gone = false;
+  });
   await page.getByRole('link', { name: 'API keys' }).click();
-  await loadedAnew;
-  gone = false;
+  await expect.poll(() => gone, { message: 'the document is asked for again' }).toBe(false);
   await expect(page.getByRole('heading', { name: 'API keys' })).toBeVisible();
   await expect(page.getByTestId('page-failed')).toHaveCount(0);
 });
