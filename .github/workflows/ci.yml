@@ -151,6 +151,9 @@ jobs:
           df -h /
       - name: Rust (the version rust-toolchain.toml pins)
         run: rustup toolchain install && cargo --version && cargo clippy --version
+      # `cargo fmt` puts it right. The width is rustfmt.toml's.
+      - name: Layout
+        run: cargo fmt --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: litegen-core
@@ -551,6 +554,8 @@ jobs:
           persist-credentials: false
       - name: Rust (its rust-toolchain.toml, with the wasm32 target)
         run: rustup toolchain install && cargo --version && rustup target list --installed
+      - name: Layout
+        run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/3d-converter

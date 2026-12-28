@@ -12,7 +12,7 @@ Thank you for looking. A question, a fault or an idea goes into an
 
 ```bash
 npm run check                  # what CI asks of the Node parts: lint, types, tests and builds. A few minutes
-npm run check -- --rust        # and of the Rust ones: clippy and the tests of the server and of the 3D library
+npm run check -- --rust        # and of the Rust ones: the layout, clippy and the tests of the server and of the 3D library
 npm run ci -- <job>            # any one job of .github/workflows/ci.yml, its own steps on a clean copy
 ```
 
@@ -57,8 +57,8 @@ large one takes.
   never use the API, the database or the settings ([why, and the lists](.claude/rules/engine-boundary.md)). `mesh/` stands wholly alone
   ([its rules](.claude/rules/mesh-standalone.md)).
 - **The SDKs and the dashboard hold no rule of the server's.** What a client needs to know, the API says.
-- **Rust** passes clippy with `-D warnings`, and has no `unwrap()` outside a test. The code isn't laid out by rustfmt: write as the
-  lines around yours do.
+- **Rust** is laid out by `cargo fmt` (`cargo fmt --all` in `packages/3d-converter`), passes clippy with `-D warnings`, and has no
+  `unwrap()` outside a test.
 
 A new model or vendor has a list of its own of what it touches:
 [development.md](docs/development.md#vendors-and-models).

@@ -1,0 +1,5 @@
+# Commits that only lay code out anew. GitHub's blame passes over them by itself, yours after
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# The Rust code laid out by rustfmt
+d3be7cbe039fe8ed81e2a580451573f21ea6efcf

@@ -11,7 +11,7 @@ protection: it fails unless every other job passed.
 |---|---|
 | `actionlint` | The workflow itself is valid, and its shell steps pass shellcheck. |
 | `audit` | No locked dependency has a known vulnerability: both `Cargo.lock` files against the RustSec database (`cargo-audit`), and every `package-lock.json` for a high or critical one in what ships (`npm audit --omit=dev`), the root one whole: its tools deploy, and are handed every production secret. `.github/audit-accepted.json` lists the exceptions, each with its reason. `audit.yml` also runs it by itself each morning on the default branch, since an advisory comes out without a push. |
-| `core` | litegen-core: clippy with `-D warnings`, an `unwrap()` outside a test among them; the lib, every integration suite and the examples, against real Postgres, a real Redis and a real S3 (Zenko CloudServer); the timing tests and the two Redis script-flush tests, run alone; nothing skipped, and no file left behind; the OpenAPI document and both SDKs regenerate unchanged. |
+| `core` | litegen-core: laid out by `cargo fmt`; clippy with `-D warnings`, an `unwrap()` outside a test among them; the lib, every integration suite and the examples, against real Postgres, a real Redis and a real S3 (Zenko CloudServer); the timing tests and the two Redis script-flush tests, run alone; nothing skipped, and no file left behind; the OpenAPI document and both SDKs regenerate unchanged. |
 | `release-binary` | `cargo build --release`. The binary goes to the jobs below. |
 | `docker` | The image builds, and `.github/scripts/docker-smoke.sh` runs it: with environment variables only and no database setting (the database and kept files in the `/app/data` volume, through a restart and a new container; `docker stop` ends it cleanly), with a mounted config file (as `/app/litegen.yaml`, by `--config`, `LITEGEN_CONFIG_FILE_PATH` or `LITEGEN_CONFIG_FILE`; variables beat it, and nothing the image sets does), as uid 1000, refusing to start with no master key, and on Postgres from the `LITEGEN_DATABASE_*` parts; with the dashboard at the API's address, and the health check that Docker shows. Then the image `deploy.js` ships, which has no dashboard (`--target server`), and that both compose files resolve. A failed check prints its container's log. |
 | `dashboard` | Lint, unit tests, build, Storybook build and the stories suite. |
@@ -20,7 +20,7 @@ protection: it fails unless every other job passed.
 | `sdk-typescript` | Typecheck, tests, build. |
 | `sdk-python` | The tests, integration suite included, on Python 3.10 and 3.14 against the release binary; then the integration suite once more on Postgres, so the statements of both databases run. |
 | `viewer` | packages/3d-viewer: typecheck and tests. |
-| `converter` | packages/3d-converter: clippy (native and wasm32), the core tests, the npm package built and tested, the PyPI wheel built, its `.pyi` unchanged, the Python tests on 3.10 and 3.14. |
+| `converter` | packages/3d-converter: laid out by `cargo fmt`; clippy (native and wasm32), the core tests, the npm package built and tested, the PyPI wheel built, its `.pyi` unchanged, the Python tests on 3.10 and 3.14. |
 | `converter-app` | apps/3d-converter against the converter just built: tests, build, e2e and stories. |
 | `mcp` | The MCP SDK against the release binary: `/mcp` and `/admin/mcp` smoke tests, a generation, and the OAuth sign-in end to end. |
 | `scripts` | model-drift's and mesh-verify's unit tests, with Khronos's schema files fetched and checked, and xmllint installed (`libxml2-utils`) for mesh-verify's Collada schema test; the audit script's; that every Playwright config refuses a `test.only`; `sdks/scripts/fetch-openapi.sh`'s tests (copies of the script against stub gateways and a stub server binary: a failed or bad fetch never replaces `sdks/openapi.json`); that every link in the documents leads somewhere, the tables of models are the catalog's and every variable is explained (`scripts/docs/`), and the runner below (`scripts/ci/`); `deploy.js` and the scripts it sends (`deploy/test/`: every remote command against a fake server, with npm, git, docker, wrangler, SSH and the network faked; the remote scripts run for real under sh and dash against a fake docker), and `scripts/backup-db.sh`. |
@@ -70,6 +70,9 @@ protection: it fails unless every other job passed.
   the row out as the job's message says (`node scripts/model-drift/retired.mjs`
   prints it). It runs by itself, never on a push: no branch goes red on a
   vendor's date.
+- **Layout**: `cargo fmt` in `litegen-core/`, and `cargo fmt --all` in
+  `packages/3d-converter/`, lay the code out. The width is in `rustfmt.toml`, which
+  editors heed too.
 - **Clippy**: CI uses the toolchain `rust-toolchain.toml` pins (1.99.1).
   Locally, put rustup's proxies first on `PATH` (see
   `.claude/rules/working-in-this-repo.md`).
@@ -78,7 +81,7 @@ protection: it fails unless every other job passed.
 
 ```sh
 npm run check                 # the Node jobs, side by side: lint, types, unit tests, builds
-npm run check -- --rust       # and clippy and the tests of the server and of the 3D library, in your own target folders
+npm run check -- --rust       # and the layout, clippy and the tests of the server and of the 3D library, in your own target folders
 npm run ci                    # which jobs there are
 npm run ci -- landing         # one of them
 npm run ci -- dashboard-e2e --matrix suite=access --binary litegen-core/target/debug/litegen
@@ -130,7 +133,6 @@ A version tag publishes the Docker image (`.github/workflows/release.yml`):
   vendor pages, so it checks the vendors, not this code. Its unit tests run.
 - **mesh-verify's render matrix**: it needs Blender and assimp. Its unit tests
   run.
-- **rustfmt**: that the code is laid out by it.
 - **Lint for the landing page**: it has no ESLint config; `next build`
   type-checks it.
 

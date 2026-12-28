@@ -245,7 +245,7 @@ test('npm run check runs the Node jobs side by side and says how each went', () 
   assert.equal(existsSync(join(SANDBOX, 'check-tmp', 'litegen-ci', 'dashboard')), false);
 });
 
-test("npm run check -- --rust also runs the lint and the tests of the server and of the 3D library, by ci.yml's names of the steps", () => {
+test("npm run check -- --rust also looks at the layout, and runs the lint and the tests of the server and of the 3D library, by ci.yml's names of the steps", () => {
   const { jobs } = readWorkflow(join(ROOT, '.github/workflows/ci.yml'));
   const nothing = (name) => `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n      - name: Chromium\n        run: exit 1\n`;
   // The steps of the job as they are called, each of which only says so.
@@ -256,9 +256,11 @@ test("npm run check -- --rust also runs the lint and the tests of the server and
   const res = spawnSync(process.execPath, [join(dir, 'scripts/ci/check.mjs'), '--rust', '--env', `SAID=${file}`], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: join(SANDBOX, 'check-rust-tmp') } });
   assert.equal(res.status, 0, res.stdout + res.stderr);
   assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n'), [
+    'core: Layout',
     'core: Clippy',
     'core: Tests (lib, integration suites, examples)',
     'core: The timing tests, alone',
+    'converter: Layout',
     'converter: Clippy (the 3D library and the core)',
     "converter: The 3D library's tests, and the core's",
     'converter: The timing tests, alone',

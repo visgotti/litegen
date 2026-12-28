@@ -446,8 +446,8 @@ of two ways:
   - **litegen's own AWS identity** comes from `aws` in `litegen.yaml`
     (`access_key_id`, `secret_access_key`, `session_token`, `region`,
     `sts_endpoint`, and `principal_arn` to show customers), or else the
-    standard chain (environment, profile, instance or container metadata,
-    web identity).
+    standard chain (environment, the `default` profile, web identity, container
+    or instance metadata).
   - **The external ID is derived from `LITEGEN__SECRETS_KEY`,** so rotating
     that key changes every app's external ID. Update the trust policies when
     you do.
