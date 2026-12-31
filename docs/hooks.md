@@ -591,4 +591,6 @@ COPY hooks/ /app/hooks/
 
 Each hook runs as one long-lived process beside litegen. It is started at
 boot, restarted with backoff if it dies, and stopped with litegen; it exits
-on its own if litegen is killed.
+on its own if litegen is killed. For each start litegen writes a small runner
+into the temp folder (`TMPDIR`, else `/tmp`), which it has to be able to do
+again when a hook dies, and deletes it once the hook is ready.

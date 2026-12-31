@@ -72,11 +72,12 @@ impl Server {
     }
 }
 
-/// A directory with `litegen.yaml` and the given files under `hooks/`.
+/// A directory with `litegen.yaml`, the given files under `hooks/`, and litegen's temp folder.
 fn site(yaml: &str, files: &[PathBuf]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("litegen.yaml"), yaml).unwrap();
     std::fs::create_dir(dir.path().join("hooks")).unwrap();
+    std::fs::create_dir(dir.path().join("temp")).unwrap();
     for f in files {
         std::fs::copy(f, dir.path().join("hooks").join(f.file_name().unwrap())).unwrap();
     }
@@ -87,7 +88,7 @@ fn command(dir: &Path, port: u16) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_litegen"));
     cmd.current_dir(dir)
         // What it leaves there when it is killed goes with the folder.
-        .env("TMPDIR", dir)
+        .env("TMPDIR", dir.join("temp"))
         .env("LITEGEN__SERVER__HOST", "127.0.0.1")
         .env("LITEGEN__SERVER__PORT", port.to_string())
         .env("LITEGEN__DATABASE_URL", "sqlite://:memory:")
@@ -372,6 +373,43 @@ async fn a_timeout_and_a_crash_refuse_and_the_crash_recovers() {
         }
         assert!(Instant::now() < deadline, "not serving again within 5 s: {status} {body}");
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A system empties its temp folder of what is some days old (systemd after ten). The runners lay there for as long as litegen ran, so a
+/// hook that crashed later never came back, and every request it was to be asked about was refused. And a litegen that was killed left them there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hook_starts_again_though_the_temp_folder_was_emptied() {
+    let master = format!("Bearer {MASTER}");
+    for (program, hook) in [("python3", "behaviour.py"), ("node", "behaviour.mjs")] {
+        if !installed(program) {
+            continue;
+        }
+        let mut server = start(&format!("hooks:\n  - path: hooks/{hook}\n"), &[fixture(hook)]).await;
+        let temp = server.dir.path().join("temp");
+        let in_it = || std::fs::read_dir(&temp).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+        for old in in_it() {
+            std::fs::remove_dir_all(old).unwrap();
+        }
+        let image = json!({ "model": "mock/visual-image-gen", "prompt": "a fox" });
+        let ask = async |action: &str| {
+            let headers = [("authorization", master.as_str()), ("x-test-action", action)];
+            call(&server, reqwest::Method::POST, "/v1/images/generations", &headers, Some(image.clone())).await
+        };
+        let (status, _, body) = ask("crash").await;
+        assert_eq!(status, 503, "{hook}: {body}");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let (status, _, body) = ask("").await;
+            if status == 200 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{hook}: not serving again within 10 s: {status} {body}\n{}", server.log());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        server.child.kill().unwrap();
+        server.child.wait().unwrap();
+        assert_eq!(in_it(), Vec::<PathBuf>::new(), "{hook}: what a litegen that was killed left behind");
     }
 }
 

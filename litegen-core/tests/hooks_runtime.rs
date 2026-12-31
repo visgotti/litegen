@@ -382,6 +382,134 @@ async fn a_hook_never_outlives_its_owner() {
     }
 }
 
+/// A Python hook of this text, in a directory of its own, which has to stay for as long as it runs. Its temp folder is that too: a pool of
+/// processes leaves something there when its hook is killed.
+async fn python_hook(text: &str) -> (Arc<HookProcess>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("hook.py"), text).unwrap();
+    let config = json!({ "path": "hook.py", "env": { "TMPDIR": dir.path() } });
+    let hook = serde_json::from_value::<HookConfig>(config).unwrap().resolve(dir.path()).unwrap();
+    (HookProcess::start(&hook).await.unwrap(), dir)
+}
+
+/// What a hook that answers with a text says to this action.
+async fn said(p: &HookProcess, action: &str) -> String {
+    match pre(p, request(action, "", &[]), Duration::from_secs(60)).await {
+        Ok(HookOutcome::Refused(refusal)) => refusal.message,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The runner is deleted once the hook is ready, and its directory with it. Where everybody may write to the temp folder, anybody can make
+/// one of that name then. Python looked for each module there first: what it found ran as litegen does, with the keys in its environment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_python_hook_looks_for_nothing_where_its_runner_was() {
+    if !installed(&RUNTIMES[0]) {
+        return;
+    }
+    let text = "
+import importlib.util, sys
+
+async def pre_call(request):
+    if request['headers']['x-test-action'] == 'where':
+        return sys.argv[0]
+    if request['headers']['x-test-action'] == 'raise':
+        raise RuntimeError('boom')
+    if request['headers']['x-test-action'] == 'within':
+        try:
+            from concurrent.futures import InterpreterPoolExecutor
+        except ImportError:  # before 3.14
+            return 'found: None'
+        with InterpreterPoolExecutor(1) as pool:
+            return f'found: {pool.submit(importlib.util.find_spec, \"somebody_elses\").result()}'
+    return f'found: {importlib.util.find_spec(\"somebody_elses\")}'
+";
+    let (p, _dir) = python_hook(text).await;
+    let runner = PathBuf::from(said(&p, "where").await);
+    let was = runner.parent().unwrap();
+    assert!(!was.exists(), "{was:?} is there for as long as a start takes");
+    std::fs::create_dir(was).unwrap();
+    std::fs::write(was.join("somebody_elses.py"), "").unwrap();
+    std::fs::write(&runner, "somebody else's words\n".repeat(400)).unwrap();
+    let (found, within, raised) = (said(&p, "").await, said(&p, "within").await, pre(&p, request("raise", "", &[]), T).await);
+    std::fs::remove_dir_all(was).unwrap();
+    assert_eq!((&*found, &*within), ("found: None", "found: None"), "and in an interpreter within it");
+    match raised {
+        Err(HookCallError::Raised(why)) => assert!(why.contains("RuntimeError: boom") && !why.contains("somebody else's words"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A process of `multiprocessing` begins by running the main file again, which here is the runner. It is deleted once the hook is ready.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_python_hook_may_use_a_pool_of_processes() {
+    if !installed(&RUNTIMES[0]) {
+        return;
+    }
+    for how in ["spawn", "forkserver"] {
+        let text = format!(
+            "
+import concurrent.futures, math, multiprocessing
+
+def pre_call(request):
+    with concurrent.futures.ProcessPoolExecutor(1, mp_context=multiprocessing.get_context('{how}')) as pool:
+        return str(pool.submit(math.factorial, 5).result())
+"
+        );
+        let (p, _dir) = python_hook(&text).await;
+        assert_eq!(said(&p, "").await, "120", "{how}");
+    }
+}
+
+/// A main module without a file is an interactive session's. Whoever goes by that, as python-dotenv does, looks for the hook's `.env` in the
+/// folder that litegen runs in, and finds none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_python_hook_is_no_interactive_session() {
+    if !installed(&RUNTIMES[0]) {
+        return;
+    }
+    let text = "
+import __main__, os
+
+def pre_call(request):
+    return f'{hasattr(__main__, \"__file__\")}, {os.environ.get(\"PYTHONSAFEPATH\")}'
+";
+    let (p, _dir) = python_hook(text).await;
+    assert_eq!(said(&p, "").await, "True, None", "nor does what it starts find litegen's setting for the runner");
+}
+
+/// A `command` may be a program of the operator's that starts Python in its own way, and is written in Python itself.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_that_is_a_script_finds_what_lies_beside_it() {
+    use std::os::unix::fs::PermissionsExt;
+    if !installed(&RUNTIMES[0]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write("hook.py", "def pre_call(request):\n    return 'started'\n");
+    write("beside.py", "program = 'python3'\n");
+    let start = dir.path().join("start");
+    write("start", "#!/usr/bin/env python3\nimport os, sys, beside\nos.execvp(beside.program, [beside.program, *sys.argv[1:]])\n");
+    std::fs::set_permissions(&start, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hook = serde_json::from_value::<HookConfig>(json!({ "path": "hook.py", "command": start })).unwrap().resolve(dir.path()).unwrap();
+    assert_eq!(said(&HookProcess::start(&hook).await.unwrap(), "").await, "started");
+}
+
+/// Why an answer can't be sent is said of the function that gave it: nothing else in the log leads to the hook.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_json_cannot_carry_names_who_gave_it() {
+    if !installed(&RUNTIMES[0]) {
+        return;
+    }
+    let (p, _dir) = python_hook("import datetime\n\ndef pre_call(request):\n    return {'at': datetime.datetime.now()}\n").await;
+    match pre(&p, request("", "", &[]), T).await {
+        Err(HookCallError::Raised(why)) => assert!(why.contains("pre_call") && why.contains("datetime") && why.contains("JSON"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A hook's directory is the operator's: the Python runner must not leave
 /// bytecode caches (`__pycache__`) beside the hook file, which would litter a
 /// repo or fail in a read-only one.

@@ -116,6 +116,39 @@ pub fn write_runner(dir: &Path, runtime: Runtime) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// The runner of one start, in a fresh directory that only this user can read. It is there for as long as the start takes. One that stayed would
+/// be deleted when the system clears its temp folder, and the hook could never start again; and a litegen that was killed would leave it there.
+///
+/// By the time a runner says that it is ready, nothing may need it any more, nor look in its directory, which anybody could make again where
+/// everybody may write to the temp folder (`forget_this_file` in `runner.py`; Node and Bun look for nothing there).
+struct Runner {
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+impl Runner {
+    fn written(runtime: Runtime) -> std::io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("litegen-hook-{}", uuid::Uuid::new_v4().simple()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
+        // From here on whatever becomes of it, the directory goes with it.
+        let mut runner = Self { dir, file: PathBuf::new() };
+        runner.file = write_runner(&runner.dir, runtime)?;
+        Ok(runner)
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 type Pending = HashMap<u64, (u64, oneshot::Sender<Result<Answer, HookCallError>>)>;
 
 /// The live connection: the current child's stdin, and the calls waiting on
@@ -154,7 +187,6 @@ pub struct HookProcess {
     shared: Arc<Shared>,
     defined: Vec<HookFn>,
     supervisor: tokio::task::JoinHandle<()>,
-    runner_dir: PathBuf,
 }
 
 impl HookProcess {
@@ -162,14 +194,6 @@ impl HookProcess {
     /// what went wrong; the caller names the hook (`HookSet::start`, by its
     /// entry in `hooks:`).
     pub async fn start(hook: &ResolvedHook) -> Result<Arc<HookProcess>, String> {
-        let runner_dir = private_dir().map_err(|e| format!("cannot write its runner: {e}"))?;
-        let runner = match write_runner(&runner_dir, hook.runtime) {
-            Ok(r) => r,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&runner_dir);
-                return Err(format!("cannot write its runner: {e}"));
-            }
-        };
         let shared = Arc::new(Shared {
             name: hook.name.clone(),
             conn: Mutex::new(Conn { generation: 0, writer: None, pending: HashMap::new() }),
@@ -179,16 +203,10 @@ impl HookProcess {
             timeouts_in_a_row: AtomicU32::new(0),
             kill: tokio::sync::Notify::new(),
         });
-        let (child, hooks) = match spawn(hook, &runner, &shared).await {
-            Ok(started) => started,
-            Err(e) => {
-                let _ = std::fs::remove_dir_all(&runner_dir);
-                return Err(e);
-            }
-        };
+        let (child, hooks) = spawn(hook, &shared).await?;
         let defined = [HookFn::PreCall, HookFn::PostCall, HookFn::FileAccess].into_iter().filter(|f| hooks.iter().any(|h| h == f.name())).collect();
-        let supervisor = tokio::spawn(supervise(shared.clone(), hook.clone(), runner, child));
-        Ok(Arc::new(HookProcess { shared, defined, supervisor, runner_dir }))
+        let supervisor = tokio::spawn(supervise(shared.clone(), hook.clone(), child));
+        Ok(Arc::new(HookProcess { shared, defined, supervisor }))
     }
 
     /// The hook file's name.
@@ -248,14 +266,11 @@ impl Drop for HookProcess {
     fn drop(&mut self) {
         // The supervisor owns the child, spawned with kill_on_drop.
         self.supervisor.abort();
-        {
-            let mut conn = locked(&self.shared.conn);
-            conn.writer = None;
-            for (_, (_, tx)) in conn.pending.drain() {
-                let _ = tx.send(Err(HookCallError::Crashed("the hook was shut down".into())));
-            }
+        let mut conn = locked(&self.shared.conn);
+        conn.writer = None;
+        for (_, (_, tx)) in conn.pending.drain() {
+            let _ = tx.send(Err(HookCallError::Crashed("the hook was shut down".into())));
         }
-        let _ = std::fs::remove_dir_all(&self.runner_dir);
     }
 }
 
@@ -284,26 +299,19 @@ fn outcome(f: HookFn, answer: Answer) -> Result<HookOutcome, HookCallError> {
     }
 }
 
-/// A fresh directory only this user can read, for one hook's runner.
-fn private_dir() -> std::io::Result<PathBuf> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!("litegen-hook-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::SeqCst)));
-    let _ = std::fs::remove_dir_all(&dir);
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir)?;
-    Ok(dir)
-}
-
 /// Start one child and wait for its `ready` line. On success the connection
 /// points at the new child, under a new generation.
-async fn spawn(hook: &ResolvedHook, runner: &Path, shared: &Arc<Shared>) -> Result<(Child, Vec<String>), String> {
-    let mut child = Command::new(&hook.program)
-        .arg(runner)
+async fn spawn(hook: &ResolvedHook, shared: &Arc<Shared>) -> Result<(Child, Vec<String>), String> {
+    let runner = Runner::written(hook.runtime).map_err(|e| format!("cannot write its runner: {e}"))?;
+    let mut command = Command::new(&hook.program);
+    // From 3.11 on Python then leaves the runner's directory out of where it looks for modules, in every interpreter within it too. The runner
+    // takes this out of the environment again. A `command` that is a program of the operator's may be Python as well, with modules beside it.
+    let is_python = Path::new(&hook.program).file_name().is_some_and(|name| name.to_string_lossy().starts_with("python"));
+    if hook.runtime == Runtime::Python && is_python && std::env::var_os("PYTHONSAFEPATH").is_none() {
+        command.env("PYTHONSAFEPATH", "litegen");
+    }
+    let mut child = command
+        .arg(&runner.file)
         .arg(&hook.path)
         .envs(&hook.env)
         .stdin(std::process::Stdio::piped())
@@ -351,7 +359,7 @@ async fn spawn(hook: &ResolvedHook, runner: &Path, shared: &Arc<Shared>) -> Resu
 
 /// Restart the child whenever it exits, or when a call finds it hung, with
 /// backoff, until aborted.
-async fn supervise(shared: Arc<Shared>, hook: ResolvedHook, runner: PathBuf, mut child: Child) {
+async fn supervise(shared: Arc<Shared>, hook: ResolvedHook, mut child: Child) {
     let mut backoff = RESTART_BACKOFF.0;
     loop {
         let status = tokio::select! {
@@ -365,7 +373,7 @@ async fn supervise(shared: Arc<Shared>, hook: ResolvedHook, runner: PathBuf, mut
         tracing::warn!(target: "litegen::hooks", hook = %hook.name, status = ?status, "hook process exited; restarting");
         loop {
             tokio::time::sleep(backoff).await;
-            match spawn(&hook, &runner, &shared).await {
+            match spawn(&hook, &shared).await {
                 Ok((next, _)) => {
                     child = next;
                     backoff = RESTART_BACKOFF.0;

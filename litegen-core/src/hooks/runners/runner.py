@@ -19,8 +19,28 @@ import traceback
 HOOKS = ("pre_call", "post_call", "file_access")
 
 
+def forget_this_file():
+    """litegen deletes this file, and the folder it lies in, once the hook is ready. In a temp folder that everybody may write to, somebody else
+    can put another in its place, so nothing may look there from then on: neither an import, for which Python searches that folder first, nor a
+    process of `multiprocessing`, which begins by running the main file again. That is an empty one from here on. (There has to be one: a main
+    module without a file is an interactive session's, for which python-dotenv looks for `.env` in another folder than the hook's.)"""
+    here = os.path.dirname(os.path.realpath(__file__))
+    sys.path[:] = [folder for folder in sys.path if os.path.realpath(folder) != here]
+    globals()["__file__"] = os.devnull
+    # What litegen set for this start alone (process.rs). Whatever the hook starts is Python as ever.
+    if os.environ.get("PYTHONSAFEPATH") == "litegen":
+        del os.environ["PYTHONSAFEPATH"]
+
+
+def failure(e):
+    """What went wrong, and where. The first step is this file's own, whose lines would be read from the disk."""
+    steps = e.__traceback__ and e.__traceback__.tb_next
+    return f"{type(e).__name__}: {e}\n{''.join(traceback.format_exception(type(e), e, steps)) if steps else ''}"
+
+
 def main():
     hook_path = os.path.abspath(sys.argv[1])
+    forget_this_file()
     # The hook's directory is the operator's: no __pycache__ beside the file.
     sys.dont_write_bytecode = True
 
@@ -44,7 +64,7 @@ def main():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     except BaseException as e:  # a SyntaxError, a failed import, a raise at import
-        send({"ready": False, "error": f"{type(e).__name__}: {e}\n{traceback.format_exc()}"})
+        send({"ready": False, "error": failure(e)})
         return 1
 
     defined = [name for name in HOOKS if callable(getattr(module, name, None))]
@@ -94,7 +114,10 @@ async def answer(module, call, send):
             status = 403 if call["fn"] == "file_access" else 400
             send({"id": call_id, "refuse": {"status": status, "message": result, "headers": {}}})
             return
-        json.dumps(result)  # refuse to send what JSON can't carry
+        try:
+            json.dumps(result)
+        except (TypeError, ValueError) as e:
+            raise TypeError(f"{call['fn']} returned what JSON can't carry: {e}") from None
         send({"id": call_id, "result": result})
     except BaseException as e:
         status = getattr(e, "status_code", None)
@@ -108,7 +131,7 @@ async def answer(module, call, send):
                 "headers": {str(k): str(v) for k, v in dict(headers).items()},
             }})
         else:
-            send({"id": call_id, "error": f"{type(e).__name__}: {e}\n{traceback.format_exc()}"})
+            send({"id": call_id, "error": failure(e)})
 
 
 if __name__ == "__main__":

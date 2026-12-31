@@ -303,6 +303,8 @@ Security:
 - Anybody could send so many sign-ins at once that the server ran out of memory, or keep somebody out by guessing at their password.
 - An account made with Google could be opened by a GitHub account of the same address.
 - A caller could show a hook one request and have LiteGen run another.
+- On a server where other people have accounts too, one of them could have a program of their own run with LiteGen's keys, once the system had cleared the temp
+  folder of the files that LiteGen starts a hook from. Nothing is started from there any more but what was written for that start.
 - A Member could take off the budget, the models and the limits that an Owner or an Admin had set on the Member's key. They can only tighten them now
   (`403 limited_by_another`), and what the Member set themselves stays theirs. For the keys you have, the upgrade reads from the audit log who set what.
 - A web page could use a LiteGen without a master key on its reader's own computer, and have pictures made there.
@@ -395,6 +397,8 @@ Speed:
 
 Running it:
 
+- A hook that crashed once LiteGen had run for some days never came back, and every request it is asked about was refused until a restart. What starts it lay in the
+  system's temp folder, which is cleared of old files (after 10 days, where systemd does it). It is written anew for each start now, and doesn't stay there.
 - `RUST_LOG=WARNING`, or another word that is no level, switched the whole log off.
 - With Compose, a port or a host in `.env` made the server unreachable.
 - `GET /health` says so when a vendor has just refused a key, or turned a request down for want of credit, whatever it says when it is only asked.
