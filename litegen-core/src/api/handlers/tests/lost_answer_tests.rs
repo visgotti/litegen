@@ -161,6 +161,77 @@ async fn a_deleted_applications_request_is_added_up_once_though_the_answer_is_lo
     assert_eq!((requests, usd), (1, 0.053));
 }
 
+/// Its row was written and the answer lost, and then its application was deleted, which put the row into the sums. The next try found no
+/// application, and put it there once more. A job's too, which is logged as one that failed when it can't be recorded.
+#[tokio::test]
+async fn a_request_whose_application_goes_between_two_tries_is_added_up_once_against_postgres() {
+    use crate::db::{DatabaseStore, JobStart, LoggedRequest, NewJob};
+    let Some(litegen) = Behind::a_door("a_request_whose_application_goes_between_two_tries_is_added_up_once_against_postgres").await else { return };
+    let (org, now) = (crate::api::middleware::DEFAULT_ORG_ID, chrono::Utc::now());
+    for what in ["a picture", "a clip"] {
+        let named = |what: &str| format!("{what}-{}", Uuid::new_v4().simple());
+        let (app, model, id) = (named("app"), named("mock/m"), named("litegen"));
+        let goes = crate::types::Application {
+            id: app.clone(),
+            org_id: org.into(),
+            name: app.clone(),
+            slug: app.clone(),
+            status: "active".into(),
+            created_at: now,
+            updated_at: now,
+        };
+        litegen.db.create_application(&goes).await.unwrap();
+        let request = LoggedRequest {
+            id: &id,
+            model: &model,
+            provider: "mock",
+            status: "completed",
+            media_type: "image",
+            cost_usd: 0.053,
+            org_id: Some(org),
+            app_id: Some(&app),
+            ..Default::default()
+        };
+        let (nobody, nothing) = (crate::management::types::Attribution::default(), json!({}));
+        let job = NewJob {
+            id: &id,
+            attributed: &nobody,
+            model: &model,
+            provider: "mock",
+            media_type: "video",
+            provider_job_id: Some("j"),
+            cost_usd: 0.25,
+            org_id: Some(org),
+            app_id: Some(&app),
+            metadata: &nothing,
+            start: JobStart::Submitted { latency_ms: 1, metadata: None },
+        };
+        let first = if what == "a picture" {
+            litegen.door.lose_the_answer("INSERT INTO request_logs", "");
+            litegen.db.log(&request).await
+        } else {
+            litegen.door.lose_the_answer("INSERT INTO generations", "COMMIT");
+            litegen.db.record_job(&job).await
+        };
+        assert!(first.is_err() && litegen.door.has_lost_it(), "{what}: {first:?}");
+        assert!(litegen.db.delete_application(&app).await.unwrap().is_some(), "{what}");
+        // Each as whoever has to have it written asks for it again.
+        if what == "a clip" {
+            litegen.db.record_job(&job).await.expect_err("its application is gone");
+        }
+        let (status, cost_usd) = if what == "a picture" { ("completed", 0.053) } else { ("failed", 0.0) };
+        for _ in 0..2 {
+            litegen.db.log(&LoggedRequest { status, cost_usd, ..request }).await.unwrap();
+        }
+        let (requests, usd): (i64, f64) = sqlx::query_as("SELECT SUM(requests)::BIGINT, SUM(cost_usd) FROM request_log_sums WHERE model = $1")
+            .bind(&model)
+            .fetch_one(litegen.db.pool())
+            .await
+            .unwrap();
+        assert_eq!((requests, usd), (1, cost_usd), "{what}");
+    }
+}
+
 /// The job was cancelled and given back. Its caller was told that nobody knows, and its vendor was told nothing.
 #[tokio::test]
 async fn a_cancel_whose_answer_is_lost_is_told_to_the_vendor_against_postgres() {

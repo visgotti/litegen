@@ -493,7 +493,7 @@ What grows with traffic, and what bounds it:
 | `webhook_outbox`, `webhook_deliveries` | each webhook delivery and attempt | `webhooks.log_retention_days`; kept for good unless set |
 | `login_attempts` | a row per password checked: the email, the address, when | itself: each check deletes the rows older than 15 minutes |
 | `sessions` | a row per dashboard sign-in: the account, the address, the browser | itself: each sign-in deletes the ones that have run out, six to seven days after their last use |
-| `idempotency_keys` | a row per request that came with an `Idempotency-Key`: its answer, for a repeat of it. | itself: each goes an hour after its day at the latest |
+| `idempotency_keys` | a row per request that came with an `Idempotency-Key`: its answer, for a repeat of it. With Postgres also the id of each request that a deleted application made in its last hour, so that `request_log_sums` counts it once | itself: each goes an hour after its day at the latest |
 | `audit_log` | management changes | nothing: prune it by hand ([Audit log full](#audit-log-full)) |
 
 **Bound the request log** in `litegen.yaml`, then restart:

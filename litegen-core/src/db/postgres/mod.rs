@@ -165,12 +165,13 @@ async fn record_tenant_files(tx: &mut Connection, scope: &str, id: &str) -> Resu
 
 /// Delete, in `tx`, the requests that `which` picks by `id` from the log, with
 /// their spend tags, and add up what stays of them ([`sums`]), in one statement:
-/// what it adds up is what it deletes.
+/// what it adds up, and remembers, is what it deletes.
 async fn delete_logs(tx: &mut Connection, which: &str, id: &str) -> Result<(), sqlx::Error> {
     let tags = format!("DELETE FROM request_log_tags WHERE request_id IN (SELECT id FROM request_logs WHERE {which})");
     let logs = format!(
-        "WITH gone AS (DELETE FROM request_logs WHERE {which} RETURNING {}) {}",
+        "WITH gone AS (DELETE FROM request_logs WHERE {which} RETURNING id, {}), remembered AS ({}) {}",
         sums::SUMMED,
+        sums::remember("gone"),
         sums::add_up("gone", "to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')")
     );
     for stmt in [tags, logs] {

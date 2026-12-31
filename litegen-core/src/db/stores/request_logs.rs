@@ -19,24 +19,12 @@ macro_rules! request_log_store {
                 };
                 match written.await {
                     // SQLite takes the row, and `forget_request_rows` adds it up.
-                    Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => match self.add_up_one(request).await {
-                        // In the sums nobody can tell it from the others, so asked for again it might be counted twice.
-                        Err(e) if crate::db::may_have_landed(&e) => {
-                            tracing::warn!(request_id = request.id, cost_usd = request.cost_usd, error = %e, "nobody knows whether a request of a deleted application was added to the sums, so the reports may lack it");
-                            Ok(())
-                        }
-                        added => added,
-                    },
+                    Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => self.add_up_one(request).await,
                     written => written,
                 }
             }
 
-            async fn update_request_log_status(
-                &self,
-                id: &str,
-                status: &str,
-                error: Option<&str>,
-            ) -> Result<(), sqlx::Error> {
+            async fn update_request_log_status(&self, id: &str, status: &str, error: Option<&str>) -> Result<(), sqlx::Error> {
                 <$store>::update_request_log_status(self, id, status, error).await
             }
 
@@ -57,7 +45,7 @@ macro_rules! request_log_store {
                     "SELECT request_id, media_type, prompt, negative_prompt, params_json, refs_meta_json, \
                      output_kind, output_value, output_mime, output_truncated, \
                      error_message, created_at, org_id, app_id \
-                     FROM request_artifacts WHERE request_id = $1"
+                     FROM request_artifacts WHERE request_id = $1",
                 )
                 .bind(request_id)
                 .fetch_optional(self.pool())
