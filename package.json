@@ -25,5 +25,10 @@
   "devDependencies": {
     "node-ssh": "^13.2.1",
     "wrangler": "^4.95.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "^8.23.4"
+    }
   }
 }
