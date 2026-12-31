@@ -1345,7 +1345,9 @@ async fn the_openapi_document_has_the_refusals_of_a_scope_a_role_and_a_limit() {
         }
         // Whose application or key it is comes before what the caller may do with it.
         let (spare, _) = owner.key(&s, "read").await;
-        let app = owner.call(&s, "GET", "/v1/auth/me", None).await.body["active_app"].as_str().expect("an app").to_string();
+        let app_of = async |person: &Person| person.call(&s, "GET", "/v1/auth/me", None).await.body["active_app"].as_str().expect("an app").to_string();
+        let app = app_of(&owner).await;
+        let anothers_app = if mode == Mode::Hosted { app_of(&s.signup("stranger@example.com").await).await } else { app.clone() };
         let (id, asked_enough) = owner.key(&s, "generate,read,admin").await;
         let r = owner.call(&s, "PATCH", &format!("/v1/keys/{id}"), Some(json!({ "rpm_limit": 1 }))).await;
         assert_eq!(r.status, 200, "{}", r.text);
@@ -1361,12 +1363,21 @@ async fn the_openapi_document_has_the_refusals_of_a_scope_a_role_and_a_limit() {
                 if op.get("security").is_some_and(|own| *own != doc["security"]) || path == "/v1/auth/logout" {
                     continue;
                 }
+                let of_no_other = |path: String| {
+                    let parts = path.split('/').map(|part| if part.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { part });
+                    parts.collect::<Vec<_>>().join("/")
+                };
                 let its_own = path.replace("/v1/apps/{app_id}", &format!("/v1/apps/{app}")).replace("/v1/keys/{id}", &format!("/v1/keys/{spare}"));
-                let uri = its_own
-                    .split('/')
-                    .map(|part| if part.starts_with('{') { "00000000-0000-0000-0000-00000000000a" } else { part })
-                    .collect::<Vec<_>>()
-                    .join("/");
+                let uri = of_no_other(its_own.replace("/v1/orgs/{id}", &format!("/v1/orgs/{}", owner.org)));
+                // The same of another organization, where the address or the query names one.
+                let elsewhere = match () {
+                    () if path.starts_with("/v1/orgs/{id}") => Some(of_no_other(path.clone())),
+                    () if path.starts_with("/v1/apps/{app_id}") => Some(of_no_other(path.replace("/v1/apps/{app_id}", &format!("/v1/apps/{anothers_app}")))),
+                    () if op["parameters"].as_array().is_some_and(|fields| fields.iter().any(|field| field["in"] == "query" && field["name"] == "org_id")) => {
+                        Some(format!("{uri}?org_id=somebody-elses"))
+                    }
+                    () => None,
+                };
                 let body =
                     Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
                 let answers = refusals.entry((path.clone(), method.clone())).or_default();
@@ -1378,6 +1389,11 @@ async fn the_openapi_document_has_the_refusals_of_a_scope_a_role_and_a_limit() {
                 for person in &people {
                     let r = person.call(&s, &verb, &uri, body.clone()).await;
                     answers.extend((r.status == 403).then(|| r.code().to_string()));
+                }
+                if let Some(elsewhere) = elsewhere {
+                    for r in [s.bearer(&keys[3], &verb, &elsewhere, body.clone()).await, people[1].call(&s, &verb, &elsewhere, body.clone()).await] {
+                        answers.extend((r.status == 403).then(|| r.code().to_string()));
+                    }
                 }
                 let r = s.bearer(&asked_enough, &verb, &uri, body).await;
                 assert_eq!((r.status, r.code()), (429, "rate_limit_exceeded"), "{method} {path}, by a key at its limit: {}", r.text);
@@ -1414,6 +1430,11 @@ async fn the_openapi_document_says_which_operations_take_no_api_key() {
         let (_, key) = owner.key(&s, "generate,read,admin").await;
         let (spare, _) = owner.key(&s, "read").await;
         let app = owner.call(&s, "GET", "/v1/auth/me", None).await.body["active_app"].as_str().expect("an app").to_string();
+        // Somebody of that organization who may only look, and somebody of another one.
+        let mut others = vec![owner.bring_in(&s, "viewer@example.com", "viewer").await];
+        if mode == Mode::Hosted {
+            others.push(s.signup("stranger@example.com").await);
+        }
         let doc = s.send(HOME, "GET", "/openapi.json", None, &[]).await.body;
         assert_eq!(doc["components"]["securitySchemes"]["master_key"]["scheme"], "bearer", "{}", doc["components"]["securitySchemes"]);
         let (mut wrong, mut people, mut with_the_master_key) = (Vec::new(), 0, 0);
@@ -1444,7 +1465,7 @@ async fn the_openapi_document_says_which_operations_take_no_api_key() {
                     Some(&op["requestBody"]["content"]["application/json"]["schema"]).filter(|schema| !schema.is_null()).map(|schema| smallest(&doc, schema));
                 let refused = |r: &Reply| r.status == 403 && r.code() == "session_required";
                 let by_key = s.bearer(&key, &method.to_uppercase(), &at(true), body.clone()).await;
-                let by_master = s.bearer(MASTER, &method.to_uppercase(), &at(false), body).await;
+                let by_master = s.bearer(MASTER, &method.to_uppercase(), &at(false), body.clone()).await;
                 let takes = match (refused(&by_key), refused(&by_master)) {
                     (true, true) => json!([{ "session": [] }]),
                     (true, false) => json!([{ "master_key": [] }, { "session": [] }]),
@@ -1460,8 +1481,16 @@ async fn the_openapi_document_says_which_operations_take_no_api_key() {
                     if says.contains("master key") == refused(&by_master) {
                         wrong.push(format!("{method} {path}: its refusal says {says:?}"));
                     }
-                    if !op["responses"]["403"]["description"].as_str().is_some_and(|said| said.contains("session_required")) {
-                        wrong.push(format!("{method} {path}: its 403 is documented as {}", op["responses"]["403"]["description"]));
+                    let said = op["responses"]["403"]["description"].as_str().unwrap_or_default();
+                    if !said.contains("session_required") {
+                        wrong.push(format!("{method} {path}: its 403 is documented as {said:?}"));
+                    }
+                    let mut answers = vec![("the master key", by_master)];
+                    for person in &others {
+                        answers.push((person.email.as_str(), person.call(&s, &method.to_uppercase(), &at(true), body.clone()).await));
+                    }
+                    for (who, r) in answers.iter().filter(|(_, r)| r.status == 403 && !said.contains(&format!("`{}`", r.code()))) {
+                        wrong.push(format!("{method} {path}: refuses {who} with `{}`, and its 403 is documented as {said:?}", r.code()));
                     }
                 }
             }

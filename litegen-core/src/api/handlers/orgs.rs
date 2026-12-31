@@ -293,7 +293,7 @@ pub struct CreateProviderCredentialRequest {
         (status = 200, description = "Organization created. On a hosted gateway whose operator gives organizations a default budget on its vendor keys, only the one that a sign-up makes has it: this one starts with a budget of 0 there, and runs on vendor keys of its own until the operator gives it another.", body = OrgView),
         (status = 400, description = "`invalid_name`: the name is empty", body = crate::types::ErrorResponse),
         (status = 401, description = "Not authenticated", body = crate::types::ErrorResponse),
-        (status = 403, description = "`session_required`: an API key asked. In single-tenant mode, only the deployment's Owner or an Admin makes organizations", body = crate::types::ErrorResponse),
+        (status = 403, description = "`session_required`: an API key asked. `forbidden_permission`: in single-tenant mode, only the deployment's Owner or an Admin makes organizations", body = crate::types::ErrorResponse),
     ),
     tag = "Organizations"
 )]
@@ -559,7 +559,7 @@ pub async fn list_members(
         (status = 200, description = "Invitation created", body = crate::api::handlers::users::InviteResponse),
         (status = 400, description = "Bad request (`cannot_invite_owner`, `invalid_email`)", body = crate::types::ErrorResponse),
         (status = 401, description = "Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran (a reset, a deactivation or another password change committed), and no invitation was stored.", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too).", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too).", body = crate::types::ErrorResponse),
         (status = 404, description = "`org_not_found`: with the master key; anyone else is told `not a member` (403)", body = crate::types::ErrorResponse),
     ),
     tag = "Organizations"
@@ -660,7 +660,7 @@ impl From<crate::db::Listed<Invitation>> for PendingInvitation {
     params(("id" = String, Path, description = "Organization ID"), RowsQuery),
     responses(
         (status = 200, description = "The org's invitations not yet accepted or expired, newest first, without their tokens", body = Vec<PendingInvitation>),
-        (status = 403, description = "Forbidden", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: a role that may not send invitations, nor read them", body = crate::types::ErrorResponse),
         (status = 404, description = "`org_not_found`: with the master key; anyone else is told `not a member` (403)", body = crate::types::ErrorResponse),
     ),
     tag = "Organizations"
@@ -745,7 +745,7 @@ pub struct MemberChanged {
     responses(
         (status = 200, description = "Updated", body = MemberChanged),
         (status = 400, description = "Cannot change owner via this endpoint", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden: you must outrank the member's current role, and may not grant a role at or above your own.", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: you must outrank the member's current role, and may not grant a role at or above your own.", body = crate::types::ErrorResponse),
         (status = 404, description = "Member not found", body = crate::types::ErrorResponse),
         (status = 409, description = "`changed_meanwhile`: somebody else keeps changing the member at the same moment", body = crate::types::ErrorResponse),
     ),
@@ -832,7 +832,7 @@ pub async fn patch_member(
     responses(
         (status = 204, description = "Removed"),
         (status = 400, description = "Cannot remove owner", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden: removing someone else takes `member:remove` and a role above theirs. Anyone but the Owner may remove themselves (leave).", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: removing someone else takes `member:remove` and a role above theirs. Anyone but the Owner may remove themselves (leave).", body = crate::types::ErrorResponse),
         (status = 404, description = "Member not found", body = crate::types::ErrorResponse),
         (status = 409, description = "`changed_meanwhile`: somebody else keeps changing the member at the same moment", body = crate::types::ErrorResponse),
     ),

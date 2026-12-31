@@ -11617,7 +11617,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11683,7 +11683,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11764,7 +11764,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11868,7 +11868,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11940,7 +11940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12044,7 +12044,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12112,7 +12112,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12184,7 +12184,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12288,7 +12288,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden`: another organization's application */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12369,7 +12369,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden`: another organization's application */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12482,7 +12482,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden`: another organization's application */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12559,7 +12559,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            /** @description `forbidden_permission`: a role that may not change the application. `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden`: another organization's application */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12636,7 +12636,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12708,7 +12708,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12810,7 +12810,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14041,7 +14041,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14113,7 +14113,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14229,7 +14229,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14309,7 +14309,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14393,7 +14393,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14509,7 +14509,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14580,7 +14580,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14664,7 +14664,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14771,7 +14771,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14851,7 +14851,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14931,7 +14931,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17950,7 +17950,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            /** @description `no_active_org`: the caller acts in no organization. `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden`: `org_id` names another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19352,7 +19352,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked. In single-tenant mode, only the deployment's Owner or an Admin makes organizations */
+            /** @description `session_required`: an API key asked. `forbidden_permission`: in single-tenant mode, only the deployment's Owner or an Admin makes organizations */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19447,7 +19447,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19513,7 +19513,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19594,7 +19594,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19698,7 +19698,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19770,7 +19770,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19884,7 +19884,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19956,7 +19956,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20070,7 +20070,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a role that may not send invitations, nor read them. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20138,7 +20138,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20215,7 +20215,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20296,7 +20296,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20409,7 +20409,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20486,7 +20486,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20573,7 +20573,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20645,7 +20645,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20749,7 +20749,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: removing someone else takes `member:remove` and a role above theirs. Anyone but the Owner may remove themselves (leave). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: removing someone else takes `member:remove` and a role above theirs. Anyone but the Owner may remove themselves (leave). `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20832,7 +20832,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: you must outrank the member's current role, and may not grant a role at or above your own. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: you must outrank the member's current role, and may not grant a role at or above your own. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20947,7 +20947,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21030,7 +21030,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21145,7 +21145,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21224,7 +21224,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden`: not an organization whose limits the caller manages */
+            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it. `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: another organization than the caller's */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21303,7 +21303,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21407,7 +21407,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21479,7 +21479,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21583,7 +21583,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21653,7 +21653,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `forbidden`: the person is no member of the organization. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21824,7 +21824,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            /** @description `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's, or `app_id` another application than the key's own. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21914,7 +21914,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `forbidden_scope`: the key lacks the scope that this takes; the message names it */
+            /** @description `no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's, or `app_id` another application than the key's own. `forbidden_scope`: the key lacks the scope that this takes; the message names it */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22247,7 +22247,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: a person's role that doesn't allow it; the message names what it takes. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22307,7 +22307,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). `no_active_org`: on a hosted gateway, whoever acts in no organization, as the master key does. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22401,7 +22401,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (not owner). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: anybody but the Owner and the master key, and on a hosted gateway anybody but the master key. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22503,7 +22503,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (deactivating needs a role above the user's own, so never your own). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: on a hosted gateway, whoever hasn't the master key. Elsewhere deactivating needs a role above the user's own, so never your own. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22584,7 +22584,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own). `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: on a hosted gateway, whoever hasn't the master key. Elsewhere a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -22697,7 +22697,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Forbidden: only the master key, or a person who outranks the account in every organization it belongs to; never for your own account (change it with `PATCH /v1/account`, which asks for the current password); for a deactivated account, only one who may reactivate it, since confirming the link reactivates it. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
+            /** @description `forbidden_permission`: only the master key, or a person who outranks the account in every organization it belongs to; never for your own account (change it with `PATCH /v1/account`, which asks for the current password); for a deactivated account, only one who may reactivate it, since confirming the link reactivates it. `session_required`: an API key asked, and this takes the master key or the sign-in of a person */
             403: {
                 headers: {
                     [name: string]: unknown;

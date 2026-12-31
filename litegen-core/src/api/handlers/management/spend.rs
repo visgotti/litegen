@@ -118,7 +118,7 @@ async fn build_filter(state: &AppState, ctx: &KeyContext, q: &SpendQuery) -> Res
     responses(
         (status = 200, description = "Grouped spend", body = SpendReportResponse),
         (status = 400, description = "`invalid_group_by`, `invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id", body = ErrorResponse),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
+        (status = 403, description = "`no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's, or `app_id` another application than the key's own", body = ErrorResponse),
     ),
     tag = "Spend"
 )]
@@ -179,7 +179,7 @@ pub async fn spend_report(
     responses(
         (status = 200, description = "Spend log page", body = SpendLogsResponse),
         (status = 400, description = "`invalid_date`, `invalid_status`: the value can't be used, and the message says which can. `unknown_provider`, `unknown_model`: litegen has none by that name, and no request was for it. `invalid_key_id`, `invalid_user_id`: it is a public id or an e-mail address, and not the id", body = ErrorResponse),
-        (status = 403, description = "Forbidden", body = ErrorResponse),
+        (status = 403, description = "`no_active_org`: the caller acts in no organization. `forbidden`: `org_id` names another organization than the caller's, or `app_id` another application than the key's own", body = ErrorResponse),
     ),
     tag = "Spend"
 )]

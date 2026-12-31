@@ -226,7 +226,7 @@ pub(crate) fn invitation_created(state: &AppState, inv: &Invitation) -> Response
         (status = 200, description = "Invitation created", body = InviteResponse),
         (status = 400, description = "Bad request (`cannot_invite_owner`, `invalid_email`)", body = crate::types::ErrorResponse),
         (status = 401, description = "Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran (a reset, a deactivation or another password change committed), and no invitation was stored.", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too).", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: the invited role must be below your own in the organization (an Admin invites Members and Viewers, an Owner Admins too). `no_active_org`: on a hosted gateway, whoever acts in no organization, as the master key does", body = crate::types::ErrorResponse),
     ),
     tag = "Users"
 )]
@@ -648,7 +648,7 @@ pub async fn split_owner_records(db: &dyn crate::db::DatabaseStore) -> Result<Op
     responses(
         (status = 200, description = "Updated user", body = PublicUser),
         (status = 400, description = "Bad request", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden (a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own)", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: on a hosted gateway, whoever hasn't the master key. Elsewhere a role change needs a role above the user's own, and never grants one at or above yours; deactivating or reactivating, and changing the address, need a role above the user's own, so never your own", body = crate::types::ErrorResponse),
         (status = 404, description = "User not found", body = crate::types::ErrorResponse),
         (status = 409, description = "`email_taken`: another account has this address. `changed_meanwhile`: somebody else keeps changing the user's role at the same moment", body = crate::types::ErrorResponse),
     ),
@@ -771,7 +771,7 @@ pub async fn patch_user(
     responses(
         (status = 204, description = "User deactivated: in the same step its sessions end, its apps' OAuth sign-ins and unredeemed codes are revoked, its unused reset links and the ones it issued are deleted, and the pending invitations it sent, in every organization, are revoked (each in the audit log)."),
         (status = 400, description = "Cannot delete owner", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden (deactivating needs a role above the user's own, so never your own)", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: on a hosted gateway, whoever hasn't the master key. Elsewhere deactivating needs a role above the user's own, so never your own", body = crate::types::ErrorResponse),
         (status = 404, description = "User not found", body = crate::types::ErrorResponse),
         (status = 409, description = "`changed_meanwhile`: somebody else keeps changing the user's role at the same moment", body = crate::types::ErrorResponse),
     ),
@@ -831,7 +831,7 @@ pub struct TransferOwnerRequest {
     responses(
         (status = 204, description = "Ownership transferred"),
         (status = 400, description = "`transfer_owner_per_org`: in hosted mode each organization has its own Owner; transfer one with `POST /v1/orgs/{id}/transfer-owner`. `user_inactive`: the new Owner's account is deactivated.", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden (not owner)", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: anybody but the Owner and the master key, and on a hosted gateway anybody but the master key", body = crate::types::ErrorResponse),
         (status = 404, description = "Target user not found", body = crate::types::ErrorResponse),
     ),
     tag = "Users"
@@ -956,7 +956,7 @@ async fn may_issue_reset_link(state: &AppState, ctx: &KeyContext, target: &User)
     responses(
         (status = 200, description = "The link, shown only in this answer", body = PasswordResetLink),
         (status = 401, description = "Not authenticated, or `sign_in_ended`: your sign-in ended while this request ran (a reset, a deactivation or another password change committed), and no link was stored.", body = crate::types::ErrorResponse),
-        (status = 403, description = "Forbidden: only the master key, or a person who outranks the account in every organization it belongs to; never for your own account (change it with `PATCH /v1/account`, which asks for the current password); for a deactivated account, only one who may reactivate it, since confirming the link reactivates it.", body = crate::types::ErrorResponse),
+        (status = 403, description = "`forbidden_permission`: only the master key, or a person who outranks the account in every organization it belongs to; never for your own account (change it with `PATCH /v1/account`, which asks for the current password); for a deactivated account, only one who may reactivate it, since confirming the link reactivates it.", body = crate::types::ErrorResponse),
         (status = 404, description = "`user_not_found`", body = crate::types::ErrorResponse),
     ),
     tag = "Users"

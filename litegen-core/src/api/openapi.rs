@@ -544,20 +544,44 @@ const PUBLIC_OPERATIONS: [(&str, &str); 14] = [
     ("put", "/v1/uploads/{id}"),
 ];
 
+/// A person whose role isn't enough, as [`refused_around`] and [`refused_to_people`] have it.
+const NOT_THAT_ROLE: (&str, &str) =
+    ("`forbidden_permission`", "`forbidden_permission`: a person's role that doesn't allow it; the message names what it takes");
+
+/// What somebody who is signed in is refused on an operation that [`refuses_every_key`]: `(the code its 403 has to name, what it says)` of
+/// each. `tests/api/access_api.rs` holds this to the router.
+fn refused_to_people(method: &str, path: &str) -> Vec<(&'static str, &'static str)> {
+    const NOT_A_MEMBER: (&str, &str) = ("`forbidden`", "`forbidden`: the person is no member of the organization");
+    if path.starts_with("/v1/users") {
+        vec![NOT_THAT_ROLE]
+    } else if path.starts_with("/v1/oauth/") {
+        vec![]
+    } else if method == "get" {
+        vec![NOT_A_MEMBER]
+    } else {
+        vec![NOT_THAT_ROLE, NOT_A_MEMBER]
+    }
+}
+
 /// What the layers around a handler refuse the caller of an operation that a key may call: `(the code its 403 has to name, what
 /// it says)` of each. `tests/api/access_api.rs` holds this to the router.
 fn refused_around(method: &str, path: &str) -> Vec<(&'static str, &'static str)> {
     const FOR_ANY_KEY: [&str; 3] = ["/v1/auth/key", "/v1/auth/logout", "/v1/limits/me"];
     const NO_ORG: (&str, &str) = ("`no_active_org`", "`no_active_org`: the caller acts in no organization");
-    const NOT_THAT_ROLE: (&str, &str) =
-        ("`forbidden_permission`", "`forbidden_permission`: a person's role that doesn't allow it; the message names what it takes");
     const NO_SCOPE: (&str, &str) = ("`forbidden_scope`", "`forbidden_scope`: the key lacks the scope that this takes; the message names it");
     if FOR_ANY_KEY.contains(&path) {
         vec![]
     } else if path.starts_with("/v1/admin/") {
         vec![("`forbidden_permission`", "`forbidden`, `forbidden_permission`: this is for whoever runs the gateway: the master key and, in single-tenant mode, an Owner, an Admin or a key with the `admin` scope")]
     } else if path.starts_with("/v1/orgs/") {
-        vec![("`forbidden`", "`forbidden`: not an organization whose limits the caller manages")]
+        const ANOTHERS: (&str, &str) = ("`forbidden`", "`forbidden`: another organization than the caller's");
+        if method == "get" {
+            vec![NO_SCOPE, ANOTHERS]
+        } else {
+            vec![NO_SCOPE, NOT_THAT_ROLE, ANOTHERS]
+        }
+    } else if path.starts_with("/v1/apps/") {
+        vec![NO_SCOPE, ("`forbidden`", "`forbidden`: another organization's application")]
     } else if path.starts_with("/v1/end-users") {
         if method == "get" {
             vec![NO_SCOPE, NO_ORG]
@@ -587,6 +611,7 @@ fn told(answers: &mut std::collections::BTreeMap<String, utoipa::openapi::RefOr<
 
 impl utoipa::Modify for Credentials {
     fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::path::{Parameter, ParameterIn};
         use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme};
         let key = HttpBuilder::new()
             .scheme(HttpAuthScheme::Bearer)
@@ -622,12 +647,19 @@ impl utoipa::Modify for Credentials {
                 let (takes, says): (&[&str], _) = match FOR_PEOPLE.contains(&(method, path.as_str())) {
                     true => (&["session"], "`session_required`: an API key asked, and this is for a signed-in person"),
                     false if refuses_every_key(path) => {
+                        for (code, says) in refused_to_people(method, path) {
+                            told(answers, "403", code, says);
+                        }
                         (&["master_key", "session"], "`session_required`: an API key asked, and this takes the master key or the sign-in of a person")
                     }
                     false => {
                         told(answers, "429", "`rate_limit_exceeded`", TOO_MANY.trim_end_matches('.'));
                         for (code, says) in refused_around(method, path) {
                             told(answers, "403", code, says);
+                        }
+                        let names_one = |field: &Parameter| field.name == "org_id" && field.parameter_in == ParameterIn::Query;
+                        if operation.parameters.iter().flatten().any(names_one) {
+                            told(answers, "403", "`forbidden`", "`forbidden`: `org_id` names another organization than the caller's");
                         }
                         continue;
                     }
@@ -2677,6 +2709,27 @@ mod tests {
             assert!(said.contains("`forbidden_scope`") && said.contains("`model_not_allowed`") && !said.contains("end_user_blocked"), "{path}: {said}");
             assert!(answers["402"].is_null(), "{path}: {}", answers["402"]);
         }
+    }
+
+    /// Whoever names an organization that isn't theirs in `?org_id=` is refused (403 `forbidden`).
+    #[test]
+    fn whatever_takes_an_organization_says_that_it_refuses_anothers() {
+        let (d, mut takes_one, mut silent) = (doc(), 0, Vec::new());
+        for (path, item) in d["paths"].as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                let named = |field: &Value| field["in"] == "query" && field["name"] == "org_id";
+                if !operation["parameters"].as_array().is_some_and(|fields| fields.iter().any(named)) {
+                    continue;
+                }
+                takes_one += 1;
+                let said = operation["responses"]["403"]["description"].as_str().unwrap_or_default();
+                if !said.contains("`forbidden`") {
+                    silent.push(format!("{method} {path}: {said}"));
+                }
+            }
+        }
+        assert!(takes_one >= 20, "{takes_one}");
+        assert!(silent.is_empty(), "{} of {takes_one}:\n{}", silent.len(), silent.join("\n"));
     }
 
     /// A `PUT` replaces all it takes, so an answer it takes back whole shows
