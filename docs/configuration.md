@@ -266,7 +266,8 @@ chain to sign. With `image_storage.backend: s3`, litegen refuses to start:
 - with a key but no secret (naming `LITEGEN_S3_SECRET_ACCESS_KEY`): the chain
   never fills in a configured key's secret;
 - where neither you nor the chain has a key for it
-  ([what to do](RUNBOOK.md#refuses-to-start-a-bucket-without-a-key)).
+  ([what to do](RUNBOOK.md#refuses-to-start-a-bucket-without-a-key)). A role that can't be
+  asked yet is asked again for about 8 seconds first.
 
 Each start asks the bucket once whether it is there and knows the key, and a
 warning names what is wrong. It starts all the same, since a bucket that is

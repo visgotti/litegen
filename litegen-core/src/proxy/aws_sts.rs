@@ -127,12 +127,39 @@ fn uri_encode(s: &str) -> String {
         .collect()
 }
 
+/// Why litegen found no key of its own.
+#[derive(Debug, Default)]
+pub(crate) struct NoKey {
+    /// Why each role that was set up to give one didn't.
+    pub(crate) why: String,
+    /// Whether that may pass: one of them couldn't be asked, or had no time.
+    may_pass: bool,
+}
+
+/// [`found_key`], for a start that ends without one. A container is often up before its network is, or before what has its role's key, so a
+/// role that can't be asked is asked again for about 8 s. One that says no isn't, but for an EC2 instance's: the library doesn't tell that it has
+/// no role from an answer that can't be read.
+pub(crate) fn found_key_at_start() -> Result<s3::creds::Credentials, String> {
+    let began = Instant::now();
+    for wait in crate::supervise::BOOT_RETRY_WAITS {
+        match found_key() {
+            // Whoever took that long to fail has had its time.
+            Err(none) if none.may_pass && began.elapsed() < Duration::from_secs(8) => {
+                tracing::warn!("litegen has no key for its bucket yet, and asks again in {} ms: {}", wait.as_millis(), none.why);
+                std::thread::sleep(wait);
+            }
+            found => return found.map_err(|none| none.why),
+        }
+    }
+    found_key().map_err(|none| none.why)
+}
+
 /// A key of litegen's own, from the first place that has one where AWS's own tools look: `AWS_ACCESS_KEY_ID` and
 /// `AWS_SECRET_ACCESS_KEY`, the default profile of `~/.aws/credentials`, a web identity, the role of the container, that of the
 /// instance. A blank one is none; `Credentials::new`, which goes the same way, would sign with it.
 ///
-/// Else why each role that was set up to give one didn't. It is asked over the network, which blocks.
-pub(crate) fn found_key() -> Result<s3::creds::Credentials, String> {
+/// A role is asked over the network, which blocks.
+fn found_key() -> Result<s3::creds::Credentials, NoKey> {
     use s3::creds::{error::CredentialsError, Credentials};
     let blank = |text: &Option<String>| text.as_deref().is_none_or(|text| text.trim().is_empty());
     let whole = |mut key: Credentials| {
@@ -155,7 +182,12 @@ pub(crate) fn found_key() -> Result<s3::creds::Credentials, String> {
         (["AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE"], || Credentials::from_sts_env("aws-creds")),
         (["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI"], Credentials::from_container_credentials_provider),
     ];
-    let mut why = Vec::new();
+    let (mut why, mut may_pass) = (Vec::new(), false);
+    let passes = |e: &CredentialsError| match e {
+        CredentialsError::Atto(_) | CredentialsError::ContainerCredentialsRequest => true,
+        CredentialsError::UnexpectedStatusCode(status) => *status == 429 || *status >= 500,
+        _ => false,
+    };
     for (settings, ask) in roles {
         let Some(setting) = settings.into_iter().find(|name| !blank(&std::env::var(name).ok())) else { continue };
         let none = match ask() {
@@ -163,16 +195,22 @@ pub(crate) fn found_key() -> Result<s3::creds::Credentials, String> {
             Err(CredentialsError::Env(_)) => "it takes both AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE".to_string(),
             // The token service answered, but with no key: the library looks for one in its refusal too.
             Err(CredentialsError::SerdeXml(_)) => "AWS's token service refused, so look at the role's trust policy".to_string(),
-            Err(e) => e.to_string(),
+            Err(e) => {
+                may_pass |= passes(&e);
+                e.to_string()
+            }
         };
         why.push(format!("{setting} gave none: {none}"));
     }
     match Credentials::from_instance_metadata_v2(false).or_else(|_| Credentials::from_instance_metadata(false)) {
         Ok(key) => return Ok(key),
         Err(CredentialsError::NotEc2) => {}
-        Err(e) => why.push(format!("this instance gave none, and may have no role: {e}")),
+        Err(e) => {
+            may_pass |= passes(&e);
+            why.push(format!("this instance gave none, and may have no role: {e}"));
+        }
     }
-    Err(why.join("; "))
+    Err(NoKey { why: why.join("; "), may_pass })
 }
 
 /// litegen's own credentials: the `aws` config's, else the standard chain.
@@ -183,9 +221,9 @@ async fn identity(cfg: &AwsConfig) -> Result<(String, String, Option<String>), S
     let found = tokio::task::spawn_blocking(found_key).await.map_err(|e| StsError::NoIdentity(e.to_string()))?;
     // A customer may read the error. Which role gave no key, and why, is for whoever runs litegen.
     let nothing = || StsError::NoIdentity("the AWS credential chain found nothing".into());
-    let creds = found.map_err(|why| {
-        if !why.is_empty() {
-            tracing::warn!("litegen has no AWS key of its own to take a customer's role with: {why}");
+    let creds = found.map_err(|none| {
+        if !none.why.is_empty() {
+            tracing::warn!("litegen has no AWS key of its own to take a customer's role with: {}", none.why);
         }
         nothing()
     })?;

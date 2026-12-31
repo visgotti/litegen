@@ -493,7 +493,7 @@ What grows with traffic, and what bounds it:
 | `webhook_outbox`, `webhook_deliveries` | each webhook delivery and attempt | `webhooks.log_retention_days`; kept for good unless set |
 | `login_attempts` | a row per password checked: the email, the address, when | itself: each check deletes the rows older than 15 minutes |
 | `sessions` | a row per dashboard sign-in: the account, the address, the browser | itself: each sign-in deletes the ones that have run out, six to seven days after their last use |
-| `idempotency_keys` | a row per request that came with an `Idempotency-Key`: its answer, for a repeat of it | itself: each goes an hour after its day at the latest |
+| `idempotency_keys` | a row per request that came with an `Idempotency-Key`: its answer, for a repeat of it. | itself: each goes an hour after its day at the latest |
 | `audit_log` | management changes | nothing: prune it by hand ([Audit log full](#audit-log-full)) |
 
 **Bound the request log** in `litegen.yaml`, then restart:
@@ -776,7 +776,7 @@ Each link issued (`user.password_reset_link`) and each password it set (`user.pa
 
 **Signals:** On boot the process prints `FATAL: refusing to start. Files are to go to the bucket … (image_storage.backend is s3), and there is no key for it.` and exits with code 1.
 
-**Cause:** Files are to be kept in a bucket, and there is no key for it: none is set, or a blank one, and LiteGen finds none where it looks by itself (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the default profile of `~/.aws/credentials`, a web identity, the role of the container or the instance). A role that was set up to give one and didn't is named in the message, with why. Earlier versions started all the same and kept the files on the server's own disk, where no other server sees them. Only a line of the log said so.
+**Cause:** Files are to be kept in a bucket, and there is no key for it: none is set, or a blank one, and LiteGen finds none where it looks by itself (`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, the default profile of `~/.aws/credentials`, a web identity, the role of the container or the instance). A role that was set up to give one and didn't is named in the message, with why; one that can't be asked yet, since the container is up before its network, say, is asked again for about 8 seconds first. Earlier versions started all the same and kept the files on the server's own disk, where no other server sees them. Only a line of the log said so.
 
 **Fix (pick one):**
 1. Set `LITEGEN_S3_ACCESS_KEY_ID` and `LITEGEN_S3_SECRET_ACCESS_KEY`, and start again.

@@ -375,6 +375,7 @@ Jobs and files:
 - So did a bucket that no key could be found for. That stops the start too now, before the database is touched, and the message says which settings are missing.
 - On AWS EKS, where a web identity gives the key to a bucket, LiteGen crashed as it started, unless it reached a Redis over TLS. And a blank `AWS_ACCESS_KEY_ID=`
   no longer hides the profile or the role that has the key.
+- A start asks again for about 8 seconds when a role can't be asked for the bucket's key yet: a container is often up before its network is.
 - When a bucket refuses a file, the log and the alert name the bucket, its host and S3's own code.
 - With SQLite, what was made within one second is listed newest first, as everything else is.
 - Started on the wrong database, or an empty one, LiteGen no longer deletes the files on its disk.

@@ -318,6 +318,45 @@ async fn a_buckets_key_is_found_where_aws_keeps_one() {
     }
 }
 
+/// A container is often up before its network is, or before what has its role's key. The start was refused at the first question, and a server
+/// that nothing starts again stayed down.
+#[tokio::test]
+async fn a_role_that_cannot_be_asked_at_first_is_asked_again() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let role = format!("http://{}", door.local_addr().unwrap());
+    let its_key = r#"{"AccessKeyId":"ASIAE2ELATE","SecretAccessKey":"e2e-role-secret","Token":"e2e-role-token","Expiration":"2999-01-01T00:00:00Z"}"#;
+    let says = |status: &str, body: &str| {
+        format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+    };
+    let answers = [None, Some(says("503 Service Unavailable", "{}")), Some(says("200 OK", its_key))];
+    tokio::spawn(async move {
+        // It hangs up on the first, has no time for the second, and tells whoever asks from then on.
+        for n in 0.. {
+            let Ok((mut caller, _)) = door.accept().await else { return };
+            if let Some(answer) = &answers[usize::min(n, 2)] {
+                let _ = caller.read(&mut [0; 4096]).await;
+                let _ = caller.write_all(answer.as_bytes()).await;
+            }
+        }
+    });
+    let (bucket, dir) = (recording_bucket().await, site(&[]));
+    let server = start(dir.path(), |port| {
+        let mut cmd = served(dir.path(), port);
+        cmd.env("LITEGEN__PROVIDERS__MOCK__API_KEY", "")
+            .env("LITEGEN__IMAGE_STORAGE__BACKEND", "s3")
+            .env("LITEGEN_S3_BUCKET", "bkt")
+            .env("LITEGEN_S3_ENDPOINT_URL", bucket.uri())
+            .env("AWS_CONTAINER_CREDENTIALS_FULL_URI", &role);
+        cmd
+    })
+    .await
+    .up("a role that is there a moment later");
+    let ids = key_ids_signing_an_upload(&server, &bucket).await;
+    assert!(ids.iter().all(|id| id == "ASIAE2ELATE"), "signed by {ids:?}");
+    assert!(!server.log().contains("e2e-role"), "{}", server.log());
+}
+
 /// A proxy on the way to AWS that lets every connection through, to nobody.
 async fn a_way_to_nobody() -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

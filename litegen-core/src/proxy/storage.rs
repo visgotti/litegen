@@ -508,7 +508,7 @@ impl S3Storage {
         let credentials = match s3_cfg.access_key_id.as_deref() {
             Some(key) => s3::creds::Credentials::new(Some(key), s3_cfg.secret_access_key.as_deref(), None, s3_cfg.session_token.as_deref(), None)
                 .map_err(|e| ImageStoreError::NoKey(e.to_string()))?,
-            None => crate::proxy::aws_sts::found_key().map_err(ImageStoreError::NoKey)?,
+            None => crate::proxy::aws_sts::found_key_at_start().map_err(ImageStoreError::NoKey)?,
         };
         // The same builder `s3_base_url` uses, so the URL a tenant's bucket is
         // checked at is the one its requests go to.
