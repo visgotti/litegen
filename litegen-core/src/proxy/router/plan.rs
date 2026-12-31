@@ -451,7 +451,7 @@ impl ProxyRouter {
     /// one of them. A row an admin turned off for now is no fault of a route's.
     pub async fn why_route_cannot_work(&self, catalog: &CapabilityRegistry, route: &ModelRouteConfig) -> Option<String> {
         let rows = catalog.rows();
-        let live: Vec<&ModelSchema> = rows.iter().map(|m| &**m).filter(|m| m.status() != crate::capabilities::ModelStatus::Retired).collect();
+        let live: Vec<&ModelSchema> = rows.iter().map(|m| &**m).filter(|m| catalog.status_of(m) != crate::capabilities::ModelStatus::Retired).collect();
         let row = |id: &str| live.iter().copied().find(|m| m.id == id);
         let named: Vec<&ModelSchema> = live.iter().copied().filter(|m| route_matches(&route.model, &m.id)).collect();
         if named.is_empty() {

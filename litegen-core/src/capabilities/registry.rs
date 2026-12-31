@@ -17,6 +17,8 @@ pub struct CapabilityRegistry {
     disabled: std::sync::RwLock<Disabled>,
     /// The last [`catalog_version`](Self::catalog_version).
     fingerprint: std::sync::Mutex<Option<Fingerprint>>,
+    /// The last day its lifecycles go by ([`status_of`](Self::status_of)). Only the tests' catalog has one ([`shipped`](Self::shipped)).
+    last_day: Option<chrono::NaiveDate>,
 }
 
 /// A catalog version, and what it was worked out from: how often the runtime
@@ -61,13 +63,17 @@ impl CapabilityRegistry {
     /// This source tree's own catalog, `models/`, for the tests: they ask for it thousands of times, and reading 683 rows of
     /// YAML takes most of a test's time. So it is read once a process. Each call answers a registry of its own over the same
     /// rows, whose runtime models and switched-off ones are nobody else's.
+    ///
+    /// For it, today is no later than the first day on which a vendor shuts one of its models down. From the next day on every test that
+    /// uses that one would fail, though nobody had changed anything. When a row has to go, `scripts/model-drift/retired.mjs` says so.
     #[doc(hidden)]
     pub fn shipped() -> Self {
         static ROWS: std::sync::LazyLock<CapabilityRegistry> = std::sync::LazyLock::new(|| {
             let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../models");
             CapabilityRegistry::from_dir(&dir).unwrap_or_else(|e| panic!("models/ doesn't load: {e}"))
         });
-        Self { models: ROWS.models.clone(), by_provider: ROWS.by_provider.clone(), ..Default::default() }
+        let last_day = ROWS.all().filter_map(|m| m.retires_at.as_deref()?.parse().ok()).min();
+        Self { models: ROWS.models.clone(), by_provider: ROWS.by_provider.clone(), last_day, ..Default::default() }
     }
 
     pub fn from_yaml_strs(files: &[(&str, &str)]) -> Result<Self, LoadError> {
@@ -136,13 +142,23 @@ impl CapabilityRegistry {
         rows
     }
 
+    /// Where `model`, a row of this, is in its vendor's lifecycle today.
+    pub fn status_of(&self, model: &ModelSchema) -> ModelStatus {
+        model.status_on(self.today())
+    }
+
+    fn today(&self) -> chrono::NaiveDate {
+        let today = chrono::Utc::now().date_naive();
+        self.last_day.map_or(today, |last| today.min(last))
+    }
+
     /// The schema served for `id`. None when the id is unknown or disabled.
     pub fn resolve(&self, id: &str) -> Option<Arc<ModelSchema>> {
         if self.is_disabled(id) {
             return None;
         }
         // Past its vendor's shutdown, a model is no longer served (L14).
-        self.row(id).filter(|m| m.status() != ModelStatus::Retired)
+        self.row(id).filter(|m| self.status_of(m) != ModelStatus::Retired)
     }
 
     /// The setting the row `id` needs beside its provider's key
@@ -163,7 +179,7 @@ impl CapabilityRegistry {
     /// The row for `id` when it is past its retirement (catalog or runtime):
     /// what a request for it is told instead of "not found".
     pub fn retired(&self, id: &str) -> Option<Arc<ModelSchema>> {
-        self.row(id).filter(|m| m.status() == ModelStatus::Retired)
+        self.row(id).filter(|m| self.status_of(m) == ModelStatus::Retired)
     }
 
     /// A fingerprint of everything served: it changes whenever any served
@@ -173,7 +189,7 @@ impl CapabilityRegistry {
         use sha2::Digest;
         // Read before the models: a change that lands meanwhile moves on from
         // this key, and the next call works it out again.
-        let now = (self.runtime_version(), self.disabled_version(), chrono::Utc::now().date_naive());
+        let now = (self.runtime_version(), self.disabled_version(), self.today());
         if let Some(last) = self.fingerprint.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|last| last.of == now) {
             return last.version.clone();
         }
@@ -191,7 +207,7 @@ impl CapabilityRegistry {
     pub fn served(&self) -> Vec<Arc<ModelSchema>> {
         let mut served = self.rows();
         let disabled = self.disabled.read().unwrap_or_else(|p| p.into_inner());
-        served.retain(|m| !disabled.ids.contains(&m.id) && m.status() != ModelStatus::Retired);
+        served.retain(|m| !disabled.ids.contains(&m.id) && self.status_of(m) != ModelStatus::Retired);
         served
     }
 
@@ -1009,8 +1025,17 @@ models:
         assert!(gone.resolve("x/old").is_none());
         let going = registry("2999-12-31");
         let old = going.resolve("x/old").expect("still served");
-        assert_eq!(old.status(), crate::capabilities::ModelStatus::Deprecated);
-        assert_eq!(going.resolve("x/new").unwrap().status(), crate::capabilities::ModelStatus::Active);
+        assert_eq!(going.status_of(&old), crate::capabilities::ModelStatus::Deprecated);
+        assert_eq!(going.status_of(&going.resolve("x/new").unwrap()), crate::capabilities::ModelStatus::Active);
+    }
+
+    /// The tests' own catalog serves every row, whatever day it is: they'd fail by themselves from a vendor's shutdown on.
+    #[test]
+    fn the_tests_catalog_outlives_its_vendors() {
+        let r = CapabilityRegistry::shipped();
+        let retired: Vec<_> = r.all().filter(|m| r.retired(&m.id).is_some()).map(|m| &m.id).collect();
+        assert!(retired.is_empty(), "{retired:?}");
+        assert_eq!(r.served().len(), r.len());
     }
 
     /// A deprecation dated ahead is the vendor's notice: the model is active

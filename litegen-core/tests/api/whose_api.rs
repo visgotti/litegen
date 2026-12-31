@@ -162,6 +162,11 @@ impl Server {
         sqlx::raw_sql(sql).execute(&self.side).await.unwrap_or_else(|e| panic!("{sql}: {e}"));
     }
 
+    /// Whatever is logged was asked for yesterday. The statistics go back a year at most, from the day of the test.
+    async fn all_of_it_yesterday(&self) {
+        self.sql("UPDATE request_logs SET created_at = datetime('now', '-1 day')").await;
+    }
+
     /// An organization called `name`, with an application of the same name.
     async fn org(&self, name: &str) -> Org {
         let now = chrono::Utc::now();
@@ -628,6 +633,7 @@ async fn the_operator_reads_a_customers_rows_and_not_their_requests() {
     )
     .await;
     s.generated(&org, "g2", Logged { key: Some(&ios), at: "2026-10-02 10:00:00", ..LOGGED }).await;
+    s.all_of_it_yesterday().await;
     let of = format!("org_id={}", org.id);
     let private = ["castle", "secret", "a secret garden"];
 
@@ -696,6 +702,7 @@ async fn a_filter_tells_nobody_what_the_rows_withhold() {
     s.logged(&org, "mias", Logged { person: Some(&mia), ..LOGGED }).await;
     s.logged(&org, "moat", Logged { person: Some(&mia), ..LOGGED }).await;
     s.sql(r#"UPDATE request_logs SET metadata = '{"project":"moat"}' WHERE id = 'moat'"#).await;
+    s.all_of_it_yesterday().await;
 
     for castle in ["metadata[project]=castle", "metadata.project=castle"] {
         for path in ["/v1/logs?", "/v1/logs?format=csv&", "/v1/stats?days=365&"] {

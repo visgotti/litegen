@@ -278,6 +278,9 @@ async fn a_months_budget_keeps_the_day_it_was_set_on() {
     }
     for (day, months) in [(1, ["2026-01", "2026-02"]), (15, ["2026-02", "2026-04"]), (28, ["2026-01", "2026-04"])] {
         let early = set("earlier").await;
+        // On that day, whatever day this is: of a budget of the 31st, an end on the 28th is what a February made of it.
+        let set_on = format!("UPDATE entity_limits SET budget_day = {day} WHERE entity_id = '{}'", early.0);
+        sqlx::query(&set_on).execute(&side).await.unwrap();
         for month in months {
             assert_eq!(ended(&early, &format!("{month}-{day:02}")).await.day(), day, "{month}-{day:02}");
         }

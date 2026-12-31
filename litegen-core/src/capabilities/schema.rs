@@ -958,12 +958,7 @@ pub enum ModelStatus {
 }
 
 impl ModelSchema {
-    /// The model's lifecycle status today.
-    pub fn status(&self) -> ModelStatus {
-        self.status_on(chrono::Utc::now().date_naive())
-    }
-
-    /// Retired strictly after `retires_at` (the vendor still serves it on the
+    /// The model's lifecycle status on a day: retired strictly after `retires_at` (the vendor still serves it on the
     /// day itself); deprecated from `deprecated_at` on, or at once when a
     /// shutdown date is announced.
     pub fn status_on(&self, today: chrono::NaiveDate) -> ModelStatus {

@@ -41,7 +41,7 @@ async fn key_sent(server: &Server, vendor: &MockServer) -> String {
     let _ = reqwest::Client::new()
         .post(format!("{}/v1/images/generations", server.base))
         .bearer_auth(MASTER)
-        .json(&json!({ "model": "openai/gpt-image-2", "prompt": "a red cube" }))
+        .json(&json!({ "model": "openai/gpt-image-2.6-flare", "prompt": "a red cube" }))
         .send()
         .await
         .unwrap();
@@ -916,13 +916,13 @@ async fn a_route_in_the_file_that_cannot_work_refuses_to_start() {
 /// nothing until the day it was needed.
 #[tokio::test]
 async fn a_route_in_the_file_that_names_no_model_is_warned_of() {
-    let routes = "model_routes:\n  - model: gpt-image-2\n    deployments:\n      - provider: openai\n  - model: openai/gpt-image-2\n    deployments:\n      - provider: openai\n      - provider: bfl\n";
+    let routes = "model_routes:\n  - model: gpt-image-2.6-flare\n    deployments:\n      - provider: openai\n  - model: openai/gpt-image-2.6-flare\n    deployments:\n      - provider: openai\n      - provider: bfl\n";
     let dir = site(&[("litegen.yaml", routes)]);
     let server = start(dir.path(), |port| served(dir.path(), port)).await.up("two routes that can't work");
     let log = server.log();
     let warned = |of: &str, says: &str| log.lines().any(|l| l.contains("WARN") && l.contains(of) && l.contains(says));
-    assert!(warned("'gpt-image-2'", "openai/gpt-image-2"), "it names no model, and litegen can say which was meant:\n{log}");
-    assert!(warned("'openai/gpt-image-2'", "bfl"), "a vendor without the model:\n{log}");
+    assert!(warned("'gpt-image-2.6-flare'", "openai/gpt-image-2.6-flare"), "it names no model, and litegen can say which was meant:\n{log}");
+    assert!(warned("'openai/gpt-image-2.6-flare'", "bfl"), "a vendor without the model:\n{log}");
 }
 
 /// A URL can hold a credential (a signed link, an OAuth code, an

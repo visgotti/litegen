@@ -105,7 +105,7 @@ pub async fn list_models(
             && task.is_none_or(|t| t == m.task)
     };
     for m in served.iter().filter(wanted) {
-        let info = project_model_info(m);
+        let info = project_model_info(&state.registry, m);
         if media_type.is_none_or(|want| info.media_type == want) && can_do(&info.capabilities, &supports) {
             let is_available = reach.serves(m).await.is_ok();
             if is_available || !q.available {
@@ -223,6 +223,7 @@ pub async fn get_model_schema(
     match state.registry.resolve(&id) {
         Some(schema) => {
             let mut served = served_model_schema(&schema);
+            served.status = state.registry.status_of(&schema);
             served.pricing.markup_percent = markup_percent(&state);
             (StatusCode::OK, Json(served)).into_response()
         }
@@ -235,11 +236,11 @@ pub async fn get_model_schema(
 /// that leaves it out resolves to (never empty); the fields litegen applies
 /// itself in `litegen_params`; a declared `height_m` with the ceiling the
 /// validator holds it to; and a `source_model` with the largest file that is
-/// taken here. Everything else verbatim.
+/// taken here. Everything else verbatim. Its status goes by the day, so whoever
+/// serves it adds that ([`CapabilityRegistry::status_of`](crate::capabilities::CapabilityRegistry::status_of)).
 pub(crate) fn served_model_schema(schema: &crate::capabilities::ModelSchema) -> crate::capabilities::ModelSchema {
     use crate::api::middleware::validator;
     let mut served = schema.clone();
-    served.status = schema.status();
     served.litegen_params = validator::litegen_params(schema);
     if schema.media_type == crate::capabilities::MediaType::Model3d {
         // E11a: a model's own range with no ceiling still gets litegen's
@@ -265,7 +266,8 @@ pub(crate) fn served_model_schema(schema: &crate::capabilities::ModelSchema) -> 
     served
 }
 
-fn project_model_info(s: &crate::capabilities::ModelSchema) -> ModelInfo {
+/// `s`, a row of `catalog`, as the list has it.
+fn project_model_info(catalog: &crate::capabilities::CapabilityRegistry, s: &crate::capabilities::ModelSchema) -> ModelInfo {
     let region = match s.params.get("region") {
         Some(crate::capabilities::ParamSpec::Region(r)) => Some(r),
         _ => None,
@@ -282,7 +284,7 @@ fn project_model_info(s: &crate::capabilities::ModelSchema) -> ModelInfo {
         object: "model".to_string(),
         created: 0,
         owned_by: s.provider.clone(),
-        status: s.status(),
+        status: catalog.status_of(s),
         deprecated_at: s.deprecated_at.clone(),
         retires_at: s.retires_at.clone(),
         replaced_by: s.replaced_by.clone(),
@@ -480,16 +482,16 @@ mod model_info_tests {
 
         // Multi-image model: ByteDance Seedream accepts up to 6 init images.
         let seedream = reg.get("bytedance/seedream-4-0-250828").expect("seedream present");
-        assert!(project_model_info(seedream).capabilities.max_images >= 2, "multi-image model must report max_images >= 2");
+        assert!(project_model_info(&reg, seedream).capabilities.max_images >= 2, "multi-image model must report max_images >= 2");
 
         // Single-ref model: FLUX.1 dev on Replicate caps at one init image.
         let flux = reg.get("replicate/flux-dev").expect("flux-dev present");
-        assert_eq!(project_model_info(flux).capabilities.max_images, 1);
+        assert_eq!(project_model_info(&reg, flux).capabilities.max_images, 1);
 
         // A text-only model takes no reference image, which the validator
         // refuses: it said 1, so a client offered an image input
         // and was refused.
-        let text_only = project_model_info(reg.get("mock/expensive-image").expect("expensive-image present")).capabilities;
+        let text_only = project_model_info(&reg, reg.get("mock/expensive-image").expect("expensive-image present")).capabilities;
         assert_eq!((text_only.max_reference_images, text_only.max_images), (0, 0));
     }
 
@@ -510,7 +512,7 @@ mod model_info_tests {
     fn the_listing_carries_each_models_task() {
         let reg = shipped_registry();
         let trellis = reg.get("fal/trellis").expect("fal/trellis present");
-        let info = serde_json::to_value(project_model_info(trellis)).unwrap();
+        let info = serde_json::to_value(project_model_info(&reg, trellis)).unwrap();
         assert_eq!(info["capabilities"]["task"], "generate", "{info}");
     }
 }

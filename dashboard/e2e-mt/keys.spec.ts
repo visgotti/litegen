@@ -56,7 +56,8 @@ test('blocked, expired and revoked are told apart, and a block can be lifted', a
 
 test('a key can be given an expiry, and have it taken off', async ({ page }) => {
   const owner = await newOwner(page, 'Expiry Co');
-  const when = '2027-03-01T09:30';
+  // A day that is always to come: a key can't be made for one that has passed.
+  const when = `${new Date().getFullYear() + 1}-03-01T09:30`;
   await page.goto('/keys');
   await page.getByTestId('new-key-name').fill('for a while');
   await page.getByTestId('new-key-expires').fill(when);
